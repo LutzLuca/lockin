@@ -1,9 +1,11 @@
 import type {
   AttemptStatus,
+  AttemptTrackerView,
   CreateChallengeInput,
   FilePickerKind,
   LiveGameState,
   LiveSessionStatus,
+  PlayerCorrectionPayload,
   ToolSettings,
 } from "@lockin/domain";
 import { contextBridge, ipcRenderer } from "electron";
@@ -47,6 +49,20 @@ const api: LockinDesktopApi = {
       ipcRenderer.removeListener("lockin:liveGameState", handler);
     };
   },
+  getActiveTrackerView: () => ipcRenderer.invoke("lockin:getActiveTrackerView"),
+  onTrackerView: (listener: (view: AttemptTrackerView | null) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, view: AttemptTrackerView | null) => {
+      listener(view);
+    };
+    ipcRenderer.on("lockin:trackerView", handler);
+    return () => {
+      ipcRenderer.removeListener("lockin:trackerView", handler);
+    };
+  },
+  getAttemptTrackerView: (attemptId: string) =>
+    ipcRenderer.invoke("lockin:getAttemptTrackerView", attemptId),
+  applyPlayerCorrection: (attemptId: string, payload: PlayerCorrectionPayload) =>
+    ipcRenderer.invoke("lockin:applyPlayerCorrection", { attemptId, payload }),
   hasDebugTrace: () => ipcRenderer.invoke("lockin:hasDebugTrace"),
   exportDebugTrace: () => ipcRenderer.invoke("lockin:exportDebugTrace"),
 };

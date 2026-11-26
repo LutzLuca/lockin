@@ -2,6 +2,7 @@ import type {
   BattleKind,
   BattleOutcome,
   DecodedPartyPokemon,
+  LiveEncounterHint,
   LiveGameState,
   LiveSessionStatus,
   PokemonStatusCondition,
@@ -56,10 +57,12 @@ function PokemonCard({
   mon,
   highlight = false,
   compact = false,
+  badge,
 }: {
   readonly mon: DecodedPartyPokemon;
   readonly highlight?: boolean;
   readonly compact?: boolean;
+  readonly badge?: { readonly label: string; readonly tone: string } | null | undefined;
 }) {
   const pct =
     mon.maxHp > 0 ? Math.max(0, Math.min(100, Math.round((mon.hp / mon.maxHp) * 100))) : 0;
@@ -79,7 +82,7 @@ function PokemonCard({
     >
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
             <span className="truncate text-sm font-semibold text-white">{mon.displayName}</span>
             {genderGlyph(mon.gender) && !mon.isEgg && (
               <span
@@ -101,6 +104,13 @@ function PokemonCard({
             {highlight && (
               <span className="rounded bg-sky-500/20 px-1.5 py-0.5 text-[10px] font-medium text-sky-300">
                 Active
+              </span>
+            )}
+            {badge && (
+              <span
+                className={`rounded border px-1.5 py-0.5 text-[10px] font-medium ${badge.tone}`}
+              >
+                {badge.label}
               </span>
             )}
           </div>
@@ -152,9 +162,11 @@ function PokemonCard({
 export function LiveStatePanel({
   session,
   liveState,
+  encounterHint,
 }: {
   readonly session: LiveSessionStatus;
   readonly liveState: LiveGameState | null;
+  readonly encounterHint?: LiveEncounterHint | null | undefined;
 }) {
   if (!session.memoryProfile) {
     return (
@@ -250,16 +262,60 @@ export function LiveStatePanel({
             </span>
           </div>
 
+          {encounterHint && (
+            <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px]">
+              {!encounterHint.challengeStarted ? (
+                <span className="rounded border border-amber-500/35 bg-amber-950/35 px-2 py-0.5 text-amber-200">
+                  Pre-challenge (before Poké Balls)
+                </span>
+              ) : encounterHint.slotStatus === "open" ? (
+                <span className="rounded border border-sky-500/35 bg-sky-950/35 px-2 py-0.5 text-sky-200">
+                  Area Open
+                </span>
+              ) : (
+                <span className="rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-slate-300">
+                  Area already {encounterHint.slotStatus}
+                </span>
+              )}
+            </div>
+          )}
+
           {liveState.battle.enemies.length > 0 && (
             <div className="mt-2.5 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-              {liveState.battle.enemies.map((enemy) => (
-                <PokemonCard
-                  key={`${enemy.instanceKey}-${enemy.slot}`}
-                  mon={enemy}
-                  highlight={liveState.battle?.activeEnemyIndices.includes(enemy.slot) ?? false}
-                  compact
-                />
-              ))}
+              {liveState.battle.enemies.map((enemy) => {
+                const enemyHint = encounterHint?.enemies.find((e) => e.slot === enemy.slot);
+                let badge: { readonly label: string; readonly tone: string } | null = null;
+                if (encounterHint && enemyHint) {
+                  if (enemyHint.isShiny) {
+                    badge = {
+                      label: "Shiny exception",
+                      tone: "border-amber-400/40 bg-amber-500/15 text-amber-200",
+                    };
+                  } else if (enemyHint.isDuplicateFamily) {
+                    badge = {
+                      label: "Duplicate family",
+                      tone: "border-amber-500/35 bg-amber-950/35 text-amber-200",
+                    };
+                  } else if (
+                    encounterHint.challengeStarted &&
+                    encounterHint.slotStatus === "open"
+                  ) {
+                    badge = {
+                      label: "New family",
+                      tone: "border-emerald-500/35 bg-emerald-950/35 text-emerald-200",
+                    };
+                  }
+                }
+                return (
+                  <PokemonCard
+                    key={`${enemy.instanceKey}-${enemy.slot}`}
+                    mon={enemy}
+                    highlight={liveState.battle?.activeEnemyIndices.includes(enemy.slot) ?? false}
+                    compact
+                    badge={badge}
+                  />
+                );
+              })}
             </div>
           )}
         </div>

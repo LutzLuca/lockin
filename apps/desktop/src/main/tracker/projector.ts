@@ -1048,6 +1048,7 @@ export function projectAttemptState(
         enemies: liveState.battle.enemies.map((enemy) => {
           const familyRootId = getGen4FamilyRoot(enemy.speciesId);
           return {
+            slot: enemy.slot,
             speciesId: enemy.speciesId,
             speciesName: enemy.speciesName,
             level: enemy.level,

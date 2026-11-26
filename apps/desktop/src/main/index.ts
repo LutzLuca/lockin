@@ -1,9 +1,11 @@
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
+  ApplyPlayerCorrectionInputSchema,
   CreateAttemptInputSchema,
   CreateChallengeInputSchema,
   FilePickerKindSchema,
+  NonEmptyStringSchema,
   SetAttemptStatusInputSchema,
   ToolSettingsSchema,
   type FilePickerKind,
@@ -25,18 +27,34 @@ function getService(): LockinService {
 }
 
 function assertTrustedSender(event: IpcMainInvokeEvent): void {
-  if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents) {
+  if (
+    !mainWindow ||
+    mainWindow.isDestroyed() ||
+    event.sender !== mainWindow.webContents ||
+    event.senderFrame !== mainWindow.webContents.mainFrame
+  ) {
     throw new Error("Rejected IPC call from untrusted sender.");
+  }
+  const frameUrl = event.senderFrame.url;
+  const devServerUrl = process.env["ELECTRON_RENDERER_URL"];
+  if (devServerUrl) {
+    const expectedOrigin = new URL(devServerUrl).origin;
+    if (!frameUrl || new URL(frameUrl).origin !== expectedOrigin) {
+      throw new Error("Rejected IPC call from untrusted renderer origin.");
+    }
+  } else if (!frameUrl.startsWith("file://")) {
+    throw new Error("Rejected IPC call from non-local renderer frame.");
   }
 }
 
 const decodeFilePickerKind = Schema.decodeUnknownSync(FilePickerKindSchema);
 const decodeToolSettings = Schema.decodeUnknownSync(ToolSettingsSchema);
-const decodeNonEmptyString = Schema.decodeUnknownSync(Schema.String);
+const decodeNonEmptyString = Schema.decodeUnknownSync(NonEmptyStringSchema);
 const decodeBoolean = Schema.decodeUnknownSync(Schema.Boolean);
 const decodeCreateChallenge = Schema.decodeUnknownSync(CreateChallengeInputSchema);
 const decodeCreateAttempt = Schema.decodeUnknownSync(CreateAttemptInputSchema);
 const decodeSetAttemptStatus = Schema.decodeUnknownSync(SetAttemptStatusInputSchema);
+const decodeApplyPlayerCorrection = Schema.decodeUnknownSync(ApplyPlayerCorrectionInputSchema);
 
 function handleIpc<R>(
   channel: string,
@@ -99,6 +117,14 @@ function registerIpcHandlers(): void {
   );
   handleIpc("lockin:getSessionStatus", () => getService().getSessionStatus());
   handleIpc("lockin:getLiveGameState", () => getService().getLiveGameState());
+  handleIpc("lockin:getActiveTrackerView", () => getService().getActiveTrackerView());
+  handleIpc("lockin:getAttemptTrackerView", (_event, rawAttemptId: unknown) =>
+    getService().getAttemptTrackerView(decodeNonEmptyString(rawAttemptId)),
+  );
+  handleIpc("lockin:applyPlayerCorrection", (_event, rawInput: unknown) => {
+    const { attemptId, payload } = decodeApplyPlayerCorrection(rawInput);
+    return getService().applyPlayerCorrectionAndProject(attemptId, payload);
+  });
   handleIpc("lockin:hasDebugTrace", () => getService().hasDebugTrace());
   handleIpc("lockin:exportDebugTrace", async () => {
     const trace = getService().exportDebugTrace();
@@ -178,6 +204,12 @@ void app
     service.subscribeGameState((liveState) => {
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send("lockin:liveGameState", liveState);
+      }
+    });
+
+    service.subscribeTrackerView((trackerView) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send("lockin:trackerView", trackerView);
       }
     });
 

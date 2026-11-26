@@ -429,6 +429,13 @@ export const PlayerCorrectionPayloadSchema = Schema.Union([
 ]);
 export type PlayerCorrectionPayload = Schema.Schema.Type<typeof PlayerCorrectionPayloadSchema>;
 
+export const NonEmptyStringSchema = Schema.String.check(Schema.isMinLength(1));
+
+export const ApplyPlayerCorrectionInputSchema = Schema.Struct({
+  attemptId: NonEmptyStringSchema,
+  payload: PlayerCorrectionPayloadSchema,
+});
+
 export const AttemptEventPayloadSchema = Schema.Union([
   ChallengeStartedPayloadSchema,
   PokemonObtainedPayloadSchema,
@@ -591,6 +598,7 @@ export interface WipeEventView {
 }
 
 export interface LiveEncounterEnemyHint {
+  readonly slot: number;
   readonly speciesId: number;
   readonly speciesName: string;
   readonly level: number;

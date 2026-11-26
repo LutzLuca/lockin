@@ -1,11 +1,13 @@
 import type {
   AttemptRecord,
   AttemptStatus,
+  AttemptTrackerView,
   ChallengeWithAttempts,
   CreateChallengeInput,
   FilePickerKind,
   LiveGameState,
   LiveSessionStatus,
+  PlayerCorrectionPayload,
   RomIdentity,
   ToolSettings,
   ToolStatus,
@@ -31,6 +33,13 @@ export interface LockinDesktopApi {
   readonly onSessionStatus: (listener: (status: LiveSessionStatus) => void) => () => void;
   readonly getLiveGameState: () => Promise<LiveGameState | null>;
   readonly onLiveGameState: (listener: (state: LiveGameState | null) => void) => () => void;
+  readonly getActiveTrackerView: () => Promise<AttemptTrackerView | null>;
+  readonly onTrackerView: (listener: (view: AttemptTrackerView | null) => void) => () => void;
+  readonly getAttemptTrackerView: (attemptId: string) => Promise<AttemptTrackerView>;
+  readonly applyPlayerCorrection: (
+    attemptId: string,
+    payload: PlayerCorrectionPayload,
+  ) => Promise<AttemptTrackerView>;
   readonly hasDebugTrace: () => Promise<boolean>;
   readonly exportDebugTrace: () => Promise<string | null>;
 }

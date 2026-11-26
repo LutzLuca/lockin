@@ -1,15 +1,19 @@
 import {
   formatGameDisplayName,
+  type AttemptStatus,
+  type AttemptTrackerView,
   type ChallengeMode,
   type ChallengeWithAttempts,
   type LiveGameState,
   type LiveSessionStatus,
+  type PlayerCorrectionPayload,
   type RomIdentity,
   type ToolSettings,
   type ToolStatus,
 } from "@lockin/domain";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { LiveStatePanel } from "./live-state-panel.tsx";
+import { TrackerPanel } from "./tracker-panel.tsx";
 
 function formatTime(ms: number | null): string {
   if (!ms) return "Never";
@@ -31,6 +35,11 @@ export function App() {
   const [challenges, setChallenges] = useState<readonly ChallengeWithAttempts[]>([]);
   const [session, setSession] = useState<LiveSessionStatus | null>(null);
   const [liveState, setLiveState] = useState<LiveGameState | null>(null);
+  const [activeTracker, setActiveTracker] = useState<AttemptTrackerView | null>(null);
+  const [inspectedTracker, setInspectedTracker] = useState<{
+    readonly label: string;
+    readonly view: AttemptTrackerView;
+  } | null>(null);
   const [hasTrace, setHasTrace] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -44,9 +53,17 @@ export function App() {
   const [randomizeFirst, setRandomizeFirst] = useState(true);
 
   const romInspectSeq = useRef(0);
+  const inspectReqSeq = useRef(0);
   const lastSeenCheckpointPath = useRef<string | null>(null);
   const receivedSessionPush = useRef(false);
   const receivedLivePush = useRef(false);
+  const receivedTrackerPush = useRef(false);
+  const prevActiveAttemptRef = useRef<string | null>(null);
+  const inspectedAttemptIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    inspectedAttemptIdRef.current = inspectedTracker?.view.attemptId ?? null;
+  }, [inspectedTracker]);
 
   const refreshData = useCallback(async () => {
     if (!api) return;
@@ -86,6 +103,34 @@ export function App() {
       setLiveState(nextLive);
     });
 
+    const unsubTracker = api.onTrackerView((nextTracker) => {
+      receivedTrackerPush.current = true;
+      const prevAttemptId = prevActiveAttemptRef.current;
+      const nextAttemptId = nextTracker?.attemptId ?? null;
+      prevActiveAttemptRef.current = nextAttemptId;
+      setActiveTracker(nextTracker);
+
+      if (nextAttemptId) {
+        // Clear any stale offline snapshot for the now-active attempt.
+        setInspectedTracker((prev) =>
+          prev && prev.view.attemptId === nextAttemptId ? null : prev,
+        );
+      } else if (prevAttemptId && inspectedAttemptIdRef.current === prevAttemptId) {
+        // Refresh an open offline inspection if its session just ended.
+        const reqSeq = ++inspectReqSeq.current;
+        void api
+          .getAttemptTrackerView(prevAttemptId)
+          .then((fresh) => {
+            if (!cancelled && inspectReqSeq.current === reqSeq) {
+              setInspectedTracker((curr) =>
+                curr && curr.view.attemptId === prevAttemptId ? { ...curr, view: fresh } : curr,
+              );
+            }
+          })
+          .catch(() => undefined);
+      }
+    });
+
     void api.getSessionStatus().then((initialSess) => {
       if (!cancelled && !receivedSessionPush.current) {
         lastSeenCheckpointPath.current = initialSess.lastCheckpointPath;
@@ -96,6 +141,12 @@ export function App() {
     void api.getLiveGameState().then((initialLive) => {
       if (!cancelled && !receivedLivePush.current) {
         setLiveState(initialLive);
+      }
+    });
+
+    void api.getActiveTrackerView().then((initialTracker) => {
+      if (!cancelled && !receivedTrackerPush.current) {
+        setActiveTracker(initialTracker);
       }
     });
 
@@ -116,6 +167,7 @@ export function App() {
       cancelled = true;
       unsub();
       unsubLive();
+      unsubTracker();
     };
   }, [api]);
 
@@ -205,9 +257,48 @@ export function App() {
     }
   };
 
+  const handleInspectAttempt = async (attemptId: string, label: string) => {
+    setError(null);
+    if (activeRunning && activeTracker?.attemptId === attemptId) {
+      inspectReqSeq.current += 1;
+      setInspectedTracker(null);
+      return;
+    }
+    const reqSeq = ++inspectReqSeq.current;
+    try {
+      const view = await api.getAttemptTrackerView(attemptId);
+      if (inspectReqSeq.current !== reqSeq) return;
+      setInspectedTracker({ label, view });
+    } catch (err) {
+      if (inspectReqSeq.current !== reqSeq) return;
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleApplyCorrection = async (attemptId: string, payload: PlayerCorrectionPayload) => {
+    setError(null);
+    try {
+      const updated = await api.applyPlayerCorrection(attemptId, payload);
+      // Active session updates arrive exclusively via onTrackerView; only update matching offline inspection here.
+      setInspectedTracker((prev) =>
+        prev && prev.view.attemptId === attemptId ? { ...prev, view: updated } : prev,
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setError(msg);
+      throw err;
+    }
+  };
+
   const activeRunning = Boolean(session && session.state !== "idle" && session.state !== "error");
   const canSaveCheckpoint = Boolean(
     session && session.state === "connected" && !session.restoreFailed && !busy,
+  );
+  const inspectedIsActive = Boolean(
+    activeRunning &&
+    activeTracker &&
+    inspectedTracker &&
+    inspectedTracker.view.attemptId === activeTracker.attemptId,
   );
 
   return (
@@ -218,7 +309,7 @@ export function App() {
             <span className="inline-block h-2.5 w-2.5 rounded-full bg-emerald-400" />
             <h1 className="text-lg font-semibold tracking-tight">Lockin</h1>
             <span className="rounded bg-slate-800 px-2 py-0.5 text-xs text-slate-400">
-              Slice 2 • Live Platinum (CPUD) Decoding
+              Slice 3 • Live Nuzlocke Tracker
             </span>
           </div>
           <div className="flex items-center gap-3">
@@ -349,8 +440,34 @@ export function App() {
                 </button>
               </div>
             </div>
-            <LiveStatePanel session={session} liveState={liveState} />
+            <LiveStatePanel
+              session={session}
+              liveState={liveState}
+              encounterHint={activeTracker?.liveEncounterHint}
+            />
           </section>
+        )}
+
+        {activeRunning && activeTracker && (
+          <TrackerPanel
+            title="Live Attempt Tracker"
+            view={activeTracker}
+            busy={Boolean(busy)}
+            onCorrect={(payload) => handleApplyCorrection(activeTracker.attemptId, payload)}
+          />
+        )}
+
+        {inspectedTracker && !inspectedIsActive && (
+          <TrackerPanel
+            title={`Attempt Tracker — ${inspectedTracker.label}`}
+            view={inspectedTracker.view}
+            busy={Boolean(busy)}
+            onCorrect={(payload) => handleApplyCorrection(inspectedTracker.view.attemptId, payload)}
+            onClose={() => {
+              inspectReqSeq.current += 1;
+              setInspectedTracker(null);
+            }}
+          />
         )}
 
         <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
@@ -557,9 +674,24 @@ export function App() {
                             <span className="font-semibold text-white">
                               Attempt #{att.attemptNumber}
                             </span>
-                            <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[11px] text-slate-300">
-                              {att.status}
-                            </span>
+                            <select
+                              aria-label={`Attempt #${att.attemptNumber} status`}
+                              value={att.status}
+                              disabled={Boolean(busy)}
+                              onChange={(e) => {
+                                const v = e.target.value;
+                                const nextStatus: AttemptStatus =
+                                  v === "completed" || v === "failed" ? v : "active";
+                                void runAction("Updating attempt status...", async () => {
+                                  await api.setAttemptStatus(att.id, nextStatus);
+                                });
+                              }}
+                              className="rounded border border-slate-700 bg-slate-800 px-1.5 py-0.5 text-[11px] text-slate-200 disabled:opacity-40"
+                            >
+                              <option value="active">active</option>
+                              <option value="completed">completed</option>
+                              <option value="failed">failed</option>
+                            </select>
                             {att.randomized && (
                               <span className="font-mono text-emerald-300">
                                 Seed: {att.randomizerSeed ?? "generated"}
@@ -571,22 +703,37 @@ export function App() {
                               </span>
                             )}
                           </div>
-                          <button
-                            type="button"
-                            disabled={Boolean(busy) || activeRunning || !toolStatus?.bizhawkOk}
-                            onClick={() =>
-                              void runAction("Launching BizHawk...", async () => {
-                                await api.launchAttempt(att.id);
-                              })
-                            }
-                            className="rounded bg-emerald-600 px-3 py-1 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-40"
-                          >
-                            {isThisRunning
-                              ? "Running"
-                              : att.latestCheckpointPath
-                                ? "Continue"
-                                : "Play"}
-                          </button>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={Boolean(busy)}
+                              onClick={() =>
+                                void handleInspectAttempt(
+                                  att.id,
+                                  `${ch.name} • Attempt #${att.attemptNumber}`,
+                                )
+                              }
+                              className="rounded border border-slate-700 bg-slate-800 px-2.5 py-1 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-40"
+                            >
+                              Tracker
+                            </button>
+                            <button
+                              type="button"
+                              disabled={Boolean(busy) || activeRunning || !toolStatus?.bizhawkOk}
+                              onClick={() =>
+                                void runAction("Launching BizHawk...", async () => {
+                                  await api.launchAttempt(att.id);
+                                })
+                              }
+                              className="rounded bg-emerald-600 px-3 py-1 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-40"
+                            >
+                              {isThisRunning
+                                ? "Running"
+                                : att.latestCheckpointPath
+                                  ? "Continue"
+                                  : "Play"}
+                            </button>
+                          </div>
                         </div>
                       );
                     })}

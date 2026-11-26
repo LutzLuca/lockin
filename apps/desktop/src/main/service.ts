@@ -6,6 +6,7 @@ import type {
   AttemptEventRecord,
   AttemptRecord,
   AttemptStatus,
+  AttemptTrackerView,
   ChallengeWithAttempts,
   CreateChallengeInput,
   GameSystem,
@@ -21,25 +22,41 @@ import { BizHawkSession, createIdleSessionStatus, type BizHawkMemoryProfile } fr
 import { LockinDb, type LockinDbService } from "./db.ts";
 import { DebugTraceRecorder, type DebugTraceExport } from "./debug-trace.ts";
 import { PlatinumLiveAssembler } from "./gen4/decoder.ts";
-import { loadPlatinumRomProfile } from "./gen4/platinum-profile.ts";
+import { loadPlatinumRomProfile, type PlatinumRomProfile } from "./gen4/platinum-profile.ts";
 import { detectJavaVersion, runRandomizer } from "./randomizer.ts";
 import { inspectRomFile, inspectRomHeader } from "./rom.ts";
 import { LiveObservationDetector, type DetectedEvent } from "./tracker/detector.ts";
+import { projectAttemptState } from "./tracker/projector.ts";
+
+function resolveProfileAreaName(
+  profile: PlatinumRomProfile | null,
+  areaKey: string,
+): string | null {
+  if (!profile || !areaKey.startsWith("loc:")) return null;
+  const locId = Number.parseInt(areaKey.slice(4), 10);
+  if (!Number.isInteger(locId) || locId < 0) return null;
+  const label = profile.locations[locId];
+  return label && label.length > 0 ? label : null;
+}
 
 export class LockinService {
   readonly #dataDir: string;
   readonly #runtime: ManagedRuntime.ManagedRuntime<LockinDb, never>;
   readonly #listeners = new Set<(status: LiveSessionStatus) => void>();
   readonly #gameStateListeners = new Set<(state: LiveGameState | null) => void>();
+  readonly #trackerListeners = new Set<(view: AttemptTrackerView | null) => void>();
   readonly #eventListeners = new Set<
     (attemptId: string, appended: readonly AttemptEventRecord[]) => void
   >();
   #activeSession: BizHawkSession | null = null;
   #activeAttemptId: string | null = null;
   #activeDetector: LiveObservationDetector | null = null;
+  #activeRomProfile: PlatinumRomProfile | null = null;
+  #activeEvents: AttemptEventRecord[] = [];
   #sessionReserved = false;
   #lastStatus: LiveSessionStatus = createIdleSessionStatus();
   #lastGameState: LiveGameState | null = null;
+  #lastTrackerView: AttemptTrackerView | null = null;
   #debugTrace: DebugTraceRecorder | null = null;
   #eventWriteChain: Promise<void> = Promise.resolve();
 
@@ -104,6 +121,61 @@ export class LockinService {
     return this.#lastGameState;
   }
 
+  subscribeTrackerView(listener: (view: AttemptTrackerView | null) => void): () => void {
+    this.#trackerListeners.add(listener);
+    listener(this.#lastTrackerView);
+    return () => {
+      this.#trackerListeners.delete(listener);
+    };
+  }
+
+  getActiveTrackerView(): AttemptTrackerView | null {
+    return this.#lastTrackerView;
+  }
+
+  #publishTrackerView(next: AttemptTrackerView | null): void {
+    this.#lastTrackerView = next;
+    for (const listener of this.#trackerListeners) {
+      listener(next);
+    }
+  }
+
+  #recomputeActiveTrackerView(): AttemptTrackerView | null {
+    if (!this.#activeAttemptId) {
+      this.#publishTrackerView(null);
+      return null;
+    }
+    const profile = this.#activeRomProfile;
+    const view = projectAttemptState(this.#activeAttemptId, this.#activeEvents, {
+      liveState: this.#lastGameState,
+      resolveAreaName: (areaKey) => resolveProfileAreaName(profile, areaKey),
+    });
+    this.#publishTrackerView(view);
+    return view;
+  }
+
+  async getAttemptTrackerView(attemptId: string): Promise<AttemptTrackerView> {
+    await this.#eventWriteChain.catch(() => undefined);
+    if (this.#activeAttemptId === attemptId) {
+      return (
+        this.#recomputeActiveTrackerView() ??
+        projectAttemptState(attemptId, this.#activeEvents, { liveState: this.#lastGameState })
+      );
+    }
+    const attempt = await this.#runDb((db) => db.getAttemptById(attemptId));
+    if (!attempt) {
+      throw new Error(`Attempt not found: ${attemptId}`);
+    }
+    const [events, profile] = await Promise.all([
+      this.#runDb((db) => db.listAttemptEvents(attemptId)),
+      this.#runtime.runPromise(loadPlatinumRomProfile(attempt.romPath)).catch(() => null),
+    ]);
+    return projectAttemptState(attemptId, events, {
+      liveState: null,
+      resolveAreaName: (areaKey) => resolveProfileAreaName(profile, areaKey),
+    });
+  }
+
   hasDebugTrace(): boolean {
     return this.#debugTrace !== null;
   }
@@ -149,8 +221,12 @@ export class LockinService {
         if (!inserted) {
           throw new Error("Failed to persist player correction event.");
         }
-        if (this.#activeAttemptId === attemptId && this.#activeDetector) {
-          this.#activeDetector.applyPlayerCorrection(payload);
+        if (this.#activeAttemptId === attemptId) {
+          this.#activeEvents.push(inserted);
+          if (this.#activeDetector) {
+            this.#activeDetector.applyPlayerCorrection(payload);
+          }
+          this.#recomputeActiveTrackerView();
         }
         for (const listener of this.#eventListeners) {
           listener(attemptId, rows);
@@ -162,6 +238,14 @@ export class LockinService {
       () => undefined,
     );
     return resultPromise;
+  }
+
+  async applyPlayerCorrectionAndProject(
+    attemptId: string,
+    payload: PlayerCorrectionPayload,
+  ): Promise<AttemptTrackerView> {
+    await this.appendPlayerCorrection(attemptId, payload);
+    return this.getAttemptTrackerView(attemptId);
   }
 
   #enqueueDetectedEvents(
@@ -187,6 +271,10 @@ export class LockinService {
           ),
         );
         if (rows.length > 0) {
+          if (this.#activeAttemptId === attemptId) {
+            this.#activeEvents.push(...rows);
+            this.#recomputeActiveTrackerView();
+          }
           for (const listener of this.#eventListeners) {
             listener(attemptId, rows);
           }
@@ -209,6 +297,9 @@ export class LockinService {
     this.#lastGameState = next;
     for (const listener of this.#gameStateListeners) {
       listener(next);
+    }
+    if (this.#activeAttemptId) {
+      this.#recomputeActiveTrackerView();
     }
   }
 
@@ -462,13 +553,12 @@ export class LockinService {
 
       let assembler: PlatinumLiveAssembler | null = null;
       let detector: LiveObservationDetector | null = null;
+      let loadedProfile: PlatinumRomProfile | null = null;
       if (memoryProfile === "cpud_rev0") {
-        const [profile, existingEvents] = await Promise.all([
-          this.#runtime.runPromise(loadPlatinumRomProfile(attempt.romPath)).catch(() => null),
-          this.listAttemptEvents(attempt.id),
-        ]);
-        detector = new LiveObservationDetector(existingEvents);
-        assembler = new PlatinumLiveAssembler(profile, {
+        loadedProfile = await this.#runtime
+          .runPromise(loadPlatinumRomProfile(attempt.romPath))
+          .catch(() => null);
+        assembler = new PlatinumLiveAssembler(loadedProfile, {
           onRamDecision: (snapshot, decision, atMs) => {
             traceRecorder.recordRamSnapshot(snapshot, decision, atMs);
           },
@@ -527,8 +617,11 @@ export class LockinService {
             this.#activeSession = null;
             this.#activeAttemptId = null;
             this.#activeDetector = null;
+            this.#activeRomProfile = null;
+            this.#activeEvents = [];
             this.#sessionReserved = false;
             this.#publishGameState(null);
+            this.#publishTrackerView(null);
           }
           for (const listener of this.#listeners) {
             listener(status);
@@ -578,9 +671,28 @@ export class LockinService {
         },
       });
 
-      this.#activeSession = session;
-      this.#activeAttemptId = attempt.id;
-      this.#activeDetector = detector;
+      // Serialize history load, detector creation, and active-state installation with event writes
+      // so corrections saved concurrently during launch are never missed by the live session.
+      const installPromise = this.#eventWriteChain
+        .catch(() => undefined)
+        .then(async () => {
+          const existingEvents = [...(await this.#runDb((db) => db.listAttemptEvents(attempt.id)))];
+          if (memoryProfile === "cpud_rev0") {
+            detector = new LiveObservationDetector(existingEvents);
+          }
+          this.#activeSession = session;
+          this.#activeAttemptId = attempt.id;
+          this.#activeDetector = detector;
+          this.#activeRomProfile = loadedProfile;
+          this.#activeEvents = existingEvents;
+          this.#recomputeActiveTrackerView();
+        });
+      this.#eventWriteChain = installPromise.then(
+        () => undefined,
+        () => undefined,
+      );
+      await installPromise;
+
       await session.start();
       this.#debugTrace = traceRecorder;
       return session.status;
@@ -589,6 +701,9 @@ export class LockinService {
         this.#activeSession = null;
         this.#activeAttemptId = null;
         this.#activeDetector = null;
+        this.#activeRomProfile = null;
+        this.#activeEvents = [];
+        this.#publishTrackerView(null);
       }
       this.#sessionReserved = false;
       throw err;
@@ -611,8 +726,11 @@ export class LockinService {
       this.#activeSession = null;
       this.#activeAttemptId = null;
       this.#activeDetector = null;
+      this.#activeRomProfile = null;
+      this.#activeEvents = [];
       this.#sessionReserved = false;
       this.#publishGameState(null);
+      this.#publishTrackerView(null);
     }
   }
 }
