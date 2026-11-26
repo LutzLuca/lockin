@@ -49,6 +49,8 @@ local CPUD_TASK_ENCOUNTER = 0x02050BD5
 local CPUD_TASK_BATTLE_RUN = 0x02050B19
 local PARTY_PAGE_SIZE = 0x598
 local PARTY_STRUCT_SIZE = 0x590
+local BAG_POKEBALLS_OFFSET = 0x6BC
+local BAG_POKEBALLS_SLOTS = 15
 local BOX_SIZE = 4080
 local BOX_COUNT = 18
 local BOX_NAMES_OFFSET = 0x11EE4
@@ -239,6 +241,8 @@ local function validateSaveData(saveAddr)
   end
   local p2Size = r32(pages + 2 * 16 + 4)
   local p2Off = r32(pages + 2 * 16 + 8)
+  local p3Size = r32(pages + 3 * 16 + 4)
+  local p3Off = r32(pages + 3 * 16 + 8)
   local p6Size = r32(pages + 6 * 16 + 4)
   local p6Off = r32(pages + 6 * 16 + 8)
   local p20Size = r32(pages + 20 * 16 + 4)
@@ -247,15 +251,25 @@ local function validateSaveData(saveAddr)
   local p37Off = r32(pages + 37 * 16 + 8)
   local p37Block = r16(pages + 37 * 16 + 14)
 
-  if p2Size ~= PARTY_PAGE_SIZE or p6Size ~= 0xA8 or p20Size ~= 0x1C4 or p37Size ~= 0x121D0 or p37Block ~= 1 then
+  if
+    p2Size ~= PARTY_PAGE_SIZE
+    or p3Size == nil
+    or p3Size < 0x770
+    or p6Size ~= 0xA8
+    or p20Size ~= 0x1C4
+    or p37Size ~= 0x121D0
+    or p37Block ~= 1
+  then
     return nil
   end
   if
     p2Off == nil
+    or p3Off == nil
     or p6Off == nil
     or p20Off == nil
     or p37Off == nil
     or (p2Off + p2Size) > SAVE_BODY_SIZE
+    or (p3Off + p3Size) > SAVE_BODY_SIZE
     or (p6Off + p6Size) > SAVE_BODY_SIZE
     or (p20Off + p20Size) > SAVE_BODY_SIZE
     or (p37Off + p37Size) > SAVE_BODY_SIZE
@@ -264,11 +278,13 @@ local function validateSaveData(saveAddr)
   end
 
   local partyAddr = saveAddr + 0x14 + p2Off
+  local bagAddr = saveAddr + 0x14 + p3Off
   local locAddr = saveAddr + 0x14 + p6Off
   local recordsAddr = saveAddr + 0x14 + p20Off
   local pcAddr = saveAddr + 0x14 + p37Off
   if
     not isRamPtr(partyAddr, PARTY_STRUCT_SIZE)
+    or not isRamPtr(bagAddr, 0x770)
     or not isRamPtr(locAddr, 0xA8)
     or not isRamPtr(recordsAddr, 0x1C4)
     or not isRamPtr(pcAddr, 0x121D0)
@@ -279,10 +295,23 @@ local function validateSaveData(saveAddr)
   return {
     save = saveAddr,
     party = partyAddr,
+    bag = bagAddr,
     loc = locAddr,
     records = recordsAddr,
     pc = pcAddr,
   }
+end
+
+local function readHasPokeballs(bagAddr)
+  local pocket = bagAddr + BAG_POKEBALLS_OFFSET
+  for i = 0, BAG_POKEBALLS_SLOTS - 1 do
+    local itemId = r16(pocket + i * 4) or 0
+    local qty = r16(pocket + i * 4 + 2) or 0
+    if itemId >= 1 and itemId <= 16 and qty >= 1 and qty <= 999 then
+      return true
+    end
+  end
+  return false
 end
 
 local function inspectBattle(saveLayout, fieldAddr)
@@ -546,6 +575,7 @@ local function pollCpudFrame(frame, overrideReason)
 
   local runningFieldMap = fieldActive and (r32(fieldAddr + 0x68) or 0) or 0
   local tid, sid, badges = 0, 0, 0
+  local hasPokeballs = false
   local mapHeaderId, warpId, posX, posZ, facing = 0, 0, 0, 0, 0
   local partyHash = ""
   local battle = nil
@@ -555,6 +585,7 @@ local function pollCpudFrame(frame, overrideReason)
     tid = r16(saveLayout.save + 0x8C) or 0
     sid = r16(saveLayout.save + 0x8E) or 0
     badges = r8(saveLayout.save + 0x96) or 0
+    hasPokeballs = readHasPokeballs(saveLayout.bag)
     mapHeaderId = r32(saveLayout.loc) or 0
     warpId = rs32(saveLayout.loc + 4) or 0
     posX = rs32(saveLayout.loc + 8) or 0
@@ -613,6 +644,7 @@ local function pollCpudFrame(frame, overrideReason)
     tostring(tid),
     tostring(sid),
     tostring(badges),
+    hasPokeballs and "1" or "0",
     partyHash,
     battleKey,
   }, "|")
@@ -725,6 +757,8 @@ local function pollCpudFrame(frame, overrideReason)
       .. trainerJson
       .. ',"location":'
       .. locJson
+      .. ',"hasPokeballs":'
+      .. (saveLayout and (hasPokeballs and "true" or "false") or "null")
       .. ',"partyB64":'
       .. jsonStrOrNull(partyBin)
       .. ',"battle":'

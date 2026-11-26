@@ -98,6 +98,39 @@ describe("LockinDb (Effect SqlSchema)", () => {
         const att1 = challenges[0]?.attempts.find((a) => a.id === "att-1");
         expect(att1?.randomized).toBe(true);
         expect(att1?.latestCheckpointPath).toBe("C:\\Data\\ch-1\\att-1\\cp-1.state");
+
+        const appended = yield* db.appendAttemptEvents("att-1", [
+          {
+            id: "ev-1",
+            source: "auto",
+            epoch: 1,
+            frame: 120,
+            createdAtMs: now + 2000,
+            payload: {
+              type: "challenge_started",
+              trigger: "pokeballs_obtained",
+              areaKey: "loc:16",
+              areaName: "Route 201",
+            },
+          },
+          {
+            id: "ev-2",
+            source: "player",
+            epoch: null,
+            frame: null,
+            createdAtMs: now + 2100,
+            payload: {
+              type: "player_correction",
+              action: "set_challenge_started",
+              started: true,
+            },
+          },
+        ]);
+        expect(appended.map((e) => e.seq)).toEqual([1, 2]);
+        const loaded = yield* db.listAttemptEvents("att-1");
+        expect(loaded).toHaveLength(2);
+        expect(loaded[0]?.payload.type).toBe("challenge_started");
+        expect(loaded[1]?.payload.type).toBe("player_correction");
       }).pipe(Effect.provide(TestDbLayer)),
   );
 });

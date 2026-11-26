@@ -3,6 +3,7 @@ import { copyFile, mkdir, rm, stat } from "node:fs/promises";
 import { extname, join } from "node:path";
 import { SqliteClient } from "@effect/sql-sqlite-node";
 import type {
+  AttemptEventRecord,
   AttemptRecord,
   AttemptStatus,
   ChallengeWithAttempts,
@@ -10,6 +11,7 @@ import type {
   GameSystem,
   LiveGameState,
   LiveSessionStatus,
+  PlayerCorrectionPayload,
   RomIdentity,
   ToolSettings,
   ToolStatus,
@@ -22,17 +24,24 @@ import { PlatinumLiveAssembler } from "./gen4/decoder.ts";
 import { loadPlatinumRomProfile } from "./gen4/platinum-profile.ts";
 import { detectJavaVersion, runRandomizer } from "./randomizer.ts";
 import { inspectRomFile, inspectRomHeader } from "./rom.ts";
+import { LiveObservationDetector, type DetectedEvent } from "./tracker/detector.ts";
 
 export class LockinService {
   readonly #dataDir: string;
   readonly #runtime: ManagedRuntime.ManagedRuntime<LockinDb, never>;
   readonly #listeners = new Set<(status: LiveSessionStatus) => void>();
   readonly #gameStateListeners = new Set<(state: LiveGameState | null) => void>();
+  readonly #eventListeners = new Set<
+    (attemptId: string, appended: readonly AttemptEventRecord[]) => void
+  >();
   #activeSession: BizHawkSession | null = null;
+  #activeAttemptId: string | null = null;
+  #activeDetector: LiveObservationDetector | null = null;
   #sessionReserved = false;
   #lastStatus: LiveSessionStatus = createIdleSessionStatus();
   #lastGameState: LiveGameState | null = null;
   #debugTrace: DebugTraceRecorder | null = null;
+  #eventWriteChain: Promise<void> = Promise.resolve();
 
   constructor(dataDir: string) {
     this.#dataDir = dataDir;
@@ -67,6 +76,7 @@ export class LockinService {
       }
     }
     this.#sessionReserved = false;
+    await this.#eventWriteChain.catch(() => undefined);
     await this.#runtime.dispose();
   }
 
@@ -100,6 +110,99 @@ export class LockinService {
 
   exportDebugTrace(): DebugTraceExport | null {
     return this.#debugTrace ? this.#debugTrace.exportTrace() : null;
+  }
+
+  subscribeAttemptEvents(
+    listener: (attemptId: string, appended: readonly AttemptEventRecord[]) => void,
+  ): () => void {
+    this.#eventListeners.add(listener);
+    return () => {
+      this.#eventListeners.delete(listener);
+    };
+  }
+
+  async listAttemptEvents(attemptId: string): Promise<readonly AttemptEventRecord[]> {
+    await this.#eventWriteChain.catch(() => undefined);
+    return this.#runDb((db) => db.listAttemptEvents(attemptId));
+  }
+
+  async appendPlayerCorrection(
+    attemptId: string,
+    payload: PlayerCorrectionPayload,
+  ): Promise<AttemptEventRecord> {
+    const resultPromise = this.#eventWriteChain
+      .catch(() => undefined)
+      .then(async () => {
+        const rows = await this.#runDb((db) =>
+          db.appendAttemptEvents(attemptId, [
+            {
+              id: randomUUID(),
+              source: "player",
+              epoch: null,
+              frame: null,
+              createdAtMs: Date.now(),
+              payload,
+            },
+          ]),
+        );
+        const inserted = rows[0];
+        if (!inserted) {
+          throw new Error("Failed to persist player correction event.");
+        }
+        if (this.#activeAttemptId === attemptId && this.#activeDetector) {
+          this.#activeDetector.applyPlayerCorrection(payload);
+        }
+        for (const listener of this.#eventListeners) {
+          listener(attemptId, rows);
+        }
+        return inserted;
+      });
+    this.#eventWriteChain = resultPromise.then(
+      () => undefined,
+      () => undefined,
+    );
+    return resultPromise;
+  }
+
+  #enqueueDetectedEvents(
+    attemptId: string,
+    events: readonly DetectedEvent[],
+    traceRecorder: DebugTraceRecorder,
+  ): void {
+    if (events.length === 0) return;
+    this.#eventWriteChain = this.#eventWriteChain
+      .catch(() => undefined)
+      .then(async () => {
+        const rows = await this.#runDb((db) =>
+          db.appendAttemptEvents(
+            attemptId,
+            events.map((ev) => ({
+              id: ev.id,
+              source: "auto" as const,
+              epoch: ev.epoch,
+              frame: ev.frame,
+              createdAtMs: ev.createdAtMs,
+              payload: ev.payload,
+            })),
+          ),
+        );
+        if (rows.length > 0) {
+          for (const listener of this.#eventListeners) {
+            listener(attemptId, rows);
+          }
+        }
+      })
+      .catch((err: unknown) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        traceRecorder.recordLifecycle("lua_error", { detail: "db_event_append_failed" });
+        this.#lastStatus = {
+          ...this.#lastStatus,
+          errorMessage: `Failed to save tracking event: ${msg}`,
+        };
+        for (const listener of this.#listeners) {
+          listener(this.#lastStatus);
+        }
+      });
   }
 
   #publishGameState(next: LiveGameState | null): void {
@@ -358,10 +461,13 @@ export class LockinService {
       });
 
       let assembler: PlatinumLiveAssembler | null = null;
+      let detector: LiveObservationDetector | null = null;
       if (memoryProfile === "cpud_rev0") {
-        const profile = await this.#runtime
-          .runPromise(loadPlatinumRomProfile(attempt.romPath))
-          .catch(() => null);
+        const [profile, existingEvents] = await Promise.all([
+          this.#runtime.runPromise(loadPlatinumRomProfile(attempt.romPath)).catch(() => null),
+          this.listAttemptEvents(attempt.id),
+        ]);
+        detector = new LiveObservationDetector(existingEvents);
         assembler = new PlatinumLiveAssembler(profile, {
           onRamDecision: (snapshot, decision, atMs) => {
             traceRecorder.recordRamSnapshot(snapshot, decision, atMs);
@@ -419,6 +525,8 @@ export class LockinService {
             clearResyncTimer();
             traceRecorder.recordLifecycle("session_closed", { detail: status.state });
             this.#activeSession = null;
+            this.#activeAttemptId = null;
+            this.#activeDetector = null;
             this.#sessionReserved = false;
             this.#publishGameState(null);
           }
@@ -432,6 +540,9 @@ export class LockinService {
           if (!assembler || this.#activeSession !== session) return;
           const decoded = assembler.applyRamSnapshot(snapshot);
           if (decoded) {
+            if (detector) {
+              this.#enqueueDetectedEvents(attempt.id, detector.observe(decoded), traceRecorder);
+            }
             this.#publishGameState(decoded);
           }
         },
@@ -444,6 +555,13 @@ export class LockinService {
             clearResyncTimer();
           }
           if (result.state) {
+            if (detector) {
+              this.#enqueueDetectedEvents(
+                attempt.id,
+                detector.observe(result.state),
+                traceRecorder,
+              );
+            }
             this.#publishGameState(result.state);
           }
         },
@@ -461,12 +579,16 @@ export class LockinService {
       });
 
       this.#activeSession = session;
+      this.#activeAttemptId = attempt.id;
+      this.#activeDetector = detector;
       await session.start();
       this.#debugTrace = traceRecorder;
       return session.status;
     } catch (err) {
       if (this.#activeSession === session) {
         this.#activeSession = null;
+        this.#activeAttemptId = null;
+        this.#activeDetector = null;
       }
       this.#sessionReserved = false;
       throw err;
@@ -484,8 +606,11 @@ export class LockinService {
     const session = this.#activeSession;
     if (!session) return;
     await session.close(saveBeforeClose);
+    await this.#eventWriteChain.catch(() => undefined);
     if (this.#activeSession === session) {
       this.#activeSession = null;
+      this.#activeAttemptId = null;
+      this.#activeDetector = null;
       this.#sessionReserved = false;
       this.#publishGameState(null);
     }

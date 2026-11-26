@@ -1,0 +1,540 @@
+import type {
+  AttemptEventRecord,
+  DecodedBoxPokemon,
+  DecodedPartyPokemon,
+  LiveBattleState,
+  LiveGameState,
+} from "@lockin/domain";
+import { describe, expect, it } from "vitest";
+import { LiveObservationDetector } from "./detector.ts";
+
+function makePartyMon(overrides?: Partial<DecodedPartyPokemon>): DecodedPartyPokemon {
+  const pid = overrides?.pid ?? 0xe6463bdc;
+  const otId = overrides?.otId ?? 0x410b37d7;
+  const speciesId = overrides?.speciesId ?? 166;
+  const identityKey = `${pid.toString(16).padStart(8, "0")}:${otId.toString(16).padStart(8, "0")}`;
+  return {
+    identityKey,
+    instanceKey: `${identityKey}:${speciesId === 292 ? "shedinja" : "std"}`,
+    pid,
+    otId,
+    speciesId,
+    speciesName: overrides?.speciesName ?? "LEDIAN",
+    nickname: overrides?.nickname ?? "LEDIAN",
+    displayName: overrides?.displayName ?? overrides?.speciesName ?? "LEDIAN",
+    isNicknamed: false,
+    isEgg: false,
+    isShiny: false,
+    gender: "male",
+    form: 0,
+    abilityId: 68,
+    abilityName: "Hexaplaga",
+    heldItemId: 0,
+    heldItemName: null,
+    metLocationId: 16,
+    metLocationName: "Route 201",
+    eggLocationId: 0,
+    eggLocationName: null,
+    metLevel: 5,
+    originGameId: 12,
+    slot: 0,
+    level: 5,
+    hp: 21,
+    maxHp: 21,
+    statusRaw: 0,
+    statusConditions: [],
+    ...overrides,
+  };
+}
+
+function makeBoxMon(overrides?: Partial<DecodedBoxPokemon>): DecodedBoxPokemon {
+  const base = makePartyMon(overrides);
+  return {
+    identityKey: base.identityKey,
+    instanceKey: base.instanceKey,
+    pid: base.pid,
+    otId: base.otId,
+    speciesId: base.speciesId,
+    speciesName: base.speciesName,
+    nickname: base.nickname,
+    displayName: base.displayName,
+    isNicknamed: base.isNicknamed,
+    isEgg: base.isEgg,
+    isShiny: base.isShiny,
+    gender: base.gender,
+    form: base.form,
+    abilityId: base.abilityId,
+    abilityName: base.abilityName,
+    heldItemId: base.heldItemId,
+    heldItemName: base.heldItemName,
+    metLocationId: base.metLocationId,
+    metLocationName: base.metLocationName,
+    eggLocationId: base.eggLocationId,
+    eggLocationName: base.eggLocationName,
+    metLevel: base.metLevel,
+    originGameId: base.originGameId,
+    box: overrides?.box ?? 0,
+    boxName: overrides?.boxName ?? "BOX 1",
+    slot: overrides?.slot ?? 0,
+  };
+}
+
+function makeState(overrides?: Partial<LiveGameState>): LiveGameState {
+  return {
+    profile: "cpud_rev0",
+    epoch: 1,
+    seq: 1,
+    frame: 100,
+    updatedAtMs: 1000,
+    scene: "overworld",
+    trainer: { tid: 14295, sid: 16651, badges: 0, badgeCount: 0 },
+    location: { mapHeaderId: 411, locationId: 1, name: "Zweiblattdorf", settled: true },
+    hasPokeballs: false,
+    party: [],
+    boxedCount: 0,
+    currentBox: 0,
+    boxedPokemon: [],
+    battle: null,
+    warning: null,
+    ...overrides,
+  };
+}
+
+function makeWildBattle(overrides?: Partial<LiveBattleState>): LiveBattleState {
+  return {
+    dtoAddr: 0x022c0000,
+    kind: "wild",
+    isDouble: false,
+    isPartner: false,
+    inLiveLoop: true,
+    battleType: 0,
+    outcome: "in_progress",
+    rawOutcomeCode: 0,
+    mapHeaderId: 3, // Route 201 -> location 16
+    locationName: "Route 201",
+    caughtBattlerIdx: 1,
+    activeSlots: [0, 0, 6, 6],
+    enemies: [
+      makePartyMon({
+        pid: 0x11112222,
+        speciesId: 396,
+        speciesName: "STARALILI",
+        level: 3,
+        hp: 15,
+        maxHp: 15,
+      }),
+    ],
+    activeEnemyIndices: [0],
+    ...overrides,
+  };
+}
+
+describe("LiveObservationDetector", () => {
+  it("detects starter, Poké Ball challenge start, wild capture during battle, and suppresses post-capture grinding", () => {
+    let seqId = 0;
+    const detector = new LiveObservationDetector([], () => `ev-${++seqId}`);
+    const starter = makePartyMon();
+
+    // Starter obtained before Poké Balls
+    const e1 = detector.observe(makeState({ frame: 100, party: [starter], hasPokeballs: false }));
+    expect(e1.map((e) => e.payload.type)).toEqual(["pokemon_obtained"]);
+    if (e1[0]?.payload.type === "pokemon_obtained") {
+      expect(e1[0].payload.originKind).toBe("starter");
+    }
+
+    // Receive first Poké Ball -> challenge_started
+    const e2 = detector.observe(makeState({ frame: 200, party: [starter], hasPokeballs: true }));
+    expect(e2.map((e) => e.payload.type)).toEqual(["challenge_started"]);
+
+    // Enter wild battle on Route 201, catch Staralili (appears in party while still on nickname screen!)
+    const caughtStarly = makePartyMon({
+      pid: 0x11112222,
+      speciesId: 396,
+      speciesName: "STARALILI",
+      slot: 1,
+      level: 3,
+      hp: 5,
+      maxHp: 15,
+    });
+    const battle = makeWildBattle();
+    expect(
+      detector.observe(
+        makeState({ frame: 300, scene: "battle", hasPokeballs: true, party: [starter], battle }),
+      ),
+    ).toEqual([]);
+
+    const eCatch = detector.observe(
+      makeState({
+        frame: 350,
+        scene: "battle",
+        hasPokeballs: true,
+        party: [starter, caughtStarly],
+        battle: { ...battle, outcome: "captured", rawOutcomeCode: 4 },
+      }),
+    );
+    expect(eCatch).toHaveLength(1);
+    expect(eCatch[0]?.payload.type).toBe("pokemon_obtained");
+    const caughtPayload = eCatch[0]?.payload;
+    expect(caughtPayload?.type === "pokemon_obtained" && caughtPayload.originKind).toBe(
+      "wild_capture",
+    );
+
+    // Battle exits -> encounter_resolved shares the linkedEncounterEventId
+    const eEnd = detector.observe(
+      makeState({
+        frame: 380,
+        scene: "overworld",
+        hasPokeballs: true,
+        party: [starter, caughtStarly],
+        battle: null,
+      }),
+    );
+    expect(eEnd).toHaveLength(1);
+    expect(eEnd[0]?.payload.type).toBe("encounter_resolved");
+    if (
+      eEnd[0]?.payload.type === "encounter_resolved" &&
+      caughtPayload?.type === "pokemon_obtained"
+    ) {
+      expect(eEnd[0].id).toBe(caughtPayload.linkedEncounterEventId);
+      expect(eEnd[0].payload.outcome).toBe("captured");
+      expect(eEnd[0].payload.caughtPokemonId).toBe(caughtPayload.pokemonId);
+    }
+
+    // Subsequent ordinary non-shiny wild KO on Route 201 is suppressed as grinding.
+    const grindBattle = makeWildBattle({ dtoAddr: 0x022c1000, outcome: "win", rawOutcomeCode: 1 });
+    detector.observe(
+      makeState({
+        frame: 400,
+        scene: "battle",
+        hasPokeballs: true,
+        party: [starter, caughtStarly],
+        battle: grindBattle,
+      }),
+    );
+    const eGrindEnd = detector.observe(
+      makeState({
+        frame: 420,
+        scene: "overworld",
+        hasPokeballs: true,
+        party: [starter, caughtStarly],
+        battle: null,
+      }),
+    );
+    expect(eGrindEnd).toEqual([]);
+  });
+
+  it("correlates a capture sent directly to PC when party is full and preserves Shedinja + evolution lineage", () => {
+    let seqId = 0;
+    const detector = new LiveObservationDetector([], () => `ev-${++seqId}`);
+    const nincada = makePartyMon({
+      pid: 0x55aa1234,
+      speciesId: 290,
+      speciesName: "NINCADA",
+      slot: 0,
+    });
+    const initEvents = detector.observe(
+      makeState({ frame: 10, party: [nincada], hasPokeballs: true }),
+    );
+    const obtainedNincada = initEvents.find((e) => e.payload.type === "pokemon_obtained")?.payload;
+    const nincadaId =
+      obtainedNincada && obtainedNincada.type === "pokemon_obtained"
+        ? obtainedNincada.pokemonId
+        : "";
+    expect(nincadaId).not.toBe("");
+
+    // Nincada evolves into Ninjask + spawns Shedinja with identical PID/OTID!
+    const ninjask = makePartyMon({
+      pid: 0x55aa1234,
+      speciesId: 291,
+      speciesName: "NINJASK",
+      slot: 0,
+    });
+    const shedinja = makePartyMon({
+      pid: 0x55aa1234,
+      speciesId: 292,
+      speciesName: "NINJATOM",
+      slot: 1,
+      hp: 1,
+      maxHp: 1,
+    });
+    const evoEvents = detector.observe(
+      makeState({ frame: 50, party: [ninjask, shedinja], hasPokeballs: true }),
+    );
+    expect(evoEvents.map((e) => e.payload.type)).toEqual(["pokemon_updated", "pokemon_obtained"]);
+    const upd = evoEvents[0]?.payload;
+    const shed = evoEvents[1]?.payload;
+    expect(upd?.type === "pokemon_updated" && upd.change).toBe("evolved");
+    expect(upd?.type === "pokemon_updated" && upd.pokemonId).toBe(nincadaId);
+    if (shed?.type === "pokemon_obtained") {
+      expect(shed.originKind).toBe("shedinja_split");
+      expect(shed.sourcePokemonId).toBe(nincadaId);
+      expect(shed.sourceSpeciesId).toBe(291);
+    }
+
+    // Wild capture sent directly to PC box 10 frames after battle exits
+    const wildBattle = makeWildBattle({
+      dtoAddr: 0x022c2000,
+      outcome: "captured",
+      rawOutcomeCode: 4,
+    });
+    detector.observe(
+      makeState({
+        frame: 100,
+        scene: "battle",
+        hasPokeballs: true,
+        party: [ninjask, shedinja],
+        battle: wildBattle,
+      }),
+    );
+    const encEnd = detector.observe(
+      makeState({
+        frame: 110,
+        scene: "overworld",
+        hasPokeballs: true,
+        party: [ninjask, shedinja],
+        battle: null,
+      }),
+    );
+    expect(encEnd).toHaveLength(1);
+    const encId = encEnd[0]?.id;
+
+    const pcCatch = detector.observe(
+      makeState({
+        frame: 120,
+        scene: "overworld",
+        hasPokeballs: true,
+        party: [ninjask, shedinja],
+        boxedCount: 1,
+        boxedPokemon: [makeBoxMon({ pid: 0x11112222, speciesId: 396, speciesName: "STARALILI" })],
+      }),
+    );
+    expect(pcCatch).toHaveLength(1);
+    if (pcCatch[0]?.payload.type === "pokemon_obtained") {
+      expect(pcCatch[0].payload.originKind).toBe("wild_capture");
+      expect(pcCatch[0].payload.linkedEncounterEventId).toBe(encId);
+    }
+  });
+
+  it("detects faints and party wipes cleanly without firing false faints across savestate/epoch restores or rehydration", () => {
+    let seqId = 0;
+    const detector = new LiveObservationDetector([], () => `ev-${++seqId}`);
+    const mon = makePartyMon({ hp: 21, maxHp: 21 });
+    const trainerBattle = makeWildBattle({
+      dtoAddr: 0x022c3000,
+      kind: "trainer",
+      battleType: 1,
+      enemies: [
+        makePartyMon({ pid: 0x99990001, speciesId: 110, speciesName: "SMOGMOG", level: 5 }),
+      ],
+    });
+
+    const initial = detector.observe(
+      makeState({
+        epoch: 1,
+        frame: 100,
+        scene: "battle",
+        hasPokeballs: true,
+        party: [mon],
+        battle: trainerBattle,
+      }),
+    );
+    expect(initial.map((e) => e.payload.type)).toEqual(["challenge_started", "pokemon_obtained"]);
+
+    // Faint + wipe inside trainer battle
+    const wipeEvents = detector.observe(
+      makeState({
+        epoch: 1,
+        frame: 150,
+        scene: "battle",
+        hasPokeballs: true,
+        party: [{ ...mon, hp: 0 }],
+        battle: { ...trainerBattle, outcome: "lose", rawOutcomeCode: 2 },
+      }),
+    );
+    expect(wipeEvents.map((e) => e.payload.type)).toEqual([
+      "pokemon_fainted",
+      "party_wipe_detected",
+    ]);
+    if (wipeEvents[0]?.payload.type === "pokemon_fainted") {
+      expect(wipeEvents[0].payload.opponentSpeciesName).toBe("SMOGMOG");
+      expect(wipeEvents[0].payload.battleKind).toBe("trainer");
+    }
+
+    // Rehydrate a new detector from persisted events, then load a checkpoint at epoch 2 with mon at 0 HP -> zero duplicate events!
+    const historical: AttemptEventRecord[] = [...initial, ...wipeEvents].map((e, i) => ({
+      id: e.id,
+      attemptId: "att-1",
+      seq: i + 1,
+      source: "auto",
+      epoch: e.epoch,
+      frame: e.frame,
+      createdAtMs: e.createdAtMs,
+      payload: e.payload,
+    }));
+    const rehydrated = new LiveObservationDetector(historical, () => `ev-${++seqId}`);
+    const afterRestore = rehydrated.observe(
+      makeState({
+        epoch: 2,
+        frame: 50,
+        scene: "overworld",
+        hasPokeballs: true,
+        party: [{ ...mon, hp: 0 }],
+      }),
+    );
+    expect(afterRestore).toEqual([]);
+  });
+
+  it("prevents mid-battle capture fabrication, tracks wild double catch by PID, handles traded egg hatch, and respects manual challenge_started", () => {
+    let seqId = 0;
+    const detector = new LiveObservationDetector([], () => `ev-${++seqId}`);
+    const lead = makePartyMon({ pid: 0xaaaaaaaa, speciesId: 166, speciesName: "LEDIAN" });
+    const wildLeft = makePartyMon({ pid: 0xbbbb0001, speciesId: 396, speciesName: "STARALILI" });
+    const wildRight = makePartyMon({
+      pid: 0xbbbb0002,
+      speciesId: 403,
+      speciesName: "SHEINUX",
+      isShiny: true,
+    });
+
+    // Attaching mid-battle must NOT fabricate a capture from the player's unseen lead!
+    const doubleWild = makeWildBattle({
+      dtoAddr: 0x022c4000,
+      isDouble: true,
+      battleType: 0x04a,
+      enemies: [wildLeft, wildRight],
+      activeEnemyIndices: [0, 1],
+    });
+    const attachEvents = detector.observe(
+      makeState({
+        epoch: 1,
+        frame: 100,
+        scene: "battle",
+        hasPokeballs: true,
+        party: [lead],
+        battle: doubleWild,
+      }),
+    );
+    const leadObtained = attachEvents.find((e) => e.payload.type === "pokemon_obtained")?.payload;
+    expect(leadObtained?.type === "pokemon_obtained" && leadObtained.originKind).toBe(
+      "unclassified",
+    );
+
+    // Catch the SECOND (shiny) enemy in the wild double battle -> PID matches wildRight (SHEINUX)!
+    const caughtRight = makePartyMon({
+      pid: 0xbbbb0002,
+      speciesId: 403,
+      speciesName: "SHEINUX",
+      isShiny: true,
+      slot: 1,
+    });
+    const catchEvs = detector.observe(
+      makeState({
+        epoch: 1,
+        frame: 140,
+        scene: "battle",
+        hasPokeballs: true,
+        party: [lead, caughtRight],
+        battle: { ...doubleWild, outcome: "captured", rawOutcomeCode: 4, caughtBattlerIdx: 3 },
+      }),
+    );
+    expect(catchEvs).toHaveLength(1);
+    const endEvs = detector.observe(
+      makeState({
+        epoch: 1,
+        frame: 160,
+        scene: "overworld",
+        hasPokeballs: true,
+        party: [lead, caughtRight],
+        battle: null,
+      }),
+    );
+    expect(endEvs).toHaveLength(1);
+    if (endEvs[0]?.payload.type === "encounter_resolved") {
+      expect(endEvs[0].payload.speciesId).toBe(403);
+      expect(endEvs[0].payload.isShiny).toBe(true);
+    }
+
+    // Because the caught mon was SHINY, ordinary non-shiny wild encounters on Route 201 are NOT suppressed.
+    const nextWild = makeWildBattle({ dtoAddr: 0x022c5000, outcome: "fled", rawOutcomeCode: 5 });
+    detector.observe(
+      makeState({
+        epoch: 1,
+        frame: 170,
+        scene: "battle",
+        hasPokeballs: true,
+        party: [lead, caughtRight],
+        battle: nextWild,
+      }),
+    );
+    const fledEvs = detector.observe(
+      makeState({
+        epoch: 1,
+        frame: 180,
+        scene: "overworld",
+        hasPokeballs: true,
+        party: [lead, caughtRight],
+        battle: null,
+      }),
+    );
+    expect(fledEvs.map((e) => e.payload.type)).toEqual(["encounter_resolved"]);
+
+    // Traded egg hatches under new OTID -> preserves original pokemonId via PID match!
+    const tradedEgg = makePartyMon({
+      pid: 0xcccc1234,
+      otId: 0x11112222,
+      speciesId: 175,
+      speciesName: "TOGEPI",
+      isEgg: true,
+      slot: 2,
+    });
+    const eggEvs = detector.observe(
+      makeState({
+        epoch: 1,
+        frame: 200,
+        hasPokeballs: true,
+        party: [lead, caughtRight, tradedEgg],
+      }),
+    );
+    const eggId = eggEvs[0]?.payload.type === "pokemon_obtained" ? eggEvs[0].payload.pokemonId : "";
+    expect(eggId).not.toBe("");
+
+    const hatchedTogepi = makePartyMon({
+      pid: 0xcccc1234,
+      otId: 0x410b37d7, // new hatcher OTID!
+      speciesId: 175,
+      speciesName: "TOGEPI",
+      isEgg: false,
+      slot: 2,
+    });
+    const hatchEvs = detector.observe(
+      makeState({
+        epoch: 1,
+        frame: 220,
+        hasPokeballs: true,
+        party: [lead, caughtRight, hatchedTogepi],
+      }),
+    );
+    expect(hatchEvs).toHaveLength(1);
+    expect(hatchEvs[0]?.payload.type).toBe("pokemon_updated");
+    if (hatchEvs[0]?.payload.type === "pokemon_updated") {
+      expect(hatchEvs[0].payload.pokemonId).toBe(eggId);
+      expect(hatchEvs[0].payload.change).toBe("hatched");
+    }
+
+    // Manual set_challenge_started: false is NOT immediately overwritten by hasPokeballs: true!
+    detector.applyPlayerCorrection({
+      type: "player_correction",
+      action: "set_challenge_started",
+      started: false,
+    });
+    const afterManual = detector.observe(
+      makeState({
+        epoch: 1,
+        frame: 240,
+        hasPokeballs: true,
+        party: [lead, caughtRight, hatchedTogepi],
+      }),
+    );
+    expect(afterManual).toEqual([]);
+  });
+});

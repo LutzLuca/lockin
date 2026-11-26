@@ -118,6 +118,7 @@ export const BridgeRamSnapshot = Schema.Struct({
   runningFieldMap: Schema.Number,
   trainer: Schema.NullOr(BridgeTrainerSchema),
   location: Schema.NullOr(BridgeLocationSchema),
+  hasPokeballs: Schema.optional(Schema.NullOr(Schema.Boolean)),
   partyB64: Schema.NullOr(Schema.String),
   battle: Schema.NullOr(BridgeBattleSchema),
 });

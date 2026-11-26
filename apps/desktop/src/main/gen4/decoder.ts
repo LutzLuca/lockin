@@ -1003,6 +1003,7 @@ export class PlatinumLiveAssembler {
       scene,
       trainer,
       location,
+      hasPokeballs: snap.hasPokeballs ?? null,
       party,
       boxedCount: boxedPokemon.length,
       currentBox: this.#currentBox,

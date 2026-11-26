@@ -1,9 +1,14 @@
 import {
+  AttemptEventPayloadSchema,
+  AttemptEventSourceSchema,
   AttemptStatusSchema,
   ChallengeModeSchema,
   GameIdSchema,
   GameSystemSchema,
   RomLanguageSchema,
+  type AttemptEventPayload,
+  type AttemptEventRecord,
+  type AttemptEventSource,
   type AttemptRecord,
   type AttemptStatus,
   type ChallengeRecord,
@@ -64,6 +69,44 @@ const UpdateAttemptStatusInputSchema = Schema.Struct({
   status: AttemptStatusSchema,
   atMs: Schema.Number,
 });
+
+const AttemptEventRowSchema = Schema.Struct({
+  id: Schema.String,
+  attemptId: Schema.String,
+  seq: Schema.Number,
+  source: AttemptEventSourceSchema,
+  epoch: Schema.NullOr(Schema.Number),
+  frame: Schema.NullOr(Schema.Number),
+  payload: Schema.fromJsonString(AttemptEventPayloadSchema),
+  createdAtMs: Schema.Number,
+});
+
+const InsertAttemptEventInputSchema = Schema.Struct({
+  id: Schema.String,
+  attemptId: Schema.String,
+  seq: Schema.Number,
+  source: AttemptEventSourceSchema,
+  eventType: Schema.String,
+  epoch: Schema.NullOr(Schema.Number),
+  frame: Schema.NullOr(Schema.Number),
+  payloadJson: Schema.String,
+  createdAtMs: Schema.Number,
+});
+
+const MaxEventSeqRowSchema = Schema.Struct({
+  maxSeq: Schema.NullOr(Schema.Number),
+});
+
+const encodeEventPayloadJson = Schema.encodeSync(Schema.fromJsonString(AttemptEventPayloadSchema));
+
+export interface NewAttemptEventInput {
+  readonly id: string;
+  readonly source: AttemptEventSource;
+  readonly epoch: number | null;
+  readonly frame: number | null;
+  readonly createdAtMs: number;
+  readonly payload: AttemptEventPayload;
+}
 
 export interface NewAttemptPayload {
   readonly id: string;
@@ -240,8 +283,48 @@ const makeLockinDb = Effect.gen(function* () {
     `,
   });
 
+  const selectAttemptEvents = SqlSchema.findAll({
+    Request: Schema.String,
+    Result: AttemptEventRowSchema,
+    execute: (attemptId) => sql`
+      SELECT
+        id,
+        attempt_id AS attemptId,
+        seq,
+        source,
+        epoch,
+        frame,
+        payload_json AS payload,
+        created_at_ms AS createdAtMs
+      FROM attempt_events
+      WHERE attempt_id = ${attemptId}
+      ORDER BY seq ASC
+    `,
+  });
+
+  const selectMaxEventSeq = SqlSchema.findOne({
+    Request: Schema.String,
+    Result: MaxEventSeqRowSchema,
+    execute: (attemptId) => sql`
+      SELECT MAX(seq) AS maxSeq FROM attempt_events WHERE attempt_id = ${attemptId}
+    `,
+  });
+
+  const insertAttemptEventQuery = SqlSchema.void({
+    Request: InsertAttemptEventInputSchema,
+    execute: (row) => sql`
+      INSERT INTO attempt_events (
+        id, attempt_id, seq, source, event_type, epoch, frame, payload_json, created_at_ms
+      ) VALUES (
+        ${row.id}, ${row.attemptId}, ${row.seq}, ${row.source}, ${row.eventType},
+        ${row.epoch}, ${row.frame}, ${row.payloadJson}, ${row.createdAtMs}
+      )
+    `,
+  });
+
   const initSchema = Effect.gen(function* () {
     yield* sql`PRAGMA foreign_keys = ON`;
+    yield* sql`PRAGMA busy_timeout = 5000`;
     yield* sql`
       CREATE TABLE IF NOT EXISTS settings (
         key TEXT PRIMARY KEY,
@@ -281,6 +364,24 @@ const makeLockinDb = Effect.gen(function* () {
         updated_at_ms INTEGER NOT NULL,
         UNIQUE(challenge_id, attempt_number)
       )
+    `;
+    yield* sql`
+      CREATE TABLE IF NOT EXISTS attempt_events (
+        id TEXT PRIMARY KEY,
+        attempt_id TEXT NOT NULL REFERENCES attempts(id) ON DELETE CASCADE,
+        seq INTEGER NOT NULL,
+        source TEXT NOT NULL,
+        event_type TEXT NOT NULL,
+        epoch INTEGER,
+        frame INTEGER,
+        payload_json TEXT NOT NULL,
+        created_at_ms INTEGER NOT NULL,
+        UNIQUE(attempt_id, seq)
+      )
+    `;
+    yield* sql`
+      CREATE INDEX IF NOT EXISTS idx_attempt_events_attempt_seq
+      ON attempt_events(attempt_id, seq)
     `;
   });
 
@@ -405,6 +506,46 @@ const makeLockinDb = Effect.gen(function* () {
       }),
     );
 
+  const appendAttemptEvents = (
+    attemptId: string,
+    inputs: readonly NewAttemptEventInput[],
+  ): Effect.Effect<readonly AttemptEventRecord[], unknown> =>
+    inputs.length === 0
+      ? Effect.succeed([])
+      : sql.withTransaction(
+          Effect.gen(function* () {
+            const maxRow = yield* selectMaxEventSeq(attemptId);
+            let nextSeq = (maxRow.maxSeq ?? 0) + 1;
+            const appended: AttemptEventRecord[] = [];
+            for (const input of inputs) {
+              const seq = nextSeq++;
+              const payloadJson = encodeEventPayloadJson(input.payload);
+              yield* insertAttemptEventQuery({
+                id: input.id,
+                attemptId,
+                seq,
+                source: input.source,
+                eventType: input.payload.type,
+                epoch: input.epoch,
+                frame: input.frame,
+                payloadJson,
+                createdAtMs: input.createdAtMs,
+              });
+              appended.push({
+                id: input.id,
+                attemptId,
+                seq,
+                source: input.source,
+                epoch: input.epoch,
+                frame: input.frame,
+                createdAtMs: input.createdAtMs,
+                payload: input.payload,
+              });
+            }
+            return appended;
+          }),
+        );
+
   return {
     initSchema,
     getToolSettings,
@@ -420,6 +561,8 @@ const makeLockinDb = Effect.gen(function* () {
       updateCheckpointQuery({ attemptId, checkpointPath, atMs }),
     updateAttemptStatus: (attemptId: string, status: AttemptStatus, atMs: number) =>
       updateStatusQuery({ attemptId, status, atMs }),
+    listAttemptEvents: (attemptId: string) => selectAttemptEvents(attemptId),
+    appendAttemptEvents,
   } as const;
 });
 

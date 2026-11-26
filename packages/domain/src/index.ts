@@ -250,12 +250,207 @@ export interface LiveGameState {
   readonly scene: LiveGameScene;
   readonly trainer: LiveTrainerInfo | null;
   readonly location: LiveLocationInfo | null;
+  readonly hasPokeballs: boolean | null;
   readonly party: readonly DecodedPartyPokemon[];
   readonly boxedCount: number;
   readonly currentBox: number | null;
   readonly boxedPokemon: readonly DecodedBoxPokemon[];
   readonly battle: LiveBattleState | null;
   readonly warning: string | null;
+}
+
+export const BattleKindSchema = Schema.Literals([
+  "wild",
+  "trainer",
+  "safari",
+  "roaming",
+  "static",
+  "tutorial",
+  "unsupported",
+  "unknown",
+]);
+
+export const BattleOutcomeSchema = Schema.Literals([
+  "in_progress",
+  "win",
+  "lose",
+  "draw",
+  "captured",
+  "fled",
+  "enemy_fled",
+  "unknown",
+]);
+
+export const SlotKindSchema = Schema.Literals([
+  "starter",
+  "wild",
+  "static",
+  "gift",
+  "egg",
+  "fossil",
+  "shiny_standalone",
+]);
+
+export const PokemonOriginKindSchema = Schema.Literals([
+  "starter",
+  "wild_capture",
+  "static_capture",
+  "safari_capture",
+  "roaming_capture",
+  "shedinja_split",
+  "unclassified",
+]);
+export type PokemonOriginKind = Schema.Schema.Type<typeof PokemonOriginKindSchema>;
+
+export const EncounterTrackKindSchema = Schema.Literals(["wild", "static", "safari", "roaming"]);
+export type EncounterTrackKind = Schema.Schema.Type<typeof EncounterTrackKindSchema>;
+
+export const ChallengeStartedPayloadSchema = Schema.Struct({
+  type: Schema.Literal("challenge_started"),
+  trigger: Schema.Literals(["pokeballs_obtained", "manual"]),
+  areaKey: Schema.NullOr(Schema.String),
+  areaName: Schema.NullOr(Schema.String),
+});
+
+export const PokemonObtainedPayloadSchema = Schema.Struct({
+  type: Schema.Literal("pokemon_obtained"),
+  pokemonId: Schema.String,
+  identityKey: Schema.String,
+  instanceKey: Schema.String,
+  speciesId: Schema.Number,
+  speciesName: Schema.String,
+  nickname: Schema.String,
+  displayName: Schema.String,
+  isShiny: Schema.Boolean,
+  isEgg: Schema.Boolean,
+  metLocationId: Schema.Number,
+  metLocationName: Schema.String,
+  eggLocationId: Schema.Number,
+  eggLocationName: Schema.NullOr(Schema.String),
+  originKind: PokemonOriginKindSchema,
+  areaKey: Schema.NullOr(Schema.String),
+  areaName: Schema.NullOr(Schema.String),
+  sourcePokemonId: Schema.NullOr(Schema.String),
+  sourceSpeciesId: Schema.NullOr(Schema.Number),
+  linkedEncounterEventId: Schema.NullOr(Schema.String),
+});
+
+export const PokemonUpdatedPayloadSchema = Schema.Struct({
+  type: Schema.Literal("pokemon_updated"),
+  pokemonId: Schema.String,
+  change: Schema.Literals(["evolved", "hatched", "renamed"]),
+  fromSpeciesId: Schema.Number,
+  fromSpeciesName: Schema.String,
+  toSpeciesId: Schema.Number,
+  toSpeciesName: Schema.String,
+  nickname: Schema.String,
+  displayName: Schema.String,
+  metLocationId: Schema.Number,
+  metLocationName: Schema.String,
+  areaKey: Schema.NullOr(Schema.String),
+  areaName: Schema.NullOr(Schema.String),
+});
+
+export const EncounterResolvedPayloadSchema = Schema.Struct({
+  type: Schema.Literal("encounter_resolved"),
+  areaKey: Schema.String,
+  areaName: Schema.String,
+  mapHeaderId: Schema.Number,
+  locationId: Schema.NullOr(Schema.Number),
+  encounterKind: EncounterTrackKindSchema,
+  speciesId: Schema.Number,
+  speciesName: Schema.String,
+  level: Schema.Number,
+  isShiny: Schema.Boolean,
+  outcome: BattleOutcomeSchema,
+  caughtPokemonId: Schema.NullOr(Schema.String),
+});
+
+export const PokemonFaintedPayloadSchema = Schema.Struct({
+  type: Schema.Literal("pokemon_fainted"),
+  pokemonId: Schema.String,
+  speciesId: Schema.Number,
+  speciesName: Schema.String,
+  displayName: Schema.String,
+  level: Schema.Number,
+  areaKey: Schema.NullOr(Schema.String),
+  areaName: Schema.NullOr(Schema.String),
+  inBattle: Schema.Boolean,
+  battleKind: Schema.NullOr(BattleKindSchema),
+  opponentSpeciesId: Schema.NullOr(Schema.Number),
+  opponentSpeciesName: Schema.NullOr(Schema.String),
+});
+
+export const PartyWipeDetectedPayloadSchema = Schema.Struct({
+  type: Schema.Literal("party_wipe_detected"),
+  areaKey: Schema.NullOr(Schema.String),
+  areaName: Schema.NullOr(Schema.String),
+  inBattle: Schema.Boolean,
+  battleKind: Schema.NullOr(BattleKindSchema),
+  faintedPokemonIds: Schema.Array(Schema.String),
+});
+
+export const PlayerCorrectionPayloadSchema = Schema.Union([
+  Schema.Struct({
+    type: Schema.Literal("player_correction"),
+    action: Schema.Literal("revive_pokemon"),
+    pokemonId: Schema.String,
+    reason: Schema.NullOr(Schema.String),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("player_correction"),
+    action: Schema.Literal("mark_pokemon_dead"),
+    pokemonId: Schema.String,
+    reason: Schema.NullOr(Schema.String),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("player_correction"),
+    action: Schema.Literal("classify_pokemon"),
+    pokemonId: Schema.String,
+    slotKind: SlotKindSchema,
+    areaKey: Schema.NullOr(Schema.String),
+    areaName: Schema.NullOr(Schema.String),
+    ignore: Schema.Boolean,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("player_correction"),
+    action: Schema.Literal("override_area_slot"),
+    areaKey: Schema.String,
+    encounterKind: EncounterTrackKindSchema,
+    status: Schema.Literals(["open", "failed", "caught", "ignored"]),
+    reason: Schema.NullOr(Schema.String),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("player_correction"),
+    action: Schema.Literal("set_challenge_started"),
+    started: Schema.Boolean,
+  }),
+]);
+export type PlayerCorrectionPayload = Schema.Schema.Type<typeof PlayerCorrectionPayloadSchema>;
+
+export const AttemptEventPayloadSchema = Schema.Union([
+  ChallengeStartedPayloadSchema,
+  PokemonObtainedPayloadSchema,
+  PokemonUpdatedPayloadSchema,
+  EncounterResolvedPayloadSchema,
+  PokemonFaintedPayloadSchema,
+  PartyWipeDetectedPayloadSchema,
+  PlayerCorrectionPayloadSchema,
+]);
+export type AttemptEventPayload = Schema.Schema.Type<typeof AttemptEventPayloadSchema>;
+
+export const AttemptEventSourceSchema = Schema.Literals(["auto", "player"]);
+export type AttemptEventSource = Schema.Schema.Type<typeof AttemptEventSourceSchema>;
+
+export interface AttemptEventRecord {
+  readonly id: string;
+  readonly attemptId: string;
+  readonly seq: number;
+  readonly source: AttemptEventSource;
+  readonly epoch: number | null;
+  readonly frame: number | null;
+  readonly createdAtMs: number;
+  readonly payload: AttemptEventPayload;
 }
 
 export type SlotKind =
