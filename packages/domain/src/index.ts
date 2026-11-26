@@ -140,6 +140,121 @@ export interface LiveSessionStatus {
   readonly errorMessage: string | null;
 }
 
+export type PokemonStatusCondition = "sleep" | "poison" | "burn" | "freeze" | "paralysis" | "toxic";
+
+export type PokemonGender = "male" | "female" | "genderless" | null;
+
+export interface DecodedPokemonSummary {
+  readonly identityKey: string;
+  readonly instanceKey: string;
+  readonly pid: number;
+  readonly otId: number;
+  readonly speciesId: number;
+  readonly speciesName: string;
+  readonly nickname: string;
+  readonly displayName: string;
+  readonly isNicknamed: boolean;
+  readonly isEgg: boolean;
+  readonly isShiny: boolean;
+  readonly gender: PokemonGender;
+  readonly form: number;
+  readonly abilityId: number;
+  readonly abilityName: string | null;
+  readonly heldItemId: number;
+  readonly heldItemName: string | null;
+  readonly metLocationId: number;
+  readonly metLocationName: string;
+  readonly eggLocationId: number;
+  readonly eggLocationName: string | null;
+  readonly metLevel: number;
+  readonly originGameId: number;
+}
+
+export interface DecodedPartyPokemon extends DecodedPokemonSummary {
+  readonly slot: number;
+  readonly level: number;
+  readonly hp: number;
+  readonly maxHp: number;
+  readonly statusRaw: number;
+  readonly statusConditions: readonly PokemonStatusCondition[];
+}
+
+export interface DecodedBoxPokemon extends DecodedPokemonSummary {
+  readonly box: number;
+  readonly boxName: string;
+  readonly slot: number;
+}
+
+export type BattleKind =
+  | "wild"
+  | "trainer"
+  | "safari"
+  | "roaming"
+  | "static"
+  | "tutorial"
+  | "unsupported"
+  | "unknown";
+
+export type BattleOutcome =
+  | "in_progress"
+  | "win"
+  | "lose"
+  | "draw"
+  | "captured"
+  | "fled"
+  | "enemy_fled"
+  | "unknown";
+
+export interface LiveBattleState {
+  readonly dtoAddr: number;
+  readonly kind: BattleKind;
+  readonly isDouble: boolean;
+  readonly isPartner: boolean;
+  readonly inLiveLoop: boolean;
+  readonly battleType: number;
+  readonly outcome: BattleOutcome;
+  readonly rawOutcomeCode: number;
+  readonly mapHeaderId: number;
+  readonly locationName: string;
+  readonly caughtBattlerIdx: number;
+  readonly activeSlots: readonly number[] | null;
+  readonly enemies: readonly DecodedPartyPokemon[];
+  readonly activeEnemyIndices: readonly number[];
+}
+
+export type LiveGameScene = "booting" | "title" | "overworld" | "battle";
+
+export interface LiveTrainerInfo {
+  readonly tid: number;
+  readonly sid: number;
+  readonly badges: number;
+  readonly badgeCount: number;
+}
+
+export interface LiveLocationInfo {
+  readonly mapHeaderId: number;
+  readonly locationId: number | null;
+  readonly name: string;
+  readonly settled: boolean;
+}
+
+export interface LiveGameState {
+  readonly profile: "cpud_rev0";
+  readonly epoch: number;
+  readonly seq: number;
+  readonly frame: number;
+  readonly updatedAtMs: number;
+  readonly scene: LiveGameScene;
+  readonly trainer: LiveTrainerInfo | null;
+  readonly location: LiveLocationInfo | null;
+  readonly party: readonly DecodedPartyPokemon[];
+  readonly boxedCount: number;
+  readonly currentBox: number | null;
+  readonly boxedPokemon: readonly DecodedBoxPokemon[];
+  readonly battle: LiveBattleState | null;
+  readonly warning: string | null;
+}
+
 export type SlotKind =
   | "starter"
   | "wild"

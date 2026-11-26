@@ -1,0 +1,404 @@
+import { describe, expect, it } from "vitest";
+import type { BizHawkPcBoxesDelta, BizHawkRamSnapshot } from "../bizhawk.ts";
+import {
+  GEN4_BLOCK_POSITIONS,
+  GEN4_PARTY_MON_SIZE,
+  GEN4_PARTY_STRUCT_SIZE,
+  GEN4_PC_BOX_BYTES,
+  GEN4_PC_BOX_COUNT,
+  GEN4_PC_BOX_NAME_BYTES,
+  GEN4_STORED_MON_SIZE,
+  PlatinumLiveAssembler,
+  decodeGen4PartyBuffer,
+  decodeGen4PartyMon,
+  decodeGen4PcBox,
+  decodeGen4StoredMon,
+  decodeGen4String,
+  gen4Checksum,
+  gen4Crypt,
+  isGen4Shiny,
+  mapNativeBattleOutcome,
+  resolvePlatinumLocationId,
+  resolvePlatinumLocationName,
+} from "./decoder.ts";
+import type { PlatinumRomProfile } from "./platinum-profile.ts";
+
+// Real Lv. 5 Ledian captured live from German Platinum (CPUD rev 0) BizHawk 2.11.1 Main RAM.
+const LIVE_CPUD_LEDIAN_HEX =
+  "dc3b46e60000c54a70f16eb0918a583c6b81f29d32761780fa8f55231a5418aa" +
+  "4398d6820d8ef6ed19fb553962e2e7a63dddec54e5c73fb0bbcb07e777d4277c" +
+  "79b18c5f6ea08c897d2075a7d7e35a890614853b7cc8eaa2c6dc5a45d38db88b" +
+  "73be8cac35fd4966999f2f7dba63a0dd1dfb8f7f3df84d2cee87723896685104" +
+  "018163f574a130a74c9a87357ef0214325c78e80128df4d51424dce4d8be44d6" +
+  "a09eeca300e96d4e6ca7ad785c172dc60966e88f5a4db5e5fb0f00aa21cbbbb6" +
+  "7ac97b83685bc3d89e1f3dd6c14b1ece8997396f576280e5aafb0ab0b0c3cd50" +
+  "43b040ccd83c6a0175de4e3f";
+
+// Real native empty PC slot captured live from CPUD rev 0 (PID=0, flags=0, sum=0 + encrypted zero body).
+const LIVE_CPUD_EMPTY_PC_SLOT_HEX =
+  "000000000000000000007ee97152b031428ecce2c5afdb6733fc2cef5efcc5ca" +
+  "d6eb3d99bc7aa7cbd65d7891a6278d619216b8cf5d3780307c40fb481332e7fe" +
+  "a3df693d9e63291d8dea9662689297a3491c036eaa3189aac5d3eac3d982c6e0" +
+  "5c943b4e5f5a2824b3fbe1bf8e7b7f00c44048c8d1bfb6383b9023fb237d34be" +
+  "00da6a70c5df84ba";
+
+// Real German "BOX 1" string bytes captured live from CPUD rev 0 PCStorage.
+const LIVE_CPUD_BOX0_NAME_HEX =
+  "2c0139014201de012201ffff00000000000000000000000000000000000000000000000000000000";
+
+function makeTestProfile(): PlatinumRomProfile {
+  const speciesNames = Array.from({ length: 496 }, (_, i) => `Spec#${i}`);
+  speciesNames[166] = "Ledian";
+  speciesNames[291] = "Ninjask";
+  speciesNames[292] = "Ninjatom";
+  speciesNames[393] = "Plinfa";
+  speciesNames[396] = "Staralili";
+  const abilities = Array.from({ length: 124 }, (_, i) => `Abil#${i}`);
+  abilities[68] = "Hexaplaga";
+  const items = Array.from({ length: 468 }, (_, i) => `Item#${i}`);
+  items[155] = "Sinelbeere";
+  const locations = Array.from({ length: 126 }, (_, i) => `Loc#${i}`);
+  locations[1] = "Zweiblattdorf";
+  locations[16] = "Route 201";
+  locations[115] = "Zerrwelt";
+  const specialLocations = Array.from({ length: 13 }, (_, i) => `SpecLoc#${i}`);
+  specialLocations[0] = "Betreuerpärchen";
+  const eventLocations = Array.from({ length: 77 }, (_, i) => `EvtLoc#${i}`);
+  eventLocations[2] = "Entfernter Ort";
+  return {
+    gameCode: "CPUD",
+    revision: 0,
+    saveDataPointer: 0x021c0934,
+    fieldSystemPointer: 0x021c097c,
+    speciesNames,
+    abilities,
+    items,
+    locations,
+    specialLocations,
+    eventLocations,
+  };
+}
+
+function encodeGermanName(codes: readonly number[], byteLen: number): Uint8Array {
+  const buf = new Uint8Array(byteLen);
+  const view = new DataView(buf.buffer);
+  let pos = 0;
+  for (const c of codes) {
+    if (pos + 2 > byteLen) break;
+    view.setUint16(pos, c, true);
+    pos += 2;
+  }
+  if (pos + 2 <= byteLen) {
+    view.setUint16(pos, 0xffff, true);
+  }
+  return buf;
+}
+
+function buildSyntheticGen4Mon(opts: {
+  pid: number;
+  otId?: number;
+  speciesId: number;
+  nicknameCodes?: readonly number[];
+  isNicknamed?: boolean;
+  isEgg?: boolean;
+  dpMet?: number;
+  extMet?: number;
+  dpEgg?: number;
+  extEgg?: number;
+  level?: number;
+  hp?: number;
+  maxHp?: number;
+  status?: number;
+  flags?: number;
+  heldItemId?: number;
+  abilityId?: number;
+}): Uint8Array {
+  const otId = opts.otId ?? 0x410b37d7;
+  const blockA = new Uint8Array(32);
+  const blockB = new Uint8Array(32);
+  const blockC = new Uint8Array(32);
+  const blockD = new Uint8Array(32);
+
+  const vA = new DataView(blockA.buffer);
+  const vB = new DataView(blockB.buffer);
+  const vD = new DataView(blockD.buffer);
+
+  vA.setUint16(0, opts.speciesId, true);
+  vA.setUint16(2, opts.heldItemId ?? 0, true);
+  vA.setUint32(4, otId, true);
+  vA.setUint32(8, 1000, true);
+  blockA[13] = opts.abilityId ?? 68;
+  blockA[15] = 5; // German
+
+  vB.setUint16(0, 33, true); // Tackle
+  let ivWord = 15 | (15 << 5) | (15 << 10) | (15 << 15) | (15 << 20) | (15 << 25);
+  if (opts.isEgg) ivWord |= 0x40000000;
+  if (opts.isNicknamed) ivWord |= 0x80000000;
+  vB.setUint32(16, ivWord >>> 0, true);
+  vB.setUint16(28, opts.extEgg ?? 0, true);
+  vB.setUint16(30, opts.extMet ?? 0, true);
+
+  const nick = encodeGermanName(opts.nicknameCodes ?? [0x013a, 0x014f, 0x014d], 22);
+  blockC.set(nick, 0);
+  blockC[23] = 12; // Platinum
+
+  const otName = encodeGermanName([0x0136, 0x0158, 0x0157, 0x015d], 16);
+  blockD.set(otName, 0);
+  vD.setUint16(22, opts.dpEgg ?? 0, true);
+  vD.setUint16(24, opts.dpMet ?? 16, true);
+  blockD[28] = 5;
+
+  const selector = ((opts.pid >>> 13) & 31) % 24;
+  const pos = GEN4_BLOCK_POSITIONS[selector] ?? [0, 1, 2, 3];
+  const plain = new Uint8Array(128);
+  plain.set(blockA, pos[0] * 32);
+  plain.set(blockB, pos[1] * 32);
+  plain.set(blockC, pos[2] * 32);
+  plain.set(blockD, pos[3] * 32);
+
+  const sum = gen4Checksum(plain);
+  const flags = opts.flags ?? 0;
+  const body = (flags & 2) !== 0 ? plain : gen4Crypt(plain, sum);
+
+  const tailPlain = new Uint8Array(100);
+  const tView = new DataView(tailPlain.buffer);
+  tView.setUint32(0, opts.status ?? 0, true);
+  tailPlain[4] = opts.level ?? 10;
+  tView.setUint16(6, opts.hp ?? 25, true);
+  tView.setUint16(8, opts.maxHp ?? 30, true);
+  const tail = (flags & 1) !== 0 ? tailPlain : gen4Crypt(tailPlain, opts.pid);
+
+  const out = new Uint8Array(GEN4_PARTY_MON_SIZE);
+  const hView = new DataView(out.buffer);
+  hView.setUint32(0, opts.pid >>> 0, true);
+  hView.setUint16(4, flags, true);
+  hView.setUint16(6, sum, true);
+  out.set(body, 8);
+  out.set(tail, GEN4_STORED_MON_SIZE);
+  return out;
+}
+
+function buildPartyBuffer(mons: readonly Uint8Array[]): Uint8Array {
+  const buf = new Uint8Array(GEN4_PARTY_STRUCT_SIZE);
+  const view = new DataView(buf.buffer);
+  view.setUint32(0, 6, true);
+  view.setUint32(4, mons.length, true);
+  mons.forEach((mon, i) => {
+    buf.set(mon, 8 + i * GEN4_PARTY_MON_SIZE);
+  });
+  return buf;
+}
+
+describe("Gen IV PK4/EK4 decoder & Platinum live assembler", () => {
+  const profile = makeTestProfile();
+
+  it("decodes the live captured CPUD rev 0 Ledian fixture and native empty PC slot", () => {
+    const rawLedian = Buffer.from(LIVE_CPUD_LEDIAN_HEX, "hex");
+    const mon = decodeGen4PartyMon(rawLedian, 0, profile);
+    expect(mon).not.toBeNull();
+    expect(mon?.speciesId).toBe(166);
+    expect(mon?.speciesName).toBe("Ledian");
+    expect(mon?.level).toBe(5);
+    expect(mon?.hp).toBe(21);
+    expect(mon?.maxHp).toBe(21);
+    expect(mon?.metLocationId).toBe(16);
+    expect(mon?.metLocationName).toBe("Route 201");
+    expect(mon?.abilityName).toBe("Hexaplaga");
+    expect(mon?.isEgg).toBe(false);
+    expect(mon?.isNicknamed).toBe(false);
+    expect(mon?.originGameId).toBe(12);
+
+    const rawEmpty = Buffer.from(LIVE_CPUD_EMPTY_PC_SLOT_HEX, "hex");
+    expect(decodeGen4StoredMon(rawEmpty, profile)).toBe("empty");
+    expect(decodeGen4StoredMon(new Uint8Array(GEN4_STORED_MON_SIZE), profile)).toBe("empty");
+
+    const boxName = decodeGen4String(Buffer.from(LIVE_CPUD_BOX0_NAME_HEX, "hex"));
+    expect(boxName).toEqual({ text: "BOX 1", hasUnknown: false });
+  });
+
+  it("handles all 32 shuffle selectors, German umlauts/ß, and rejects corrupt/Bad Egg records", () => {
+    // "ÄÖÜäöüß♂♀"
+    const umlautCodes = [0x0163, 0x0175, 0x017b, 0x0183, 0x0195, 0x019b, 0x017e, 0x01bb, 0x01bc];
+    for (let shift = 0; shift < 32; shift++) {
+      const pid = ((0x12340001 & ~0x3e000) | (shift << 13)) >>> 0;
+      const raw = buildSyntheticGen4Mon({
+        pid,
+        speciesId: 393,
+        nicknameCodes: umlautCodes,
+        isNicknamed: true,
+        level: 14,
+        hp: 20,
+        maxHp: 42,
+        status: 0x40,
+      });
+      const decoded = decodeGen4PartyMon(raw, 0, profile);
+      expect(decoded).not.toBeNull();
+      expect(decoded?.speciesId).toBe(393);
+      expect(decoded?.nickname).toBe("ÄÖÜäöüß♂♀");
+      expect(decoded?.displayName).toBe("ÄÖÜäöüß♂♀");
+      expect(decoded?.isNicknamed).toBe(true);
+      expect(decoded?.statusConditions).toEqual(["paralysis"]);
+
+      const corrupted = new Uint8Array(raw);
+      corrupted[20] = (corrupted[20] ?? 0) ^ 0x01;
+      expect(decodeGen4PartyMon(corrupted, 0, profile)).toBeNull();
+    }
+
+    const badEgg = buildSyntheticGen4Mon({ pid: 0x11223344, speciesId: 393, flags: 0x04 });
+    expect(decodeGen4PartyMon(badEgg, 0, profile)).toBeNull();
+  });
+
+  it("applies Platinum location resolution (dp===3002 ? ext : dp) across banks 0, 2000, and 3000", () => {
+    expect(resolvePlatinumLocationId(16, 16)).toBe(16);
+    expect(resolvePlatinumLocationId(3002, 115)).toBe(115);
+    expect(resolvePlatinumLocationId(0, 115)).toBe(0);
+    expect(resolvePlatinumLocationName(115, profile)).toBe("Zerrwelt");
+    expect(resolvePlatinumLocationName(2000, profile)).toBe("Betreuerpärchen");
+    expect(resolvePlatinumLocationName(3002, profile)).toBe("Entfernter Ort");
+  });
+
+  it("allows pre-starter 0-Pokemon party and Ninjask + Shedinja sharing identical PID/OTID", () => {
+    const emptyParty = decodeGen4PartyBuffer(buildPartyBuffer([]), profile);
+    expect(emptyParty).toEqual([]);
+
+    const sharedPid = 0x55aa1234;
+    const sharedOt = 0x12345678;
+    const ninjask = buildSyntheticGen4Mon({ pid: sharedPid, otId: sharedOt, speciesId: 291 });
+    const shedinja = buildSyntheticGen4Mon({
+      pid: sharedPid,
+      otId: sharedOt,
+      speciesId: 292,
+      hp: 1,
+      maxHp: 1,
+    });
+    const party = decodeGen4PartyBuffer(buildPartyBuffer([ninjask, shedinja]), profile);
+    expect(party).toHaveLength(2);
+    expect(party?.[0]?.identityKey).toBe(party?.[1]?.identityKey);
+    expect(party?.[0]?.instanceKey).not.toBe(party?.[1]?.instanceKey);
+    expect(isGen4Shiny(0x00010001, 0x00020002)).toBe(true);
+    expect(isGen4Shiny(0x12345678, 0x99991111)).toBe(false);
+  });
+
+  it("assembles battle live/teardown outcomes, PC deltas, and epoch resets without losing confirmed roster", () => {
+    const assembler = new PlatinumLiveAssembler(profile);
+    const partyBuf = buildPartyBuffer([Buffer.from(LIVE_CPUD_LEDIAN_HEX, "hex")]);
+    const enemyBuf = buildPartyBuffer([
+      buildSyntheticGen4Mon({ pid: 0x01020304, speciesId: 396, level: 3, hp: 15, maxHp: 15 }),
+    ]);
+
+    const wildBattle: NonNullable<BizHawkRamSnapshot["battle"]> = {
+      dtoAddr: 0x022c0000,
+      taskFunc: 0x02050f85,
+      isWildTask: true,
+      isSafariTask: false,
+      isScriptedTask: false,
+      execState: 2,
+      procState: 9,
+      inLiveLoop: true,
+      battleType: 0,
+      liveResult: 0x84, // transient try flag + captured code 4
+      dtoResult: 0,
+      terrain: 2,
+      mapLabel: 16,
+      mapHeaderId: 411,
+      caughtBattlerIdx: 1,
+      battleStatusFlags: 0,
+      activeSlots: [0, 0, 6, 6],
+      playerPartyB64: Buffer.from(partyBuf).toString("base64"),
+      enemyPartyB64: Buffer.from(enemyBuf).toString("base64"),
+      partnerPartyB64: null,
+      enemy2PartyB64: null,
+    };
+
+    const wildSnap: BizHawkRamSnapshot = {
+      type: "ram_snapshot",
+      profile: "cpud_rev0",
+      epoch: 1,
+      seq: 1,
+      frame: 500,
+      reason: "edge",
+      saveValid: true,
+      fieldActive: true,
+      runningFieldMap: 0,
+      trainer: { tid: 14295, sid: 16651, badges: 0b00000101 },
+      location: { mapHeaderId: 411, warpId: 1, x: 10, z: 20, facing: 0 },
+      partyB64: Buffer.from(partyBuf).toString("base64"),
+      battle: wildBattle,
+    };
+
+    const s1 = assembler.applyRamSnapshot(wildSnap, 1000);
+    expect(s1?.scene).toBe("battle");
+    expect(s1?.trainer?.badgeCount).toBe(2);
+    expect(s1?.location?.name).toBe("Zweiblattdorf");
+    expect(s1?.battle?.kind).toBe("wild");
+    expect(s1?.battle?.outcome).toBe("captured");
+    expect(s1?.battle?.enemies[0]?.speciesName).toBe("Staralili");
+
+    // Teardown edge where BattleSystem is freed (liveResult=null, dtoResult=0 momentarily):
+    // latched outcome must remain "captured".
+    const teardownSnap: BizHawkRamSnapshot = {
+      ...wildSnap,
+      seq: 2,
+      frame: 501,
+      battle: {
+        ...wildBattle,
+        procState: 10,
+        inLiveLoop: false,
+        liveResult: null,
+        dtoResult: 0,
+      },
+    };
+    const s2 = assembler.applyRamSnapshot(teardownSnap, 1016);
+    expect(s2?.battle?.outcome).toBe("captured");
+    expect(mapNativeBattleOutcome(5)).toBe("fled");
+
+    // Out-of-order older seq in same epoch must not rewind state.
+    const staleSnap = assembler.applyRamSnapshot(wildSnap, 1020);
+    expect(staleSnap?.seq).toBe(2);
+
+    // PC delta adds 1 boxed mon in box 0
+    const box0 = new Uint8Array(GEN4_PC_BOX_BYTES);
+    const boxedStarly = buildSyntheticGen4Mon({ pid: 0x01020304, speciesId: 396 }).subarray(
+      0,
+      GEN4_STORED_MON_SIZE,
+    );
+    box0.set(boxedStarly, 0);
+    expect(decodeGen4PcBox(box0, 0, "BOX 1", profile)).toHaveLength(1);
+
+    const namesBuf = new Uint8Array(GEN4_PC_BOX_COUNT * GEN4_PC_BOX_NAME_BYTES);
+    namesBuf.set(Buffer.from(LIVE_CPUD_BOX0_NAME_HEX, "hex"), 0);
+    const delta: BizHawkPcBoxesDelta = {
+      type: "pc_boxes_delta",
+      profile: "cpud_rev0",
+      epoch: 1,
+      seq: 3,
+      frame: 502,
+      full: true,
+      currentBox: 0,
+      boxNamesB64: Buffer.from(namesBuf).toString("base64"),
+      boxes: [{ index: 0, dataB64: Buffer.from(box0).toString("base64") }],
+    };
+    const r3 = assembler.applyPcBoxesDelta(delta, 1032);
+    expect(r3.needsResync).toBe(false);
+    expect(r3.state?.boxedCount).toBe(1);
+    expect(r3.state?.boxedPokemon[0]?.boxName).toBe("BOX 1");
+    expect(r3.state?.boxedPokemon[0]?.speciesName).toBe("Staralili");
+
+    // Epoch bump via PC delta alone must not publish mixed old-epoch RAM state.
+    const newEpochDelta = assembler.applyPcBoxesDelta({ ...delta, epoch: 2, seq: 1 }, 1990);
+    expect(newEpochDelta.state).toBeNull();
+
+    // Epoch bump RAM snapshot then restores clean overworld with the new epoch's boxes.
+    const restoredSnap: BizHawkRamSnapshot = {
+      ...wildSnap,
+      epoch: 2,
+      seq: 2,
+      frame: 100,
+      reason: "restore",
+      battle: null,
+    };
+    const s4 = assembler.applyRamSnapshot(restoredSnap, 2000);
+    expect(s4?.scene).toBe("overworld");
+    expect(s4?.boxedCount).toBe(1);
+  });
+});
