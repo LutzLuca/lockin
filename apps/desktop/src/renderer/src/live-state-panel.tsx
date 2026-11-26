@@ -1,0 +1,320 @@
+import type {
+  BattleKind,
+  BattleOutcome,
+  DecodedPartyPokemon,
+  LiveGameState,
+  LiveSessionStatus,
+  PokemonStatusCondition,
+} from "@lockin/domain";
+
+const STATUS_LABELS: Readonly<Record<PokemonStatusCondition, { label: string; tone: string }>> = {
+  sleep: { label: "SLP", tone: "bg-slate-700 text-slate-200" },
+  poison: { label: "PSN", tone: "bg-purple-500/20 text-purple-300" },
+  toxic: { label: "TOX", tone: "bg-fuchsia-500/20 text-fuchsia-300" },
+  burn: { label: "BRN", tone: "bg-orange-500/20 text-orange-300" },
+  freeze: { label: "FRZ", tone: "bg-cyan-500/20 text-cyan-300" },
+  paralysis: { label: "PAR", tone: "bg-amber-500/20 text-amber-300" },
+};
+
+const BATTLE_KIND_LABELS: Readonly<Record<BattleKind, string>> = {
+  wild: "Wild Encounter",
+  trainer: "Trainer Battle",
+  safari: "Safari Encounter",
+  roaming: "Roaming Encounter",
+  static: "Static / Scripted Encounter",
+  tutorial: "Catching Tutorial",
+  unsupported: "Special Battle",
+  unknown: "Battle",
+};
+
+const BATTLE_OUTCOME_LABELS: Readonly<Record<BattleOutcome, { label: string; tone: string }>> = {
+  in_progress: { label: "In Progress", tone: "bg-sky-500/15 text-sky-300" },
+  win: { label: "Victory", tone: "bg-emerald-500/15 text-emerald-300" },
+  lose: { label: "Defeat", tone: "bg-rose-500/20 text-rose-300" },
+  draw: { label: "Draw", tone: "bg-slate-700 text-slate-200" },
+  captured: { label: "Captured", tone: "bg-emerald-500/20 text-emerald-200" },
+  fled: { label: "Fled", tone: "bg-amber-500/15 text-amber-300" },
+  enemy_fled: { label: "Foe Fled", tone: "bg-amber-500/15 text-amber-300" },
+  unknown: { label: "Unresolved", tone: "bg-slate-700 text-slate-300" },
+};
+
+function hpBarTone(hp: number, maxHp: number): string {
+  if (hp <= 0) return "bg-rose-500";
+  const pct = maxHp > 0 ? hp / maxHp : 0;
+  if (pct <= 0.2) return "bg-rose-500";
+  if (pct <= 0.5) return "bg-amber-400";
+  return "bg-emerald-400";
+}
+
+function genderGlyph(gender: DecodedPartyPokemon["gender"]): string {
+  if (gender === "male") return "♂";
+  if (gender === "female") return "♀";
+  return "";
+}
+
+function PokemonCard({
+  mon,
+  highlight = false,
+  compact = false,
+}: {
+  readonly mon: DecodedPartyPokemon;
+  readonly highlight?: boolean;
+  readonly compact?: boolean;
+}) {
+  const pct =
+    mon.maxHp > 0 ? Math.max(0, Math.min(100, Math.round((mon.hp / mon.maxHp) * 100))) : 0;
+  const fainted = !mon.isEgg && mon.hp === 0;
+  const showSpeciesSub =
+    !mon.isEgg && mon.displayName.toLowerCase() !== mon.speciesName.toLowerCase();
+
+  return (
+    <div
+      className={`rounded-lg border px-3 py-2.5 ${
+        fainted
+          ? "border-rose-500/40 bg-rose-950/20"
+          : highlight
+            ? "border-sky-500/50 bg-sky-950/25"
+            : "border-slate-800 bg-slate-950/70"
+      }`}
+    >
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          <div className="flex items-center gap-1.5">
+            <span className="truncate text-sm font-semibold text-white">{mon.displayName}</span>
+            {genderGlyph(mon.gender) && !mon.isEgg && (
+              <span
+                className={`text-xs ${mon.gender === "male" ? "text-sky-400" : "text-pink-400"}`}
+              >
+                {genderGlyph(mon.gender)}
+              </span>
+            )}
+            {mon.isShiny && (
+              <span className="rounded bg-amber-500/20 px-1 py-0.5 text-[10px] font-semibold text-amber-300">
+                ★ SHINY
+              </span>
+            )}
+            {mon.isEgg && (
+              <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300">
+                EGG
+              </span>
+            )}
+            {highlight && (
+              <span className="rounded bg-sky-500/20 px-1.5 py-0.5 text-[10px] font-medium text-sky-300">
+                Active
+              </span>
+            )}
+          </div>
+          {showSpeciesSub && <div className="text-[11px] text-slate-400">{mon.speciesName}</div>}
+        </div>
+        <div className="flex shrink-0 items-center gap-1.5">
+          {fainted && (
+            <span className="rounded bg-rose-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-rose-300">
+              FNT
+            </span>
+          )}
+          {!fainted &&
+            mon.statusConditions.map((cond) => (
+              <span
+                key={cond}
+                className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${STATUS_LABELS[cond].tone}`}
+              >
+                {STATUS_LABELS[cond].label}
+              </span>
+            ))}
+          {!mon.isEgg && <span className="font-mono text-xs text-slate-300">Lv.{mon.level}</span>}
+        </div>
+      </div>
+
+      {!mon.isEgg && (
+        <div className="mt-2">
+          <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+            <div
+              className={`h-full transition-all ${hpBarTone(mon.hp, mon.maxHp)}`}
+              style={{ width: `${pct}%` }}
+            />
+          </div>
+          <div className="mt-1 flex items-center justify-between text-[11px] text-slate-400">
+            <span className="font-mono text-slate-300">
+              HP {mon.hp}/{mon.maxHp}
+            </span>
+            {!compact && (
+              <span className="truncate pl-2">
+                {mon.heldItemName ? `Item: ${mon.heldItemName}` : mon.metLocationName}
+              </span>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function LiveStatePanel({
+  session,
+  liveState,
+}: {
+  readonly session: LiveSessionStatus;
+  readonly liveState: LiveGameState | null;
+}) {
+  if (!session.memoryProfile) {
+    return (
+      <div className="mt-4 rounded-lg border border-slate-800/80 bg-slate-950/50 px-4 py-3 text-xs text-slate-400">
+        Live RAM decoding currently supports German Platinum (CPUD rev 0). Session heartbeat and
+        checkpoints remain active for this ROM.
+      </div>
+    );
+  }
+
+  if (!liveState) {
+    return (
+      <div className="mt-4 rounded-lg border border-slate-800/80 bg-slate-950/50 px-4 py-3 text-xs text-slate-400">
+        {session.state === "connected"
+          ? "Waiting for live German Platinum (CPUD rev 0) RAM telemetry…"
+          : "Connecting to BizHawk memory bridge…"}
+      </div>
+    );
+  }
+
+  const isDisconnected = session.state === "disconnected";
+  const sceneLabel =
+    liveState.scene === "battle"
+      ? "In Battle"
+      : liveState.scene === "overworld"
+        ? "Overworld"
+        : liveState.scene === "title"
+          ? "Title / Menu"
+          : "Booting";
+
+  return (
+    <div
+      className={`mt-4 flex flex-col gap-4 border-t border-slate-800/80 pt-4 ${
+        isDisconnected ? "opacity-75" : ""
+      }`}
+    >
+      {isDisconnected && (
+        <div className="rounded-md border border-amber-500/40 bg-amber-950/35 px-3 py-1.5 text-xs text-amber-200">
+          Bridge disconnected — displaying last known state until BizHawk reconnects.
+        </div>
+      )}
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="rounded bg-slate-800 px-2 py-0.5 font-medium text-slate-200">
+            {sceneLabel}
+          </span>
+          {liveState.location && (
+            <span className="font-medium text-white">
+              {liveState.location.name}
+              {!liveState.location.settled && liveState.scene === "overworld" && (
+                <span className="ml-1 text-slate-500">(loading…)</span>
+              )}
+            </span>
+          )}
+        </div>
+        <div className="flex flex-wrap items-center gap-3 font-mono text-slate-400">
+          {liveState.trainer && (
+            <>
+              <span>TID {String(liveState.trainer.tid).padStart(5, "0")}</span>
+              <span>Badges {liveState.trainer.badgeCount}/8</span>
+            </>
+          )}
+          <span>PC Boxed: {liveState.boxedCount}</span>
+        </div>
+      </div>
+
+      {liveState.warning && (
+        <div className="rounded-md border border-amber-500/30 bg-amber-950/30 px-3 py-1.5 text-xs text-amber-200">
+          {liveState.warning}
+        </div>
+      )}
+
+      {liveState.battle && (
+        <div className="rounded-lg border border-sky-500/35 bg-sky-950/20 p-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-semibold uppercase tracking-wider text-sky-300">
+                {BATTLE_KIND_LABELS[liveState.battle.kind]}
+              </span>
+              {liveState.battle.isDouble && (
+                <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300">
+                  Double
+                </span>
+              )}
+              {liveState.battle.isPartner && (
+                <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300">
+                  Partner
+                </span>
+              )}
+              <span className="text-xs text-slate-400">@ {liveState.battle.locationName}</span>
+            </div>
+            <span
+              className={`rounded px-2 py-0.5 text-[11px] font-medium ${
+                BATTLE_OUTCOME_LABELS[liveState.battle.outcome].tone
+              }`}
+            >
+              {BATTLE_OUTCOME_LABELS[liveState.battle.outcome].label}
+            </span>
+          </div>
+
+          {liveState.battle.enemies.length > 0 && (
+            <div className="mt-2.5 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              {liveState.battle.enemies.map((enemy) => (
+                <PokemonCard
+                  key={`${enemy.instanceKey}-${enemy.slot}`}
+                  mon={enemy}
+                  highlight={liveState.battle?.activeEnemyIndices.includes(enemy.slot) ?? false}
+                  compact
+                />
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      <div>
+        <div className="mb-2 flex items-center justify-between">
+          <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+            Party ({liveState.party.length}/6)
+          </h3>
+          {liveState.boxedCount > 0 && liveState.currentBox !== null && (
+            <span className="text-[11px] text-slate-500">
+              Active PC Box #{liveState.currentBox + 1}
+            </span>
+          )}
+        </div>
+        {liveState.party.length === 0 ? (
+          <p className="text-xs text-slate-500">
+            {liveState.scene === "title" || liveState.scene === "booting"
+              ? "Load your save in BizHawk to display live party data."
+              : "No Pokémon in party yet."}
+          </p>
+        ) : (
+          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+            {liveState.party.map((mon) => (
+              <PokemonCard key={`${mon.instanceKey}-${mon.slot}`} mon={mon} />
+            ))}
+          </div>
+        )}
+      </div>
+
+      {liveState.boxedPokemon.length > 0 && (
+        <details className="rounded-lg border border-slate-800/80 bg-slate-950/40 px-3 py-2 text-xs">
+          <summary className="cursor-pointer select-none font-medium text-slate-300">
+            Boxed Pokémon ({liveState.boxedPokemon.length})
+          </summary>
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            {liveState.boxedPokemon.map((mon) => (
+              <span
+                key={`${mon.instanceKey}-${mon.box}-${mon.slot}`}
+                className="rounded border border-slate-800 bg-slate-900 px-2 py-0.5 text-[11px] text-slate-200"
+              >
+                {mon.displayName}
+                {mon.isShiny ? " ★" : ""}
+                <span className="ml-1 text-slate-500">({mon.boxName})</span>
+              </span>
+            ))}
+          </div>
+        </details>
+      )}
+    </div>
+  );
+}

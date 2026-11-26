@@ -4,6 +4,7 @@ import type {
   ChallengeWithAttempts,
   CreateChallengeInput,
   FilePickerKind,
+  LiveGameState,
   LiveSessionStatus,
   RomIdentity,
   ToolSettings,
@@ -28,6 +29,8 @@ export interface LockinDesktopApi {
   readonly closeSession: (saveBeforeClose: boolean) => Promise<void>;
   readonly getSessionStatus: () => Promise<LiveSessionStatus>;
   readonly onSessionStatus: (listener: (status: LiveSessionStatus) => void) => () => void;
+  readonly getLiveGameState: () => Promise<LiveGameState | null>;
+  readonly onLiveGameState: (listener: (state: LiveGameState | null) => void) => () => void;
 }
 
 declare global {

@@ -2,12 +2,14 @@ import {
   formatGameDisplayName,
   type ChallengeMode,
   type ChallengeWithAttempts,
+  type LiveGameState,
   type LiveSessionStatus,
   type RomIdentity,
   type ToolSettings,
   type ToolStatus,
 } from "@lockin/domain";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { LiveStatePanel } from "./live-state-panel.tsx";
 
 function formatTime(ms: number | null): string {
   if (!ms) return "Never";
@@ -28,6 +30,7 @@ export function App() {
   const [toolStatus, setToolStatus] = useState<ToolStatus | null>(null);
   const [challenges, setChallenges] = useState<readonly ChallengeWithAttempts[]>([]);
   const [session, setSession] = useState<LiveSessionStatus | null>(null);
+  const [liveState, setLiveState] = useState<LiveGameState | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -41,6 +44,7 @@ export function App() {
   const romInspectSeq = useRef(0);
   const lastSeenCheckpointPath = useRef<string | null>(null);
   const receivedSessionPush = useRef(false);
+  const receivedLivePush = useRef(false);
 
   const refreshData = useCallback(async () => {
     if (!api) return;
@@ -72,10 +76,21 @@ export function App() {
       }
     });
 
+    const unsubLive = api.onLiveGameState((nextLive) => {
+      receivedLivePush.current = true;
+      setLiveState(nextLive);
+    });
+
     void api.getSessionStatus().then((initialSess) => {
       if (!cancelled && !receivedSessionPush.current) {
         lastSeenCheckpointPath.current = initialSess.lastCheckpointPath;
         setSession(initialSess);
+      }
+    });
+
+    void api.getLiveGameState().then((initialLive) => {
+      if (!cancelled && !receivedLivePush.current) {
+        setLiveState(initialLive);
       }
     });
 
@@ -91,6 +106,7 @@ export function App() {
     return () => {
       cancelled = true;
       unsub();
+      unsubLive();
     };
   }, [api]);
 
@@ -180,7 +196,7 @@ export function App() {
             <span className="inline-block h-2.5 w-2.5 rounded-full bg-emerald-400" />
             <h1 className="text-lg font-semibold tracking-tight">Lockin</h1>
             <span className="rounded bg-slate-800 px-2 py-0.5 text-xs text-slate-400">
-              Slice 1 • Local Prep &amp; BizHawk Bridge
+              Slice 2 • Live Platinum (CPUD) Decoding
             </span>
           </div>
           <span className="text-xs text-slate-500">platform: {api.platform}</span>
@@ -287,6 +303,7 @@ export function App() {
                 </button>
               </div>
             </div>
+            <LiveStatePanel session={session} liveState={liveState} />
           </section>
         )}
 

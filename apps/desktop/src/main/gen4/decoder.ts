@@ -682,8 +682,6 @@ export class PlatinumLiveAssembler {
         this.#lastActiveEnemyIndices = activeEnemyIndices;
       } else if (this.#lastActiveEnemyIndices.length > 0) {
         activeEnemyIndices = this.#lastActiveEnemyIndices.filter((idx) => idx < enemies.length);
-      } else if (enemies.length > 0) {
-        activeEnemyIndices = [0];
       }
 
       const battleLoc = resolveMapHeaderLocation(b.mapHeaderId, this.#profile);

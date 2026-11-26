@@ -8,6 +8,7 @@ import type {
   ChallengeWithAttempts,
   CreateChallengeInput,
   GameSystem,
+  LiveGameState,
   LiveSessionStatus,
   RomIdentity,
   ToolSettings,
@@ -16,6 +17,8 @@ import type {
 import { Effect, Layer, ManagedRuntime } from "effect";
 import { BizHawkSession, createIdleSessionStatus, type BizHawkMemoryProfile } from "./bizhawk.ts";
 import { LockinDb, type LockinDbService } from "./db.ts";
+import { PlatinumLiveAssembler } from "./gen4/decoder.ts";
+import { loadPlatinumRomProfile } from "./gen4/platinum-profile.ts";
 import { detectJavaVersion, runRandomizer } from "./randomizer.ts";
 import { inspectRomFile, inspectRomHeader } from "./rom.ts";
 
@@ -23,9 +26,11 @@ export class LockinService {
   readonly #dataDir: string;
   readonly #runtime: ManagedRuntime.ManagedRuntime<LockinDb, never>;
   readonly #listeners = new Set<(status: LiveSessionStatus) => void>();
+  readonly #gameStateListeners = new Set<(state: LiveGameState | null) => void>();
   #activeSession: BizHawkSession | null = null;
   #sessionReserved = false;
   #lastStatus: LiveSessionStatus = createIdleSessionStatus();
+  #lastGameState: LiveGameState | null = null;
 
   constructor(dataDir: string) {
     this.#dataDir = dataDir;
@@ -73,6 +78,25 @@ export class LockinService {
 
   getSessionStatus(): LiveSessionStatus {
     return this.#lastStatus;
+  }
+
+  subscribeGameState(listener: (state: LiveGameState | null) => void): () => void {
+    this.#gameStateListeners.add(listener);
+    listener(this.#lastGameState);
+    return () => {
+      this.#gameStateListeners.delete(listener);
+    };
+  }
+
+  getLiveGameState(): LiveGameState | null {
+    return this.#lastGameState;
+  }
+
+  #publishGameState(next: LiveGameState | null): void {
+    this.#lastGameState = next;
+    for (const listener of this.#gameStateListeners) {
+      listener(next);
+    }
   }
 
   async getSettings(): Promise<ToolSettings> {
@@ -318,6 +342,44 @@ export class LockinService {
           ? "cpud_rev0"
           : null;
 
+      let assembler: PlatinumLiveAssembler | null = null;
+      if (memoryProfile === "cpud_rev0") {
+        const profile = await this.#runtime
+          .runPromise(loadPlatinumRomProfile(attempt.romPath))
+          .catch(() => null);
+        assembler = new PlatinumLiveAssembler(profile);
+      }
+      let lastResyncAtMs = 0;
+      let resyncRetryTimer: NodeJS.Timeout | null = null;
+      const clearResyncTimer = () => {
+        if (resyncRetryTimer) {
+          clearTimeout(resyncRetryTimer);
+          resyncRetryTimer = null;
+        }
+      };
+      const schedulePcResync = () => {
+        if (this.#activeSession !== session || !session) return;
+        const now = Date.now();
+        const elapsed = now - lastResyncAtMs;
+        if (elapsed >= 2000) {
+          clearResyncTimer();
+          lastResyncAtMs = now;
+          session.requestResync();
+          return;
+        }
+        if (!resyncRetryTimer) {
+          resyncRetryTimer = setTimeout(() => {
+            resyncRetryTimer = null;
+            if (this.#activeSession === session && session) {
+              lastResyncAtMs = Date.now();
+              session.requestResync();
+            }
+          }, 2000 - elapsed);
+        }
+      };
+
+      this.#publishGameState(null);
+
       session = new BizHawkSession({
         bizhawkExePath: settings.bizhawkPath,
         dataDir: this.#dataDir,
@@ -329,13 +391,13 @@ export class LockinService {
         memoryProfile,
         headlessMute,
         onStatusChange: (status) => {
+          if (this.#activeSession !== session) return;
           this.#lastStatus = status;
-          if (
-            (status.state === "idle" || status.state === "error") &&
-            this.#activeSession === session
-          ) {
+          if (status.state === "idle" || status.state === "error") {
+            clearResyncTimer();
             this.#activeSession = null;
             this.#sessionReserved = false;
+            this.#publishGameState(null);
           }
           for (const listener of this.#listeners) {
             listener(status);
@@ -343,6 +405,25 @@ export class LockinService {
         },
         onCheckpointSaved: (checkpointPath, atMs) =>
           this.#runDb((db) => db.updateAttemptCheckpoint(attempt.id, checkpointPath, atMs)),
+        onRamSnapshot: (snapshot) => {
+          if (!assembler || this.#activeSession !== session) return;
+          const decoded = assembler.applyRamSnapshot(snapshot);
+          if (decoded) {
+            this.#publishGameState(decoded);
+          }
+        },
+        onPcBoxesDelta: (delta) => {
+          if (!assembler || this.#activeSession !== session) return;
+          const result = assembler.applyPcBoxesDelta(delta);
+          if (result.needsResync) {
+            schedulePcResync();
+          } else {
+            clearResyncTimer();
+          }
+          if (result.state) {
+            this.#publishGameState(result.state);
+          }
+        },
       });
 
       this.#activeSession = session;
@@ -371,6 +452,7 @@ export class LockinService {
     if (this.#activeSession === session) {
       this.#activeSession = null;
       this.#sessionReserved = false;
+      this.#publishGameState(null);
     }
   }
 }

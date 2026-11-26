@@ -125,11 +125,14 @@ export interface ChallengeWithAttempts extends ChallengeRecord {
 
 export type SessionState = "idle" | "launching" | "connected" | "disconnected" | "error";
 
+export type MemoryProfileId = "cpud_rev0";
+
 export interface LiveSessionStatus {
   readonly state: SessionState;
   readonly challengeId: string | null;
   readonly attemptId: string | null;
   readonly backend: "bizhawk" | null;
+  readonly memoryProfile: MemoryProfileId | null;
   readonly frameCount: number;
   readonly emulatorGameName: string | null;
   readonly connectedAtMs: number | null;

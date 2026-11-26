@@ -615,6 +615,7 @@ export function createIdleSessionStatus(): LiveSessionStatus {
     challengeId: null,
     attemptId: null,
     backend: null,
+    memoryProfile: null,
     frameCount: 0,
     emulatorGameName: null,
     connectedAtMs: null,
@@ -655,12 +656,17 @@ export class BizHawkSession {
       challengeId: options.challengeId,
       attemptId: options.attemptId,
       backend: "bizhawk",
+      memoryProfile: options.memoryProfile ?? null,
       lastCheckpointPath: options.restoreCheckpointPath,
     };
   }
 
   get status(): LiveSessionStatus {
     return this.#status;
+  }
+
+  requestResync(): void {
+    this.#sendCommand("RESYNC");
   }
 
   #emit(patch: Partial<LiveSessionStatus>): void {

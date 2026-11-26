@@ -97,6 +97,7 @@ function registerIpcHandlers(): void {
     getService().closeSession(decodeBoolean(rawSaveBeforeClose)),
   );
   handleIpc("lockin:getSessionStatus", () => getService().getSessionStatus());
+  handleIpc("lockin:getLiveGameState", () => getService().getLiveGameState());
 }
 
 function createMainWindow(): BrowserWindow {
@@ -145,6 +146,12 @@ void app
     service.subscribeSession((status) => {
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send("lockin:sessionStatus", status);
+      }
+    });
+
+    service.subscribeGameState((liveState) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send("lockin:liveGameState", liveState);
       }
     });
 

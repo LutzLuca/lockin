@@ -2,6 +2,7 @@ import type {
   AttemptStatus,
   CreateChallengeInput,
   FilePickerKind,
+  LiveGameState,
   LiveSessionStatus,
   ToolSettings,
 } from "@lockin/domain";
@@ -34,6 +35,16 @@ const api: LockinDesktopApi = {
     ipcRenderer.on("lockin:sessionStatus", handler);
     return () => {
       ipcRenderer.removeListener("lockin:sessionStatus", handler);
+    };
+  },
+  getLiveGameState: () => ipcRenderer.invoke("lockin:getLiveGameState"),
+  onLiveGameState: (listener: (state: LiveGameState | null) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, state: LiveGameState | null) => {
+      listener(state);
+    };
+    ipcRenderer.on("lockin:liveGameState", handler);
+    return () => {
+      ipcRenderer.removeListener("lockin:liveGameState", handler);
     };
   },
 };
