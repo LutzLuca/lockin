@@ -166,6 +166,9 @@ function buildSyntheticGen4Mon(opts: {
   tailPlain[4] = opts.level ?? 10;
   tView.setUint16(6, opts.hp ?? 25, true);
   tView.setUint16(8, opts.maxHp ?? 30, true);
+  for (let i = 0; i < 5; i++) {
+    tView.setUint16(10 + i * 2, 12 + i, true);
+  }
   const tail = (flags & 1) !== 0 ? tailPlain : gen4Crypt(tailPlain, opts.pid);
 
   const out = new Uint8Array(GEN4_PARTY_MON_SIZE);
@@ -400,5 +403,74 @@ describe("Gen IV PK4/EK4 decoder & Platinum live assembler", () => {
     const s4 = assembler.applyRamSnapshot(restoredSnap, 2000);
     expect(s4?.scene).toBe("overworld");
     expect(s4?.boxedCount).toBe(1);
+  });
+
+  it("decodes in-place Pokemon_GetValue plaintext slots (flags=0) and suppresses brief torn-frame warnings", () => {
+    // Simulate Platinum's Pokemon_GetValue decrypting body & party tail in place without setting flags.
+    const decryptedWithFlags = buildSyntheticGen4Mon({
+      pid: 0x33445566,
+      speciesId: 122,
+      level: 3,
+      hp: 16,
+      maxHp: 16,
+      flags: 3,
+    });
+    const inPlaceFlagsZero = new Uint8Array(decryptedWithFlags);
+    inPlaceFlagsZero[4] = 0;
+    inPlaceFlagsZero[5] = 0;
+    const decoded = decodeGen4PartyMon(inPlaceFlagsZero, 3, profile);
+    expect(decoded).not.toBeNull();
+    expect(decoded?.speciesId).toBe(122);
+    expect(decoded?.level).toBe(3);
+    expect(decoded?.hp).toBe(16);
+
+    // Transient mid-XOR torn frames must retain last confirmed party without flickering a warning.
+    const assembler = new PlatinumLiveAssembler(profile);
+    const validParty = buildPartyBuffer([Buffer.from(LIVE_CPUD_LEDIAN_HEX, "hex")]);
+    const tornParty = new Uint8Array(validParty);
+    tornParty[30] = (tornParty[30] ?? 0) ^ 0xff;
+
+    const baseSnap: BizHawkRamSnapshot = {
+      type: "ram_snapshot",
+      profile: "cpud_rev0",
+      epoch: 1,
+      seq: 1,
+      frame: 100,
+      reason: "init",
+      saveValid: true,
+      fieldActive: true,
+      runningFieldMap: 1,
+      trainer: { tid: 14295, sid: 16651, badges: 0 },
+      location: { mapHeaderId: 411, warpId: 1, x: 10, z: 20, facing: 0 },
+      partyB64: Buffer.from(validParty).toString("base64"),
+      battle: null,
+    };
+    const ok1 = assembler.applyRamSnapshot(baseSnap, 1000);
+    expect(ok1?.party).toHaveLength(1);
+    expect(ok1?.warning).toBeNull();
+
+    const tornB64 = Buffer.from(tornParty).toString("base64");
+    for (let i = 1; i <= 4; i++) {
+      const s = assembler.applyRamSnapshot(
+        { ...baseSnap, seq: 1 + i, frame: 100 + i, partyB64: tornB64 },
+        1000 + i * 100,
+      );
+      expect(s?.party).toHaveLength(1);
+      expect(s?.warning).toBeNull();
+    }
+
+    // Sustained corruption (>= 5 consecutive snapshots and >= 1.5s) surfaces the warning.
+    const sustained = assembler.applyRamSnapshot(
+      { ...baseSnap, seq: 6, frame: 200, partyB64: tornB64 },
+      3000,
+    );
+    expect(sustained?.warning).not.toBeNull();
+
+    // Next valid frame clears it.
+    const recovered = assembler.applyRamSnapshot(
+      { ...baseSnap, seq: 7, frame: 201, partyB64: Buffer.from(validParty).toString("base64") },
+      3016,
+    );
+    expect(recovered?.warning).toBeNull();
   });
 });

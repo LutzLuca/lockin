@@ -202,12 +202,7 @@ export function LiveStatePanel({
             {sceneLabel}
           </span>
           {liveState.location && (
-            <span className="font-medium text-white">
-              {liveState.location.name}
-              {!liveState.location.settled && liveState.scene === "overworld" && (
-                <span className="ml-1 text-slate-500">(loading…)</span>
-              )}
-            </span>
+            <span className="font-medium text-white">{liveState.location.name}</span>
           )}
         </div>
         <div className="flex flex-wrap items-center gap-3 font-mono text-slate-400">

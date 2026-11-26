@@ -180,8 +180,21 @@ export function decodeGen4StoredMon(
   if ((flags & ~3) !== 0) return null;
 
   const encryptedBody = raw.subarray(8, GEN4_STORED_MON_SIZE);
-  const plain = (flags & 2) !== 0 ? encryptedBody : gen4Crypt(encryptedBody, checksum);
-  if (gen4Checksum(plain) !== checksum) return null;
+  let plain: Uint8Array;
+  if ((flags & 2) !== 0) {
+    plain = encryptedBody;
+    if (gen4Checksum(plain) !== checksum) return null;
+  } else {
+    const decrypted = gen4Crypt(encryptedBody, checksum);
+    if (gen4Checksum(decrypted) === checksum) {
+      plain = decrypted;
+    } else if (gen4Checksum(encryptedBody) === checksum) {
+      // Platinum's Pokemon_GetValue decrypts blocks in place without setting flags bit 1.
+      plain = encryptedBody;
+    } else {
+      return null;
+    }
+  }
 
   const selector = ((pid >>> 13) & 31) % 24;
   const positions = GEN4_BLOCK_POSITIONS[selector];
@@ -300,21 +313,16 @@ export function decodeGen4StoredMon(
   };
 }
 
-export function decodeGen4PartyMon(
-  raw: Uint8Array,
-  slot: number,
-  profile?: PlatinumRomProfile | null,
-): DecodedPartyPokemon | null {
-  if (raw.length !== GEN4_PARTY_MON_SIZE) return null;
-  const stored = decodeGen4StoredMon(raw.subarray(0, GEN4_STORED_MON_SIZE), profile);
-  if (!stored || stored === "empty") return null;
-
-  const headerView = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
-  const flags = headerView.getUint16(4, true);
-  const encryptedTail = raw.subarray(GEN4_STORED_MON_SIZE, GEN4_PARTY_MON_SIZE);
-  const tail = (flags & 1) !== 0 ? encryptedTail : gen4Crypt(encryptedTail, stored.pid);
+function parseGen4PartyTail(
+  tail: Uint8Array,
+  requireNonZeroStats: boolean,
+): {
+  readonly statusRaw: number;
+  readonly level: number;
+  readonly hp: number;
+  readonly maxHp: number;
+} | null {
   const tailView = new DataView(tail.buffer, tail.byteOffset, tail.byteLength);
-
   const statusRaw = tailView.getUint32(0, true);
   const level = tail[4] ?? 0;
   const hp = tailView.getUint16(6, true);
@@ -331,14 +339,44 @@ export function decodeGen4PartyMon(
     return null;
   }
 
+  if (requireNonZeroStats) {
+    for (let i = 0; i < 5; i++) {
+      const stat = tailView.getUint16(10 + i * 2, true);
+      if (stat < 1 || stat > 999) return null;
+    }
+  }
+
+  return { statusRaw, level, hp, maxHp };
+}
+
+export function decodeGen4PartyMon(
+  raw: Uint8Array,
+  slot: number,
+  profile?: PlatinumRomProfile | null,
+): DecodedPartyPokemon | null {
+  if (raw.length !== GEN4_PARTY_MON_SIZE) return null;
+  const stored = decodeGen4StoredMon(raw.subarray(0, GEN4_STORED_MON_SIZE), profile);
+  if (!stored || stored === "empty") return null;
+
+  const headerView = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
+  const flags = headerView.getUint16(4, true);
+  const rawTail = raw.subarray(GEN4_STORED_MON_SIZE, GEN4_PARTY_MON_SIZE);
+  const parsed =
+    (flags & 1) !== 0
+      ? parseGen4PartyTail(rawTail, false)
+      : (parseGen4PartyTail(gen4Crypt(rawTail, stored.pid), false) ??
+        // Platinum's Pokemon_GetValue decrypts the party tail in place without setting flags bit 0.
+        parseGen4PartyTail(rawTail, true));
+  if (!parsed) return null;
+
   return {
     ...stored,
     slot,
-    level,
-    hp,
-    maxHp,
-    statusRaw,
-    statusConditions: decodeGen4StatusConditions(statusRaw),
+    level: parsed.level,
+    hp: parsed.hp,
+    maxHp: parsed.maxHp,
+    statusRaw: parsed.statusRaw,
+    statusConditions: decodeGen4StatusConditions(parsed.statusRaw),
   };
 }
 
@@ -464,6 +502,8 @@ export class PlatinumLiveAssembler {
   );
   #currentBox: number | null = null;
   #lastConfirmedParty: readonly DecodedPartyPokemon[] = [];
+  #unsettledPartyCount = 0;
+  #unsettledPartySinceMs: number | null = null;
   #lastBattleDtoAddr: number | null = null;
   #latchedOutcomeCode = 0;
   #lastActiveEnemyIndices: readonly number[] = [];
@@ -485,6 +525,8 @@ export class PlatinumLiveAssembler {
     this.#boxes = Array.from({ length: GEN4_PC_BOX_COUNT }, () => null);
     this.#currentBox = null;
     this.#lastConfirmedParty = [];
+    this.#unsettledPartyCount = 0;
+    this.#unsettledPartySinceMs = null;
     this.#lastBattleDtoAddr = null;
     this.#latchedOutcomeCode = 0;
     this.#lastActiveEnemyIndices = [];
@@ -593,11 +635,20 @@ export class PlatinumLiveAssembler {
       if (decodedParty) {
         party = decodedParty;
         this.#lastConfirmedParty = decodedParty;
+        this.#unsettledPartyCount = 0;
+        this.#unsettledPartySinceMs = null;
       } else {
-        warning = "Party memory was unsettled; showing last confirmed party.";
+        // Overworld Pokemon_GetValue briefly XORs party slots in place; suppress brief 1-frame tears.
+        this.#unsettledPartyCount += 1;
+        this.#unsettledPartySinceMs ??= nowMs;
+        if (this.#unsettledPartyCount >= 5 && nowMs - this.#unsettledPartySinceMs >= 1500) {
+          warning = "Party memory was unsettled; showing last confirmed party.";
+        }
       }
     } else if (!snap.saveValid) {
       party = [];
+      this.#unsettledPartyCount = 0;
+      this.#unsettledPartySinceMs = null;
     }
 
     let battleState: LiveBattleState | null = null;
