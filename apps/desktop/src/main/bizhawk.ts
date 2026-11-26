@@ -1,0 +1,868 @@
+import { spawn, type ChildProcess } from "node:child_process";
+import { mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
+import { createServer, type Server, type Socket } from "node:net";
+import { dirname, join } from "node:path";
+import type { LiveSessionStatus } from "@lockin/domain";
+import { Data, Effect, Option, Schema } from "effect";
+import bizhawkBridgeLua from "./lua/bizhawk-bridge.lua?raw";
+import { closeMainWindowGracefully, hideOwnedWindowByTitle } from "./win32-window.ts";
+
+export class BizHawkError extends Data.TaggedError("BizHawkError")<{
+  readonly message: string;
+  readonly cause?: unknown;
+}> {}
+
+const MAX_SOCKET_BUFFER_BYTES = 64 * 1024;
+
+const BridgeHello = Schema.Struct({
+  type: Schema.Literal("hello"),
+  system: Schema.String,
+  game: Schema.String,
+  frame: Schema.Number,
+});
+
+const BridgeHeartbeat = Schema.Struct({
+  type: Schema.Literal("heartbeat"),
+  frame: Schema.Number,
+});
+
+const BridgeCheckpointSaved = Schema.Struct({
+  type: Schema.Literal("checkpoint_saved"),
+  path: Schema.String,
+  frame: Schema.Number,
+});
+
+const BridgeCheckpointFailed = Schema.Struct({
+  type: Schema.Literal("checkpoint_failed"),
+  path: Schema.String,
+  message: Schema.String,
+});
+
+const BridgeCheckpointLoaded = Schema.Struct({
+  type: Schema.Literal("checkpoint_loaded"),
+  path: Schema.String,
+  frame: Schema.Number,
+});
+
+const BridgeCheckpointRestoreFailed = Schema.Struct({
+  type: Schema.Literal("checkpoint_restore_failed"),
+  path: Schema.String,
+  message: Schema.String,
+});
+
+const BridgeFlushed = Schema.Struct({
+  type: Schema.Literal("flushed"),
+  frame: Schema.Number,
+});
+
+const BridgeClosing = Schema.Struct({
+  type: Schema.Literal("closing"),
+  frame: Schema.Number,
+});
+
+const BridgeErrorMsg = Schema.Struct({
+  type: Schema.Literal("error"),
+  message: Schema.String,
+});
+
+export const BizHawkBridgeMessage = Schema.Union([
+  BridgeHello,
+  BridgeHeartbeat,
+  BridgeCheckpointSaved,
+  BridgeCheckpointFailed,
+  BridgeCheckpointLoaded,
+  BridgeCheckpointRestoreFailed,
+  BridgeFlushed,
+  BridgeClosing,
+  BridgeErrorMsg,
+]);
+
+export type BizHawkBridgeMessage = Schema.Schema.Type<typeof BizHawkBridgeMessage>;
+
+const decodeBridgeMessage = Schema.decodeUnknownOption(Schema.fromJsonString(BizHawkBridgeMessage));
+
+/** Parses BizHawk SocketServer lines: `"<utf8ByteLen> <json>"` (length may include trailing `\n`) or raw `<json>`. */
+export function parseBizHawkBridgeLine(line: string): Option.Option<BizHawkBridgeMessage> {
+  const trimmed = line.replace(/\r$/, "");
+  if (trimmed.length === 0) return Option.none();
+
+  const prefixed = /^(\d+) (\{.*)$/.exec(trimmed);
+  if (prefixed) {
+    const declaredLen = Number(prefixed[1]);
+    const payload = prefixed[2];
+    if (!payload) return Option.none();
+    const byteLen = Buffer.byteLength(payload, "utf8");
+    if (declaredLen !== byteLen && declaredLen !== byteLen + 1) {
+      return Option.none();
+    }
+    return decodeBridgeMessage(payload);
+  }
+
+  if (trimmed.startsWith("{")) {
+    return decodeBridgeMessage(trimmed);
+  }
+
+  return Option.none();
+}
+
+const JsonObjectSchema = Schema.Record(Schema.String, Schema.Unknown);
+const JsonObjectFromString = Schema.fromJsonString(JsonObjectSchema);
+const decodeJsonObject = Schema.decodeUnknownEffect(JsonObjectFromString);
+
+const PathEntrySchema = Schema.Struct({
+  Type: Schema.optional(Schema.String),
+  Path: Schema.optional(Schema.String),
+  System: Schema.optional(Schema.String),
+});
+
+const PathEntriesSectionSchema = Schema.Struct({
+  Paths: Schema.Array(PathEntrySchema),
+});
+
+const decodePathEntries = Schema.decodeUnknownOption(PathEntriesSectionSchema);
+
+type MutablePathEntry = {
+  Type?: string;
+  Path?: string;
+  System?: string;
+};
+
+interface OverriddenPathBackup {
+  readonly system: string;
+  readonly type: string;
+  readonly originalPath: string | null;
+}
+
+export interface BizHawkPrefSnapshot {
+  readonly attemptConfigPath: string;
+  readonly prefsPath: string;
+  readonly overriddenPaths: readonly OverriddenPathBackup[];
+  readonly mutedForSession: boolean;
+  readonly hadSoundEnabled: boolean;
+  readonly originalSoundEnabled: unknown;
+  readonly hadRecentRoms: boolean;
+  readonly originalRecentRoms: unknown;
+  readonly hadRecentLua: boolean;
+  readonly originalRecentLua: unknown;
+}
+
+function isEnoent(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    (error as { code?: unknown }).code === "ENOENT"
+  );
+}
+
+function readJsonObjectFile(
+  filePath: string,
+): Effect.Effect<Option.Option<Record<string, unknown>>, BizHawkError> {
+  return Effect.tryPromise({
+    try: async () => {
+      try {
+        return Option.some(await readFile(filePath, "utf8"));
+      } catch (err) {
+        if (isEnoent(err)) return Option.none<string>();
+        throw err;
+      }
+    },
+    catch: (cause) =>
+      new BizHawkError({ message: `Failed to read BizHawk config: ${filePath}`, cause }),
+  }).pipe(
+    Effect.flatMap((maybeRaw) =>
+      Option.isNone(maybeRaw)
+        ? Effect.succeed(Option.none<Record<string, unknown>>())
+        : decodeJsonObject(maybeRaw.value).pipe(
+            Effect.map((obj) => Option.some<Record<string, unknown>>({ ...obj })),
+            Effect.mapError(
+              (cause) =>
+                new BizHawkError({
+                  message: `BizHawk config is corrupted or invalid JSON: ${filePath}`,
+                  cause,
+                }),
+            ),
+          ),
+    ),
+  );
+}
+
+function writeJsonAtomic(
+  filePath: string,
+  data: Record<string, unknown>,
+): Effect.Effect<void, BizHawkError> {
+  return Effect.tryPromise({
+    try: async () => {
+      await mkdir(dirname(filePath), { recursive: true });
+      const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+      await writeFile(tmpPath, `${JSON.stringify(data, null, 2)}\n`, "utf8");
+      await rename(tmpPath, filePath);
+    },
+    catch: (cause) =>
+      new BizHawkError({ message: `Failed to write BizHawk config: ${filePath}`, cause }),
+  });
+}
+
+function clonePathEntries(source: Record<string, unknown>): MutablePathEntry[] {
+  const decoded = decodePathEntries(source["PathEntries"]);
+  if (Option.isNone(decoded)) return [];
+  return decoded.value.Paths.map((p) => {
+    const copy: MutablePathEntry = {};
+    if (p.Type !== undefined) copy.Type = p.Type;
+    if (p.Path !== undefined) copy.Path = p.Path;
+    if (p.System !== undefined) copy.System = p.System;
+    return copy;
+  });
+}
+
+function withPathEntries(
+  source: Record<string, unknown>,
+  paths: readonly MutablePathEntry[],
+): Record<string, unknown> {
+  const existingSection = source["PathEntries"];
+  const baseSection =
+    typeof existingSection === "object" &&
+    existingSection !== null &&
+    !Array.isArray(existingSection)
+      ? existingSection
+      : {};
+  return {
+    ...source,
+    PathEntries: {
+      ...baseSection,
+      Paths: paths,
+    },
+  };
+}
+
+export function prepareAttemptBizHawkConfig(
+  bizhawkExePath: string,
+  dataDir: string,
+  attemptDir: string,
+  headlessMute = false,
+): Effect.Effect<BizHawkPrefSnapshot, BizHawkError> {
+  return Effect.gen(function* () {
+    const savesDir = join(attemptDir, "saves");
+    const checkpointsDir = join(attemptDir, "checkpoints");
+    yield* Effect.tryPromise({
+      try: async () => {
+        await mkdir(savesDir, { recursive: true });
+        await mkdir(checkpointsDir, { recursive: true });
+      },
+      catch: (cause) =>
+        new BizHawkError({ message: "Failed to create attempt save directories.", cause }),
+    });
+
+    const bizhawkDir = dirname(bizhawkExePath);
+    const prefsPath = join(dataDir, "bizhawk-preferences.ini");
+    const stockConfigPath = join(bizhawkDir, "config.ini");
+
+    const maybePrefs = yield* readJsonObjectFile(prefsPath);
+    let basePrefs: Record<string, unknown>;
+    if (Option.isSome(maybePrefs)) {
+      basePrefs = maybePrefs.value;
+    } else {
+      const maybeStock = yield* readJsonObjectFile(stockConfigPath);
+      basePrefs = Option.isSome(maybeStock) ? maybeStock.value : {};
+      yield* writeJsonAtomic(prefsPath, basePrefs);
+    }
+
+    const overrides = [
+      { system: "Global_NULL", type: "Base", path: bizhawkDir },
+      { system: "GBA", type: "Save RAM", path: savesDir },
+      { system: "GBA", type: "Savestates", path: checkpointsDir },
+      { system: "NDS", type: "Save RAM", path: savesDir },
+      { system: "NDS", type: "Savestates", path: checkpointsDir },
+    ] as const;
+
+    const paths = clonePathEntries(basePrefs);
+    const overriddenPaths: OverriddenPathBackup[] = [];
+    for (const ov of overrides) {
+      const existing = paths.find((p) => p.System === ov.system && p.Type === ov.type);
+      overriddenPaths.push({
+        system: ov.system,
+        type: ov.type,
+        originalPath: existing?.Path ?? null,
+      });
+      if (existing) {
+        existing.Path = ov.path;
+      } else {
+        paths.push({ System: ov.system, Type: ov.type, Path: ov.path });
+      }
+    }
+
+    const attemptConfig = withPathEntries(basePrefs, paths);
+    if (headlessMute) {
+      attemptConfig["SoundEnabled"] = false;
+    }
+
+    const attemptConfigPath = join(attemptDir, "bizhawk-config.ini");
+    yield* writeJsonAtomic(attemptConfigPath, attemptConfig);
+
+    return {
+      attemptConfigPath,
+      prefsPath,
+      overriddenPaths,
+      mutedForSession: headlessMute,
+      hadSoundEnabled: "SoundEnabled" in basePrefs,
+      originalSoundEnabled: basePrefs["SoundEnabled"],
+      hadRecentRoms: "RecentRoms" in basePrefs,
+      originalRecentRoms: basePrefs["RecentRoms"],
+      hadRecentLua: "RecentLua" in basePrefs,
+      originalRecentLua: basePrefs["RecentLua"],
+    };
+  });
+}
+
+export function syncBackBizHawkPreferences(
+  snapshot: BizHawkPrefSnapshot,
+): Effect.Effect<void, BizHawkError> {
+  return Effect.gen(function* () {
+    const maybeUpdated = yield* readJsonObjectFile(snapshot.attemptConfigPath);
+    if (Option.isNone(maybeUpdated)) {
+      return yield* Effect.fail(
+        new BizHawkError({
+          message: `Attempt BizHawk config missing on exit: ${snapshot.attemptConfigPath}`,
+        }),
+      );
+    }
+
+    const updated = maybeUpdated.value;
+    const paths = clonePathEntries(updated);
+    for (const backup of snapshot.overriddenPaths) {
+      const idx = paths.findIndex((p) => p.System === backup.system && p.Type === backup.type);
+      if (backup.originalPath === null) {
+        if (idx >= 0) paths.splice(idx, 1);
+      } else if (idx >= 0 && paths[idx]) {
+        paths[idx].Path = backup.originalPath;
+      } else {
+        paths.push({ System: backup.system, Type: backup.type, Path: backup.originalPath });
+      }
+    }
+
+    const sanitized = withPathEntries(updated, paths);
+
+    if (snapshot.mutedForSession) {
+      if (snapshot.hadSoundEnabled) {
+        sanitized["SoundEnabled"] = snapshot.originalSoundEnabled;
+      } else {
+        delete sanitized["SoundEnabled"];
+      }
+    }
+
+    if (snapshot.hadRecentRoms) {
+      sanitized["RecentRoms"] = snapshot.originalRecentRoms;
+    } else {
+      delete sanitized["RecentRoms"];
+    }
+
+    if (snapshot.hadRecentLua) {
+      sanitized["RecentLua"] = snapshot.originalRecentLua;
+    } else {
+      delete sanitized["RecentLua"];
+    }
+
+    return yield* writeJsonAtomic(snapshot.prefsPath, sanitized);
+  });
+}
+
+function buildBridgeConfigLua(restoreCheckpointPath: string | null): string {
+  const restoreLiteral = restoreCheckpointPath
+    ? JSON.stringify(restoreCheckpointPath.replaceAll("\\", "/"))
+    : "nil";
+  return `return { restorePath = ${restoreLiteral} }\n`;
+}
+
+export interface BizHawkLaunchOptions {
+  readonly bizhawkExePath: string;
+  readonly dataDir: string;
+  readonly challengeId: string;
+  readonly attemptId: string;
+  readonly attemptDir: string;
+  readonly romPath: string;
+  readonly restoreCheckpointPath: string | null;
+  readonly headlessMute?: boolean;
+  readonly onStatusChange: (status: LiveSessionStatus) => void;
+  readonly onCheckpointSaved: (checkpointPath: string, atMs: number) => Promise<void>;
+}
+
+export function createIdleSessionStatus(): LiveSessionStatus {
+  return {
+    state: "idle",
+    challengeId: null,
+    attemptId: null,
+    backend: null,
+    frameCount: 0,
+    emulatorGameName: null,
+    connectedAtMs: null,
+    lastHeartbeatMs: null,
+    lastCheckpointPath: null,
+    lastCheckpointAtMs: null,
+    restoreFailed: false,
+    errorMessage: null,
+  };
+}
+
+export class BizHawkSession {
+  readonly #options: BizHawkLaunchOptions;
+  #server: Server | null = null;
+  #socket: Socket | null = null;
+  #child: ChildProcess | null = null;
+  #prefSnapshot: BizHawkPrefSnapshot | null = null;
+  #buffer = "";
+  #luaConsoleHidden = false;
+  #hideConsoleTimer: NodeJS.Timeout | null = null;
+  #prefsSyncPromise: Promise<void> | null = null;
+  #exitedPromise: Promise<void> = Promise.resolve();
+  #resolveExited: (() => void) | null = null;
+  #isClosing = false;
+  #status: LiveSessionStatus;
+  #pendingCheckpoint: {
+    readonly path: string;
+    readonly resolve: (path: string) => void;
+    readonly reject: (err: Error) => void;
+    readonly timer: NodeJS.Timeout;
+  } | null = null;
+
+  constructor(options: BizHawkLaunchOptions) {
+    this.#options = options;
+    this.#status = {
+      ...createIdleSessionStatus(),
+      state: "launching",
+      challengeId: options.challengeId,
+      attemptId: options.attemptId,
+      backend: "bizhawk",
+      lastCheckpointPath: options.restoreCheckpointPath,
+    };
+  }
+
+  get status(): LiveSessionStatus {
+    return this.#status;
+  }
+
+  #emit(patch: Partial<LiveSessionStatus>): void {
+    this.#status = { ...this.#status, ...patch };
+    this.#options.onStatusChange(this.#status);
+  }
+
+  async start(): Promise<void> {
+    const exeInfo = await stat(this.#options.bizhawkExePath).catch(() => null);
+    if (!exeInfo?.isFile()) {
+      throw new Error(`BizHawk executable not found at: ${this.#options.bizhawkExePath}`);
+    }
+
+    const prefSnapshot = await Effect.runPromise(
+      prepareAttemptBizHawkConfig(
+        this.#options.bizhawkExePath,
+        this.#options.dataDir,
+        this.#options.attemptDir,
+        this.#options.headlessMute ?? false,
+      ),
+    );
+    this.#prefSnapshot = prefSnapshot;
+
+    const configLuaPath = join(this.#options.attemptDir, "bridge-config.lua");
+    const bridgeLuaPath = join(this.#options.attemptDir, "lockin-bridge.lua");
+    await writeFile(
+      configLuaPath,
+      buildBridgeConfigLua(this.#options.restoreCheckpointPath),
+      "utf8",
+    );
+    await writeFile(bridgeLuaPath, bizhawkBridgeLua, "utf8");
+
+    const port = await this.#startTcpServer();
+    this.#emit({ state: "launching" });
+
+    this.#exitedPromise = new Promise<void>((resolvePromise) => {
+      this.#resolveExited = resolvePromise;
+    });
+
+    const args = [
+      `--config=${prefSnapshot.attemptConfigPath}`,
+      "--socket_ip=127.0.0.1",
+      `--socket_port=${port}`,
+      `--lua=${bridgeLuaPath}`,
+      this.#options.romPath,
+    ];
+
+    const child = spawn(this.#options.bizhawkExePath, args, {
+      cwd: dirname(this.#options.bizhawkExePath),
+      stdio: "ignore",
+    });
+    this.#child = child;
+
+    child.once("error", (error) => {
+      this.#child = null;
+      this.#rejectPending(new Error(`BizHawk process error: ${error.message}`));
+      this.#cleanupNetworkAndTimers();
+      this.#markExited();
+      this.#emit({
+        ...createIdleSessionStatus(),
+        state: "error",
+        errorMessage: `BizHawk failed to launch: ${error.message}`,
+      });
+    });
+
+    child.once("exit", () => {
+      this.#child = null;
+      this.#rejectPending(new Error("BizHawk exited before checkpoint completed."));
+      this.#cleanupNetworkAndTimers();
+      this.#markExited();
+      void this.#persistUserPreferences()
+        .then((syncErr) => {
+          if (syncErr) {
+            this.#emit({
+              ...createIdleSessionStatus(),
+              errorMessage: `BizHawk closed, but saving preferences failed: ${syncErr}`,
+            });
+          } else {
+            this.#emit(createIdleSessionStatus());
+          }
+        })
+        .catch(() => {
+          this.#emit(createIdleSessionStatus());
+        });
+    });
+  }
+
+  async saveCheckpoint(): Promise<string> {
+    const socket = this.#socket;
+    if (!socket || socket.destroyed || this.#status.state !== "connected") {
+      throw new Error("BizHawk bridge is not connected.");
+    }
+    if (this.#status.restoreFailed) {
+      throw new Error(
+        "Checkpoint restore failed on startup. Refusing to overwrite progress; close without saving first.",
+      );
+    }
+    if (this.#pendingCheckpoint) {
+      throw new Error("A checkpoint save is already in progress.");
+    }
+
+    const checkpointsDir = join(this.#options.attemptDir, "checkpoints");
+    const targetPath = join(checkpointsDir, `cp-${Date.now()}.state`).replaceAll("\\", "/");
+
+    let resolvePending!: (path: string) => void;
+    let rejectPending!: (err: Error) => void;
+    const promise = new Promise<string>((res, rej) => {
+      resolvePending = res;
+      rejectPending = rej;
+    });
+
+    const timer = setTimeout(() => {
+      if (this.#pendingCheckpoint?.path === targetPath) {
+        this.#pendingCheckpoint = null;
+        rejectPending(
+          new Error(
+            "Checkpoint save timed out waiting for BizHawk (make sure emulation is not paused).",
+          ),
+        );
+      }
+    }, 10_000);
+
+    this.#pendingCheckpoint = {
+      path: targetPath,
+      resolve: resolvePending,
+      reject: rejectPending,
+      timer,
+    };
+
+    try {
+      await mkdir(checkpointsDir, { recursive: true });
+      if (!this.#socket || this.#socket.destroyed) {
+        throw new Error("BizHawk disconnected before save command was sent.");
+      }
+      this.#sendCommand(`SAVE:${targetPath}`);
+    } catch (err) {
+      clearTimeout(timer);
+      this.#pendingCheckpoint = null;
+      throw err;
+    }
+
+    return promise;
+  }
+
+  async close(saveBeforeClose = false): Promise<void> {
+    if (saveBeforeClose) {
+      await this.saveCheckpoint();
+    }
+
+    const child = this.#child;
+    if (!child) {
+      this.#cleanupNetworkAndTimers();
+      await this.#persistUserPreferences();
+      this.#emit(createIdleSessionStatus());
+      return;
+    }
+
+    this.#isClosing = true;
+
+    // WM_CLOSE triggers BizHawk's FormClosing -> SaveConfig() path; Lua client.exit() is fallback.
+    if (this.#socket && !this.#socket.destroyed) {
+      this.#sendCommand("FLUSH");
+    }
+
+    const pid = child.pid;
+    const sentWmClose = pid ? await Effect.runPromise(closeMainWindowGracefully(pid)) : false;
+
+    if (!sentWmClose && this.#socket && !this.#socket.destroyed) {
+      this.#sendCommand("CLOSE");
+    }
+
+    const fallbackLuaTimer = setTimeout(() => {
+      if (this.#child && this.#socket && !this.#socket.destroyed) {
+        this.#sendCommand("CLOSE");
+      }
+    }, 2500);
+
+    const killTimer = setTimeout(() => {
+      if (this.#child) {
+        this.#child.kill();
+      }
+    }, 6000);
+
+    await this.#exitedPromise;
+    clearTimeout(fallbackLuaTimer);
+    clearTimeout(killTimer);
+    this.#cleanupNetworkAndTimers();
+    const syncErr = await this.#persistUserPreferences();
+    if (syncErr) {
+      throw new Error(`BizHawk closed, but saving preferences failed: ${syncErr}`);
+    }
+  }
+
+  #markExited(): void {
+    if (this.#resolveExited) {
+      const resolve = this.#resolveExited;
+      this.#resolveExited = null;
+      resolve();
+    }
+  }
+
+  #persistUserPreferences(): Promise<string | null> {
+    if (this.#prefsSyncPromise) {
+      return this.#prefsSyncPromise.then(() => null);
+    }
+    if (!this.#prefSnapshot) return Promise.resolve(null);
+    const snapshot = this.#prefSnapshot;
+    let errorMessage: string | null = null;
+    this.#prefsSyncPromise = Effect.runPromise(
+      syncBackBizHawkPreferences(snapshot).pipe(
+        Effect.catch((err) => {
+          errorMessage = err.message;
+          return Effect.void;
+        }),
+      ),
+    );
+    return this.#prefsSyncPromise.then(() => errorMessage);
+  }
+
+  #hideLuaConsole(): void {
+    const pid = this.#child?.pid;
+    if (!pid || this.#luaConsoleHidden) return;
+    this.#luaConsoleHidden = true;
+    void Effect.runPromise(hideOwnedWindowByTitle(pid, "Lua Console")).then((hidden) => {
+      if (!hidden && this.#child?.pid === pid) {
+        this.#hideConsoleTimer = setTimeout(() => {
+          this.#hideConsoleTimer = null;
+          if (this.#child?.pid === pid) {
+            void Effect.runPromise(hideOwnedWindowByTitle(pid, "Lua Console"));
+          }
+        }, 400);
+      }
+    });
+  }
+
+  #sendCommand(command: string): void {
+    const socket = this.#socket;
+    if (!socket || socket.destroyed) return;
+    const byteLength = Buffer.byteLength(command, "utf8");
+    socket.write(`${byteLength} ${command}`);
+  }
+
+  #startTcpServer(): Promise<number> {
+    return new Promise((resolvePromise, rejectPromise) => {
+      const server = createServer((socket) => {
+        if (this.#socket && !this.#socket.destroyed) {
+          this.#socket.destroy();
+        }
+        this.#socket = socket;
+        this.#buffer = "";
+        socket.setEncoding("utf8");
+        socket.on("data", (chunk: string) => {
+          this.#handleIncomingData(chunk);
+        });
+        const handleDrop = () => {
+          if (this.#socket !== socket) return;
+          this.#socket = null;
+          this.#rejectPending(new Error("BizHawk bridge socket disconnected."));
+          if (this.#child && !this.#isClosing) {
+            this.#emit({
+              state: "disconnected",
+              errorMessage: "Lost Lua bridge connection to BizHawk.",
+            });
+          }
+        };
+        socket.on("error", handleDrop);
+        socket.on("close", handleDrop);
+      });
+
+      this.#server = server;
+      server.once("error", rejectPromise);
+      server.listen(0, "127.0.0.1", () => {
+        const address = server.address();
+        if (!address || typeof address === "string") {
+          rejectPromise(new Error("Failed to bind localhost TCP bridge port."));
+          return;
+        }
+        resolvePromise(address.port);
+      });
+    });
+  }
+
+  #handleIncomingData(chunk: string): void {
+    this.#buffer += chunk;
+    if (Buffer.byteLength(this.#buffer, "utf8") > MAX_SOCKET_BUFFER_BYTES) {
+      this.#buffer = "";
+      this.#emit({ errorMessage: "Bridge received an oversized frame; buffer reset." });
+      return;
+    }
+    const lines = this.#buffer.split(/\r?\n/);
+    this.#buffer = lines.pop() ?? "";
+    for (const line of lines) {
+      const parsed = parseBizHawkBridgeLine(line);
+      if (Option.isSome(parsed)) {
+        this.#handleMessage(parsed.value);
+      }
+    }
+  }
+
+  #handleMessage(msg: BizHawkBridgeMessage): void {
+    const now = Date.now();
+    switch (msg.type) {
+      case "hello": {
+        this.#hideLuaConsole();
+        this.#emit({
+          state: "connected",
+          frameCount: msg.frame,
+          emulatorGameName: msg.game,
+          connectedAtMs: this.#status.connectedAtMs ?? now,
+          lastHeartbeatMs: now,
+          errorMessage: this.#status.restoreFailed ? this.#status.errorMessage : null,
+        });
+        return;
+      }
+      case "heartbeat": {
+        this.#emit({
+          state: "connected",
+          frameCount: msg.frame,
+          connectedAtMs: this.#status.connectedAtMs ?? now,
+          lastHeartbeatMs: now,
+        });
+        return;
+      }
+      case "checkpoint_saved": {
+        const pending = this.#pendingCheckpoint;
+        if (!pending || pending.path !== msg.path) {
+          return;
+        }
+        clearTimeout(pending.timer);
+        this.#pendingCheckpoint = null;
+        void this.#finalizeCheckpointSave(pending, msg.path, msg.frame, now);
+        return;
+      }
+      case "checkpoint_failed": {
+        const pending = this.#pendingCheckpoint;
+        if (pending && pending.path === msg.path) {
+          clearTimeout(pending.timer);
+          this.#pendingCheckpoint = null;
+          pending.reject(new Error(`BizHawk failed to save checkpoint: ${msg.message}`));
+        }
+        this.#emit({ errorMessage: `Checkpoint save failed: ${msg.message}` });
+        return;
+      }
+      case "checkpoint_loaded": {
+        this.#emit({
+          frameCount: msg.frame,
+          lastHeartbeatMs: now,
+          restoreFailed: false,
+          errorMessage: null,
+        });
+        return;
+      }
+      case "checkpoint_restore_failed": {
+        this.#emit({
+          restoreFailed: true,
+          errorMessage: `Failed to restore saved checkpoint (${msg.message}). Saving is paused to avoid overwriting progress.`,
+        });
+        return;
+      }
+      case "flushed":
+      case "closing": {
+        this.#emit({
+          frameCount: msg.frame,
+          lastHeartbeatMs: now,
+        });
+        return;
+      }
+      case "error": {
+        this.#rejectPending(new Error(msg.message));
+        this.#emit({ errorMessage: msg.message });
+        return;
+      }
+    }
+  }
+
+  async #finalizeCheckpointSave(
+    pending: {
+      readonly resolve: (path: string) => void;
+      readonly reject: (err: Error) => void;
+    },
+    savedPath: string,
+    frame: number,
+    atMs: number,
+  ): Promise<void> {
+    try {
+      const info = await stat(savedPath);
+      if (!info.isFile() || info.size === 0) {
+        throw new Error("Saved checkpoint file is missing or empty.");
+      }
+      await this.#options.onCheckpointSaved(savedPath, atMs);
+      this.#emit({
+        frameCount: frame,
+        lastHeartbeatMs: atMs,
+        lastCheckpointPath: savedPath,
+        lastCheckpointAtMs: atMs,
+        errorMessage: null,
+      });
+      pending.resolve(savedPath);
+    } catch (err) {
+      const error = err instanceof Error ? err : new Error(String(err));
+      this.#emit({ errorMessage: `Failed to commit checkpoint: ${error.message}` });
+      pending.reject(error);
+    }
+  }
+
+  #rejectPending(error: Error): void {
+    if (!this.#pendingCheckpoint) return;
+    clearTimeout(this.#pendingCheckpoint.timer);
+    const pending = this.#pendingCheckpoint;
+    this.#pendingCheckpoint = null;
+    pending.reject(error);
+  }
+
+  #cleanupNetworkAndTimers(): void {
+    if (this.#hideConsoleTimer) {
+      clearTimeout(this.#hideConsoleTimer);
+      this.#hideConsoleTimer = null;
+    }
+    if (this.#socket) {
+      this.#socket.destroy();
+      this.#socket = null;
+    }
+    if (this.#server) {
+      this.#server.close();
+      this.#server = null;
+    }
+  }
+}

@@ -1,0 +1,103 @@
+import { SqliteClient } from "@effect/sql-sqlite-node";
+import { describe, expect, it } from "@effect/vitest";
+import { Effect, Layer } from "effect";
+import { LockinDb } from "./db.ts";
+
+const TestDbLayer = LockinDb.layer.pipe(
+  Layer.provide(SqliteClient.layer({ filename: ":memory:" })),
+);
+
+describe("LockinDb (Effect SqlSchema)", () => {
+  it.effect(
+    "persists settings, creates challenges atomically with Attempt #1, and allocates concurrent attempts safely",
+    () =>
+      Effect.gen(function* () {
+        const db = yield* LockinDb;
+        yield* db.initSchema;
+
+        const defaults = yield* db.getToolSettings;
+        expect(defaults).toEqual({
+          bizhawkPath: null,
+          randomizerJarPath: null,
+          javaPath: "java",
+        });
+
+        const saved = yield* db.saveToolSettings({
+          bizhawkPath: "C:\\BizHawk\\EmuHawk.exe",
+          randomizerJarPath: "C:\\Tools\\PokeRandoZX.jar",
+          javaPath: "java",
+        });
+        expect(saved.bizhawkPath).toBe("C:\\BizHawk\\EmuHawk.exe");
+
+        const now = 1_700_000_000_000;
+        const created = yield* db.createChallengeWithFirstAttempt(
+          {
+            id: "ch-1",
+            name: "Jaullink",
+            mode: "soul_link",
+            gameId: "firered",
+            gameCode: "BPRD",
+            system: "gba",
+            language: "de",
+            baseRomPath: "C:\\ROMs\\firered.gba",
+            baseRomSha256: "abc123",
+            presetPath: "C:\\Presets\\fr.rnqs",
+            createdAtMs: now,
+            updatedAtMs: now,
+          },
+          {
+            id: "att-1",
+            challengeId: "ch-1",
+            status: "active",
+            attemptDir: "C:\\Data\\ch-1\\att-1",
+            romPath: "C:\\Data\\ch-1\\att-1\\rom.gba",
+            romSha256: "def456",
+            randomized: true,
+            randomizerSeed: "987654321",
+            createdAtMs: now,
+            updatedAtMs: now,
+          },
+        );
+        expect(created.attempt.attemptNumber).toBe(1);
+
+        const [a2, a3] = yield* Effect.all(
+          [
+            db.allocateAndInsertAttempt({
+              id: "att-2",
+              challengeId: "ch-1",
+              status: "active",
+              attemptDir: "C:\\Data\\ch-1\\att-2",
+              romPath: "C:\\Data\\ch-1\\att-2\\rom.gba",
+              romSha256: "aaa",
+              randomized: false,
+              randomizerSeed: null,
+              createdAtMs: now + 10,
+              updatedAtMs: now + 10,
+            }),
+            db.allocateAndInsertAttempt({
+              id: "att-3",
+              challengeId: "ch-1",
+              status: "active",
+              attemptDir: "C:\\Data\\ch-1\\att-3",
+              romPath: "C:\\Data\\ch-1\\att-3\\rom.gba",
+              romSha256: "bbb",
+              randomized: false,
+              randomizerSeed: null,
+              createdAtMs: now + 20,
+              updatedAtMs: now + 20,
+            }),
+          ],
+          { concurrency: "unbounded" },
+        );
+        expect([a2.attemptNumber, a3.attemptNumber].toSorted((x, y) => x - y)).toEqual([2, 3]);
+
+        yield* db.updateAttemptCheckpoint("att-1", "C:\\Data\\ch-1\\att-1\\cp-1.state", now + 1000);
+
+        const challenges = yield* db.listChallengesWithAttempts;
+        expect(challenges).toHaveLength(1);
+        const att1 = challenges[0]?.attempts.find((a) => a.id === "att-1");
+        expect(att1?.randomized).toBe(true);
+        expect(att1?.latestCheckpointPath).toBe("C:\\Data\\ch-1\\att-1\\cp-1.state");
+      }).pipe(Effect.provide(TestDbLayer)),
+  );
+});
