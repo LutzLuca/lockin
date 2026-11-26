@@ -31,6 +31,8 @@ export interface LockinDesktopApi {
   readonly onSessionStatus: (listener: (status: LiveSessionStatus) => void) => () => void;
   readonly getLiveGameState: () => Promise<LiveGameState | null>;
   readonly onLiveGameState: (listener: (state: LiveGameState | null) => void) => () => void;
+  readonly hasDebugTrace: () => Promise<boolean>;
+  readonly exportDebugTrace: () => Promise<string | null>;
 }
 
 declare global {

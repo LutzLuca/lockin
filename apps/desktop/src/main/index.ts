@@ -1,3 +1,4 @@
+import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   CreateAttemptInputSchema,
@@ -98,6 +99,31 @@ function registerIpcHandlers(): void {
   );
   handleIpc("lockin:getSessionStatus", () => getService().getSessionStatus());
   handleIpc("lockin:getLiveGameState", () => getService().getLiveGameState());
+  handleIpc("lockin:hasDebugTrace", () => getService().hasDebugTrace());
+  handleIpc("lockin:exportDebugTrace", async () => {
+    const trace = getService().exportDebugTrace();
+    if (!trace) {
+      throw new Error("No session trace available yet. Launch a session first.");
+    }
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+    const defaultPath = `lockin-debug-trace-${stamp}.json`;
+    const result = mainWindow
+      ? await dialog.showSaveDialog(mainWindow, {
+          title: "Export Lockin Debug Trace",
+          defaultPath,
+          filters: [{ name: "JSON Trace", extensions: ["json"] }],
+        })
+      : await dialog.showSaveDialog({
+          title: "Export Lockin Debug Trace",
+          defaultPath,
+          filters: [{ name: "JSON Trace", extensions: ["json"] }],
+        });
+    if (result.canceled || !result.filePath) {
+      return null;
+    }
+    await writeFile(result.filePath, `${JSON.stringify(trace, null, 2)}\n`, "utf8");
+    return result.filePath;
+  });
 }
 
 function createMainWindow(): BrowserWindow {

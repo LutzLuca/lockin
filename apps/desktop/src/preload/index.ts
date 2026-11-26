@@ -47,6 +47,8 @@ const api: LockinDesktopApi = {
       ipcRenderer.removeListener("lockin:liveGameState", handler);
     };
   },
+  hasDebugTrace: () => ipcRenderer.invoke("lockin:hasDebugTrace"),
+  exportDebugTrace: () => ipcRenderer.invoke("lockin:exportDebugTrace"),
 };
 
 contextBridge.exposeInMainWorld("lockin", api);

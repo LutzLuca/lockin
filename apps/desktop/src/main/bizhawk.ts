@@ -187,6 +187,40 @@ export interface FrameParseResult {
   readonly messages: readonly BizHawkBridgeMessage[];
   readonly overflow: boolean;
   readonly protocolError: string | null;
+  readonly droppedFrames: number;
+}
+
+export type BizHawkBridgeDiagnosticEvent =
+  | {
+      readonly kind: "lifecycle";
+      readonly event:
+        | "bridge_hello"
+        | "checkpoint_loaded"
+        | "checkpoint_restore_failed"
+        | "checkpoint_saved"
+        | "checkpoint_failed"
+        | "bridge_disconnected"
+        | "resync_sent"
+        | "lua_error";
+      readonly frame?: number;
+      readonly detail?: string;
+    }
+  | {
+      readonly kind: "parser_drop";
+      readonly overflow: boolean;
+      readonly droppedFrames: number;
+      readonly reason: string;
+    };
+
+const KNOWN_SYSTEM_IDS = new Set(["NDS", "GBA", "GB", "GBC", "3DS"]);
+
+function sanitizeSystemId(system: string): string {
+  return KNOWN_SYSTEM_IDS.has(system) ? system : "unknown";
+}
+
+function classifyLuaErrorCode(message: string): string {
+  if (message.startsWith("CPUD RAM probe error")) return "cpud_ram_probe_error";
+  return "bridge_error";
 }
 
 /** Incremental binary framing parser for BizHawk SocketServer `<utf8ByteLen> <payload>` streams. */
@@ -201,11 +235,12 @@ export class BizHawkFrameParser {
     // Reject single hostile chunks far beyond any coalesced burst before concatenating.
     if (chunk.length > MAX_SOCKET_BUFFER_BYTES * 8) {
       this.reset();
-      return { messages: [], overflow: true, protocolError: null };
+      return { messages: [], overflow: true, protocolError: null, droppedFrames: 1 };
     }
     this.#buf = this.#buf.length === 0 ? chunk : Buffer.concat([this.#buf, chunk]);
 
     const messages: BizHawkBridgeMessage[] = [];
+    let droppedFrames = 0;
     let offset = 0;
 
     while (offset < this.#buf.length) {
@@ -229,6 +264,7 @@ export class BizHawkFrameParser {
               messages,
               overflow: false,
               protocolError: "Malformed length prefix from BizHawk bridge.",
+              droppedFrames: droppedFrames + 1,
             };
           }
           break;
@@ -240,6 +276,7 @@ export class BizHawkFrameParser {
             messages,
             overflow: false,
             protocolError: "Non-numeric length prefix from BizHawk bridge.",
+            droppedFrames: droppedFrames + 1,
           };
         }
         const declaredLen = Number(lenStr);
@@ -249,6 +286,7 @@ export class BizHawkFrameParser {
             messages,
             overflow: true,
             protocolError: `BizHawk bridge frame size ${declaredLen} exceeds limit.`,
+            droppedFrames: droppedFrames + 1,
           };
         }
         const payloadStart = spaceIdx + 1;
@@ -264,6 +302,7 @@ export class BizHawkFrameParser {
             messages,
             overflow: false,
             protocolError: "Corrupted or invalid frame payload from BizHawk bridge.",
+            droppedFrames: droppedFrames + 1,
           };
         }
         messages.push(parsed.value);
@@ -279,6 +318,8 @@ export class BizHawkFrameParser {
         const parsed = decodeBridgeMessage(line);
         if (Option.isSome(parsed)) {
           messages.push(parsed.value);
+        } else {
+          droppedFrames += 1;
         }
         offset = nlIdx + 1;
         continue;
@@ -292,8 +333,10 @@ export class BizHawkFrameParser {
           messages,
           overflow: false,
           protocolError: "Unexpected framing byte from BizHawk bridge.",
+          droppedFrames: droppedFrames + 1,
         };
       }
+      droppedFrames += 1;
       offset = nextNl + 1;
     }
 
@@ -303,10 +346,10 @@ export class BizHawkFrameParser {
 
     if (this.#buf.length > MAX_SOCKET_BUFFER_BYTES) {
       this.reset();
-      return { messages, overflow: true, protocolError: null };
+      return { messages, overflow: true, protocolError: null, droppedFrames: droppedFrames + 1 };
     }
 
-    return { messages, overflow: false, protocolError: null };
+    return { messages, overflow: false, protocolError: null, droppedFrames };
   }
 }
 
@@ -607,6 +650,7 @@ export interface BizHawkLaunchOptions {
   readonly onCheckpointSaved: (checkpointPath: string, atMs: number) => Promise<void>;
   readonly onRamSnapshot?: (snapshot: BizHawkRamSnapshot) => void;
   readonly onPcBoxesDelta?: (delta: BizHawkPcBoxesDelta) => void;
+  readonly onBridgeEvent?: (event: BizHawkBridgeDiagnosticEvent) => void;
 }
 
 export function createIdleSessionStatus(): LiveSessionStatus {
@@ -910,6 +954,9 @@ export class BizHawkSession {
     if (!socket || socket.destroyed) return;
     const byteLength = Buffer.byteLength(command, "utf8");
     socket.write(`${byteLength} ${command}`);
+    if (command === "RESYNC") {
+      this.#options.onBridgeEvent?.({ kind: "lifecycle", event: "resync_sent" });
+    }
   }
 
   #startTcpServer(): Promise<number> {
@@ -928,6 +975,7 @@ export class BizHawkSession {
           this.#socket = null;
           this.#rejectPending(new Error("BizHawk bridge socket disconnected."));
           if (this.#child && !this.#isClosing) {
+            this.#options.onBridgeEvent?.({ kind: "lifecycle", event: "bridge_disconnected" });
             this.#emit({
               state: "disconnected",
               errorMessage: "Lost Lua bridge connection to BizHawk.",
@@ -952,18 +1000,36 @@ export class BizHawkSession {
   }
 
   #handleIncomingData(chunk: Buffer): void {
-    const { messages, overflow, protocolError } = this.#frameParser.push(chunk);
+    const { messages, overflow, protocolError, droppedFrames } = this.#frameParser.push(chunk);
     for (const msg of messages) {
       this.#handleMessage(msg);
     }
     if (overflow) {
-      this.#sendCommand("RESYNC");
-      this.#emit({
-        errorMessage: protocolError ?? "Bridge received an oversized frame; resync requested.",
+      const reason = protocolError ?? "Bridge received an oversized frame; resync requested.";
+      this.#options.onBridgeEvent?.({
+        kind: "parser_drop",
+        overflow: true,
+        droppedFrames: Math.max(1, droppedFrames),
+        reason,
       });
+      this.#sendCommand("RESYNC");
+      this.#emit({ errorMessage: reason });
     } else if (protocolError) {
+      this.#options.onBridgeEvent?.({
+        kind: "parser_drop",
+        overflow: false,
+        droppedFrames: Math.max(1, droppedFrames),
+        reason: protocolError,
+      });
       this.#sendCommand("RESYNC");
       this.#emit({ errorMessage: protocolError });
+    } else if (droppedFrames > 0) {
+      this.#options.onBridgeEvent?.({
+        kind: "parser_drop",
+        overflow: false,
+        droppedFrames,
+        reason: "Dropped malformed fallback frame from BizHawk bridge.",
+      });
     }
   }
 
@@ -972,6 +1038,12 @@ export class BizHawkSession {
     switch (msg.type) {
       case "hello": {
         this.#hideLuaConsole();
+        this.#options.onBridgeEvent?.({
+          kind: "lifecycle",
+          event: "bridge_hello",
+          frame: msg.frame,
+          detail: sanitizeSystemId(msg.system),
+        });
         this.#emit({
           state: "connected",
           frameCount: msg.frame,
@@ -1002,6 +1074,10 @@ export class BizHawkSession {
         return;
       }
       case "checkpoint_failed": {
+        this.#options.onBridgeEvent?.({
+          kind: "lifecycle",
+          event: "checkpoint_failed",
+        });
         const pending = this.#pendingCheckpoint;
         if (pending && pending.path === msg.path) {
           clearTimeout(pending.timer);
@@ -1012,6 +1088,11 @@ export class BizHawkSession {
         return;
       }
       case "checkpoint_loaded": {
+        this.#options.onBridgeEvent?.({
+          kind: "lifecycle",
+          event: "checkpoint_loaded",
+          frame: msg.frame,
+        });
         this.#emit({
           frameCount: msg.frame,
           lastHeartbeatMs: now,
@@ -1021,6 +1102,10 @@ export class BizHawkSession {
         return;
       }
       case "checkpoint_restore_failed": {
+        this.#options.onBridgeEvent?.({
+          kind: "lifecycle",
+          event: "checkpoint_restore_failed",
+        });
         this.#emit({
           restoreFailed: true,
           errorMessage: `Failed to restore saved checkpoint (${msg.message}). Saving is paused to avoid overwriting progress.`,
@@ -1056,6 +1141,11 @@ export class BizHawkSession {
         return;
       }
       case "error": {
+        this.#options.onBridgeEvent?.({
+          kind: "lifecycle",
+          event: "lua_error",
+          detail: classifyLuaErrorCode(msg.message),
+        });
         this.#rejectPending(new Error(msg.message));
         this.#emit({ errorMessage: msg.message });
         return;
@@ -1078,6 +1168,11 @@ export class BizHawkSession {
         throw new Error("Saved checkpoint file is missing or empty.");
       }
       await this.#options.onCheckpointSaved(savedPath, atMs);
+      this.#options.onBridgeEvent?.({
+        kind: "lifecycle",
+        event: "checkpoint_saved",
+        frame,
+      });
       this.#emit({
         frameCount: frame,
         lastHeartbeatMs: atMs,

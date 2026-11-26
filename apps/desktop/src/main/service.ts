@@ -17,6 +17,7 @@ import type {
 import { Effect, Layer, ManagedRuntime } from "effect";
 import { BizHawkSession, createIdleSessionStatus, type BizHawkMemoryProfile } from "./bizhawk.ts";
 import { LockinDb, type LockinDbService } from "./db.ts";
+import { DebugTraceRecorder, type DebugTraceExport } from "./debug-trace.ts";
 import { PlatinumLiveAssembler } from "./gen4/decoder.ts";
 import { loadPlatinumRomProfile } from "./gen4/platinum-profile.ts";
 import { detectJavaVersion, runRandomizer } from "./randomizer.ts";
@@ -31,6 +32,7 @@ export class LockinService {
   #sessionReserved = false;
   #lastStatus: LiveSessionStatus = createIdleSessionStatus();
   #lastGameState: LiveGameState | null = null;
+  #debugTrace: DebugTraceRecorder | null = null;
 
   constructor(dataDir: string) {
     this.#dataDir = dataDir;
@@ -90,6 +92,14 @@ export class LockinService {
 
   getLiveGameState(): LiveGameState | null {
     return this.#lastGameState;
+  }
+
+  hasDebugTrace(): boolean {
+    return this.#debugTrace !== null;
+  }
+
+  exportDebugTrace(): DebugTraceExport | null {
+    return this.#debugTrace ? this.#debugTrace.exportTrace() : null;
   }
 
   #publishGameState(next: LiveGameState | null): void {
@@ -342,12 +352,24 @@ export class LockinService {
           ? "cpud_rev0"
           : null;
 
+      const traceRecorder = new DebugTraceRecorder(memoryProfile);
+      traceRecorder.recordLifecycle("session_start", {
+        detail: memoryProfile ?? "unsupported_profile",
+      });
+
       let assembler: PlatinumLiveAssembler | null = null;
       if (memoryProfile === "cpud_rev0") {
         const profile = await this.#runtime
           .runPromise(loadPlatinumRomProfile(attempt.romPath))
           .catch(() => null);
-        assembler = new PlatinumLiveAssembler(profile);
+        assembler = new PlatinumLiveAssembler(profile, {
+          onRamDecision: (snapshot, decision, atMs) => {
+            traceRecorder.recordRamSnapshot(snapshot, decision, atMs);
+          },
+          onPcDecision: (delta, decision, atMs) => {
+            traceRecorder.recordPcBoxesDelta(delta, decision, atMs);
+          },
+        });
       }
       let lastResyncAtMs = 0;
       let resyncRetryTimer: NodeJS.Timeout | null = null;
@@ -395,6 +417,7 @@ export class LockinService {
           this.#lastStatus = status;
           if (status.state === "idle" || status.state === "error") {
             clearResyncTimer();
+            traceRecorder.recordLifecycle("session_closed", { detail: status.state });
             this.#activeSession = null;
             this.#sessionReserved = false;
             this.#publishGameState(null);
@@ -424,10 +447,22 @@ export class LockinService {
             this.#publishGameState(result.state);
           }
         },
+        onBridgeEvent: (ev) => {
+          if (this.#activeSession !== session) return;
+          if (ev.kind === "lifecycle") {
+            traceRecorder.recordLifecycle(ev.event, {
+              ...(ev.frame !== undefined ? { frame: ev.frame } : {}),
+              ...(ev.detail !== undefined ? { detail: ev.detail } : {}),
+            });
+          } else {
+            traceRecorder.recordParserDrop(ev.reason, ev.overflow, ev.droppedFrames);
+          }
+        },
       });
 
       this.#activeSession = session;
       await session.start();
+      this.#debugTrace = traceRecorder;
       return session.status;
     } catch (err) {
       if (this.#activeSession === session) {

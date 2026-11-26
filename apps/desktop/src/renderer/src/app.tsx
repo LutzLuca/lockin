@@ -31,6 +31,8 @@ export function App() {
   const [challenges, setChallenges] = useState<readonly ChallengeWithAttempts[]>([]);
   const [session, setSession] = useState<LiveSessionStatus | null>(null);
   const [liveState, setLiveState] = useState<LiveGameState | null>(null);
+  const [hasTrace, setHasTrace] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -65,6 +67,9 @@ export function App() {
     const unsub = api.onSessionStatus((next) => {
       receivedSessionPush.current = true;
       setSession(next);
+      if (next.state !== "idle") {
+        setHasTrace(true);
+      }
       const cpChanged = next.lastCheckpointPath !== lastSeenCheckpointPath.current;
       if (cpChanged) {
         lastSeenCheckpointPath.current = next.lastCheckpointPath;
@@ -94,14 +99,18 @@ export function App() {
       }
     });
 
-    void Promise.all([api.getSettings(), api.checkToolStatus(), api.listChallenges()]).then(
-      ([s, ts, ch]) => {
-        if (cancelled) return;
-        setSettings(s);
-        setToolStatus(ts);
-        setChallenges(ch);
-      },
-    );
+    void Promise.all([
+      api.getSettings(),
+      api.checkToolStatus(),
+      api.listChallenges(),
+      api.hasDebugTrace(),
+    ]).then(([s, ts, ch, traceAvailable]) => {
+      if (cancelled) return;
+      setSettings(s);
+      setToolStatus(ts);
+      setChallenges(ch);
+      setHasTrace((prev) => prev || traceAvailable);
+    });
 
     return () => {
       cancelled = true;
@@ -183,6 +192,19 @@ export function App() {
     });
   };
 
+  const handleExportTrace = async () => {
+    setError(null);
+    setNotice(null);
+    try {
+      const savedPath = await api.exportDebugTrace();
+      if (savedPath) {
+        setNotice(`Exported debug trace to ${savedPath}`);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
   const activeRunning = Boolean(session && session.state !== "idle" && session.state !== "error");
   const canSaveCheckpoint = Boolean(
     session && session.state === "connected" && !session.restoreFailed && !busy,
@@ -199,11 +221,35 @@ export function App() {
               Slice 2 • Live Platinum (CPUD) Decoding
             </span>
           </div>
-          <span className="text-xs text-slate-500">platform: {api.platform}</span>
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              disabled={!hasTrace}
+              onClick={() => void handleExportTrace()}
+              title="Export the bounded in-memory session trace as a replayable JSON file (includes in-game names/IDs, omits host file paths)"
+              className="rounded border border-slate-700 bg-slate-800/80 px-2.5 py-1 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-40"
+            >
+              Export Debug Trace
+            </button>
+            <span className="text-xs text-slate-500">platform: {api.platform}</span>
+          </div>
         </div>
       </header>
 
       <main className="mx-auto flex max-w-5xl flex-col gap-6 px-6 py-6">
+        {notice && (
+          <div className="flex items-center justify-between gap-3 rounded-lg border border-emerald-500/40 bg-emerald-950/40 px-4 py-2.5 text-xs text-emerald-200">
+            <span className="truncate">{notice}</span>
+            <button
+              type="button"
+              onClick={() => setNotice(null)}
+              className="shrink-0 text-emerald-300 hover:text-white"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
         {error && (
           <div className="rounded-lg border border-rose-500/40 bg-rose-950/50 px-4 py-3 text-sm text-rose-200">
             {error}

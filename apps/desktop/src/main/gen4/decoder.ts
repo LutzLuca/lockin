@@ -10,6 +10,7 @@ import type {
   PokemonGender,
   PokemonStatusCondition,
 } from "@lockin/domain";
+import type { PcTraceDecision, RamTraceDecision } from "../debug-trace.ts";
 import type { BizHawkPcBoxesDelta, BizHawkRamSnapshot } from "../bizhawk.ts";
 import type { PlatinumRomProfile } from "./platinum-profile.ts";
 import { gen4Characters, platinumMapLabels } from "./tables.ts";
@@ -164,11 +165,56 @@ export function decodeGen4StatusConditions(statusRaw: number): readonly PokemonS
   return conditions;
 }
 
+export type DecodeDiagnosticSource =
+  | "save_party"
+  | "battle_player"
+  | "battle_enemy"
+  | "pc_box"
+  | "pc_box_names";
+
+export type DecodeDiagnosticReason =
+  | "bad_length"
+  | "bad_header"
+  | "bad_flags"
+  | "bad_checksum"
+  | "bad_fields"
+  | "bad_text"
+  | "bad_tail"
+  | "in_place_plaintext_fallback";
+
+export interface DecodeDiagnostic {
+  readonly source: DecodeDiagnosticSource;
+  readonly box?: number;
+  readonly slot?: number;
+  readonly reason: DecodeDiagnosticReason;
+}
+
+export interface DecodeContext {
+  readonly source: DecodeDiagnosticSource;
+  readonly box?: number;
+  readonly slot?: number;
+  readonly onDiagnostic?: ((diag: DecodeDiagnostic) => void) | undefined;
+}
+
+function reportDiag(ctx: DecodeContext | undefined, reason: DecodeDiagnosticReason): void {
+  if (!ctx?.onDiagnostic) return;
+  ctx.onDiagnostic({
+    source: ctx.source,
+    ...(ctx.box !== undefined ? { box: ctx.box } : {}),
+    ...(ctx.slot !== undefined ? { slot: ctx.slot } : {}),
+    reason,
+  });
+}
+
 export function decodeGen4StoredMon(
   raw: Uint8Array,
   profile?: PlatinumRomProfile | null,
+  diagCtx?: DecodeContext,
 ): DecodedPokemonSummary | "empty" | null {
-  if (raw.length !== GEN4_STORED_MON_SIZE) return null;
+  if (raw.length !== GEN4_STORED_MON_SIZE) {
+    reportDiag(diagCtx, "bad_length");
+    return null;
+  }
   if (raw.every((b) => b === 0)) return "empty";
 
   const view = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
@@ -177,13 +223,19 @@ export function decodeGen4StoredMon(
   const checksum = view.getUint16(6, true);
 
   // Reject Bad Egg (0x04) and any reserved/corrupt flag bits outside RAM decrypt flags (0x01, 0x02).
-  if ((flags & ~3) !== 0) return null;
+  if ((flags & ~3) !== 0) {
+    reportDiag(diagCtx, "bad_flags");
+    return null;
+  }
 
   const encryptedBody = raw.subarray(8, GEN4_STORED_MON_SIZE);
   let plain: Uint8Array;
   if ((flags & 2) !== 0) {
     plain = encryptedBody;
-    if (gen4Checksum(plain) !== checksum) return null;
+    if (gen4Checksum(plain) !== checksum) {
+      reportDiag(diagCtx, "bad_checksum");
+      return null;
+    }
   } else {
     const decrypted = gen4Crypt(encryptedBody, checksum);
     if (gen4Checksum(decrypted) === checksum) {
@@ -191,7 +243,9 @@ export function decodeGen4StoredMon(
     } else if (gen4Checksum(encryptedBody) === checksum) {
       // Platinum's Pokemon_GetValue decrypts blocks in place without setting flags bit 1.
       plain = encryptedBody;
+      reportDiag(diagCtx, "in_place_plaintext_fallback");
     } else {
+      reportDiag(diagCtx, "bad_checksum");
       return null;
     }
   }
@@ -212,7 +266,9 @@ export function decodeGen4StoredMon(
   const speciesId = viewA.getUint16(0, true);
   if (speciesId === 0) {
     // Native Platinum initializes empty PC slots with PID=0, sum=0, and encrypted zero body.
-    return plain.every((v) => v === 0) ? "empty" : null;
+    if (plain.every((v) => v === 0)) return "empty";
+    reportDiag(diagCtx, "bad_fields");
+    return null;
   }
 
   const heldItemId = viewA.getUint16(2, true);
@@ -228,6 +284,7 @@ export function decodeGen4StoredMon(
     !VALID_GEN4_LANGUAGES.has(languageId) ||
     exp > 1_640_000
   ) {
+    reportDiag(diagCtx, "bad_fields");
     return null;
   }
 
@@ -235,13 +292,17 @@ export function decodeGen4StoredMon(
     const moveId = viewB.getUint16(i * 2, true);
     const ppUps = blockB[12 + i] ?? 0;
     if (moveId > PLATINUM_MAX_MOVE || ppUps > 3) {
+      reportDiag(diagCtx, "bad_fields");
       return null;
     }
   }
 
   const metLevelByte = blockD[28] ?? 0;
   const metLevel = metLevelByte & 0x7f;
-  if (metLevel > 100) return null;
+  if (metLevel > 100) {
+    reportDiag(diagCtx, "bad_fields");
+    return null;
+  }
 
   const ivWord = viewB.getUint32(16, true);
   const isEgg = (ivWord & 0x40000000) !== 0;
@@ -268,7 +329,10 @@ export function decodeGen4StoredMon(
 
   const nickDecoded = decodeGen4String(blockC.subarray(0, 22));
   const otDecoded = decodeGen4String(blockD.subarray(0, 16));
-  if (nickDecoded.hasUnknown || otDecoded.hasUnknown) return null;
+  if (nickDecoded.hasUnknown || otDecoded.hasUnknown) {
+    reportDiag(diagCtx, "bad_text");
+    return null;
+  }
 
   const originGameId = blockC[23] ?? 0;
   const speciesName = profile?.speciesNames[speciesId] || `Species #${speciesId}`;
@@ -353,21 +417,38 @@ export function decodeGen4PartyMon(
   raw: Uint8Array,
   slot: number,
   profile?: PlatinumRomProfile | null,
+  diagCtx?: DecodeContext,
 ): DecodedPartyPokemon | null {
-  if (raw.length !== GEN4_PARTY_MON_SIZE) return null;
-  const stored = decodeGen4StoredMon(raw.subarray(0, GEN4_STORED_MON_SIZE), profile);
-  if (!stored || stored === "empty") return null;
+  if (raw.length !== GEN4_PARTY_MON_SIZE) {
+    reportDiag(diagCtx, "bad_length");
+    return null;
+  }
+  const stored = decodeGen4StoredMon(raw.subarray(0, GEN4_STORED_MON_SIZE), profile, diagCtx);
+  if (!stored || stored === "empty") {
+    if (stored === "empty") reportDiag(diagCtx, "bad_fields");
+    return null;
+  }
 
   const headerView = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
   const flags = headerView.getUint16(4, true);
   const rawTail = raw.subarray(GEN4_STORED_MON_SIZE, GEN4_PARTY_MON_SIZE);
-  const parsed =
-    (flags & 1) !== 0
-      ? parseGen4PartyTail(rawTail, false)
-      : (parseGen4PartyTail(gen4Crypt(rawTail, stored.pid), false) ??
-        // Platinum's Pokemon_GetValue decrypts the party tail in place without setting flags bit 0.
-        parseGen4PartyTail(rawTail, true));
-  if (!parsed) return null;
+  let parsed: ReturnType<typeof parseGen4PartyTail> = null;
+  if ((flags & 1) !== 0) {
+    parsed = parseGen4PartyTail(rawTail, false);
+  } else {
+    parsed = parseGen4PartyTail(gen4Crypt(rawTail, stored.pid), false);
+    if (!parsed) {
+      // Platinum's Pokemon_GetValue decrypts the party tail in place without setting flags bit 0.
+      parsed = parseGen4PartyTail(rawTail, true);
+      if (parsed) {
+        reportDiag(diagCtx, "in_place_plaintext_fallback");
+      }
+    }
+  }
+  if (!parsed) {
+    reportDiag(diagCtx, "bad_tail");
+    return null;
+  }
 
   return {
     ...stored,
@@ -383,21 +464,37 @@ export function decodeGen4PartyMon(
 export function decodeGen4PartyBuffer(
   buf: Uint8Array,
   profile?: PlatinumRomProfile | null,
-  options?: { readonly allowReducedCapacity?: boolean },
+  options?: {
+    readonly allowReducedCapacity?: boolean;
+    readonly diagSource?: DecodeDiagnosticSource;
+    readonly onDiagnostic?: ((diag: DecodeDiagnostic) => void) | undefined;
+  },
 ): readonly DecodedPartyPokemon[] | null {
-  if (buf.length < GEN4_PARTY_STRUCT_SIZE) return null;
+  const source = options?.diagSource ?? "save_party";
+  if (buf.length < GEN4_PARTY_STRUCT_SIZE) {
+    reportDiag({ source, onDiagnostic: options?.onDiagnostic }, "bad_length");
+    return null;
+  }
   const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
   const capacity = view.getUint32(0, true);
   const count = view.getUint32(4, true);
   const validCapacity = options?.allowReducedCapacity
     ? capacity >= 1 && capacity <= 6
     : capacity === 6;
-  if (!validCapacity || count > capacity) return null;
+  if (!validCapacity || count > capacity) {
+    reportDiag({ source, onDiagnostic: options?.onDiagnostic }, "bad_header");
+    return null;
+  }
 
   const party: DecodedPartyPokemon[] = [];
   for (let i = 0; i < count; i++) {
     const start = 8 + i * GEN4_PARTY_MON_SIZE;
-    const mon = decodeGen4PartyMon(buf.subarray(start, start + GEN4_PARTY_MON_SIZE), i, profile);
+    const mon = decodeGen4PartyMon(
+      buf.subarray(start, start + GEN4_PARTY_MON_SIZE),
+      i,
+      profile,
+      options?.onDiagnostic ? { source, slot: i, onDiagnostic: options.onDiagnostic } : undefined,
+    );
     if (!mon) return null;
     party.push(mon);
   }
@@ -409,14 +506,19 @@ export function decodeGen4PcBox(
   boxIndex: number,
   boxName: string,
   profile?: PlatinumRomProfile | null,
+  onDiagnostic?: (diag: DecodeDiagnostic) => void,
 ): readonly DecodedBoxPokemon[] | null {
-  if (boxBytes.length !== GEN4_PC_BOX_BYTES) return null;
+  if (boxBytes.length !== GEN4_PC_BOX_BYTES) {
+    reportDiag({ source: "pc_box", box: boxIndex, onDiagnostic }, "bad_length");
+    return null;
+  }
   const mons: DecodedBoxPokemon[] = [];
   for (let slot = 0; slot < GEN4_PC_BOX_SLOTS; slot++) {
     const start = slot * GEN4_STORED_MON_SIZE;
     const decoded = decodeGen4StoredMon(
       boxBytes.subarray(start, start + GEN4_STORED_MON_SIZE),
       profile,
+      onDiagnostic ? { source: "pc_box", box: boxIndex, slot, onDiagnostic } : undefined,
     );
     if (decoded === "empty") continue;
     if (!decoded) return null;
@@ -487,8 +589,22 @@ export function countSetBits8(mask: number): number {
   return count;
 }
 
+export interface PlatinumAssemblerTraceObserver {
+  readonly onRamDecision?: (
+    snapshot: BizHawkRamSnapshot,
+    decision: RamTraceDecision,
+    atMs: number,
+  ) => void;
+  readonly onPcDecision?: (
+    delta: BizHawkPcBoxesDelta,
+    decision: PcTraceDecision,
+    atMs: number,
+  ) => void;
+}
+
 export class PlatinumLiveAssembler {
   readonly #profile: PlatinumRomProfile | null;
+  readonly #traceObserver: PlatinumAssemblerTraceObserver | null;
   #epoch = -1;
   #lastRamSeq = 0;
   #lastPcSeq = 0;
@@ -509,8 +625,12 @@ export class PlatinumLiveAssembler {
   #lastActiveEnemyIndices: readonly number[] = [];
   #lastState: LiveGameState | null = null;
 
-  constructor(profile: PlatinumRomProfile | null = null) {
+  constructor(
+    profile: PlatinumRomProfile | null = null,
+    traceObserver: PlatinumAssemblerTraceObserver | null = null,
+  ) {
     this.#profile = profile;
+    this.#traceObserver = traceObserver;
   }
 
   get state(): LiveGameState | null {
@@ -551,26 +671,59 @@ export class PlatinumLiveAssembler {
     nowMs = Date.now(),
   ): { readonly state: LiveGameState | null; readonly needsResync: boolean } {
     if (delta.epoch < this.#epoch) {
+      this.#traceObserver?.onPcDecision?.(
+        delta,
+        {
+          outcome: "stale_epoch",
+          appliedBoxes: [],
+          retainedBoxes: [],
+          needsResync: false,
+          diagnostics: [],
+        },
+        nowMs,
+      );
       return { state: this.#lastState, needsResync: false };
     }
     if (delta.epoch > this.#epoch) {
       this.#resetForEpoch(delta.epoch);
     } else if (delta.seq <= this.#lastPcSeq) {
+      this.#traceObserver?.onPcDecision?.(
+        delta,
+        {
+          outcome: "stale_seq",
+          appliedBoxes: [],
+          retainedBoxes: [],
+          needsResync: false,
+          diagnostics: [],
+        },
+        nowMs,
+      );
       return { state: this.#lastState, needsResync: false };
     }
     this.#lastPcSeq = delta.seq;
+
+    const diagnostics: DecodeDiagnostic[] | null = this.#traceObserver ? [] : null;
+    const onDiagnostic = diagnostics
+      ? (diag: DecodeDiagnostic) => {
+          diagnostics.push(diag);
+        }
+      : undefined;
 
     let nextBoxNames = this.#boxNames;
     if (delta.boxNamesB64) {
       const decodedNames = decodeGen4BoxNames(Buffer.from(delta.boxNamesB64, "base64"));
       if (decodedNames) {
         nextBoxNames = decodedNames;
+      } else {
+        onDiagnostic?.({ source: "pc_box_names", reason: "bad_text" });
       }
     }
 
     const stagedBoxes: (readonly DecodedBoxPokemon[] | null)[] = delta.full
       ? Array.from({ length: GEN4_PC_BOX_COUNT }, () => null)
       : [...this.#boxes];
+    const appliedBoxes: number[] | null = this.#traceObserver ? [] : null;
+    const retainedBoxes: number[] | null = this.#traceObserver ? [] : null;
     let hadInvalidBox = false;
     for (const entry of delta.boxes) {
       if (entry.index < 0 || entry.index >= GEN4_PC_BOX_COUNT) continue;
@@ -580,11 +733,14 @@ export class PlatinumLiveAssembler {
         entry.index,
         boxName,
         this.#profile,
+        onDiagnostic,
       );
       if (decoded) {
         stagedBoxes[entry.index] = decoded;
+        appliedBoxes?.push(entry.index);
       } else {
         stagedBoxes[entry.index] = this.#boxes[entry.index] ?? null;
+        retainedBoxes?.push(entry.index);
         hadInvalidBox = true;
       }
     }
@@ -593,6 +749,18 @@ export class PlatinumLiveAssembler {
     this.#boxes = stagedBoxes;
     this.#currentBox =
       delta.currentBox >= 0 && delta.currentBox < GEN4_PC_BOX_COUNT ? delta.currentBox : null;
+
+    this.#traceObserver?.onPcDecision?.(
+      delta,
+      {
+        outcome: "accepted",
+        appliedBoxes: appliedBoxes ?? [],
+        retainedBoxes: retainedBoxes ?? [],
+        needsResync: hadInvalidBox,
+        diagnostics: diagnostics ?? [],
+      },
+      nowMs,
+    );
 
     if (!this.#lastState) {
       return { state: null, needsResync: hadInvalidBox };
@@ -616,21 +784,55 @@ export class PlatinumLiveAssembler {
 
   applyRamSnapshot(snap: BizHawkRamSnapshot, nowMs = Date.now()): LiveGameState | null {
     if (snap.epoch < this.#epoch) {
+      this.#traceObserver?.onRamDecision?.(
+        snap,
+        {
+          outcome: "stale_epoch",
+          scene: this.#lastState?.scene ?? null,
+          usedBattleParty: false,
+          retainedSavedParty: false,
+          effectiveBattleOutcomeCode: null,
+          diagnostics: [],
+        },
+        nowMs,
+      );
       return this.#lastState;
     }
     if (snap.epoch > this.#epoch) {
       this.#resetForEpoch(snap.epoch);
     } else if (snap.seq <= this.#lastRamSeq) {
+      this.#traceObserver?.onRamDecision?.(
+        snap,
+        {
+          outcome: "stale_seq",
+          scene: this.#lastState?.scene ?? null,
+          usedBattleParty: false,
+          retainedSavedParty: false,
+          effectiveBattleOutcomeCode: null,
+          diagnostics: [],
+        },
+        nowMs,
+      );
       return this.#lastState;
     }
     this.#lastRamSeq = snap.seq;
 
+    const diagnostics: DecodeDiagnostic[] = [];
+    const onDiagnostic = this.#traceObserver
+      ? (diag: DecodeDiagnostic) => {
+          diagnostics.push(diag);
+        }
+      : undefined;
+
     let warning: string | null = null;
+    let retainedSavedParty = false;
+    let usedBattleParty = false;
     let party = this.#lastConfirmedParty;
     if (snap.saveValid && snap.partyB64) {
       const decodedParty = decodeGen4PartyBuffer(
         Buffer.from(snap.partyB64, "base64"),
         this.#profile,
+        { diagSource: "save_party", onDiagnostic },
       );
       if (decodedParty) {
         party = decodedParty;
@@ -639,6 +841,7 @@ export class PlatinumLiveAssembler {
         this.#unsettledPartySinceMs = null;
       } else {
         // Overworld Pokemon_GetValue briefly XORs party slots in place; suppress brief 1-frame tears.
+        retainedSavedParty = true;
         this.#unsettledPartyCount += 1;
         this.#unsettledPartySinceMs ??= nowMs;
         if (this.#unsettledPartyCount >= 5 && nowMs - this.#unsettledPartySinceMs >= 1500) {
@@ -673,10 +876,11 @@ export class PlatinumLiveAssembler {
         const liveParty = decodeGen4PartyBuffer(
           Buffer.from(b.playerPartyB64, "base64"),
           this.#profile,
-          { allowReducedCapacity: true },
+          { allowReducedCapacity: true, diagSource: "battle_player", onDiagnostic },
         );
         if (liveParty && liveParty.length > 0) {
           party = liveParty;
+          usedBattleParty = true;
         }
       }
 
@@ -686,7 +890,7 @@ export class PlatinumLiveAssembler {
         const enemy1 = decodeGen4PartyBuffer(
           Buffer.from(b.enemyPartyB64, "base64"),
           this.#profile,
-          { allowReducedCapacity: true },
+          { allowReducedCapacity: true, diagSource: "battle_enemy", onDiagnostic },
         );
         if (enemy1) {
           enemy1Count = enemy1.length;
@@ -697,7 +901,7 @@ export class PlatinumLiveAssembler {
         const enemy2 = decodeGen4PartyBuffer(
           Buffer.from(b.enemy2PartyB64, "base64"),
           this.#profile,
-          { allowReducedCapacity: true },
+          { allowReducedCapacity: true, diagSource: "battle_enemy", onDiagnostic },
         );
         if (enemy2) {
           for (const mon of enemy2) {
@@ -807,6 +1011,18 @@ export class PlatinumLiveAssembler {
       warning,
     };
     this.#lastState = state;
+    this.#traceObserver?.onRamDecision?.(
+      snap,
+      {
+        outcome: "accepted",
+        scene,
+        usedBattleParty,
+        retainedSavedParty,
+        effectiveBattleOutcomeCode: battleState ? battleState.rawOutcomeCode : null,
+        diagnostics,
+      },
+      nowMs,
+    );
     return state;
   }
 }
