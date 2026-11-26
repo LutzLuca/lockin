@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "@effect/vitest";
 import { Effect, Exit, Option, Schema } from "effect";
 import {
+  BizHawkFrameParser,
   parseBizHawkBridgeLine,
   prepareAttemptBizHawkConfig,
   syncBackBizHawkPreferences,
@@ -13,6 +14,7 @@ import { LockinService } from "./service.ts";
 const TestBizHawkConfigSchema = Schema.fromJsonString(
   Schema.Struct({
     SoundEnabled: Schema.optional(Schema.Boolean),
+    RunLuaDuringTurbo: Schema.optional(Schema.Boolean),
     HotkeyBindings: Schema.optional(Schema.Record(Schema.String, Schema.String)),
     RecentRoms: Schema.optional(Schema.Unknown),
     PathEntries: Schema.optional(
@@ -53,6 +55,83 @@ describe("BizHawk bridge schema, wire framing & preference persistence", () => {
     }
   });
 
+  it("incrementally decodes split, coalesced, UTF-8, and RAM snapshot length-prefixed frames", () => {
+    const parser = new BizHawkFrameParser();
+    const snapJson = JSON.stringify({
+      type: "ram_snapshot",
+      profile: "cpud_rev0",
+      epoch: 1,
+      seq: 2,
+      frame: 120,
+      reason: "edge",
+      saveValid: true,
+      fieldActive: true,
+      runningFieldMap: 1,
+      trainer: { tid: 14295, sid: 16651, badges: 0 },
+      location: { mapHeaderId: 411, warpId: 0, x: 111, z: 870, facing: 1 },
+      partyB64: "AAAA",
+      battle: null,
+    });
+    const deltaJson = JSON.stringify({
+      type: "pc_boxes_delta",
+      profile: "cpud_rev0",
+      epoch: 1,
+      seq: 3,
+      frame: 120,
+      full: false,
+      currentBox: 0,
+      boxNamesB64: null,
+      boxes: [{ index: 0, dataB64: "AQID" }],
+    });
+    const frame1 = Buffer.from(`${Buffer.byteLength(snapJson, "utf8") + 1} ${snapJson}\n`, "utf8");
+    const frame2 = Buffer.from(
+      `${Buffer.byteLength(deltaJson, "utf8") + 1} ${deltaJson}\n`,
+      "utf8",
+    );
+    const combined = Buffer.concat([frame1, frame2]);
+
+    const part1 = parser.push(combined.subarray(0, 45));
+    expect(part1.messages).toHaveLength(0);
+    expect(part1.overflow).toBe(false);
+    expect(part1.protocolError).toBeNull();
+
+    const part2 = parser.push(combined.subarray(45));
+    expect(part2.overflow).toBe(false);
+    expect(part2.protocolError).toBeNull();
+    expect(part2.messages).toHaveLength(2);
+    expect(part2.messages[0]?.type).toBe("ram_snapshot");
+    expect(part2.messages[1]?.type).toBe("pc_boxes_delta");
+
+    const huge = parser.push(Buffer.from('999999 {"type":"heartbeat","frame":1}\n', "utf8"));
+    expect(huge.overflow).toBe(true);
+
+    // Three coalesced ~100 KiB baselines (>256 KiB combined) must drain without overflow.
+    const bigBox = "A".repeat(5440);
+    const bigDelta = JSON.stringify({
+      type: "pc_boxes_delta",
+      profile: "cpud_rev0",
+      epoch: 1,
+      seq: 1,
+      frame: 10,
+      full: true,
+      currentBox: 0,
+      boxNamesB64: null,
+      boxes: Array.from({ length: 18 }, (_, index) => ({ index, dataB64: bigBox })),
+    });
+    const bigFrame = Buffer.from(
+      `${Buffer.byteLength(bigDelta, "utf8") + 1} ${bigDelta}\n`,
+      "utf8",
+    );
+    const burst = parser.push(Buffer.concat([bigFrame, bigFrame, bigFrame]));
+    expect(burst.overflow).toBe(false);
+    expect(burst.protocolError).toBeNull();
+    expect(burst.messages).toHaveLength(3);
+
+    // Corrupted length-prefixed payload must surface a protocol error so RESYNC is requested.
+    const bad = parser.push(Buffer.from("12 {not-json!!}\n", "utf8"));
+    expect(bad.protocolError).not.toBeNull();
+  });
+
   it.effect(
     "preserves custom Save RAM paths, omitted SoundEnabled, and hotkeys while stripping attempt RecentRoms",
     () =>
@@ -86,6 +165,7 @@ describe("BizHawk bridge schema, wire framing & preference persistence", () => {
             readFile(snap1.attemptConfigPath, "utf8"),
           );
           const edited = yield* Schema.decodeUnknownEffect(TestBizHawkConfigSchema)(editedRaw);
+          expect(edited.RunLuaDuringTurbo).toBe(true);
           yield* Effect.tryPromise(() =>
             writeFile(
               snap1.attemptConfigPath,
@@ -104,6 +184,7 @@ describe("BizHawk bridge schema, wire framing & preference persistence", () => {
           const prefsCfg = yield* Schema.decodeUnknownEffect(TestBizHawkConfigSchema)(prefsRaw);
           expect(prefsCfg.HotkeyBindings?.["Fast Forward"]).toBe("Shift+Tab");
           expect(prefsCfg.SoundEnabled).toBeUndefined();
+          expect(prefsCfg.RunLuaDuringTurbo).toBeUndefined();
           expect(prefsCfg.RecentRoms).toBeUndefined();
           const restoredPath = prefsCfg.PathEntries?.Paths.find(
             (p) => p.System === "NDS" && p.Type === "Save RAM",

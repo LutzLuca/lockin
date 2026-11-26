@@ -12,7 +12,10 @@ export class BizHawkError extends Data.TaggedError("BizHawkError")<{
   readonly cause?: unknown;
 }> {}
 
-const MAX_SOCKET_BUFFER_BYTES = 64 * 1024;
+const MAX_MESSAGE_BYTES = 192 * 1024;
+const MAX_SOCKET_BUFFER_BYTES = 256 * 1024;
+
+export type BizHawkMemoryProfile = "cpud_rev0";
 
 const BridgeHello = Schema.Struct({
   type: Schema.Literal("hello"),
@@ -65,6 +68,79 @@ const BridgeErrorMsg = Schema.Struct({
   message: Schema.String,
 });
 
+const BridgeTrainerSchema = Schema.Struct({
+  tid: Schema.Number,
+  sid: Schema.Number,
+  badges: Schema.Number,
+});
+
+const BridgeLocationSchema = Schema.Struct({
+  mapHeaderId: Schema.Number,
+  warpId: Schema.Number,
+  x: Schema.Number,
+  z: Schema.Number,
+  facing: Schema.Number,
+});
+
+const BridgeBattleSchema = Schema.Struct({
+  dtoAddr: Schema.Number,
+  taskFunc: Schema.Number,
+  isWildTask: Schema.Boolean,
+  isSafariTask: Schema.Boolean,
+  isScriptedTask: Schema.Boolean,
+  execState: Schema.Number,
+  procState: Schema.Number,
+  inLiveLoop: Schema.Boolean,
+  battleType: Schema.Number,
+  liveResult: Schema.NullOr(Schema.Number),
+  dtoResult: Schema.Number,
+  terrain: Schema.Number,
+  mapLabel: Schema.Number,
+  mapHeaderId: Schema.Number,
+  caughtBattlerIdx: Schema.Number,
+  battleStatusFlags: Schema.Number,
+  activeSlots: Schema.NullOr(Schema.Array(Schema.Number)),
+  playerPartyB64: Schema.NullOr(Schema.String),
+  enemyPartyB64: Schema.NullOr(Schema.String),
+  partnerPartyB64: Schema.NullOr(Schema.String),
+  enemy2PartyB64: Schema.NullOr(Schema.String),
+});
+
+export const BridgeRamSnapshot = Schema.Struct({
+  type: Schema.Literal("ram_snapshot"),
+  profile: Schema.Literal("cpud_rev0"),
+  epoch: Schema.Number,
+  seq: Schema.Number,
+  frame: Schema.Number,
+  reason: Schema.Literals(["init", "edge", "heartbeat", "restore"]),
+  saveValid: Schema.Boolean,
+  fieldActive: Schema.Boolean,
+  runningFieldMap: Schema.Number,
+  trainer: Schema.NullOr(BridgeTrainerSchema),
+  location: Schema.NullOr(BridgeLocationSchema),
+  partyB64: Schema.NullOr(Schema.String),
+  battle: Schema.NullOr(BridgeBattleSchema),
+});
+export type BizHawkRamSnapshot = Schema.Schema.Type<typeof BridgeRamSnapshot>;
+
+const BridgePcBoxEntry = Schema.Struct({
+  index: Schema.Number,
+  dataB64: Schema.String,
+});
+
+export const BridgePcBoxesDelta = Schema.Struct({
+  type: Schema.Literal("pc_boxes_delta"),
+  profile: Schema.Literal("cpud_rev0"),
+  epoch: Schema.Number,
+  seq: Schema.Number,
+  frame: Schema.Number,
+  full: Schema.Boolean,
+  currentBox: Schema.Number,
+  boxNamesB64: Schema.NullOr(Schema.String),
+  boxes: Schema.Array(BridgePcBoxEntry),
+});
+export type BizHawkPcBoxesDelta = Schema.Schema.Type<typeof BridgePcBoxesDelta>;
+
 export const BizHawkBridgeMessage = Schema.Union([
   BridgeHello,
   BridgeHeartbeat,
@@ -75,6 +151,8 @@ export const BizHawkBridgeMessage = Schema.Union([
   BridgeFlushed,
   BridgeClosing,
   BridgeErrorMsg,
+  BridgeRamSnapshot,
+  BridgePcBoxesDelta,
 ]);
 
 export type BizHawkBridgeMessage = Schema.Schema.Type<typeof BizHawkBridgeMessage>;
@@ -103,6 +181,133 @@ export function parseBizHawkBridgeLine(line: string): Option.Option<BizHawkBridg
   }
 
   return Option.none();
+}
+
+export interface FrameParseResult {
+  readonly messages: readonly BizHawkBridgeMessage[];
+  readonly overflow: boolean;
+  readonly protocolError: string | null;
+}
+
+/** Incremental binary framing parser for BizHawk SocketServer `<utf8ByteLen> <payload>` streams. */
+export class BizHawkFrameParser {
+  #buf: Buffer = Buffer.alloc(0);
+
+  reset(): void {
+    this.#buf = Buffer.alloc(0);
+  }
+
+  push(chunk: Buffer): FrameParseResult {
+    // Reject single hostile chunks far beyond any coalesced burst before concatenating.
+    if (chunk.length > MAX_SOCKET_BUFFER_BYTES * 8) {
+      this.reset();
+      return { messages: [], overflow: true, protocolError: null };
+    }
+    this.#buf = this.#buf.length === 0 ? chunk : Buffer.concat([this.#buf, chunk]);
+
+    const messages: BizHawkBridgeMessage[] = [];
+    let offset = 0;
+
+    while (offset < this.#buf.length) {
+      while (
+        offset < this.#buf.length &&
+        (this.#buf[offset] === 0x0a || this.#buf[offset] === 0x0d)
+      ) {
+        offset++;
+      }
+      if (offset >= this.#buf.length) break;
+
+      const firstByte = this.#buf[offset] ?? 0;
+
+      // Length-prefixed BizHawk wire frame: `<decimalByteLen> <exact utf8 bytes>`
+      if (firstByte >= 0x30 && firstByte <= 0x39) {
+        const spaceIdx = this.#buf.indexOf(0x20, offset);
+        if (spaceIdx === -1) {
+          if (this.#buf.length - offset > 10) {
+            this.reset();
+            return {
+              messages,
+              overflow: false,
+              protocolError: "Malformed length prefix from BizHawk bridge.",
+            };
+          }
+          break;
+        }
+        const lenStr = this.#buf.subarray(offset, spaceIdx).toString("ascii");
+        if (!/^\d{1,7}$/.test(lenStr)) {
+          this.reset();
+          return {
+            messages,
+            overflow: false,
+            protocolError: "Non-numeric length prefix from BizHawk bridge.",
+          };
+        }
+        const declaredLen = Number(lenStr);
+        if (declaredLen <= 0 || declaredLen > MAX_MESSAGE_BYTES) {
+          this.reset();
+          return {
+            messages,
+            overflow: true,
+            protocolError: `BizHawk bridge frame size ${declaredLen} exceeds limit.`,
+          };
+        }
+        const payloadStart = spaceIdx + 1;
+        const payloadEnd = payloadStart + declaredLen;
+        if (payloadEnd > this.#buf.length) {
+          break;
+        }
+        const payload = this.#buf.subarray(payloadStart, payloadEnd).toString("utf8").trim();
+        const parsed = decodeBridgeMessage(payload);
+        if (Option.isNone(parsed)) {
+          this.reset();
+          return {
+            messages,
+            overflow: false,
+            protocolError: "Corrupted or invalid frame payload from BizHawk bridge.",
+          };
+        }
+        messages.push(parsed.value);
+        offset = payloadEnd;
+        continue;
+      }
+
+      // Raw newline-delimited JSON fallback
+      if (firstByte === 0x7b) {
+        const nlIdx = this.#buf.indexOf(0x0a, offset);
+        if (nlIdx === -1) break;
+        const line = this.#buf.subarray(offset, nlIdx).toString("utf8").trim();
+        const parsed = decodeBridgeMessage(line);
+        if (Option.isSome(parsed)) {
+          messages.push(parsed.value);
+        }
+        offset = nlIdx + 1;
+        continue;
+      }
+
+      // Unexpected byte; resync at next newline if present, otherwise discard.
+      const nextNl = this.#buf.indexOf(0x0a, offset);
+      if (nextNl === -1) {
+        this.reset();
+        return {
+          messages,
+          overflow: false,
+          protocolError: "Unexpected framing byte from BizHawk bridge.",
+        };
+      }
+      offset = nextNl + 1;
+    }
+
+    if (offset > 0) {
+      this.#buf = offset >= this.#buf.length ? Buffer.alloc(0) : this.#buf.subarray(offset);
+    }
+
+    if (this.#buf.length > MAX_SOCKET_BUFFER_BYTES) {
+      this.reset();
+      return { messages, overflow: true, protocolError: null };
+    }
+
+    return { messages, overflow: false, protocolError: null };
+  }
 }
 
 const JsonObjectSchema = Schema.Record(Schema.String, Schema.Unknown);
@@ -140,6 +345,8 @@ export interface BizHawkPrefSnapshot {
   readonly mutedForSession: boolean;
   readonly hadSoundEnabled: boolean;
   readonly originalSoundEnabled: unknown;
+  readonly hadRunLuaDuringTurbo: boolean;
+  readonly originalRunLuaDuringTurbo: unknown;
   readonly hadRecentRoms: boolean;
   readonly originalRecentRoms: unknown;
   readonly hadRecentLua: boolean;
@@ -292,6 +499,7 @@ export function prepareAttemptBizHawkConfig(
     }
 
     const attemptConfig = withPathEntries(basePrefs, paths);
+    attemptConfig["RunLuaDuringTurbo"] = true;
     if (headlessMute) {
       attemptConfig["SoundEnabled"] = false;
     }
@@ -306,6 +514,8 @@ export function prepareAttemptBizHawkConfig(
       mutedForSession: headlessMute,
       hadSoundEnabled: "SoundEnabled" in basePrefs,
       originalSoundEnabled: basePrefs["SoundEnabled"],
+      hadRunLuaDuringTurbo: "RunLuaDuringTurbo" in basePrefs,
+      originalRunLuaDuringTurbo: basePrefs["RunLuaDuringTurbo"],
       hadRecentRoms: "RecentRoms" in basePrefs,
       originalRecentRoms: basePrefs["RecentRoms"],
       hadRecentLua: "RecentLua" in basePrefs,
@@ -350,6 +560,12 @@ export function syncBackBizHawkPreferences(
       }
     }
 
+    if (snapshot.hadRunLuaDuringTurbo) {
+      sanitized["RunLuaDuringTurbo"] = snapshot.originalRunLuaDuringTurbo;
+    } else {
+      delete sanitized["RunLuaDuringTurbo"];
+    }
+
     if (snapshot.hadRecentRoms) {
       sanitized["RecentRoms"] = snapshot.originalRecentRoms;
     } else {
@@ -366,11 +582,15 @@ export function syncBackBizHawkPreferences(
   });
 }
 
-function buildBridgeConfigLua(restoreCheckpointPath: string | null): string {
+function buildBridgeConfigLua(
+  restoreCheckpointPath: string | null,
+  memoryProfile: BizHawkMemoryProfile | null,
+): string {
   const restoreLiteral = restoreCheckpointPath
     ? JSON.stringify(restoreCheckpointPath.replaceAll("\\", "/"))
     : "nil";
-  return `return { restorePath = ${restoreLiteral} }\n`;
+  const profileLiteral = memoryProfile ? JSON.stringify(memoryProfile) : "nil";
+  return `return { restorePath = ${restoreLiteral}, profile = ${profileLiteral} }\n`;
 }
 
 export interface BizHawkLaunchOptions {
@@ -381,9 +601,12 @@ export interface BizHawkLaunchOptions {
   readonly attemptDir: string;
   readonly romPath: string;
   readonly restoreCheckpointPath: string | null;
+  readonly memoryProfile?: BizHawkMemoryProfile | null;
   readonly headlessMute?: boolean;
   readonly onStatusChange: (status: LiveSessionStatus) => void;
   readonly onCheckpointSaved: (checkpointPath: string, atMs: number) => Promise<void>;
+  readonly onRamSnapshot?: (snapshot: BizHawkRamSnapshot) => void;
+  readonly onPcBoxesDelta?: (delta: BizHawkPcBoxesDelta) => void;
 }
 
 export function createIdleSessionStatus(): LiveSessionStatus {
@@ -409,7 +632,7 @@ export class BizHawkSession {
   #socket: Socket | null = null;
   #child: ChildProcess | null = null;
   #prefSnapshot: BizHawkPrefSnapshot | null = null;
-  #buffer = "";
+  #frameParser = new BizHawkFrameParser();
   #luaConsoleHidden = false;
   #hideConsoleTimer: NodeJS.Timeout | null = null;
   #prefsSyncPromise: Promise<void> | null = null;
@@ -465,7 +688,10 @@ export class BizHawkSession {
     const bridgeLuaPath = join(this.#options.attemptDir, "lockin-bridge.lua");
     await writeFile(
       configLuaPath,
-      buildBridgeConfigLua(this.#options.restoreCheckpointPath),
+      buildBridgeConfigLua(
+        this.#options.restoreCheckpointPath,
+        this.#options.memoryProfile ?? null,
+      ),
       "utf8",
     );
     await writeFile(bridgeLuaPath, bizhawkBridgeLua, "utf8");
@@ -687,9 +913,8 @@ export class BizHawkSession {
           this.#socket.destroy();
         }
         this.#socket = socket;
-        this.#buffer = "";
-        socket.setEncoding("utf8");
-        socket.on("data", (chunk: string) => {
+        this.#frameParser.reset();
+        socket.on("data", (chunk: Buffer) => {
           this.#handleIncomingData(chunk);
         });
         const handleDrop = () => {
@@ -720,20 +945,19 @@ export class BizHawkSession {
     });
   }
 
-  #handleIncomingData(chunk: string): void {
-    this.#buffer += chunk;
-    if (Buffer.byteLength(this.#buffer, "utf8") > MAX_SOCKET_BUFFER_BYTES) {
-      this.#buffer = "";
-      this.#emit({ errorMessage: "Bridge received an oversized frame; buffer reset." });
-      return;
+  #handleIncomingData(chunk: Buffer): void {
+    const { messages, overflow, protocolError } = this.#frameParser.push(chunk);
+    for (const msg of messages) {
+      this.#handleMessage(msg);
     }
-    const lines = this.#buffer.split(/\r?\n/);
-    this.#buffer = lines.pop() ?? "";
-    for (const line of lines) {
-      const parsed = parseBizHawkBridgeLine(line);
-      if (Option.isSome(parsed)) {
-        this.#handleMessage(parsed.value);
-      }
+    if (overflow) {
+      this.#sendCommand("RESYNC");
+      this.#emit({
+        errorMessage: protocolError ?? "Bridge received an oversized frame; resync requested.",
+      });
+    } else if (protocolError) {
+      this.#sendCommand("RESYNC");
+      this.#emit({ errorMessage: protocolError });
     }
   }
 
@@ -795,6 +1019,26 @@ export class BizHawkSession {
           restoreFailed: true,
           errorMessage: `Failed to restore saved checkpoint (${msg.message}). Saving is paused to avoid overwriting progress.`,
         });
+        return;
+      }
+      case "ram_snapshot": {
+        this.#emit({
+          state: "connected",
+          frameCount: msg.frame,
+          connectedAtMs: this.#status.connectedAtMs ?? now,
+          lastHeartbeatMs: now,
+        });
+        this.#options.onRamSnapshot?.(msg);
+        return;
+      }
+      case "pc_boxes_delta": {
+        this.#emit({
+          state: "connected",
+          frameCount: msg.frame,
+          connectedAtMs: this.#status.connectedAtMs ?? now,
+          lastHeartbeatMs: now,
+        });
+        this.#options.onPcBoxesDelta?.(msg);
         return;
       }
       case "flushed":

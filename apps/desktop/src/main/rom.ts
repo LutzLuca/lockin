@@ -135,7 +135,18 @@ function hashFileSha256(filePath: string): Promise<string> {
   });
 }
 
-export function inspectRomFile(filePath: string): Effect.Effect<RomIdentity, RomInspectError> {
+export interface RomHeaderInfo {
+  readonly system: GameSystem;
+  readonly gameId: GameId;
+  readonly headerTitle: string;
+  readonly gameCode: string;
+  readonly makerCode: string;
+  readonly revision: number;
+  readonly language: RomLanguage;
+  readonly sizeBytes: number;
+}
+
+export function inspectRomHeader(filePath: string): Effect.Effect<RomHeaderInfo, RomInspectError> {
   return Effect.tryPromise({
     try: async () => {
       const ext = extname(filePath).toLowerCase();
@@ -174,7 +185,6 @@ export function inspectRomFile(filePath: string): Effect.Effect<RomIdentity, Rom
         throw new Error(`File does not have a valid ${system.toUpperCase()} ROM header.`);
       }
 
-      const sha256 = await hashFileSha256(filePath);
       return {
         system,
         gameId: parsed.gameId,
@@ -183,7 +193,6 @@ export function inspectRomFile(filePath: string): Effect.Effect<RomIdentity, Rom
         makerCode: parsed.makerCode,
         revision: parsed.revision,
         language: parsed.language,
-        sha256,
         sizeBytes: info.size,
       };
     },
@@ -192,5 +201,23 @@ export function inspectRomFile(filePath: string): Effect.Effect<RomIdentity, Rom
         message: cause instanceof Error ? cause.message : String(cause),
         cause,
       }),
+  });
+}
+
+export function inspectRomFile(filePath: string): Effect.Effect<RomIdentity, RomInspectError> {
+  return Effect.gen(function* () {
+    const header = yield* inspectRomHeader(filePath);
+    const sha256 = yield* Effect.tryPromise({
+      try: () => hashFileSha256(filePath),
+      catch: (cause) =>
+        new RomInspectError({
+          message: cause instanceof Error ? cause.message : String(cause),
+          cause,
+        }),
+    });
+    return {
+      ...header,
+      sha256,
+    };
   });
 }

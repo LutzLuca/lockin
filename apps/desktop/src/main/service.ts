@@ -14,10 +14,10 @@ import type {
   ToolStatus,
 } from "@lockin/domain";
 import { Effect, Layer, ManagedRuntime } from "effect";
-import { BizHawkSession, createIdleSessionStatus } from "./bizhawk.ts";
+import { BizHawkSession, createIdleSessionStatus, type BizHawkMemoryProfile } from "./bizhawk.ts";
 import { LockinDb, type LockinDbService } from "./db.ts";
 import { detectJavaVersion, runRandomizer } from "./randomizer.ts";
-import { inspectRomFile } from "./rom.ts";
+import { inspectRomFile, inspectRomHeader } from "./rom.ts";
 
 export class LockinService {
   readonly #dataDir: string;
@@ -307,6 +307,17 @@ export class LockinService {
         throw new Error(`Attempt not found: ${attemptId}`);
       }
 
+      const romHeader = await this.#runtime
+        .runPromise(inspectRomHeader(attempt.romPath))
+        .catch(() => null);
+      const memoryProfile: BizHawkMemoryProfile | null =
+        romHeader &&
+        romHeader.system === "nds" &&
+        romHeader.gameCode === "CPUD" &&
+        romHeader.revision === 0
+          ? "cpud_rev0"
+          : null;
+
       session = new BizHawkSession({
         bizhawkExePath: settings.bizhawkPath,
         dataDir: this.#dataDir,
@@ -315,6 +326,7 @@ export class LockinService {
         attemptDir: attempt.attemptDir,
         romPath: attempt.romPath,
         restoreCheckpointPath: attempt.latestCheckpointPath,
+        memoryProfile,
         headlessMute,
         onStatusChange: (status) => {
           this.#lastStatus = status;
