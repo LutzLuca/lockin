@@ -1,0 +1,1056 @@
+import type {
+  AttemptEventPayload,
+  AttemptEventRecord,
+  DecodedPartyPokemon,
+  LiveGameState,
+} from "@lockin/domain";
+import { describe, expect, it } from "vitest";
+import { gen4FamilyRoots, getGen4FamilyRoot } from "../gen4/families.ts";
+import { projectAttemptState } from "./projector.ts";
+
+let nextSeq = 1;
+function makeEvent(
+  payload: AttemptEventPayload,
+  overrides: Partial<AttemptEventRecord> = {},
+): AttemptEventRecord {
+  const seq = overrides.seq ?? nextSeq++;
+  return {
+    id: overrides.id ?? `ev-${seq}`,
+    attemptId: "attempt-1",
+    seq,
+    source: payload.type === "player_correction" ? "player" : "auto",
+    epoch: 1,
+    frame: seq * 60,
+    createdAtMs: 1_700_000_000_000 + seq * 1000,
+    payload,
+    ...overrides,
+  };
+}
+
+function makePartyMon(overrides: Partial<DecodedPartyPokemon> = {}): DecodedPartyPokemon {
+  const pid = overrides.pid ?? 0x11111111;
+  const otId = overrides.otId ?? 12345;
+  return {
+    identityKey: `${pid.toString(16).padStart(8, "0")}:${otId.toString(16).padStart(8, "0")}`,
+    instanceKey: `${pid.toString(16).padStart(8, "0")}:${otId.toString(16).padStart(8, "0")}:0`,
+    pid,
+    otId,
+    speciesId: 166,
+    speciesName: "LEDIAN",
+    nickname: "LEDIAN",
+    displayName: "LEDIAN",
+    isNicknamed: false,
+    isEgg: false,
+    isShiny: false,
+    gender: "male",
+    form: 0,
+    abilityId: 1,
+    abilityName: null,
+    heldItemId: 0,
+    heldItemName: null,
+    metLocationId: 16,
+    metLocationName: "Route 201",
+    eggLocationId: 0,
+    eggLocationName: null,
+    metLevel: 5,
+    originGameId: 12,
+    slot: 0,
+    level: 5,
+    hp: 20,
+    maxHp: 20,
+    statusRaw: 0,
+    statusConditions: [],
+    ...overrides,
+  };
+}
+
+function makeLiveState(overrides: Partial<LiveGameState> = {}): LiveGameState {
+  return {
+    profile: "cpud_rev0",
+    epoch: 1,
+    seq: 1,
+    frame: 100,
+    updatedAtMs: 1_700_000_050_000,
+    scene: "overworld",
+    trainer: { tid: 12345, sid: 54321, badges: 0, badgeCount: 0 },
+    location: { mapHeaderId: 356, locationId: 17, name: "Route 202", settled: true },
+    hasPokeballs: true,
+    party: [],
+    boxedCount: 0,
+    currentBox: 0,
+    boxedPokemon: [],
+    battle: null,
+    warning: null,
+    ...overrides,
+  };
+}
+
+describe("gen4FamilyRoots", () => {
+  it("maps every entry directly to a canonical fixed-point root", () => {
+    for (const [speciesStr, root] of Object.entries(gen4FamilyRoots)) {
+      const speciesId = Number(speciesStr);
+      expect(speciesId).toBeGreaterThanOrEqual(1);
+      expect(speciesId).toBeLessThanOrEqual(493);
+      expect(gen4FamilyRoots[root]).toBeUndefined();
+      expect(getGen4FamilyRoot(speciesId)).toBe(root);
+    }
+  });
+
+  it("unifies branched and baby evolution families across Gen I-IV", () => {
+    // Eevee + 7 Gen IV evolutions
+    for (const id of [133, 134, 135, 136, 196, 197, 470, 471]) {
+      expect(getGen4FamilyRoot(id)).toBe(133);
+    }
+    // Ralts -> Kirlia -> Gardevoir / Gallade
+    for (const id of [280, 281, 282, 475]) {
+      expect(getGen4FamilyRoot(id)).toBe(280);
+    }
+    // Pichu / Pikachu / Raichu
+    for (const id of [172, 25, 26]) {
+      expect(getGen4FamilyRoot(id)).toBe(25);
+    }
+    // Nincada / Ninjask / Shedinja
+    for (const id of [290, 291, 292]) {
+      expect(getGen4FamilyRoot(id)).toBe(290);
+    }
+    // Wurmple branches
+    for (const id of [265, 266, 267, 268, 269]) {
+      expect(getGen4FamilyRoot(id)).toBe(265);
+    }
+    // Budew / Roselia / Roserade
+    for (const id of [406, 315, 407]) {
+      expect(getGen4FamilyRoot(id)).toBe(315);
+    }
+    // Snorunt / Glalie / Froslass
+    for (const id of [361, 362, 478]) {
+      expect(getGen4FamilyRoot(id)).toBe(361);
+    }
+    // Tyrogue / Hitmonlee / Hitmonchan / Hitmontop
+    for (const id of [236, 106, 107, 237]) {
+      expect(getGen4FamilyRoot(id)).toBe(106);
+    }
+  });
+});
+
+describe("projectAttemptState", () => {
+  it("enforces deaths and failed encounters only after challenge_started", () => {
+    nextSeq = 1;
+    const events: AttemptEventRecord[] = [
+      makeEvent({
+        type: "pokemon_obtained",
+        pokemonId: "mon-starter",
+        identityKey: "11111111:00003039",
+        instanceKey: "11111111:00003039:0",
+        speciesId: 393,
+        speciesName: "PLINFA",
+        nickname: "PLINFA",
+        displayName: "PLINFA",
+        isShiny: false,
+        isEgg: false,
+        metLocationId: 16,
+        metLocationName: "Route 201",
+        eggLocationId: 0,
+        eggLocationName: null,
+        originKind: "starter",
+        areaKey: "loc:16",
+        areaName: "Route 201",
+        sourcePokemonId: null,
+        sourceSpeciesId: null,
+        linkedEncounterEventId: null,
+      }),
+      // Opening rival faint + wipe before Poké Balls
+      makeEvent({
+        type: "pokemon_fainted",
+        pokemonId: "mon-starter",
+        speciesId: 393,
+        speciesName: "PLINFA",
+        displayName: "PLINFA",
+        level: 5,
+        areaKey: "loc:16",
+        areaName: "Route 201",
+        inBattle: true,
+        battleKind: "trainer",
+        opponentSpeciesId: 387,
+        opponentSpeciesName: "CHELAST",
+      }),
+      makeEvent({
+        type: "party_wipe_detected",
+        areaKey: "loc:16",
+        areaName: "Route 201",
+        inBattle: true,
+        battleKind: "trainer",
+        faintedPokemonIds: ["mon-starter"],
+      }),
+      // Pre-Poké-Ball wild KO on Route 201 should NOT consume Route 201 or exclude Starly
+      makeEvent({
+        type: "encounter_resolved",
+        areaKey: "loc:16",
+        areaName: "Route 201",
+        mapHeaderId: 355,
+        locationId: 16,
+        encounterKind: "wild",
+        speciesId: 396,
+        speciesName: "STARALILI",
+        level: 2,
+        isShiny: false,
+        outcome: "win",
+        caughtPokemonId: null,
+      }),
+      // Player receives Poké Balls -> rules now enforced
+      makeEvent({
+        type: "challenge_started",
+        trigger: "pokeballs_obtained",
+        areaKey: "loc:17",
+        areaName: "Route 202",
+      }),
+      // Now knocking out Starly on Route 201 DOES fail the slot and excludes Starly family
+      makeEvent({
+        type: "encounter_resolved",
+        areaKey: "loc:16",
+        areaName: "Route 201",
+        mapHeaderId: 355,
+        locationId: 16,
+        encounterKind: "wild",
+        speciesId: 396,
+        speciesName: "STARALILI",
+        level: 3,
+        isShiny: false,
+        outcome: "win",
+        caughtPokemonId: null,
+      }),
+      // Fainting after Poké Balls kills the starter
+      makeEvent({
+        type: "pokemon_fainted",
+        pokemonId: "mon-starter",
+        speciesId: 393,
+        speciesName: "PLINFA",
+        displayName: "PLINFA",
+        level: 6,
+        areaKey: "loc:17",
+        areaName: "Route 202",
+        inBattle: true,
+        battleKind: "wild",
+        opponentSpeciesId: 403,
+        opponentSpeciesName: "SHEINUX",
+      }),
+    ];
+
+    const preView = projectAttemptState("attempt-1", events.slice(0, 4));
+    expect(preView.challengeStarted).toBe(false);
+    expect(preView.pokemon[0]?.status).toBe("alive");
+    expect(preView.pokemon[0]?.preChallengeFaints).toBe(1);
+    expect(preView.areaSlots).toHaveLength(0);
+    expect(preView.excludedFamilyRootIds).toEqual([393]);
+    expect(preView.wipes).toHaveLength(1);
+    expect(preView.wipes[0]?.enforced).toBe(false);
+    expect(preView.warnings.some((w) => w.code === "party_wipe")).toBe(false);
+
+    const postView = projectAttemptState("attempt-1", events);
+    expect(postView.challengeStarted).toBe(true);
+    expect(postView.challengeStartTrigger).toBe("pokeballs_obtained");
+    expect(postView.pokemon[0]?.status).toBe("dead");
+    expect(postView.pokemon[0]?.death?.opponentSpeciesName).toBe("SHEINUX");
+    expect(postView.areaSlots).toHaveLength(1);
+    expect(postView.areaSlots[0]?.status).toBe("failed");
+    expect(postView.areaSlots[0]?.failedEncounter?.speciesId).toBe(396);
+    expect(postView.excludedFamilyRootIds).toEqual([393, 396]);
+  });
+
+  it("handles whole-family dupes rerolls, eligible failed exclusions, and grinding isolation", () => {
+    nextSeq = 1;
+    const events: AttemptEventRecord[] = [
+      makeEvent({
+        type: "challenge_started",
+        trigger: "pokeballs_obtained",
+        areaKey: "loc:17",
+        areaName: "Route 202",
+      }),
+      // Eligible failed Raichu (26 -> root 25) on Route 202
+      makeEvent({
+        type: "encounter_resolved",
+        areaKey: "loc:17",
+        areaName: "Route 202",
+        mapHeaderId: 356,
+        locationId: 17,
+        encounterKind: "wild",
+        speciesId: 26,
+        speciesName: "RAICHU",
+        level: 4,
+        isShiny: false,
+        outcome: "win",
+        caughtPokemonId: null,
+      }),
+      // Grinding KO on already-failed Route 202 with Bidoof (399) must NOT exclude 399
+      makeEvent({
+        type: "encounter_resolved",
+        areaKey: "loc:17",
+        areaName: "Route 202",
+        mapHeaderId: 356,
+        locationId: 17,
+        encounterKind: "wild",
+        speciesId: 399,
+        speciesName: "BIDIZA",
+        level: 4,
+        isShiny: false,
+        outcome: "win",
+        caughtPokemonId: null,
+      }),
+      // Pichu (172 -> root 25) on Route 203 is a duplicate reroll: Route 203 stays open!
+      makeEvent({
+        type: "encounter_resolved",
+        areaKey: "loc:18",
+        areaName: "Route 203",
+        mapHeaderId: 357,
+        locationId: 18,
+        encounterKind: "wild",
+        speciesId: 172,
+        speciesName: "PICHU",
+        level: 5,
+        isShiny: false,
+        outcome: "fled",
+        caughtPokemonId: null,
+      }),
+      // Catching Bidoof (399) on Route 203 succeeds with zero dupe warnings!
+      makeEvent({
+        type: "pokemon_obtained",
+        pokemonId: "mon-bidoof",
+        identityKey: "22222222:00003039",
+        instanceKey: "22222222:00003039:0",
+        speciesId: 399,
+        speciesName: "BIDIZA",
+        nickname: "BIDIZA",
+        displayName: "BIDIZA",
+        isShiny: false,
+        isEgg: false,
+        metLocationId: 18,
+        metLocationName: "Route 203",
+        eggLocationId: 0,
+        eggLocationName: null,
+        originKind: "wild_capture",
+        areaKey: "loc:18",
+        areaName: "Route 203",
+        sourcePokemonId: null,
+        sourceSpeciesId: null,
+        linkedEncounterEventId: "enc-203",
+      }),
+      makeEvent(
+        {
+          type: "encounter_resolved",
+          areaKey: "loc:18",
+          areaName: "Route 203",
+          mapHeaderId: 357,
+          locationId: 18,
+          encounterKind: "wild",
+          speciesId: 399,
+          speciesName: "BIDIZA",
+          level: 5,
+          isShiny: false,
+          outcome: "captured",
+          caughtPokemonId: "mon-bidoof",
+        },
+        { id: "enc-203" },
+      ),
+    ];
+
+    const view = projectAttemptState("attempt-1", events);
+    const route202 = view.areaSlots.find((s) => s.areaKey === "loc:17");
+    const route203 = view.areaSlots.find((s) => s.areaKey === "loc:18");
+
+    expect(route202?.status).toBe("failed");
+    expect(route202?.failedEncounter?.familyRootId).toBe(25);
+    expect(route203?.status).toBe("caught");
+    expect(route203?.primaryPokemonId).toBe("mon-bidoof");
+    expect(route203?.rerolls).toHaveLength(1);
+    expect(route203?.rerolls[0]?.speciesId).toBe(172);
+    expect(view.excludedFamilyRootIds).toEqual([25, 399]);
+    expect(view.warnings).toHaveLength(0);
+  });
+
+  it("handles 6/6 delayed PC captures, separate static slots, and shiny alternatives", () => {
+    nextSeq = 1;
+    const events: AttemptEventRecord[] = [
+      makeEvent({
+        type: "challenge_started",
+        trigger: "pokeballs_obtained",
+        areaKey: "loc:50",
+        areaName: "Alte Villa",
+      }),
+      // Delayed PC capture: encounter_resolved arrives BEFORE pokemon_obtained
+      makeEvent(
+        {
+          type: "encounter_resolved",
+          areaKey: "loc:50",
+          areaName: "Alte Villa",
+          mapHeaderId: 300,
+          locationId: 50,
+          encounterKind: "wild",
+          speciesId: 92,
+          speciesName: "NEBULAK",
+          level: 14,
+          isShiny: false,
+          outcome: "captured",
+          caughtPokemonId: null,
+        },
+        { id: "enc-pc-1" },
+      ),
+      makeEvent({
+        type: "pokemon_obtained",
+        pokemonId: "mon-gastly",
+        identityKey: "33333333:00003039",
+        instanceKey: "33333333:00003039:0",
+        speciesId: 92,
+        speciesName: "NEBULAK",
+        nickname: "NEBULAK",
+        displayName: "NEBULAK",
+        isShiny: false,
+        isEgg: false,
+        metLocationId: 50,
+        metLocationName: "Alte Villa",
+        eggLocationId: 0,
+        eggLocationName: null,
+        originKind: "wild_capture",
+        areaKey: "loc:50",
+        areaName: "Alte Villa",
+        sourcePokemonId: null,
+        sourceSpeciesId: null,
+        linkedEncounterEventId: "enc-pc-1",
+      }),
+      // Static Rotom in the same location uses a separate static slot!
+      makeEvent({
+        type: "encounter_resolved",
+        areaKey: "loc:50",
+        areaName: "Alte Villa",
+        mapHeaderId: 300,
+        locationId: 50,
+        encounterKind: "static",
+        speciesId: 479,
+        speciesName: "ROTOM",
+        level: 20,
+        isShiny: false,
+        outcome: "win",
+        caughtPokemonId: null,
+      }),
+      // Shiny caught on the already-caught wild slot becomes an alternative with zero warnings
+      makeEvent({
+        type: "pokemon_obtained",
+        pokemonId: "mon-shiny-haunter",
+        identityKey: "44444444:00003039",
+        instanceKey: "44444444:00003039:0",
+        speciesId: 93,
+        speciesName: "ALPOLLO",
+        nickname: "GLITZER",
+        displayName: "GLITZER",
+        isShiny: true,
+        isEgg: false,
+        metLocationId: 50,
+        metLocationName: "Alte Villa",
+        eggLocationId: 0,
+        eggLocationName: null,
+        originKind: "wild_capture",
+        areaKey: "loc:50",
+        areaName: "Alte Villa",
+        sourcePokemonId: null,
+        sourceSpeciesId: null,
+        linkedEncounterEventId: "enc-shiny",
+      }),
+    ];
+
+    const view = projectAttemptState("attempt-1", events);
+    const wildSlot = view.areaSlots.find((s) => s.slotKey === "loc:50:wild:0");
+    const staticSlot = view.areaSlots.find((s) => s.slotKey === "loc:50:static:0");
+
+    expect(wildSlot?.status).toBe("caught");
+    expect(wildSlot?.primaryPokemonId).toBe("mon-gastly");
+    expect(wildSlot?.alternativePokemonIds).toEqual(["mon-shiny-haunter"]);
+    expect(staticSlot?.status).toBe("failed");
+    expect(staticSlot?.failedEncounter?.speciesId).toBe(479);
+    expect(view.warnings).toHaveLength(0);
+  });
+
+  it("tracks randomized evolutions and Shedinja split lineage", () => {
+    nextSeq = 1;
+    const events: AttemptEventRecord[] = [
+      makeEvent({
+        type: "pokemon_obtained",
+        pokemonId: "mon-nincada",
+        identityKey: "55555555:00003039",
+        instanceKey: "55555555:00003039:0",
+        speciesId: 290,
+        speciesName: "NINCADA",
+        nickname: "NINCADA",
+        displayName: "NINCADA",
+        isShiny: false,
+        isEgg: false,
+        metLocationId: 17,
+        metLocationName: "Route 202",
+        eggLocationId: 0,
+        eggLocationName: null,
+        originKind: "wild_capture",
+        areaKey: "loc:17",
+        areaName: "Route 202",
+        sourcePokemonId: null,
+        sourceSpeciesId: null,
+        linkedEncounterEventId: "enc-202",
+      }),
+      // Randomized evolution: Nincada -> Hariyama (297, family root 296)
+      makeEvent({
+        type: "pokemon_updated",
+        pokemonId: "mon-nincada",
+        change: "evolved",
+        fromSpeciesId: 290,
+        fromSpeciesName: "NINCADA",
+        toSpeciesId: 297,
+        toSpeciesName: "HARIYAMA",
+        nickname: "HARIYAMA",
+        displayName: "HARIYAMA",
+        metLocationId: 17,
+        metLocationName: "Route 202",
+        areaKey: "loc:18",
+        areaName: "Route 203",
+      }),
+      // Shedinja split on Route 203 should link to Route 202 slot, NOT claim Route 203
+      makeEvent({
+        type: "pokemon_obtained",
+        pokemonId: "mon-shedinja",
+        identityKey: "55555555:00003039",
+        instanceKey: "55555555:00003039:1",
+        speciesId: 292,
+        speciesName: "NINJATOM",
+        nickname: "NINJATOM",
+        displayName: "NINJATOM",
+        isShiny: false,
+        isEgg: false,
+        metLocationId: 17,
+        metLocationName: "Route 202",
+        eggLocationId: 0,
+        eggLocationName: null,
+        originKind: "shedinja_split",
+        areaKey: "loc:18",
+        areaName: "Route 203",
+        sourcePokemonId: "mon-nincada",
+        sourceSpeciesId: 297,
+        linkedEncounterEventId: null,
+      }),
+    ];
+
+    const view = projectAttemptState("attempt-1", events);
+    const parent = view.pokemon.find((m) => m.pokemonId === "mon-nincada");
+    const shedinja = view.pokemon.find((m) => m.pokemonId === "mon-shedinja");
+
+    expect(parent?.speciesHistory).toEqual([
+      { speciesId: 290, speciesName: "NINCADA" },
+      { speciesId: 297, speciesName: "HARIYAMA" },
+    ]);
+    expect(parent?.assignedSlot?.slotKey).toBe("loc:17:wild:0");
+    expect(shedinja?.unresolved).toBe(false);
+    expect(shedinja?.assignedSlot?.slotKey).toBe("loc:17:wild:0");
+    expect(shedinja?.assignedSlot?.isAlternative).toBe(true);
+    expect(view.areaSlots).toHaveLength(1);
+    expect(view.areaSlots[0]?.alternativePokemonIds).toEqual(["mon-shedinja"]);
+    expect(view.excludedFamilyRootIds).toEqual([290, 296]);
+  });
+
+  it("applies player corrections and overlays live state and encounter hints", () => {
+    nextSeq = 1;
+    const events: AttemptEventRecord[] = [
+      makeEvent({
+        type: "challenge_started",
+        trigger: "pokeballs_obtained",
+        areaKey: "loc:17",
+        areaName: "Route 202",
+      }),
+      makeEvent({
+        type: "pokemon_obtained",
+        pokemonId: "mon-gift",
+        identityKey: "11111111:00003039",
+        instanceKey: "11111111:00003039:0",
+        speciesId: 166,
+        speciesName: "LEDIAN",
+        nickname: "LEDIAN",
+        displayName: "LEDIAN",
+        isShiny: false,
+        isEgg: false,
+        metLocationId: 16,
+        metLocationName: "Route 201",
+        eggLocationId: 0,
+        eggLocationName: null,
+        originKind: "unclassified",
+        areaKey: "loc:16",
+        areaName: "Route 201",
+        sourcePokemonId: null,
+        sourceSpeciesId: null,
+        linkedEncounterEventId: null,
+      }),
+      makeEvent({
+        type: "pokemon_fainted",
+        pokemonId: "mon-gift",
+        speciesId: 166,
+        speciesName: "LEDIAN",
+        displayName: "LEDIAN",
+        level: 5,
+        areaKey: "loc:17",
+        areaName: "Route 202",
+        inBattle: true,
+        battleKind: "wild",
+        opponentSpeciesId: 403,
+        opponentSpeciesName: "SHEINUX",
+      }),
+    ];
+
+    const liveWithDeadInParty = makeLiveState({
+      party: [makePartyMon()],
+      battle: {
+        dtoAddr: 0x02200000,
+        kind: "wild",
+        isDouble: false,
+        isPartner: false,
+        inLiveLoop: true,
+        battleType: 0,
+        outcome: "in_progress",
+        rawOutcomeCode: 0,
+        mapHeaderId: 356,
+        locationName: "Route 202",
+        caughtBattlerIdx: 0,
+        activeSlots: [0, 0],
+        enemies: [
+          makePartyMon({
+            pid: 0x99999999,
+            speciesId: 165,
+            speciesName: "LEDYBA",
+            displayName: "LEDYBA",
+          }),
+        ],
+        activeEnemyIndices: [0],
+      },
+    });
+
+    const beforeFix = projectAttemptState("attempt-1", events, { liveState: liveWithDeadInParty });
+    expect(beforeFix.pokemon[0]?.unresolved).toBe(true);
+    expect(beforeFix.pokemon[0]?.status).toBe("dead");
+    expect(beforeFix.pokemon[0]?.location).toBe("party");
+    expect(beforeFix.warnings.map((w) => w.code)).toEqual([
+      "dead_in_party",
+      "unclassified_pokemon",
+    ]);
+    expect(beforeFix.liveEncounterHint?.slotStatus).toBe("open");
+    expect(beforeFix.liveEncounterHint?.enemies[0]?.isDuplicateFamily).toBe(true);
+
+    // Player revives Ledian and classifies it as Gift
+    const fixedEvents: AttemptEventRecord[] = [
+      ...events,
+      makeEvent({
+        type: "player_correction",
+        action: "revive_pokemon",
+        pokemonId: "mon-gift",
+        reason: "accidental misclick",
+      }),
+      makeEvent({
+        type: "player_correction",
+        action: "classify_pokemon",
+        pokemonId: "mon-gift",
+        slotKind: "gift",
+        areaKey: "loc:16",
+        areaName: "Route 201",
+        ignore: false,
+      }),
+    ];
+
+    const afterFix = projectAttemptState("attempt-1", fixedEvents, {
+      liveState: liveWithDeadInParty,
+    });
+    expect(afterFix.pokemon[0]?.status).toBe("alive");
+    expect(afterFix.pokemon[0]?.unresolved).toBe(false);
+    expect(afterFix.pokemon[0]?.assignedSlot?.slotKind).toBe("gift");
+    expect(afterFix.warnings).toHaveLength(0);
+
+    // Ignoring the Pokémon removes its family exclusion too
+    const ignoredEvents: AttemptEventRecord[] = [
+      ...fixedEvents,
+      makeEvent({
+        type: "player_correction",
+        action: "classify_pokemon",
+        pokemonId: "mon-gift",
+        slotKind: "gift",
+        areaKey: null,
+        areaName: null,
+        ignore: true,
+      }),
+    ];
+    const afterIgnore = projectAttemptState("attempt-1", ignoredEvents, {
+      liveState: liveWithDeadInParty,
+    });
+    expect(afterIgnore.pokemon[0]?.status).toBe("ignored");
+    expect(afterIgnore.excludedFamilyRootIds).toEqual([]);
+    expect(afterIgnore.liveEncounterHint?.enemies[0]?.isDuplicateFamily).toBe(false);
+  });
+
+  it("reopens failed area slots via override_area_slot and clears failed family exclusions", () => {
+    nextSeq = 1;
+    const events: AttemptEventRecord[] = [
+      makeEvent({
+        type: "challenge_started",
+        trigger: "pokeballs_obtained",
+        areaKey: "loc:17",
+        areaName: "Route 202",
+      }),
+      makeEvent({
+        type: "encounter_resolved",
+        areaKey: "loc:17",
+        areaName: "Route 202",
+        mapHeaderId: 356,
+        locationId: 17,
+        encounterKind: "wild",
+        speciesId: 403,
+        speciesName: "SHEINUX",
+        level: 4,
+        isShiny: false,
+        outcome: "win",
+        caughtPokemonId: null,
+      }),
+      makeEvent({
+        type: "player_correction",
+        action: "override_area_slot",
+        areaKey: "loc:17",
+        encounterKind: "wild",
+        status: "open",
+        reason: "reopen after rule check",
+      }),
+    ];
+
+    const view = projectAttemptState("attempt-1", events);
+    expect(view.areaSlots[0]?.status).toBe("open");
+    expect(view.areaSlots[0]?.failedEncounter).toBeNull();
+    expect(view.areaSlots[0]?.overridden).toBe(true);
+    expect(view.excludedFamilyRootIds).toEqual([]);
+  });
+
+  it("ignores unconfirmed outcomes, keeps routes open on duplicate catches, and preserves delayed shiny disposition", () => {
+    nextSeq = 1;
+    const events: AttemptEventRecord[] = [
+      makeEvent({
+        type: "challenge_started",
+        trigger: "pokeballs_obtained",
+        areaKey: "loc:17",
+        areaName: "Route 202",
+      }),
+      // Unconfirmed battle outcomes must NOT close an open route or add family exclusions.
+      makeEvent({
+        type: "encounter_resolved",
+        areaKey: "loc:17",
+        areaName: "Route 202",
+        mapHeaderId: 356,
+        locationId: 17,
+        encounterKind: "wild",
+        speciesId: 403,
+        speciesName: "SHEINUX",
+        level: 4,
+        isShiny: false,
+        outcome: "in_progress",
+        caughtPokemonId: null,
+      }),
+      makeEvent({
+        type: "encounter_resolved",
+        areaKey: "loc:17",
+        areaName: "Route 202",
+        mapHeaderId: 356,
+        locationId: 17,
+        encounterKind: "wild",
+        speciesId: 403,
+        speciesName: "SHEINUX",
+        level: 4,
+        isShiny: false,
+        outcome: "unknown",
+        caughtPokemonId: null,
+      }),
+      // Own starter Pikachu (25), then catch a duplicate Pichu (172 -> root 25) on open Route 202:
+      // route must STAY OPEN while warning about the duplicate catch!
+      makeEvent({
+        type: "pokemon_obtained",
+        pokemonId: "mon-pika",
+        identityKey: "10000001:00003039",
+        instanceKey: "10000001:00003039:0",
+        speciesId: 25,
+        speciesName: "PIKACHU",
+        nickname: "PIKACHU",
+        displayName: "PIKACHU",
+        isShiny: false,
+        isEgg: false,
+        metLocationId: 16,
+        metLocationName: "Route 201",
+        eggLocationId: 0,
+        eggLocationName: null,
+        originKind: "starter",
+        areaKey: "loc:16",
+        areaName: "Route 201",
+        sourcePokemonId: null,
+        sourceSpeciesId: null,
+        linkedEncounterEventId: null,
+      }),
+      makeEvent({
+        type: "pokemon_obtained",
+        pokemonId: "mon-dup-pichu",
+        identityKey: "10000002:00003039",
+        instanceKey: "10000002:00003039:0",
+        speciesId: 172,
+        speciesName: "PICHU",
+        nickname: "PICHU",
+        displayName: "PICHU",
+        isShiny: false,
+        isEgg: false,
+        metLocationId: 17,
+        metLocationName: "Route 202",
+        eggLocationId: 0,
+        eggLocationName: null,
+        originKind: "wild_capture",
+        areaKey: "loc:17",
+        areaName: "Route 202",
+        sourcePokemonId: null,
+        sourceSpeciesId: null,
+        linkedEncounterEventId: "enc-dup",
+      }),
+      // Now failing a non-dupe Starly (396) on Route 202 still works because the route stayed open!
+      makeEvent({
+        type: "encounter_resolved",
+        areaKey: "loc:17",
+        areaName: "Route 202",
+        mapHeaderId: 356,
+        locationId: 17,
+        encounterKind: "wild",
+        speciesId: 396,
+        speciesName: "STARALILI",
+        level: 4,
+        isShiny: false,
+        outcome: "win",
+        caughtPokemonId: null,
+      }),
+      // Delayed shiny catch on that failed Route 202, followed by reopening Route 202 BEFORE PC delivery:
+      // the shiny keeps its snapshotted "alternative" role (matching immediate delivery)!
+      makeEvent(
+        {
+          type: "encounter_resolved",
+          areaKey: "loc:17",
+          areaName: "Route 202",
+          mapHeaderId: 356,
+          locationId: 17,
+          encounterKind: "wild",
+          speciesId: 399,
+          speciesName: "BIDIZA",
+          level: 4,
+          isShiny: true,
+          outcome: "captured",
+          caughtPokemonId: null,
+        },
+        { id: "enc-delayed-shiny" },
+      ),
+      makeEvent({
+        type: "player_correction",
+        action: "override_area_slot",
+        areaKey: "loc:17",
+        encounterKind: "wild",
+        status: "open",
+        reason: "reopen route",
+      }),
+      makeEvent({
+        type: "pokemon_obtained",
+        pokemonId: "mon-delayed-shiny",
+        identityKey: "10000003:00003039",
+        instanceKey: "10000003:00003039:0",
+        speciesId: 399,
+        speciesName: "BIDIZA",
+        nickname: "GLANZ",
+        displayName: "GLANZ",
+        isShiny: true,
+        isEgg: false,
+        metLocationId: 17,
+        metLocationName: "Route 202",
+        eggLocationId: 0,
+        eggLocationName: null,
+        originKind: "wild_capture",
+        areaKey: "loc:17",
+        areaName: "Route 202",
+        sourcePokemonId: null,
+        sourceSpeciesId: null,
+        linkedEncounterEventId: "enc-delayed-shiny",
+      }),
+    ];
+
+    const viewBeforeFail = projectAttemptState("attempt-1", events.slice(0, 5));
+    expect(viewBeforeFail.areaSlots[0]?.status).toBe("open");
+    expect(viewBeforeFail.areaSlots[0]?.primaryPokemonId).toBeNull();
+    expect(viewBeforeFail.areaSlots[0]?.extraPokemonIds).toEqual(["mon-dup-pichu"]);
+    expect(viewBeforeFail.warnings.some((w) => w.code === "duplicate_family_capture")).toBe(true);
+
+    const finalView = projectAttemptState("attempt-1", events);
+    const route202 = finalView.areaSlots.find((s) => s.areaKey === "loc:17");
+    expect(route202?.status).toBe("open");
+    expect(route202?.primaryPokemonId).toBeNull();
+    expect(route202?.alternativePokemonIds).toEqual(["mon-delayed-shiny"]);
+  });
+
+  it("handles traded egg newInstanceKey, unsettled live warnings, manual start precedence, same-slot reclassification, and ignored death preservation", () => {
+    nextSeq = 1;
+    const events: AttemptEventRecord[] = [
+      // Manual pause of challenge start must NOT be undone by a later auto challenge_started!
+      makeEvent({
+        type: "player_correction",
+        action: "set_challenge_started",
+        started: false,
+      }),
+      makeEvent({
+        type: "challenge_started",
+        trigger: "pokeballs_obtained",
+        areaKey: "loc:17",
+        areaName: "Route 202",
+      }),
+      // Primary + extra on Route 202: reclassifying primary back into Route 202 keeps it primary.
+      makeEvent({
+        type: "pokemon_obtained",
+        pokemonId: "mon-primary",
+        identityKey: "20000001:00003039",
+        instanceKey: "20000001:00003039:0",
+        speciesId: 396,
+        speciesName: "STARALILI",
+        nickname: "STARALILI",
+        displayName: "STARALILI",
+        isShiny: false,
+        isEgg: false,
+        metLocationId: 17,
+        metLocationName: "Route 202",
+        eggLocationId: 0,
+        eggLocationName: null,
+        originKind: "wild_capture",
+        areaKey: "loc:17",
+        areaName: "Route 202",
+        sourcePokemonId: null,
+        sourceSpeciesId: null,
+        linkedEncounterEventId: "enc-1",
+      }),
+      makeEvent({
+        type: "pokemon_obtained",
+        pokemonId: "mon-extra",
+        identityKey: "20000002:00003039",
+        instanceKey: "20000002:00003039:0",
+        speciesId: 403,
+        speciesName: "SHEINUX",
+        nickname: "SHEINUX",
+        displayName: "SHEINUX",
+        isShiny: false,
+        isEgg: false,
+        metLocationId: 17,
+        metLocationName: "Route 202",
+        eggLocationId: 0,
+        eggLocationName: null,
+        originKind: "wild_capture",
+        areaKey: "loc:17",
+        areaName: "Route 202",
+        sourcePokemonId: null,
+        sourceSpeciesId: null,
+        linkedEncounterEventId: "enc-2",
+      }),
+      makeEvent({
+        type: "player_correction",
+        action: "classify_pokemon",
+        pokemonId: "mon-primary",
+        slotKind: "wild",
+        areaKey: "loc:17",
+        areaName: "Route 202",
+        ignore: false,
+      }),
+      // Ignoring mon-extra then marking it dead preserves "ignored" and keeps 403 out of excludedFamilies.
+      makeEvent({
+        type: "player_correction",
+        action: "classify_pokemon",
+        pokemonId: "mon-extra",
+        slotKind: "wild",
+        areaKey: null,
+        areaName: null,
+        ignore: true,
+      }),
+      makeEvent({
+        type: "player_correction",
+        action: "mark_pokemon_dead",
+        pokemonId: "mon-extra",
+        reason: "note death while ignored",
+      }),
+      // Traded egg hatches under newInstanceKey and gets marked dead
+      makeEvent({
+        type: "pokemon_obtained",
+        pokemonId: "mon-egg",
+        identityKey: "30000001:00001111",
+        instanceKey: "30000001:00001111:std",
+        speciesId: 175,
+        speciesName: "TOGEPI",
+        nickname: "EI",
+        displayName: "EI",
+        isShiny: false,
+        isEgg: true,
+        metLocationId: 10,
+        metLocationName: "Ewigenau",
+        eggLocationId: 10,
+        eggLocationName: "Ewigenau",
+        originKind: "unclassified",
+        areaKey: "loc:10",
+        areaName: "Ewigenau",
+        sourcePokemonId: null,
+        sourceSpeciesId: null,
+        linkedEncounterEventId: null,
+      }),
+      makeEvent({
+        type: "pokemon_updated",
+        pokemonId: "mon-egg",
+        change: "hatched",
+        fromSpeciesId: 175,
+        fromSpeciesName: "TOGEPI",
+        toSpeciesId: 175,
+        toSpeciesName: "TOGEPI",
+        nickname: "TOGEPI",
+        displayName: "TOGEPI",
+        metLocationId: 10,
+        metLocationName: "Ewigenau",
+        areaKey: "loc:10",
+        areaName: "Ewigenau",
+        newInstanceKey: "30000001:00003039:std",
+      }),
+      makeEvent({
+        type: "player_correction",
+        action: "mark_pokemon_dead",
+        pokemonId: "mon-egg",
+        reason: "fainted",
+      }),
+    ];
+
+    const hatchedPartyMon = makePartyMon({
+      pid: 0x30000001,
+      otId: 0x00003039,
+      instanceKey: "30000001:00003039:std",
+      speciesId: 175,
+      speciesName: "TOGEPI",
+      displayName: "TOGEPI",
+    });
+
+    // Confirmed live snapshot matches hatched traded egg via newInstanceKey and warns dead_in_party
+    const confirmedView = projectAttemptState("attempt-1", events, {
+      liveState: makeLiveState({ party: [hatchedPartyMon], warning: null }),
+    });
+    expect(confirmedView.challengeStarted).toBe(false);
+    expect(confirmedView.areaSlots[0]?.primaryPokemonId).toBe("mon-primary");
+    expect(confirmedView.pokemon.find((m) => m.pokemonId === "mon-extra")?.status).toBe("ignored");
+    expect(confirmedView.excludedFamilyRootIds).toEqual([175, 396]);
+    const togepiView = confirmedView.pokemon.find((m) => m.pokemonId === "mon-egg");
+    expect(togepiView?.location).toBe("party");
+    expect(confirmedView.warnings.some((w) => w.code === "dead_in_party")).toBe(true);
+
+    // Unsettled live snapshot (warning !== null) must NOT report missing or dead_in_party!
+    const unsettledView = projectAttemptState("attempt-1", events, {
+      liveState: makeLiveState({
+        party: [hatchedPartyMon],
+        warning: "Party memory was unsettled; showing last confirmed party.",
+      }),
+    });
+    expect(unsettledView.pokemon.find((m) => m.pokemonId === "mon-egg")?.location).toBe("unknown");
+    expect(unsettledView.pokemon.find((m) => m.pokemonId === "mon-primary")?.location).toBe(
+      "unknown",
+    );
+    expect(unsettledView.warnings.some((w) => w.code === "dead_in_party")).toBe(false);
+  });
+});

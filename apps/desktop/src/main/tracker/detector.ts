@@ -11,6 +11,7 @@ import type {
   PlayerCorrectionPayload,
   PokemonOriginKind,
 } from "@lockin/domain";
+import { getGen4FamilyRoot } from "../gen4/families.ts";
 import { platinumMapLabels } from "../gen4/tables.ts";
 
 const SHEDINJA_SPECIES_ID = 292;
@@ -106,6 +107,16 @@ function toCaptureOriginKind(kind: EncounterTrackKind): PokemonOriginKind {
   return CAPTURE_ORIGIN_MAP[kind];
 }
 
+const ORIGIN_TO_AREA_KIND: Readonly<Record<PokemonOriginKind, EncounterTrackKind | null>> = {
+  wild_capture: "wild",
+  static_capture: "static",
+  safari_capture: "safari",
+  roaming_capture: "roaming",
+  starter: null,
+  shedinja_split: null,
+  unclassified: null,
+};
+
 function resolveBattleArea(
   battle: LiveBattleState,
   state: LiveGameState,
@@ -180,14 +191,16 @@ export class LiveObservationDetector {
   readonly #knownByInstance = new Map<string, KnownPokemon>();
   readonly #knownByIdentity = new Map<string, KnownPokemon[]>();
   readonly #knownByPokemonId = new Map<string, KnownPokemon>();
-  readonly #capturedNonShinyAreaKinds = new Set<string>();
+  readonly #nonShinyOwnersByAreaKind = new Map<string, Set<string>>();
+  readonly #forcedSuppressedAreaKinds = new Set<string>();
+  readonly #ownedFamilies = new Set<number>();
   readonly #lastHpByPokemonId = new Map<string, number>();
 
   #challengeStarted = false;
   #challengeStartManuallySet = false;
   #activeEpoch: number | null = null;
   #activeBattle: PendingBattle | null = null;
-  #recentCapturedBattle: RecentCapturedBattle | null = null;
+  #recentCapturedBattles: RecentCapturedBattle[] = [];
   #partyWipedInCurrentStreak = false;
 
   constructor(
@@ -214,15 +227,44 @@ export class LiveObservationDetector {
     }
   }
 
+  #addAreaKindOwner(areaKindKey: string, pokemonId: string): void {
+    let owners = this.#nonShinyOwnersByAreaKind.get(areaKindKey);
+    if (!owners) {
+      owners = new Set();
+      this.#nonShinyOwnersByAreaKind.set(areaKindKey, owners);
+    }
+    owners.add(pokemonId);
+  }
+
+  #removePokemonFromAreaKindOwners(pokemonId: string): void {
+    for (const [key, owners] of this.#nonShinyOwnersByAreaKind.entries()) {
+      owners.delete(pokemonId);
+      if (owners.size === 0) {
+        this.#nonShinyOwnersByAreaKind.delete(key);
+      }
+    }
+  }
+
+  #isAreaKindSuppressedForGrinding(areaKindKey: string): boolean {
+    if (this.#forcedSuppressedAreaKinds.has(areaKindKey)) return true;
+    const owners = this.#nonShinyOwnersByAreaKind.get(areaKindKey);
+    return owners !== undefined && owners.size > 0;
+  }
+
   #applyHistoricalEvent(payload: AttemptEventPayload): void {
     switch (payload.type) {
       case "challenge_started": {
-        this.#challengeStarted = true;
+        if (!this.#challengeStartManuallySet) {
+          this.#challengeStarted = true;
+        }
         return;
       }
       case "pokemon_obtained": {
         const pidPart = payload.identityKey.split(":")[0] ?? "0";
         const pid = Number.parseInt(pidPart, 16) >>> 0;
+        const familyRoot = getGen4FamilyRoot(payload.speciesId);
+        const wasDuplicate = familyRoot > 0 && this.#ownedFamilies.has(familyRoot);
+
         this.#registerKnown({
           pokemonId: payload.pokemonId,
           pid,
@@ -234,22 +276,23 @@ export class LiveObservationDetector {
           displayName: payload.displayName,
           isEgg: payload.isEgg,
         });
-        if (payload.areaKey && !payload.isShiny) {
-          if (payload.originKind === "wild_capture") {
-            this.#capturedNonShinyAreaKinds.add(`${payload.areaKey}:wild`);
-          } else if (payload.originKind === "static_capture") {
-            this.#capturedNonShinyAreaKinds.add(`${payload.areaKey}:static`);
-          } else if (payload.originKind === "safari_capture") {
-            this.#capturedNonShinyAreaKinds.add(`${payload.areaKey}:safari`);
-          } else if (payload.originKind === "roaming_capture") {
-            this.#capturedNonShinyAreaKinds.add(`${payload.areaKey}:roaming`);
-          }
+
+        const areaKind = ORIGIN_TO_AREA_KIND[payload.originKind];
+        if (payload.areaKey && areaKind && !payload.isShiny && !wasDuplicate) {
+          this.#addAreaKindOwner(`${payload.areaKey}:${areaKind}`, payload.pokemonId);
+        }
+        if (familyRoot > 0) {
+          this.#ownedFamilies.add(familyRoot);
         }
         return;
       }
       case "pokemon_updated": {
         const known = this.#knownByPokemonId.get(payload.pokemonId);
         if (!known) return;
+        if (payload.newInstanceKey && payload.newInstanceKey !== known.instanceKey) {
+          known.instanceKey = payload.newInstanceKey;
+          this.#knownByInstance.set(payload.newInstanceKey, known);
+        }
         known.speciesId = payload.toSpeciesId;
         known.speciesName = payload.toSpeciesName;
         known.nickname = payload.nickname;
@@ -257,11 +300,19 @@ export class LiveObservationDetector {
         if (payload.change === "hatched") {
           known.isEgg = false;
         }
+        const familyRoot = getGen4FamilyRoot(payload.toSpeciesId);
+        if (familyRoot > 0) {
+          this.#ownedFamilies.add(familyRoot);
+        }
         return;
       }
       case "encounter_resolved": {
-        if (payload.outcome === "captured" && !payload.isShiny) {
-          this.#capturedNonShinyAreaKinds.add(`${payload.areaKey}:${payload.encounterKind}`);
+        if (payload.outcome === "captured" && !payload.isShiny && payload.caughtPokemonId) {
+          const areaKindKey = `${payload.areaKey}:${payload.encounterKind}`;
+          const owners = this.#nonShinyOwnersByAreaKind.get(areaKindKey);
+          if (owners && owners.has(payload.caughtPokemonId)) {
+            this.#addAreaKindOwner(areaKindKey, payload.caughtPokemonId);
+          }
         }
         return;
       }
@@ -269,6 +320,25 @@ export class LiveObservationDetector {
         if (payload.action === "set_challenge_started") {
           this.#challengeStarted = payload.started;
           this.#challengeStartManuallySet = true;
+        } else if (payload.action === "override_area_slot") {
+          const areaKindKey = `${payload.areaKey}:${payload.encounterKind}`;
+          if (payload.status === "open") {
+            this.#nonShinyOwnersByAreaKind.delete(areaKindKey);
+            this.#forcedSuppressedAreaKinds.delete(areaKindKey);
+          } else if (payload.status === "caught") {
+            this.#forcedSuppressedAreaKinds.add(areaKindKey);
+          } else {
+            this.#forcedSuppressedAreaKinds.delete(areaKindKey);
+          }
+        } else if (payload.action === "classify_pokemon") {
+          this.#removePokemonFromAreaKindOwners(payload.pokemonId);
+          if (
+            !payload.ignore &&
+            payload.areaKey &&
+            (payload.slotKind === "wild" || payload.slotKind === "static")
+          ) {
+            this.#addAreaKindOwner(`${payload.areaKey}:${payload.slotKind}`, payload.pokemonId);
+          }
         }
         return;
       }
@@ -282,7 +352,7 @@ export class LiveObservationDetector {
   #resetLiveStateForEpoch(epoch: number): void {
     this.#activeEpoch = epoch;
     this.#activeBattle = null;
-    this.#recentCapturedBattle = null;
+    this.#recentCapturedBattles = [];
     this.#lastHpByPokemonId.clear();
     this.#partyWipedInCurrentStreak = false;
   }
@@ -302,7 +372,7 @@ export class LiveObservationDetector {
     if (
       effectiveOutcome !== "captured" &&
       !resolvedEnemy.isShiny &&
-      this.#capturedNonShinyAreaKinds.has(areaKindKey)
+      this.#isAreaKindSuppressedForGrinding(areaKindKey)
     ) {
       return;
     }
@@ -329,21 +399,16 @@ export class LiveObservationDetector {
       },
     });
 
-    if (effectiveOutcome === "captured") {
-      if (!resolvedEnemy.isShiny) {
-        this.#capturedNonShinyAreaKinds.add(areaKindKey);
-      }
-      if (battle.caughtPokemonId === null) {
-        this.#recentCapturedBattle = {
-          eventId,
-          encounterKind,
-          areaKey: battle.areaKey,
-          areaName: battle.areaName,
-          epoch: state.epoch,
-          endedAtFrame: state.frame,
-          enemyPids: new Set(battle.enemiesByPid.keys()),
-        };
-      }
+    if (effectiveOutcome === "captured" && battle.caughtPokemonId === null) {
+      this.#recentCapturedBattles.push({
+        eventId,
+        encounterKind,
+        areaKey: battle.areaKey,
+        areaName: battle.areaName,
+        epoch: state.epoch,
+        endedAtFrame: state.frame,
+        enemyPids: new Set(battle.enemiesByPid.keys()),
+      });
     }
   }
 
@@ -365,6 +430,22 @@ export class LiveObservationDetector {
     return null;
   }
 
+  #consumeMatchingRecentCapture(pid: number, state: LiveGameState): RecentCapturedBattle | null {
+    for (let i = 0; i < this.#recentCapturedBattles.length; i++) {
+      const entry = this.#recentCapturedBattles[i];
+      if (
+        entry &&
+        entry.epoch === state.epoch &&
+        state.frame - entry.endedAtFrame <= RECENT_CAPTURE_WINDOW_FRAMES &&
+        entry.enemyPids.has(pid)
+      ) {
+        this.#recentCapturedBattles.splice(i, 1);
+        return entry;
+      }
+    }
+    return null;
+  }
+
   #processObservedMon(
     mon: DecodedPokemonSummary,
     state: LiveGameState,
@@ -379,8 +460,8 @@ export class LiveObservationDetector {
       (!isNewEpoch ? this.#findHatchedTradedEgg(mon, currentInstanceKeys) : null);
 
     if (existing) {
-      // If a traded egg hatched under a new OTID, bind its new instanceKey to the same pokemonId.
-      if (existing.instanceKey !== mon.instanceKey) {
+      const instanceKeyChanged = existing.instanceKey !== mon.instanceKey;
+      if (instanceKeyChanged) {
         existing.instanceKey = mon.instanceKey;
         this.#knownByInstance.set(mon.instanceKey, existing);
       }
@@ -415,6 +496,7 @@ export class LiveObservationDetector {
             metLocationName: mon.metLocationName,
             areaKey,
             areaName,
+            ...(instanceKeyChanged ? { newInstanceKey: mon.instanceKey } : {}),
           },
         });
         existing.isEgg = false;
@@ -448,6 +530,10 @@ export class LiveObservationDetector {
         existing.speciesName = mon.speciesName;
         existing.nickname = mon.nickname;
         existing.displayName = mon.displayName;
+        const familyRoot = getGen4FamilyRoot(mon.speciesId);
+        if (familyRoot > 0) {
+          this.#ownedFamilies.add(familyRoot);
+        }
       } else if (existing.nickname !== mon.nickname) {
         emitted.push({
           id: this.#nextId(),
@@ -498,12 +584,8 @@ export class LiveObservationDetector {
         : undefined;
 
     const matchedRecentCapture =
-      !isNewEpoch &&
-      this.#recentCapturedBattle !== null &&
-      this.#recentCapturedBattle.epoch === state.epoch &&
-      state.frame - this.#recentCapturedBattle.endedAtFrame <= RECENT_CAPTURE_WINDOW_FRAMES &&
-      this.#recentCapturedBattle.enemyPids.has(mon.pid)
-        ? this.#recentCapturedBattle
+      !isNewEpoch && !shedinjaParent && !matchedActiveEnemy
+        ? this.#consumeMatchingRecentCapture(mon.pid, state)
         : null;
 
     if (shedinjaParent) {
@@ -524,7 +606,6 @@ export class LiveObservationDetector {
       originAreaKey = matchedRecentCapture.areaKey;
       originAreaName = matchedRecentCapture.areaName;
       linkedEncounterEventId = matchedRecentCapture.eventId;
-      this.#recentCapturedBattle = null;
     } else if (
       this.#knownByInstance.size === 0 &&
       state.currentBox !== null &&
@@ -537,6 +618,9 @@ export class LiveObservationDetector {
     ) {
       originKind = "starter";
     }
+
+    const familyRoot = getGen4FamilyRoot(mon.speciesId);
+    const wasDuplicate = familyRoot > 0 && this.#ownedFamilies.has(familyRoot);
 
     const known: KnownPokemon = {
       pokemonId,
@@ -551,16 +635,12 @@ export class LiveObservationDetector {
     };
     this.#registerKnown(known);
 
-    if (originAreaKey && !mon.isShiny) {
-      if (originKind === "wild_capture") {
-        this.#capturedNonShinyAreaKinds.add(`${originAreaKey}:wild`);
-      } else if (originKind === "static_capture") {
-        this.#capturedNonShinyAreaKinds.add(`${originAreaKey}:static`);
-      } else if (originKind === "safari_capture") {
-        this.#capturedNonShinyAreaKinds.add(`${originAreaKey}:safari`);
-      } else if (originKind === "roaming_capture") {
-        this.#capturedNonShinyAreaKinds.add(`${originAreaKey}:roaming`);
-      }
+    const areaKind = ORIGIN_TO_AREA_KIND[originKind];
+    if (originAreaKey && areaKind && !mon.isShiny && !wasDuplicate) {
+      this.#addAreaKindOwner(`${originAreaKey}:${areaKind}`, pokemonId);
+    }
+    if (familyRoot > 0) {
+      this.#ownedFamilies.add(familyRoot);
     }
 
     emitted.push({
@@ -606,12 +686,12 @@ export class LiveObservationDetector {
       this.#resetLiveStateForEpoch(state.epoch);
     }
 
-    if (
-      this.#recentCapturedBattle &&
-      (this.#recentCapturedBattle.epoch !== state.epoch ||
-        state.frame - this.#recentCapturedBattle.endedAtFrame > RECENT_CAPTURE_WINDOW_FRAMES)
-    ) {
-      this.#recentCapturedBattle = null;
+    if (this.#recentCapturedBattles.length > 0) {
+      this.#recentCapturedBattles = this.#recentCapturedBattles.filter(
+        (entry) =>
+          entry.epoch === state.epoch &&
+          state.frame - entry.endedAtFrame <= RECENT_CAPTURE_WINDOW_FRAMES,
+      );
     }
 
     const areaKey = formatCanonicalAreaKey(

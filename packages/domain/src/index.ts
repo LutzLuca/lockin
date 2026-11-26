@@ -349,6 +349,7 @@ export const PokemonUpdatedPayloadSchema = Schema.Struct({
   metLocationName: Schema.String,
   areaKey: Schema.NullOr(Schema.String),
   areaName: Schema.NullOr(Schema.String),
+  newInstanceKey: Schema.optionalKey(Schema.String),
 });
 
 export const EncounterResolvedPayloadSchema = Schema.Struct({
@@ -466,6 +467,176 @@ export interface LinkSlotKey {
   readonly areaKey: string;
   readonly kind: SlotKind;
   readonly index: number;
+}
+
+export type TrackedPokemonStatus = "alive" | "dead" | "ignored";
+
+export type TrackedPokemonLocationKind = "party" | "boxed" | "missing" | "unknown";
+
+export type AreaSlotStatus = "open" | "caught" | "failed" | "ignored";
+
+export interface TrackedSpeciesStep {
+  readonly speciesId: number;
+  readonly speciesName: string;
+}
+
+export interface TrackedPokemonDeath {
+  readonly eventId: string;
+  readonly atMs: number;
+  readonly level: number | null;
+  readonly areaKey: string | null;
+  readonly areaName: string | null;
+  readonly inBattle: boolean;
+  readonly battleKind: BattleKind | null;
+  readonly opponentSpeciesId: number | null;
+  readonly opponentSpeciesName: string | null;
+  readonly manual: boolean;
+  readonly reason: string | null;
+}
+
+export interface TrackedPokemonAssignedSlot {
+  readonly slotKey: string;
+  readonly areaKey: string;
+  readonly areaName: string;
+  readonly slotKind: SlotKind | EncounterTrackKind;
+  readonly isAlternative: boolean;
+}
+
+export interface TrackedPokemonView {
+  readonly pokemonId: string;
+  readonly identityKey: string;
+  readonly instanceKey: string;
+  readonly obtainedSpeciesId: number;
+  readonly obtainedSpeciesName: string;
+  readonly currentSpeciesId: number;
+  readonly currentSpeciesName: string;
+  readonly familyRootId: number;
+  readonly speciesHistory: readonly TrackedSpeciesStep[];
+  readonly nickname: string;
+  readonly displayName: string;
+  readonly isShiny: boolean;
+  readonly isEgg: boolean;
+  readonly originKind: PokemonOriginKind;
+  readonly areaKey: string | null;
+  readonly areaName: string | null;
+  readonly metLocationName: string;
+  readonly eggLocationName: string | null;
+  readonly sourcePokemonId: string | null;
+  readonly sourceSpeciesId: number | null;
+  readonly status: TrackedPokemonStatus;
+  readonly unresolved: boolean;
+  readonly assignedSlot: TrackedPokemonAssignedSlot | null;
+  readonly death: TrackedPokemonDeath | null;
+  readonly preChallengeFaints: number;
+  readonly overridden: boolean;
+  readonly location: TrackedPokemonLocationKind;
+  readonly partySlot: number | null;
+  readonly box: number | null;
+  readonly boxName: string | null;
+  readonly level: number | null;
+  readonly hp: number | null;
+  readonly maxHp: number | null;
+  readonly warnings: readonly string[];
+  readonly obtainedAtMs: number;
+}
+
+export interface FailedEncounterView {
+  readonly eventId: string;
+  readonly speciesId: number;
+  readonly speciesName: string;
+  readonly familyRootId: number;
+  readonly level: number;
+  readonly isShiny: boolean;
+  readonly outcome: BattleOutcome;
+  readonly atMs: number;
+}
+
+export interface DupeRerollView {
+  readonly eventId: string;
+  readonly speciesId: number;
+  readonly speciesName: string;
+  readonly familyRootId: number;
+  readonly level: number;
+  readonly isShiny: boolean;
+  readonly outcome: BattleOutcome;
+  readonly atMs: number;
+}
+
+export interface AreaSlotView {
+  readonly slotKey: string;
+  readonly areaKey: string;
+  readonly areaName: string;
+  readonly encounterKind: EncounterTrackKind;
+  readonly status: AreaSlotStatus;
+  readonly primaryPokemonId: string | null;
+  readonly alternativePokemonIds: readonly string[];
+  readonly extraPokemonIds: readonly string[];
+  readonly failedEncounter: FailedEncounterView | null;
+  readonly rerolls: readonly DupeRerollView[];
+  readonly overridden: boolean;
+  readonly overrideReason: string | null;
+  readonly firstSeenAtMs: number;
+  readonly updatedAtMs: number;
+}
+
+export interface WipeEventView {
+  readonly eventId: string;
+  readonly atMs: number;
+  readonly areaKey: string | null;
+  readonly areaName: string | null;
+  readonly inBattle: boolean;
+  readonly battleKind: BattleKind | null;
+  readonly faintedPokemonIds: readonly string[];
+  readonly enforced: boolean;
+}
+
+export interface LiveEncounterEnemyHint {
+  readonly speciesId: number;
+  readonly speciesName: string;
+  readonly level: number;
+  readonly isShiny: boolean;
+  readonly familyRootId: number;
+  readonly isDuplicateFamily: boolean;
+}
+
+export interface LiveEncounterHint {
+  readonly areaKey: string;
+  readonly areaName: string;
+  readonly encounterKind: EncounterTrackKind;
+  readonly slotStatus: AreaSlotStatus;
+  readonly challengeStarted: boolean;
+  readonly enemies: readonly LiveEncounterEnemyHint[];
+}
+
+export type TrackerWarningCode =
+  | "dead_in_party"
+  | "extra_area_capture"
+  | "duplicate_family_capture"
+  | "unclassified_pokemon"
+  | "party_wipe";
+
+export interface TrackerWarning {
+  readonly code: TrackerWarningCode;
+  readonly message: string;
+  readonly pokemonId?: string;
+  readonly slotKey?: string;
+}
+
+export interface AttemptTrackerView {
+  readonly attemptId: string;
+  readonly eventCount: number;
+  readonly lastEventSeq: number;
+  readonly challengeStarted: boolean;
+  readonly challengeStartTrigger: "pokeballs_obtained" | "manual" | null;
+  readonly challengeStartedAtSeq: number | null;
+  readonly pokemon: readonly TrackedPokemonView[];
+  readonly areaSlots: readonly AreaSlotView[];
+  readonly excludedFamilyRootIds: readonly number[];
+  readonly wipes: readonly WipeEventView[];
+  readonly warnings: readonly TrackerWarning[];
+  readonly liveEncounterHint: LiveEncounterHint | null;
+  readonly currentAreaKey: string | null;
+  readonly currentAreaName: string | null;
 }
 
 export function formatSlotKey(key: LinkSlotKey): string {

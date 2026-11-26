@@ -519,7 +519,26 @@ describe("LiveObservationDetector", () => {
     if (hatchEvs[0]?.payload.type === "pokemon_updated") {
       expect(hatchEvs[0].payload.pokemonId).toBe(eggId);
       expect(hatchEvs[0].payload.change).toBe("hatched");
+      expect(hatchEvs[0].payload.newInstanceKey).toBe(hatchedTogepi.instanceKey);
     }
+
+    // Rehydrating a fresh detector from the egg + hatched events recognizes hatchedTogepi without re-emitting!
+    const eggHistory: AttemptEventRecord[] = [...eggEvs, ...hatchEvs].map((e, i) => ({
+      id: e.id,
+      attemptId: "att-egg",
+      seq: i + 1,
+      source: "auto",
+      epoch: e.epoch,
+      frame: e.frame,
+      createdAtMs: e.createdAtMs,
+      payload: e.payload,
+    }));
+    const rehydratedEggDetector = new LiveObservationDetector(eggHistory, () => `ev-${++seqId}`);
+    expect(
+      rehydratedEggDetector.observe(
+        makeState({ epoch: 2, frame: 10, hasPokeballs: false, party: [hatchedTogepi] }),
+      ),
+    ).toEqual([]);
 
     // Manual set_challenge_started: false is NOT immediately overwritten by hasPokeballs: true!
     detector.applyPlayerCorrection({
@@ -536,5 +555,101 @@ describe("LiveObservationDetector", () => {
       }),
     );
     expect(afterManual).toEqual([]);
+  });
+
+  it("correlates multiple overlapping delayed PC captures and unsuppresses grinding after ignoring a capture", () => {
+    let seqId = 0;
+    const detector = new LiveObservationDetector([], () => `ev-${++seqId}`);
+    const lead = makePartyMon({ pid: 0x10000001, speciesId: 166, speciesName: "LEDIAN" });
+    detector.observe(makeState({ frame: 10, party: [lead], hasPokeballs: true }));
+
+    // Battle 1 (Route 201): catch Staralili sent to PC
+    const b1 = makeWildBattle({
+      dtoAddr: 0x022c6000,
+      mapHeaderId: 3,
+      locationName: "Route 201",
+      outcome: "captured",
+      rawOutcomeCode: 4,
+      enemies: [makePartyMon({ pid: 0x20000001, speciesId: 396, speciesName: "STARALILI" })],
+    });
+    detector.observe(
+      makeState({ frame: 20, scene: "battle", hasPokeballs: true, party: [lead], battle: b1 }),
+    );
+    const end1 = detector.observe(
+      makeState({ frame: 30, scene: "overworld", hasPokeballs: true, party: [lead], battle: null }),
+    );
+    const enc1Id = end1[0]?.id;
+    expect(enc1Id).toBeDefined();
+
+    // Battle 2 (Route 202) finishes BEFORE first PC delta arrives!
+    const b2 = makeWildBattle({
+      dtoAddr: 0x022c7000,
+      mapHeaderId: 356,
+      locationName: "Route 202",
+      outcome: "captured",
+      rawOutcomeCode: 4,
+      enemies: [makePartyMon({ pid: 0x20000002, speciesId: 403, speciesName: "SHEINUX" })],
+    });
+    detector.observe(
+      makeState({ frame: 40, scene: "battle", hasPokeballs: true, party: [lead], battle: b2 }),
+    );
+    const end2 = detector.observe(
+      makeState({ frame: 50, scene: "overworld", hasPokeballs: true, party: [lead], battle: null }),
+    );
+    const enc2Id = end2[0]?.id;
+    expect(enc2Id).toBeDefined();
+
+    // Single PC delta delivers BOTH Pokémon -> both correlate to their own encounters!
+    const pcEvents = detector.observe(
+      makeState({
+        frame: 60,
+        scene: "overworld",
+        hasPokeballs: true,
+        party: [lead],
+        boxedCount: 2,
+        boxedPokemon: [
+          makeBoxMon({ pid: 0x20000001, speciesId: 396, speciesName: "STARALILI", slot: 0 }),
+          makeBoxMon({ pid: 0x20000002, speciesId: 403, speciesName: "SHEINUX", slot: 1 }),
+        ],
+      }),
+    );
+    expect(pcEvents).toHaveLength(2);
+    const first = pcEvents[0]?.payload;
+    const second = pcEvents[1]?.payload;
+    expect(first?.type === "pokemon_obtained" && first.linkedEncounterEventId).toBe(enc1Id);
+    expect(second?.type === "pokemon_obtained" && second.linkedEncounterEventId).toBe(enc2Id);
+
+    // Ignoring Staralili unsuppresses Route 201 so the next ordinary wild KO is recorded.
+    const starlyId = first?.type === "pokemon_obtained" ? first.pokemonId : "";
+    detector.applyPlayerCorrection({
+      type: "player_correction",
+      action: "classify_pokemon",
+      pokemonId: starlyId,
+      slotKind: "wild",
+      areaKey: null,
+      areaName: null,
+      ignore: true,
+    });
+    const koBattle = makeWildBattle({
+      dtoAddr: 0x022c8000,
+      mapHeaderId: 3,
+      locationName: "Route 201",
+      outcome: "win",
+      rawOutcomeCode: 1,
+      enemies: [makePartyMon({ pid: 0x20000003, speciesId: 399, speciesName: "BIDIZA" })],
+    });
+    detector.observe(
+      makeState({
+        frame: 80,
+        scene: "battle",
+        hasPokeballs: true,
+        party: [lead],
+        battle: koBattle,
+      }),
+    );
+    const afterIgnoreKo = detector.observe(
+      makeState({ frame: 90, scene: "overworld", hasPokeballs: true, party: [lead], battle: null }),
+    );
+    expect(afterIgnoreKo.map((e) => e.payload.type)).toEqual(["encounter_resolved"]);
   });
 });
