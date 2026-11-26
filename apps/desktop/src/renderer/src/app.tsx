@@ -444,6 +444,15 @@ export function App() {
               session={session}
               liveState={liveState}
               encounterHint={activeTracker?.liveEncounterHint}
+              deadInstanceKeys={
+                activeTracker
+                  ? new Set(
+                      activeTracker.pokemon
+                        .filter((m) => m.status === "dead")
+                        .map((m) => m.instanceKey),
+                    )
+                  : undefined
+              }
             />
           </section>
         )}

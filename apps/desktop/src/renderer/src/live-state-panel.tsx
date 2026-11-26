@@ -57,11 +57,13 @@ function PokemonCard({
   mon,
   highlight = false,
   compact = false,
+  markedDead = false,
   badge,
 }: {
   readonly mon: DecodedPartyPokemon;
   readonly highlight?: boolean;
   readonly compact?: boolean;
+  readonly markedDead?: boolean;
   readonly badge?: { readonly label: string; readonly tone: string } | null | undefined;
 }) {
   const pct =
@@ -73,17 +75,25 @@ function PokemonCard({
   return (
     <div
       className={`rounded-lg border px-3 py-2.5 ${
-        fainted
-          ? "border-rose-500/40 bg-rose-950/20"
-          : highlight
-            ? "border-sky-500/50 bg-sky-950/25"
-            : "border-slate-800 bg-slate-950/70"
+        markedDead
+          ? "border-rose-500/60 bg-rose-950/30"
+          : fainted
+            ? "border-rose-500/40 bg-rose-950/20"
+            : highlight
+              ? "border-sky-500/50 bg-sky-950/25"
+              : "border-slate-800 bg-slate-950/70"
       }`}
     >
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-1.5">
-            <span className="truncate text-sm font-semibold text-white">{mon.displayName}</span>
+            <span
+              className={`truncate text-sm font-semibold ${
+                markedDead ? "text-rose-200 line-through" : "text-white"
+              }`}
+            >
+              {mon.displayName}
+            </span>
             {genderGlyph(mon.gender) && !mon.isEgg && (
               <span
                 className={`text-xs ${mon.gender === "male" ? "text-sky-400" : "text-pink-400"}`}
@@ -117,7 +127,12 @@ function PokemonCard({
           {showSpeciesSub && <div className="text-[11px] text-slate-400">{mon.speciesName}</div>}
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
-          {fainted && (
+          {markedDead && (
+            <span className="rounded border border-rose-500/45 bg-rose-500/25 px-1.5 py-0.5 text-[10px] font-semibold text-rose-200">
+              DEAD
+            </span>
+          )}
+          {!markedDead && fainted && (
             <span className="rounded bg-rose-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-rose-300">
               FNT
             </span>
@@ -139,7 +154,9 @@ function PokemonCard({
         <div className="mt-2">
           <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
             <div
-              className={`h-full transition-all ${hpBarTone(mon.hp, mon.maxHp)}`}
+              className={`h-full transition-all ${
+                markedDead ? "bg-rose-500/70" : hpBarTone(mon.hp, mon.maxHp)
+              }`}
               style={{ width: `${pct}%` }}
             />
           </div>
@@ -163,10 +180,12 @@ export function LiveStatePanel({
   session,
   liveState,
   encounterHint,
+  deadInstanceKeys,
 }: {
   readonly session: LiveSessionStatus;
   readonly liveState: LiveGameState | null;
   readonly encounterHint?: LiveEncounterHint | null | undefined;
+  readonly deadInstanceKeys?: ReadonlySet<string> | undefined;
 }) {
   if (!session.memoryProfile) {
     return (
@@ -341,7 +360,11 @@ export function LiveStatePanel({
         ) : (
           <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
             {liveState.party.map((mon) => (
-              <PokemonCard key={`${mon.instanceKey}-${mon.slot}`} mon={mon} />
+              <PokemonCard
+                key={`${mon.instanceKey}-${mon.slot}`}
+                mon={mon}
+                markedDead={deadInstanceKeys?.has(mon.instanceKey) ?? false}
+              />
             ))}
           </div>
         )}
@@ -353,16 +376,24 @@ export function LiveStatePanel({
             Boxed Pokémon ({liveState.boxedPokemon.length})
           </summary>
           <div className="mt-2 flex flex-wrap gap-1.5">
-            {liveState.boxedPokemon.map((mon) => (
-              <span
-                key={`${mon.instanceKey}-${mon.box}-${mon.slot}`}
-                className="rounded border border-slate-800 bg-slate-900 px-2 py-0.5 text-[11px] text-slate-200"
-              >
-                {mon.displayName}
-                {mon.isShiny ? " ★" : ""}
-                <span className="ml-1 text-slate-500">({mon.boxName})</span>
-              </span>
-            ))}
+            {liveState.boxedPokemon.map((mon) => {
+              const isDead = deadInstanceKeys?.has(mon.instanceKey) ?? false;
+              return (
+                <span
+                  key={`${mon.instanceKey}-${mon.box}-${mon.slot}`}
+                  className={`rounded border px-2 py-0.5 text-[11px] ${
+                    isDead
+                      ? "border-rose-500/40 bg-rose-950/30 text-rose-200 line-through"
+                      : "border-slate-800 bg-slate-900 text-slate-200"
+                  }`}
+                >
+                  {mon.displayName}
+                  {mon.isShiny ? " ★" : ""}
+                  {isDead ? " [DEAD]" : ""}
+                  <span className="ml-1 text-slate-500">({mon.boxName})</span>
+                </span>
+              );
+            })}
           </div>
         </details>
       )}

@@ -28,6 +28,17 @@ const TestBizHawkConfigSchema = Schema.fromJsonString(
         ),
       }),
     ),
+    CoreSyncSettings: Schema.optional(
+      Schema.Record(
+        Schema.String,
+        Schema.Struct({
+          $type: Schema.optional(Schema.String),
+          ThreeDeeRenderer: Schema.optional(Schema.Number),
+          GLScaleFactor: Schema.optional(Schema.Number),
+          ThreadedRendering: Schema.optional(Schema.Boolean),
+        }),
+      ),
+    ),
   }),
 );
 
@@ -201,6 +212,53 @@ describe("BizHawk bridge schema, wire framing & preference persistence", () => {
             (p) => p.System === "NDS" && p.Type === "Save RAM",
           );
           expect(att2Save?.Path).toBe(join(attempt2Dir, "saves"));
+        } finally {
+          yield* Effect.tryPromise(() => rm(root, { recursive: true, force: true }));
+        }
+      }),
+  );
+
+  it.effect(
+    "forces melonDS Software 3D renderer (0) when preferences contain OpenGL 3D renderer (1/2)",
+    () =>
+      Effect.gen(function* () {
+        const root = yield* Effect.tryPromise(() => mkdtemp(join(tmpdir(), "lockin-bh-nds3d-")));
+        try {
+          const bizhawkDir = join(root, "bizhawk");
+          const dataDir = join(root, "data");
+          const attemptDir = join(dataDir, "attempt-nds");
+          yield* Effect.tryPromise(() => mkdir(bizhawkDir, { recursive: true }));
+
+          const fakeExe = join(bizhawkDir, "EmuHawk.exe");
+          yield* Effect.tryPromise(() => writeFile(fakeExe, "", "utf8"));
+          const ndsKey = "BizHawk.Emulation.Cores.Consoles.Nintendo.NDS.NDS";
+          yield* Effect.tryPromise(() =>
+            writeFile(
+              join(bizhawkDir, "config.ini"),
+              JSON.stringify({
+                CoreSyncSettings: {
+                  [ndsKey]: {
+                    $type:
+                      "BizHawk.Emulation.Cores.Consoles.Nintendo.NDS.NDS+NDSSyncSettings, BizHawk.Emulation.Cores",
+                    ThreeDeeRenderer: 2,
+                    GLScaleFactor: 3,
+                    ThreadedRendering: true,
+                  },
+                },
+              }),
+              "utf8",
+            ),
+          );
+
+          const snap = yield* prepareAttemptBizHawkConfig(fakeExe, dataDir, attemptDir, false);
+          const raw = yield* Effect.tryPromise(() => readFile(snap.attemptConfigPath, "utf8"));
+          const parsed = yield* Schema.decodeUnknownEffect(TestBizHawkConfigSchema)(raw);
+          const ndsSync = parsed.CoreSyncSettings?.[ndsKey];
+          expect(ndsSync?.ThreeDeeRenderer).toBe(0);
+          expect(ndsSync?.GLScaleFactor).toBe(1);
+          expect(ndsSync?.ThreadedRendering).toBe(true);
+          // Newtonsoft.Json requires $type to remain the first key in the serialized object.
+          expect(raw.indexOf('"$type"')).toBeLessThan(raw.indexOf('"ThreeDeeRenderer"'));
         } finally {
           yield* Effect.tryPromise(() => rm(root, { recursive: true, force: true }));
         }

@@ -486,6 +486,34 @@ function withPathEntries(
   };
 }
 
+const MELONDS_SYNC_KEY = "BizHawk.Emulation.Cores.Consoles.Nintendo.NDS.NDS";
+const decodeRecord = Schema.decodeUnknownOption(Schema.Record(Schema.String, Schema.Unknown));
+
+function enforceSafeNdsRenderer(config: Record<string, unknown>): Record<string, unknown> {
+  const coreSyncOpt = decodeRecord(config["CoreSyncSettings"]);
+  if (Option.isNone(coreSyncOpt)) return config;
+  const syncMap = coreSyncOpt.value;
+  const ndsSyncOpt = decodeRecord(syncMap[MELONDS_SYNC_KEY]);
+  if (Option.isNone(ndsSyncOpt)) return config;
+  const ndsObj = ndsSyncOpt.value;
+  if (ndsObj["ThreeDeeRenderer"] === undefined || ndsObj["ThreeDeeRenderer"] === 0) {
+    return config;
+  }
+  // BizHawk 2.11.1 melonDS OpenGL 3D renderers (1/2) crash natively (0xC0000005) when restoring
+  // 3D overworld savestates (upstream BizHawk #4572); force Software (0) for safe checkpoints.
+  return {
+    ...config,
+    CoreSyncSettings: {
+      ...syncMap,
+      [MELONDS_SYNC_KEY]: {
+        ...ndsObj,
+        ThreeDeeRenderer: 0,
+        GLScaleFactor: 1,
+      },
+    },
+  };
+}
+
 export function prepareAttemptBizHawkConfig(
   bizhawkExePath: string,
   dataDir: string,
@@ -542,7 +570,7 @@ export function prepareAttemptBizHawkConfig(
       }
     }
 
-    const attemptConfig = withPathEntries(basePrefs, paths);
+    const attemptConfig = enforceSafeNdsRenderer(withPathEntries(basePrefs, paths));
     attemptConfig["RunLuaDuringTurbo"] = true;
     if (headlessMute) {
       attemptConfig["SoundEnabled"] = false;
@@ -780,14 +808,35 @@ export class BizHawkSession {
       });
     });
 
-    child.once("exit", () => {
+    child.once("exit", (code, signal) => {
+      const wasClosing = this.#isClosing;
+      const prevRestoreFailed = this.#status.restoreFailed;
+      const prevErrorMessage = this.#status.errorMessage;
       this.#child = null;
       this.#rejectPending(new Error("BizHawk exited before checkpoint completed."));
       this.#cleanupNetworkAndTimers();
       this.#markExited();
+
+      const crashed = !wasClosing && ((code !== null && code !== 0) || signal !== null);
+      const exitDetail =
+        code !== null
+          ? `0x${(code >>> 0).toString(16).toUpperCase()}`
+          : (signal ?? "unknown signal");
+      const crashMessage = crashed
+        ? prevRestoreFailed && prevErrorMessage
+          ? `BizHawk crashed (${exitDetail}) after checkpoint restore failed. ${prevErrorMessage}`
+          : `BizHawk exited unexpectedly (${exitDetail}).`
+        : null;
+
       void this.#persistUserPreferences()
         .then((syncErr) => {
-          if (syncErr) {
+          if (crashMessage) {
+            this.#emit({
+              ...createIdleSessionStatus(),
+              state: "error",
+              errorMessage: crashMessage,
+            });
+          } else if (syncErr) {
             this.#emit({
               ...createIdleSessionStatus(),
               errorMessage: `BizHawk closed, but saving preferences failed: ${syncErr}`,
@@ -797,7 +846,11 @@ export class BizHawkSession {
           }
         })
         .catch(() => {
-          this.#emit(createIdleSessionStatus());
+          this.#emit(
+            crashMessage
+              ? { ...createIdleSessionStatus(), state: "error", errorMessage: crashMessage }
+              : createIdleSessionStatus(),
+          );
         });
     });
   }
