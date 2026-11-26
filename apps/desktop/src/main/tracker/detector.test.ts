@@ -652,4 +652,66 @@ describe("LiveObservationDetector", () => {
     );
     expect(afterIgnoreKo.map((e) => e.payload.type)).toEqual(["encounter_resolved"]);
   });
+
+  it("uses PK4 metLocation/eggLocation for unclassified Pokémon instead of the current overworld map", () => {
+    let seqId = 0;
+    const detector = new LiveObservationDetector([], () => `ev-${++seqId}`);
+    const events = detector.observe(
+      makeState({
+        frame: 10,
+        scene: "overworld",
+        hasPokeballs: true,
+        location: { mapHeaderId: 3, locationId: 6, name: "Jubelstadt", settled: true },
+        party: [
+          makePartyMon({
+            slot: 0,
+            pid: 0x01010101,
+            speciesId: 207,
+            speciesName: "SKORGLA",
+            metLocationId: 17,
+            metLocationName: "Route 202",
+          }),
+          makePartyMon({
+            slot: 1,
+            pid: 0x02020202,
+            speciesId: 122,
+            speciesName: "PANTIMOS",
+            metLocationId: 76,
+            metLocationName: "See der Wahrheit",
+          }),
+          makePartyMon({
+            slot: 2,
+            pid: 0x03030303,
+            speciesId: 175,
+            speciesName: "TOGEPI",
+            isEgg: true,
+            metLocationId: 0,
+            metLocationName: "Mystery Zone",
+            eggLocationId: 10,
+            eggLocationName: "Ewigenau",
+          }),
+          makePartyMon({
+            slot: 3,
+            pid: 0x04040404,
+            speciesId: 133,
+            speciesName: "EVOLI",
+            metLocationId: 2001,
+            metLocationName: "Linktausch",
+          }),
+        ],
+      }),
+    );
+
+    const obtained = events.map((e) => e.payload).filter((p) => p.type === "pokemon_obtained");
+    expect(obtained).toHaveLength(4);
+    expect(obtained[0]?.areaKey).toBe("loc:17");
+    expect(obtained[0]?.areaName).toBe("Route 202");
+    expect(obtained[1]?.areaKey).toBe("loc:76");
+    expect(obtained[1]?.areaName).toBe("See der Wahrheit");
+    expect(obtained[2]?.areaKey).toBe("loc:10");
+    expect(obtained[2]?.areaName).toBe("Ewigenau");
+    // Special PK4 location IDs (>= 2000) fall back to the current overworld map.
+    expect(obtained[3]?.areaKey).toBe("loc:6");
+    expect(obtained[3]?.areaName).toBe("Jubelstadt");
+  });
 });

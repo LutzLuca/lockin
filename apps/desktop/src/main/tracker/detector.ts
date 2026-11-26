@@ -81,6 +81,32 @@ export function formatCanonicalAreaKey(
   return null;
 }
 
+/**
+ * Resolves a Pokémon's real in-game met/egg location from PK4 metadata (IDs 1..1999) when
+ * no live capture battle was observed (e.g. pre-existing save Pokémon, gifts, fossils, eggs).
+ */
+function resolvePk4OriginArea(
+  mon: DecodedPokemonSummary,
+  fallbackAreaKey: string | null,
+  fallbackAreaName: string | null,
+): { readonly areaKey: string | null; readonly areaName: string | null } {
+  if (mon.isEgg && mon.eggLocationId > 0 && mon.eggLocationId < 2000) {
+    const eggName = mon.eggLocationName?.trim() ?? "";
+    return {
+      areaKey: formatCanonicalAreaKey(mon.eggLocationId, null),
+      areaName: eggName.length > 0 ? eggName : fallbackAreaName,
+    };
+  }
+  if (!mon.isEgg && mon.metLocationId > 0 && mon.metLocationId < 2000) {
+    const metName = mon.metLocationName.trim();
+    return {
+      areaKey: formatCanonicalAreaKey(mon.metLocationId, null),
+      areaName: metName.length > 0 ? metName : fallbackAreaName,
+    };
+  }
+  return { areaKey: fallbackAreaKey, areaName: fallbackAreaName };
+}
+
 const ENCOUNTER_TRACK_KIND_MAP: Readonly<Record<BattleKind, EncounterTrackKind | null>> = {
   wild: "wild",
   static: "static",
@@ -617,6 +643,10 @@ export class LiveObservationDetector {
       !mon.isEgg
     ) {
       originKind = "starter";
+    } else {
+      const pk4Origin = resolvePk4OriginArea(mon, areaKey, areaName);
+      originAreaKey = pk4Origin.areaKey;
+      originAreaName = pk4Origin.areaName;
     }
 
     const familyRoot = getGen4FamilyRoot(mon.speciesId);

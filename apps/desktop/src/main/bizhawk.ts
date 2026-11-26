@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { createServer, type Server, type Socket } from "node:net";
 import { dirname, join } from "node:path";
+import { inflateRawSync } from "node:zlib";
 import type { LiveSessionStatus } from "@lockin/domain";
 import { Data, Effect, Option, Schema } from "effect";
 import bizhawkBridgeLua from "./lua/bizhawk-bridge.lua?raw";
@@ -382,6 +383,14 @@ interface OverriddenPathBackup {
   readonly originalPath: string | null;
 }
 
+interface CheckpointSyncBackup {
+  readonly coreKey: string;
+  readonly hadCoreSyncSettings: boolean;
+  readonly hadOriginalEntry: boolean;
+  readonly originalEntry: unknown;
+  readonly appliedEntry: Record<string, unknown>;
+}
+
 export interface BizHawkPrefSnapshot {
   readonly attemptConfigPath: string;
   readonly prefsPath: string;
@@ -395,6 +404,7 @@ export interface BizHawkPrefSnapshot {
   readonly originalRecentRoms: unknown;
   readonly hadRecentLua: boolean;
   readonly originalRecentLua: unknown;
+  readonly checkpointSyncBackup: CheckpointSyncBackup | null;
 }
 
 function isEnoent(error: unknown): boolean {
@@ -486,32 +496,110 @@ function withPathEntries(
   };
 }
 
-const MELONDS_SYNC_KEY = "BizHawk.Emulation.Cores.Consoles.Nintendo.NDS.NDS";
 const decodeRecord = Schema.decodeUnknownOption(Schema.Record(Schema.String, Schema.Unknown));
+const decodeCheckpointSyncEnvelope = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      o: Schema.Record(Schema.String, Schema.Unknown),
+    }),
+  ),
+);
 
-function enforceSafeNdsRenderer(config: Record<string, unknown>): Record<string, unknown> {
-  const coreSyncOpt = decodeRecord(config["CoreSyncSettings"]);
-  if (Option.isNone(coreSyncOpt)) return config;
-  const syncMap = coreSyncOpt.value;
-  const ndsSyncOpt = decodeRecord(syncMap[MELONDS_SYNC_KEY]);
-  if (Option.isNone(ndsSyncOpt)) return config;
-  const ndsObj = ndsSyncOpt.value;
-  if (ndsObj["ThreeDeeRenderer"] === undefined || ndsObj["ThreeDeeRenderer"] === 0) {
-    return config;
+function extractZipEntryFromBuffer(zip: Buffer, entryName: string): Buffer | null {
+  if (zip.length < 22) return null;
+  const minEocdOffset = Math.max(0, zip.length - 65_557);
+  let eocdOffset = -1;
+  for (let i = zip.length - 22; i >= minEocdOffset; i--) {
+    if (zip.readUInt32LE(i) === 0x06054b50) {
+      eocdOffset = i;
+      break;
+    }
   }
-  // BizHawk 2.11.1 melonDS OpenGL 3D renderers (1/2) crash natively (0xC0000005) when restoring
-  // 3D overworld savestates (upstream BizHawk #4572); force Software (0) for safe checkpoints.
-  return {
-    ...config,
-    CoreSyncSettings: {
-      ...syncMap,
-      [MELONDS_SYNC_KEY]: {
-        ...ndsObj,
-        ThreeDeeRenderer: 0,
-        GLScaleFactor: 1,
-      },
-    },
-  };
+  if (eocdOffset < 0) return null;
+
+  const cdSize = zip.readUInt32LE(eocdOffset + 12);
+  const cdOffset = zip.readUInt32LE(eocdOffset + 16);
+  const cdEnd = cdOffset + cdSize;
+  if (cdEnd > zip.length) return null;
+
+  let pos = cdOffset;
+  while (pos + 46 <= cdEnd) {
+    if (zip.readUInt32LE(pos) !== 0x02014b50) break;
+    const method = zip.readUInt16LE(pos + 10);
+    const compressedSize = zip.readUInt32LE(pos + 20);
+    const nameLen = zip.readUInt16LE(pos + 28);
+    const extraLen = zip.readUInt16LE(pos + 30);
+    const commentLen = zip.readUInt16LE(pos + 32);
+    const localHeaderOffset = zip.readUInt32LE(pos + 42);
+    const entryEnd = pos + 46 + nameLen + extraLen + commentLen;
+    if (entryEnd > cdEnd) break;
+
+    const name = zip.subarray(pos + 46, pos + 46 + nameLen).toString("utf8");
+    if (name === entryName) {
+      if (localHeaderOffset + 30 > zip.length) return null;
+      if (zip.readUInt32LE(localHeaderOffset) !== 0x04034b50) return null;
+      const lhNameLen = zip.readUInt16LE(localHeaderOffset + 26);
+      const lhExtraLen = zip.readUInt16LE(localHeaderOffset + 28);
+      const dataStart = localHeaderOffset + 30 + lhNameLen + lhExtraLen;
+      const dataEnd = dataStart + compressedSize;
+      if (dataEnd > zip.length) return null;
+      const raw = zip.subarray(dataStart, dataEnd);
+      if (method === 0) return raw;
+      if (method === 8) return inflateRawSync(raw);
+      return null;
+    }
+    pos = entryEnd;
+  }
+  return null;
+}
+
+export interface CheckpointCoreSyncSettings {
+  readonly coreKey: string;
+  readonly syncSettings: Record<string, unknown>;
+}
+
+/** Reads `SyncSettings.json` from a BizHawk `.state` zip so restored sessions match the saved core settings. */
+export async function readCheckpointSyncSettings(
+  checkpointPath: string,
+): Promise<CheckpointCoreSyncSettings | null> {
+  try {
+    const zip = await readFile(checkpointPath);
+    const entry = extractZipEntryFromBuffer(zip, "SyncSettings.json");
+    if (!entry) return null;
+    const decoded = decodeCheckpointSyncEnvelope(entry.toString("utf8"));
+    if (Option.isNone(decoded)) return null;
+    const obj = decoded.value.o;
+    const typeField = obj["$type"];
+    if (typeof typeField !== "string") return null;
+    const plusIdx = typeField.indexOf("+");
+    if (plusIdx <= 0) return null;
+    const coreKey = typeField.slice(0, plusIdx).trim();
+    if (coreKey.length === 0) return null;
+    return { coreKey, syncSettings: { ...obj } };
+  } catch {
+    return null;
+  }
+}
+
+function jsonValuesEqual(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== typeof b || a === null || b === null) return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    return a.every((item, idx) => jsonValuesEqual(item, b[idx]));
+  }
+  if (typeof a === "object" && typeof b === "object") {
+    const recA = decodeRecord(a);
+    const recB = decodeRecord(b);
+    if (Option.isNone(recA) || Option.isNone(recB)) return false;
+    const keysA = Object.keys(recA.value);
+    const keysB = Object.keys(recB.value);
+    if (keysA.length !== keysB.length) return false;
+    return keysA.every(
+      (key) => key in recB.value && jsonValuesEqual(recA.value[key], recB.value[key]),
+    );
+  }
+  return false;
 }
 
 export function prepareAttemptBizHawkConfig(
@@ -519,6 +607,7 @@ export function prepareAttemptBizHawkConfig(
   dataDir: string,
   attemptDir: string,
   headlessMute = false,
+  restoreCheckpointPath: string | null = null,
 ): Effect.Effect<BizHawkPrefSnapshot, BizHawkError> {
   return Effect.gen(function* () {
     const savesDir = join(attemptDir, "saves");
@@ -570,7 +659,35 @@ export function prepareAttemptBizHawkConfig(
       }
     }
 
-    const attemptConfig = enforceSafeNdsRenderer(withPathEntries(basePrefs, paths));
+    const attemptConfig = withPathEntries(basePrefs, paths);
+
+    // Align the restored core's SyncSettings to the attempt checkpoint so changing settings in
+    // another attempt cannot trigger BizHawk sync-settings or Waterbox MemoryBlock mismatches.
+    let checkpointSyncBackup: CheckpointSyncBackup | null = null;
+    if (restoreCheckpointPath) {
+      const checkpointSync = yield* Effect.promise(() =>
+        readCheckpointSyncSettings(restoreCheckpointPath),
+      );
+      if (checkpointSync) {
+        const hadCoreSyncSettings = "CoreSyncSettings" in basePrefs;
+        const existingSyncOpt = decodeRecord(basePrefs["CoreSyncSettings"]);
+        const baseSyncMap = Option.isSome(existingSyncOpt) ? existingSyncOpt.value : {};
+        const hadOriginalEntry = checkpointSync.coreKey in baseSyncMap;
+        const originalEntry = baseSyncMap[checkpointSync.coreKey];
+        attemptConfig["CoreSyncSettings"] = {
+          ...baseSyncMap,
+          [checkpointSync.coreKey]: checkpointSync.syncSettings,
+        };
+        checkpointSyncBackup = {
+          coreKey: checkpointSync.coreKey,
+          hadCoreSyncSettings,
+          hadOriginalEntry,
+          originalEntry,
+          appliedEntry: checkpointSync.syncSettings,
+        };
+      }
+    }
+
     attemptConfig["RunLuaDuringTurbo"] = true;
     if (headlessMute) {
       attemptConfig["SoundEnabled"] = false;
@@ -592,6 +709,7 @@ export function prepareAttemptBizHawkConfig(
       originalRecentRoms: basePrefs["RecentRoms"],
       hadRecentLua: "RecentLua" in basePrefs,
       originalRecentLua: basePrefs["RecentLua"],
+      checkpointSyncBackup,
     };
   });
 }
@@ -648,6 +766,27 @@ export function syncBackBizHawkPreferences(
       sanitized["RecentLua"] = snapshot.originalRecentLua;
     } else {
       delete sanitized["RecentLua"];
+    }
+
+    if (snapshot.checkpointSyncBackup) {
+      const backup = snapshot.checkpointSyncBackup;
+      const updatedSyncOpt = decodeRecord(sanitized["CoreSyncSettings"]);
+      if (Option.isSome(updatedSyncOpt)) {
+        const currentEntry = updatedSyncOpt.value[backup.coreKey];
+        if (jsonValuesEqual(currentEntry, backup.appliedEntry)) {
+          const nextSync = { ...updatedSyncOpt.value };
+          if (backup.hadOriginalEntry) {
+            nextSync[backup.coreKey] = backup.originalEntry;
+          } else {
+            delete nextSync[backup.coreKey];
+          }
+          if (!backup.hadCoreSyncSettings && Object.keys(nextSync).length === 0) {
+            delete sanitized["CoreSyncSettings"];
+          } else {
+            sanitized["CoreSyncSettings"] = nextSync;
+          }
+        }
+      }
     }
 
     return yield* writeJsonAtomic(snapshot.prefsPath, sanitized);
@@ -713,6 +852,7 @@ export class BizHawkSession {
   #exitedPromise: Promise<void> = Promise.resolve();
   #resolveExited: (() => void) | null = null;
   #isClosing = false;
+  #checkpointLoaded = false;
   #status: LiveSessionStatus;
   #pendingCheckpoint: {
     readonly path: string;
@@ -759,6 +899,7 @@ export class BizHawkSession {
         this.#options.dataDir,
         this.#options.attemptDir,
         this.#options.headlessMute ?? false,
+        this.#options.restoreCheckpointPath,
       ),
     );
     this.#prefSnapshot = prefSnapshot;
@@ -825,7 +966,9 @@ export class BizHawkSession {
       const crashMessage = crashed
         ? prevRestoreFailed && prevErrorMessage
           ? `BizHawk crashed (${exitDetail}) after checkpoint restore failed. ${prevErrorMessage}`
-          : `BizHawk exited unexpectedly (${exitDetail}).`
+          : this.#options.restoreCheckpointPath && !this.#checkpointLoaded
+            ? `BizHawk crashed (${exitDetail}) while restoring the saved checkpoint. Its core sync settings may not match the state snapshot.`
+            : `BizHawk exited unexpectedly (${exitDetail}).`
         : null;
 
       void this.#persistUserPreferences()
@@ -1142,6 +1285,7 @@ export class BizHawkSession {
         return;
       }
       case "checkpoint_loaded": {
+        this.#checkpointLoaded = true;
         this.#options.onBridgeEvent?.({
           kind: "lifecycle",
           event: "checkpoint_loaded",

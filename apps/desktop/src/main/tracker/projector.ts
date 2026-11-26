@@ -1,4 +1,5 @@
 import type {
+  AreaChoice,
   AreaSlotStatus,
   AreaSlotView,
   AttemptEventRecord,
@@ -41,7 +42,9 @@ interface MutablePokemon {
   readonly originKind: PokemonOriginKind;
   areaKey: string | null;
   areaName: string | null;
+  metLocationId: number;
   metLocationName: string;
+  readonly eggLocationId: number;
   readonly eggLocationName: string | null;
   readonly sourcePokemonId: string | null;
   readonly sourceSpeciesId: number | null;
@@ -142,6 +145,7 @@ function removeFromList(list: string[], value: string): boolean {
 export interface ProjectAttemptOptions {
   readonly liveState?: LiveGameState | null;
   readonly resolveAreaName?: (areaKey: string) => string | null;
+  readonly knownAreas?: readonly AreaChoice[];
 }
 
 export function projectAttemptState(
@@ -149,7 +153,7 @@ export function projectAttemptState(
   events: readonly AttemptEventRecord[],
   options: ProjectAttemptOptions = {},
 ): AttemptTrackerView {
-  const { liveState = null, resolveAreaName } = options;
+  const { liveState = null, resolveAreaName, knownAreas = [] } = options;
 
   let challengeStarted = false;
   let challengeStartManuallySet = false;
@@ -246,8 +250,9 @@ export function projectAttemptState(
   };
 
   const detachPokemonFromSlots = (pokemonId: string, skipSlotKey?: string): void => {
-    for (const slot of slotOrder) {
-      if (skipSlotKey && slot.slotKey === skipSlotKey) continue;
+    for (let i = slotOrder.length - 1; i >= 0; i--) {
+      const slot = slotOrder[i];
+      if (!slot || (skipSlotKey && slot.slotKey === skipSlotKey)) continue;
       removeFromList(slot.alternativePokemonIds, pokemonId);
       removeFromList(slot.extraPokemonIds, pokemonId);
       if (slot.primaryPokemonId === pokemonId) {
@@ -273,6 +278,19 @@ export function projectAttemptState(
         ) {
           slot.status = "open";
         }
+      }
+      if (
+        !slot.overridden &&
+        slot.status === "open" &&
+        slot.primaryPokemonId === null &&
+        slot.alternativePokemonIds.length === 0 &&
+        slot.extraPokemonIds.length === 0 &&
+        slot.failedEncounter === null &&
+        slot.rerolls.length === 0 &&
+        slot.pendingPrimaryEventId === null
+      ) {
+        slotsByKey.delete(slot.slotKey);
+        slotOrder.splice(i, 1);
       }
     }
   };
@@ -442,12 +460,32 @@ export function projectAttemptState(
 
       case "pokemon_obtained": {
         rememberAreaName(payload.areaKey, payload.areaName);
+        if (payload.metLocationId > 0 && payload.metLocationId < 2000) {
+          rememberAreaName(`loc:${payload.metLocationId}`, payload.metLocationName);
+        }
+        if (payload.eggLocationId > 0 && payload.eggLocationId < 2000) {
+          rememberAreaName(`loc:${payload.eggLocationId}`, payload.eggLocationName);
+        }
         if (pokemonById.has(payload.pokemonId)) {
           break;
         }
 
         const speciesHistory: TrackedSpeciesStep[] = [];
         appendSpeciesHistory(speciesHistory, payload.speciesId, payload.speciesName);
+
+        let initialAreaKey = payload.areaKey;
+        let initialAreaName = payload.areaKey
+          ? lookupAreaName(payload.areaKey, payload.areaName)
+          : null;
+        if (payload.originKind === "unclassified") {
+          if (payload.isEgg && payload.eggLocationId > 0 && payload.eggLocationId < 2000) {
+            initialAreaKey = `loc:${payload.eggLocationId}`;
+            initialAreaName = lookupAreaName(initialAreaKey, payload.eggLocationName);
+          } else if (!payload.isEgg && payload.metLocationId > 0 && payload.metLocationId < 2000) {
+            initialAreaKey = `loc:${payload.metLocationId}`;
+            initialAreaName = lookupAreaName(initialAreaKey, payload.metLocationName);
+          }
+        }
 
         const mon: MutablePokemon = {
           pokemonId: payload.pokemonId,
@@ -463,9 +501,11 @@ export function projectAttemptState(
           isShiny: payload.isShiny,
           isEgg: payload.isEgg,
           originKind: payload.originKind,
-          areaKey: payload.areaKey,
-          areaName: payload.areaKey ? lookupAreaName(payload.areaKey, payload.areaName) : null,
+          areaKey: initialAreaKey,
+          areaName: initialAreaName,
+          metLocationId: payload.metLocationId,
           metLocationName: payload.metLocationName,
+          eggLocationId: payload.eggLocationId,
           eggLocationName: payload.eggLocationName,
           sourcePokemonId: payload.sourcePokemonId,
           sourceSpeciesId: payload.sourceSpeciesId,
@@ -541,7 +581,11 @@ export function projectAttemptState(
         mon.currentSpeciesName = payload.toSpeciesName;
         mon.nickname = payload.nickname;
         mon.displayName = payload.displayName;
+        mon.metLocationId = payload.metLocationId;
         mon.metLocationName = payload.metLocationName;
+        if (payload.metLocationId > 0 && payload.metLocationId < 2000) {
+          rememberAreaName(`loc:${payload.metLocationId}`, payload.metLocationName);
+        }
         if (payload.change === "hatched") {
           mon.isEgg = false;
         }
@@ -966,7 +1010,9 @@ export function projectAttemptState(
       originKind: mon.originKind,
       areaKey: mon.areaKey,
       areaName: mon.areaName,
+      metLocationId: mon.metLocationId,
       metLocationName: mon.metLocationName,
+      eggLocationId: mon.eggLocationId,
       eggLocationName: mon.eggLocationName,
       sourcePokemonId: mon.sourcePokemonId,
       sourceSpeciesId: mon.sourceSpeciesId,
@@ -1022,6 +1068,24 @@ export function projectAttemptState(
     ? formatCanonicalAreaKey(liveState.location.locationId, liveState.location.mapHeaderId)
     : null;
   const currentAreaName = liveState?.location?.name ?? null;
+  rememberAreaName(currentAreaKey, currentAreaName);
+
+  const areaChoicesMap = new Map<string, string>();
+  for (const area of knownAreas) {
+    if (area.areaKey.trim().length > 0 && area.areaName.trim().length > 0) {
+      areaChoicesMap.set(area.areaKey, area.areaName);
+    }
+  }
+  for (const [key, name] of knownAreaNames) {
+    if (!areaChoicesMap.has(key)) {
+      areaChoicesMap.set(key, name);
+    }
+  }
+  const availableAreas: AreaChoice[] = [...areaChoicesMap.entries()]
+    .map(([areaKey, areaName]) => ({ areaKey, areaName }))
+    .toSorted((a, b) =>
+      a.areaName.localeCompare(b.areaName, undefined, { numeric: true, sensitivity: "base" }),
+    );
 
   let liveEncounterHint: LiveEncounterHint | null = null;
   if (liveState?.battle && liveState.battle.outcome === "in_progress") {
@@ -1070,6 +1134,7 @@ export function projectAttemptState(
     challengeStartedAtSeq,
     pokemon: pokemonViews,
     areaSlots: areaSlotViews,
+    availableAreas,
     excludedFamilyRootIds: [...excludedFamilies].toSorted((a, b) => a - b),
     wipes,
     warnings,

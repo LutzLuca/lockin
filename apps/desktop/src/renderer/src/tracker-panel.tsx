@@ -1,4 +1,5 @@
 import type {
+  AreaChoice,
   AreaSlotStatus,
   AreaSlotView,
   AttemptTrackerView,
@@ -85,43 +86,82 @@ function deriveDefaultSlotKind(mon: TrackedPokemonView): SlotKind {
   return "gift";
 }
 
+function getPk4MetArea(mon: TrackedPokemonView): AreaChoice | null {
+  if (mon.isEgg && mon.eggLocationId > 0 && mon.eggLocationId < 2000) {
+    const areaKey = `loc:${mon.eggLocationId}`;
+    const name = mon.eggLocationName?.trim();
+    return { areaKey, areaName: name && name.length > 0 ? name : areaKey };
+  }
+  if (!mon.isEgg && mon.metLocationId > 0 && mon.metLocationId < 2000) {
+    const areaKey = `loc:${mon.metLocationId}`;
+    const name = mon.metLocationName.trim();
+    return { areaKey, areaName: name.length > 0 ? name : areaKey };
+  }
+  return null;
+}
+
+function deriveDefaultAreaKey(mon: TrackedPokemonView): string {
+  if (!mon.unresolved && mon.assignedSlot && mon.assignedSlot.slotKind !== "starter") {
+    return mon.assignedSlot.areaKey;
+  }
+  return getPk4MetArea(mon)?.areaKey ?? mon.areaKey ?? "";
+}
+
 function PokemonRow({
   mon,
+  availableAreas,
   disabled,
   onCorrect,
 }: {
   readonly mon: TrackedPokemonView;
+  readonly availableAreas: readonly AreaChoice[];
   readonly disabled: boolean;
   readonly onCorrect: (payload: PlayerCorrectionPayload) => Promise<void>;
 }) {
   const [editing, setEditing] = useState(false);
   const [selectedKind, setSelectedKind] = useState<SlotKind>(() => deriveDefaultSlotKind(mon));
+  const [selectedAreaKey, setSelectedAreaKey] = useState<string>(() => deriveDefaultAreaKey(mon));
 
   const locBadge = formatLocationBadge(mon);
   const lineage = formatLineage(mon);
+  const metArea = getPk4MetArea(mon);
   const showLineage =
     !mon.isEgg &&
     (mon.speciesHistory.length > 1 ||
       mon.displayName.toLowerCase() !== mon.currentSpeciesName.toLowerCase());
 
+  const areaOptions: AreaChoice[] = [...availableAreas];
+  if (metArea && !areaOptions.some((a) => a.areaKey === metArea.areaKey)) {
+    areaOptions.unshift(metArea);
+  }
+  if (selectedAreaKey && !areaOptions.some((a) => a.areaKey === selectedAreaKey)) {
+    areaOptions.unshift({
+      areaKey: selectedAreaKey,
+      areaName: mon.assignedSlot?.areaName ?? mon.areaName ?? selectedAreaKey,
+    });
+  }
+
   const handleToggleEdit = () => {
     setEditing((prev) => {
       if (!prev) {
         setSelectedKind(deriveDefaultSlotKind(mon));
+        setSelectedAreaKey(deriveDefaultAreaKey(mon));
       }
       return !prev;
     });
   };
 
   const handleSaveClassification = async (ignore: boolean) => {
+    const chosenArea = areaOptions.find((a) => a.areaKey === selectedAreaKey);
+    const useArea = !ignore && selectedKind !== "starter";
     try {
       await onCorrect({
         type: "player_correction",
         action: "classify_pokemon",
         pokemonId: mon.pokemonId,
         slotKind: selectedKind,
-        areaKey: ignore ? null : mon.areaKey,
-        areaName: ignore ? null : mon.areaName,
+        areaKey: useArea ? (chosenArea?.areaKey ?? (selectedAreaKey || null)) : null,
+        areaName: useArea ? (chosenArea?.areaName ?? null) : null,
         ignore,
       });
       setEditing(false);
@@ -191,6 +231,10 @@ function PokemonRow({
             <div className="mt-0.5 text-[11px] text-slate-400">
               Egg received: {mon.eggLocationName}
             </div>
+          )}
+
+          {!mon.isEgg && mon.unresolved && mon.metLocationName.trim().length > 0 && (
+            <div className="mt-0.5 text-[11px] text-slate-400">Met: {mon.metLocationName}</div>
           )}
 
           {mon.status === "dead" && mon.death && (
@@ -306,6 +350,34 @@ function PokemonRow({
               </option>
             ))}
           </select>
+          {selectedKind !== "starter" && (
+            <>
+              <span className="text-[11px] text-slate-400">Area:</span>
+              <select
+                value={selectedAreaKey}
+                disabled={disabled}
+                onChange={(e) => setSelectedAreaKey(e.target.value)}
+                className="max-w-52 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] text-white disabled:opacity-40"
+              >
+                {selectedAreaKey === "" && <option value="">Unknown area</option>}
+                {areaOptions.map((area) => (
+                  <option key={area.areaKey} value={area.areaKey}>
+                    {area.areaName}
+                  </option>
+                ))}
+              </select>
+              {metArea && selectedAreaKey !== metArea.areaKey && (
+                <button
+                  type="button"
+                  disabled={disabled}
+                  onClick={() => setSelectedAreaKey(metArea.areaKey)}
+                  className="rounded border border-sky-500/35 bg-sky-950/35 px-2 py-1 text-[11px] text-sky-200 hover:bg-sky-900/40 disabled:opacity-40"
+                >
+                  Use {metArea.areaName}
+                </button>
+              )}
+            </>
+          )}
           <button
             type="button"
             disabled={disabled}
@@ -640,6 +712,7 @@ export function TrackerPanel({
               <PokemonRow
                 key={mon.pokemonId}
                 mon={mon}
+                availableAreas={view.availableAreas}
                 disabled={isTargetDisabled(`pokemon:${mon.pokemonId}`)}
                 onCorrect={runCorrection}
               />
@@ -690,6 +763,7 @@ export function TrackerPanel({
                     <PokemonRow
                       key={mon.pokemonId}
                       mon={mon}
+                      availableAreas={view.availableAreas}
                       disabled={isTargetDisabled(`pokemon:${mon.pokemonId}`)}
                       onCorrect={runCorrection}
                     />
@@ -706,6 +780,7 @@ export function TrackerPanel({
                     <PokemonRow
                       key={mon.pokemonId}
                       mon={mon}
+                      availableAreas={view.availableAreas}
                       disabled={isTargetDisabled(`pokemon:${mon.pokemonId}`)}
                       onCorrect={runCorrection}
                     />
@@ -723,6 +798,7 @@ export function TrackerPanel({
                     <PokemonRow
                       key={mon.pokemonId}
                       mon={mon}
+                      availableAreas={view.availableAreas}
                       disabled={isTargetDisabled(`pokemon:${mon.pokemonId}`)}
                       onCorrect={runCorrection}
                     />
@@ -740,6 +816,7 @@ export function TrackerPanel({
                       <PokemonRow
                         key={mon.pokemonId}
                         mon={mon}
+                        availableAreas={view.availableAreas}
                         disabled={isTargetDisabled(`pokemon:${mon.pokemonId}`)}
                         onCorrect={runCorrection}
                       />
@@ -799,6 +876,7 @@ export function TrackerPanel({
                 <PokemonRow
                   key={mon.pokemonId}
                   mon={mon}
+                  availableAreas={view.availableAreas}
                   disabled={isTargetDisabled(`pokemon:${mon.pokemonId}`)}
                   onCorrect={runCorrection}
                 />

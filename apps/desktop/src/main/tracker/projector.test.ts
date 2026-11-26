@@ -1053,4 +1053,76 @@ describe("projectAttemptState", () => {
     );
     expect(unsettledView.warnings.some((w) => w.code === "dead_in_party")).toBe(false);
   });
+
+  it("defaults unclassified Pokémon to PK4 met location, exposes availableAreas, and prunes empty moved slots", () => {
+    nextSeq = 1;
+    const baseEvents: AttemptEventRecord[] = [
+      makeEvent({
+        type: "pokemon_obtained",
+        pokemonId: "mon-gligar",
+        identityKey: "aa000001:00003039",
+        instanceKey: "aa000001:00003039:std",
+        speciesId: 207,
+        speciesName: "SKORGLA",
+        nickname: "SKORGLA",
+        displayName: "SKORGLA",
+        isShiny: false,
+        isEgg: false,
+        metLocationId: 17,
+        metLocationName: "Route 202",
+        eggLocationId: 0,
+        eggLocationName: null,
+        originKind: "unclassified",
+        areaKey: "loc:6",
+        areaName: "Jubelstadt",
+        sourcePokemonId: null,
+        sourceSpeciesId: null,
+        linkedEncounterEventId: null,
+      }),
+    ];
+
+    const beforeClassify = projectAttemptState("attempt-1", baseEvents, {
+      knownAreas: [
+        { areaKey: "loc:6", areaName: "Jubelstadt" },
+        { areaKey: "loc:17", areaName: "Route 202" },
+        { areaKey: "loc:76", areaName: "See der Wahrheit" },
+      ],
+    });
+    expect(beforeClassify.pokemon[0]?.areaKey).toBe("loc:17");
+    expect(beforeClassify.pokemon[0]?.areaName).toBe("Route 202");
+    expect(beforeClassify.pokemon[0]?.metLocationId).toBe(17);
+    expect(beforeClassify.availableAreas.map((a) => a.areaName)).toEqual([
+      "Jubelstadt",
+      "Route 202",
+      "See der Wahrheit",
+    ]);
+
+    // Mistakenly classify into Jubelstadt, then re-edit into Route 202 -> Jubelstadt ghost slot is pruned!
+    const movedEvents: AttemptEventRecord[] = [
+      ...baseEvents,
+      makeEvent({
+        type: "player_correction",
+        action: "classify_pokemon",
+        pokemonId: "mon-gligar",
+        slotKind: "wild",
+        areaKey: "loc:6",
+        areaName: "Jubelstadt",
+        ignore: false,
+      }),
+      makeEvent({
+        type: "player_correction",
+        action: "classify_pokemon",
+        pokemonId: "mon-gligar",
+        slotKind: "wild",
+        areaKey: "loc:17",
+        areaName: "Route 202",
+        ignore: false,
+      }),
+    ];
+    const afterMove = projectAttemptState("attempt-1", movedEvents);
+    expect(afterMove.areaSlots).toHaveLength(1);
+    expect(afterMove.areaSlots[0]?.areaKey).toBe("loc:17");
+    expect(afterMove.areaSlots[0]?.primaryPokemonId).toBe("mon-gligar");
+    expect(afterMove.pokemon[0]?.assignedSlot?.areaName).toBe("Route 202");
+  });
 });

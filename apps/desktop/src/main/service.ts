@@ -3,6 +3,7 @@ import { copyFile, mkdir, rm, stat } from "node:fs/promises";
 import { extname, join } from "node:path";
 import { SqliteClient } from "@effect/sql-sqlite-node";
 import type {
+  AreaChoice,
   AttemptEventRecord,
   AttemptRecord,
   AttemptStatus,
@@ -37,6 +38,17 @@ function resolveProfileAreaName(
   if (!Number.isInteger(locId) || locId < 0) return null;
   const label = profile.locations[locId];
   return label && label.length > 0 ? label : null;
+}
+
+function buildProfileKnownAreas(profile: PlatinumRomProfile | null): readonly AreaChoice[] {
+  if (!profile) return [];
+  const areas: AreaChoice[] = [];
+  for (let locId = 1; locId < profile.locations.length; locId++) {
+    const label = profile.locations[locId]?.trim();
+    if (!label || label === "-") continue;
+    areas.push({ areaKey: `loc:${locId}`, areaName: label });
+  }
+  return areas;
 }
 
 export class LockinService {
@@ -149,6 +161,7 @@ export class LockinService {
     const view = projectAttemptState(this.#activeAttemptId, this.#activeEvents, {
       liveState: this.#lastGameState,
       resolveAreaName: (areaKey) => resolveProfileAreaName(profile, areaKey),
+      knownAreas: buildProfileKnownAreas(profile),
     });
     this.#publishTrackerView(view);
     return view;
@@ -159,7 +172,11 @@ export class LockinService {
     if (this.#activeAttemptId === attemptId) {
       return (
         this.#recomputeActiveTrackerView() ??
-        projectAttemptState(attemptId, this.#activeEvents, { liveState: this.#lastGameState })
+        projectAttemptState(attemptId, this.#activeEvents, {
+          liveState: this.#lastGameState,
+          resolveAreaName: (areaKey) => resolveProfileAreaName(this.#activeRomProfile, areaKey),
+          knownAreas: buildProfileKnownAreas(this.#activeRomProfile),
+        })
       );
     }
     const attempt = await this.#runDb((db) => db.getAttemptById(attemptId));
@@ -173,6 +190,7 @@ export class LockinService {
     return projectAttemptState(attemptId, events, {
       liveState: null,
       resolveAreaName: (areaKey) => resolveProfileAreaName(profile, areaKey),
+      knownAreas: buildProfileKnownAreas(profile),
     });
   }
 

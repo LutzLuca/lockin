@@ -1,12 +1,14 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { deflateRawSync } from "node:zlib";
 import { describe, expect, it } from "@effect/vitest";
 import { Effect, Exit, Option, Schema } from "effect";
 import {
   BizHawkFrameParser,
   parseBizHawkBridgeLine,
   prepareAttemptBizHawkConfig,
+  readCheckpointSyncSettings,
   syncBackBizHawkPreferences,
 } from "./bizhawk.ts";
 import { LockinService } from "./service.ts";
@@ -41,6 +43,40 @@ const TestBizHawkConfigSchema = Schema.fromJsonString(
     ),
   }),
 );
+
+function makeTestZip(entryName: string, content: Buffer, deflate: boolean): Buffer {
+  const nameBuf = Buffer.from(entryName, "utf8");
+  const payload = deflate ? deflateRawSync(content) : content;
+  const method = deflate ? 8 : 0;
+  const local = Buffer.alloc(30 + nameBuf.length);
+  local.writeUInt32LE(0x04034b50, 0);
+  local.writeUInt16LE(20, 4);
+  local.writeUInt16LE(method, 8);
+  local.writeUInt32LE(payload.length, 18);
+  local.writeUInt32LE(content.length, 22);
+  local.writeUInt16LE(nameBuf.length, 26);
+  nameBuf.copy(local, 30);
+
+  const cd = Buffer.alloc(46 + nameBuf.length);
+  cd.writeUInt32LE(0x02014b50, 0);
+  cd.writeUInt16LE(20, 4);
+  cd.writeUInt16LE(20, 6);
+  cd.writeUInt16LE(method, 10);
+  cd.writeUInt32LE(payload.length, 20);
+  cd.writeUInt32LE(content.length, 24);
+  cd.writeUInt16LE(nameBuf.length, 28);
+  cd.writeUInt32LE(0, 42);
+  nameBuf.copy(cd, 46);
+
+  const cdOffset = local.length + payload.length;
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(1, 8);
+  eocd.writeUInt16LE(1, 10);
+  eocd.writeUInt32LE(cd.length, 12);
+  eocd.writeUInt32LE(cdOffset, 16);
+  return Buffer.concat([local, payload, cd, eocd]);
+}
 
 describe("BizHawk bridge schema, wire framing & preference persistence", () => {
   it("validates exact UTF-8 byte-length prefixes and decodes restore/checkpoint failure messages", () => {
@@ -219,27 +255,29 @@ describe("BizHawk bridge schema, wire framing & preference persistence", () => {
   );
 
   it.effect(
-    "forces melonDS Software 3D renderer (0) when preferences contain OpenGL 3D renderer (1/2)",
+    "preserves user renderer preferences on fresh launch and aligns per-checkpoint SyncSettings without clobbering global prefs",
     () =>
       Effect.gen(function* () {
-        const root = yield* Effect.tryPromise(() => mkdtemp(join(tmpdir(), "lockin-bh-nds3d-")));
+        const root = yield* Effect.tryPromise(() => mkdtemp(join(tmpdir(), "lockin-bh-sync-")));
         try {
           const bizhawkDir = join(root, "bizhawk");
           const dataDir = join(root, "data");
-          const attemptDir = join(dataDir, "attempt-nds");
+          const attempt1Dir = join(dataDir, "attempt-1");
+          const attempt2Dir = join(dataDir, "attempt-2");
           yield* Effect.tryPromise(() => mkdir(bizhawkDir, { recursive: true }));
 
           const fakeExe = join(bizhawkDir, "EmuHawk.exe");
           yield* Effect.tryPromise(() => writeFile(fakeExe, "", "utf8"));
           const ndsKey = "BizHawk.Emulation.Cores.Consoles.Nintendo.NDS.NDS";
+          const ndsType =
+            "BizHawk.Emulation.Cores.Consoles.Nintendo.NDS.NDS+NDSSyncSettings, BizHawk.Emulation.Cores";
           yield* Effect.tryPromise(() =>
             writeFile(
               join(bizhawkDir, "config.ini"),
               JSON.stringify({
                 CoreSyncSettings: {
                   [ndsKey]: {
-                    $type:
-                      "BizHawk.Emulation.Cores.Consoles.Nintendo.NDS.NDS+NDSSyncSettings, BizHawk.Emulation.Cores",
+                    $type: ndsType,
                     ThreeDeeRenderer: 2,
                     GLScaleFactor: 3,
                     ThreadedRendering: true,
@@ -250,15 +288,63 @@ describe("BizHawk bridge schema, wire framing & preference persistence", () => {
             ),
           );
 
-          const snap = yield* prepareAttemptBizHawkConfig(fakeExe, dataDir, attemptDir, false);
-          const raw = yield* Effect.tryPromise(() => readFile(snap.attemptConfigPath, "utf8"));
-          const parsed = yield* Schema.decodeUnknownEffect(TestBizHawkConfigSchema)(raw);
-          const ndsSync = parsed.CoreSyncSettings?.[ndsKey];
-          expect(ndsSync?.ThreeDeeRenderer).toBe(0);
-          expect(ndsSync?.GLScaleFactor).toBe(1);
-          expect(ndsSync?.ThreadedRendering).toBe(true);
+          // Fresh launch preserves the user's chosen OpenGL renderer settings untouched.
+          const freshSnap = yield* prepareAttemptBizHawkConfig(
+            fakeExe,
+            dataDir,
+            attempt1Dir,
+            false,
+          );
+          const freshRaw = yield* Effect.tryPromise(() =>
+            readFile(freshSnap.attemptConfigPath, "utf8"),
+          );
+          const freshCfg = yield* Schema.decodeUnknownEffect(TestBizHawkConfigSchema)(freshRaw);
+          expect(freshCfg.CoreSyncSettings?.[ndsKey]?.ThreeDeeRenderer).toBe(2);
+          expect(freshCfg.CoreSyncSettings?.[ndsKey]?.GLScaleFactor).toBe(3);
+
+          // Restoring a checkpoint saved with Software 3D (0) aligns attempt config to the state.
+          const cpPath = join(root, "software.state");
+          const stateSyncJson = JSON.stringify({
+            o: {
+              $type: ndsType,
+              ThreeDeeRenderer: 0,
+              GLScaleFactor: 1,
+              ThreadedRendering: true,
+            },
+          });
+          yield* Effect.tryPromise(() =>
+            writeFile(
+              cpPath,
+              makeTestZip("SyncSettings.json", Buffer.from(stateSyncJson, "utf8"), true),
+            ),
+          );
+          const parsedSync = yield* Effect.promise(() => readCheckpointSyncSettings(cpPath));
+          expect(parsedSync?.coreKey).toBe(ndsKey);
+
+          const restoreSnap = yield* prepareAttemptBizHawkConfig(
+            fakeExe,
+            dataDir,
+            attempt2Dir,
+            false,
+            cpPath,
+          );
+          const restoreRaw = yield* Effect.tryPromise(() =>
+            readFile(restoreSnap.attemptConfigPath, "utf8"),
+          );
+          const restoreCfg = yield* Schema.decodeUnknownEffect(TestBizHawkConfigSchema)(restoreRaw);
+          expect(restoreCfg.CoreSyncSettings?.[ndsKey]?.ThreeDeeRenderer).toBe(0);
+          expect(restoreCfg.CoreSyncSettings?.[ndsKey]?.GLScaleFactor).toBe(1);
           // Newtonsoft.Json requires $type to remain the first key in the serialized object.
-          expect(raw.indexOf('"$type"')).toBeLessThan(raw.indexOf('"ThreeDeeRenderer"'));
+          expect(restoreRaw.indexOf('"$type"')).toBeLessThan(
+            restoreRaw.indexOf('"ThreeDeeRenderer"'),
+          );
+
+          // Exiting without changing sync settings restores global ThreeDeeRenderer: 2 in prefs.
+          yield* syncBackBizHawkPreferences(restoreSnap);
+          const prefsRaw = yield* Effect.tryPromise(() => readFile(restoreSnap.prefsPath, "utf8"));
+          const prefsCfg = yield* Schema.decodeUnknownEffect(TestBizHawkConfigSchema)(prefsRaw);
+          expect(prefsCfg.CoreSyncSettings?.[ndsKey]?.ThreeDeeRenderer).toBe(2);
+          expect(prefsCfg.CoreSyncSettings?.[ndsKey]?.GLScaleFactor).toBe(3);
         } finally {
           yield* Effect.tryPromise(() => rm(root, { recursive: true, force: true }));
         }

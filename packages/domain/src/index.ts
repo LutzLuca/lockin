@@ -526,7 +526,9 @@ export interface TrackedPokemonView {
   readonly originKind: PokemonOriginKind;
   readonly areaKey: string | null;
   readonly areaName: string | null;
+  readonly metLocationId: number;
   readonly metLocationName: string;
+  readonly eggLocationId: number;
   readonly eggLocationName: string | null;
   readonly sourcePokemonId: string | null;
   readonly sourceSpeciesId: number | null;
@@ -630,6 +632,11 @@ export interface TrackerWarning {
   readonly slotKey?: string;
 }
 
+export interface AreaChoice {
+  readonly areaKey: string;
+  readonly areaName: string;
+}
+
 export interface AttemptTrackerView {
   readonly attemptId: string;
   readonly eventCount: number;
@@ -639,6 +646,7 @@ export interface AttemptTrackerView {
   readonly challengeStartedAtSeq: number | null;
   readonly pokemon: readonly TrackedPokemonView[];
   readonly areaSlots: readonly AreaSlotView[];
+  readonly availableAreas: readonly AreaChoice[];
   readonly excludedFamilyRootIds: readonly number[];
   readonly wipes: readonly WipeEventView[];
   readonly warnings: readonly TrackerWarning[];
