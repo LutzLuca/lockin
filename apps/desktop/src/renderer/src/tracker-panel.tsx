@@ -174,10 +174,12 @@ function PokemonRow({
     }
   };
 
+  const isLinkRetired = linkedStatus === "linked_dead" || linkedStatus === "link_broken";
+
   return (
     <div
       className={`rounded-lg border px-3 py-2.5 text-xs ${
-        mon.status === "dead"
+        mon.status === "dead" || isLinkRetired
           ? "border-rose-500/35 bg-rose-950/15"
           : mon.status === "ignored"
             ? "border-slate-800 bg-slate-950/30 opacity-70"
@@ -301,7 +303,7 @@ function PokemonRow({
             >
               Revive
             </button>
-          ) : mon.status === "alive" ? (
+          ) : mon.status === "alive" && !isLinkRetired ? (
             <button
               type="button"
               disabled={disabled}
@@ -615,8 +617,14 @@ export function TrackerPanel({
   };
 
   const pokemonById = new Map(view.pokemon.map((m) => [m.pokemonId, m]));
-  const aliveMons = view.pokemon.filter((m) => m.status === "alive");
-  const deadMons = view.pokemon.filter((m) => m.status === "dead");
+  const isLinkRetired = (mon: TrackedPokemonView): boolean => {
+    const linked = linkedStatusByPokemonId?.[mon.pokemonId];
+    return linked === "linked_dead" || linked === "link_broken";
+  };
+  const aliveMons = view.pokemon.filter((m) => m.status === "alive" && !isLinkRetired(m));
+  const deadMons = view.pokemon.filter(
+    (m) => m.status === "dead" || (m.status === "alive" && isLinkRetired(m)),
+  );
   const ignoredMons = view.pokemon.filter((m) => m.status === "ignored");
   const unresolvedMons = view.pokemon.filter((m) => m.status !== "ignored" && m.unresolved);
 
@@ -907,6 +915,7 @@ export function TrackerPanel({
                   key={mon.pokemonId}
                   mon={mon}
                   availableAreas={view.availableAreas}
+                  linkedStatus={linkedStatusByPokemonId?.[mon.pokemonId]}
                   disabled={isTargetDisabled(`pokemon:${mon.pokemonId}`)}
                   onCorrect={runCorrection}
                 />
