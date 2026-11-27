@@ -237,6 +237,8 @@ export interface LiveBattleState {
   readonly enemies: readonly DecodedPartyPokemon[];
   readonly activeEnemyIndices: readonly number[];
   readonly seenEnemyIndices?: readonly number[];
+  readonly trainerItemsUsed?: number;
+  readonly playerItemsUsed?: number;
 }
 
 export interface LiveTrainerInfo {

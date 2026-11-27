@@ -624,6 +624,9 @@ export class PlatinumLiveAssembler {
   #latchedOutcomeCode = 0;
   #lastActiveEnemyIndices: readonly number[] = [];
   #seenEnemyIndices = new Set<number>();
+  #latchedTrainerItemsUsed = 0;
+  #battleStartBagConsumableCount: number | null = null;
+  #latchedPlayerItemsUsed = 0;
   #lastState: LiveGameState | null = null;
 
   constructor(
@@ -652,6 +655,9 @@ export class PlatinumLiveAssembler {
     this.#latchedOutcomeCode = 0;
     this.#lastActiveEnemyIndices = [];
     this.#seenEnemyIndices.clear();
+    this.#latchedTrainerItemsUsed = 0;
+    this.#battleStartBagConsumableCount = null;
+    this.#latchedPlayerItemsUsed = 0;
     this.#lastState = null;
   }
 
@@ -872,6 +878,9 @@ export class PlatinumLiveAssembler {
         this.#latchedOutcomeCode = 0;
         this.#lastActiveEnemyIndices = [];
         this.#seenEnemyIndices.clear();
+        this.#latchedTrainerItemsUsed = 0;
+        this.#battleStartBagConsumableCount = null;
+        this.#latchedPlayerItemsUsed = 0;
       }
 
       const kind = classifyBattleKind(b);
@@ -962,6 +971,33 @@ export class PlatinumLiveAssembler {
         .filter((idx) => idx < enemies.length)
         .toSorted((a, bIdx) => a - bIdx);
 
+      if (kind === "trainer") {
+        if (
+          b.trainerItemsUsed !== null &&
+          b.trainerItemsUsed !== undefined &&
+          b.trainerItemsUsed >= 0
+        ) {
+          this.#latchedTrainerItemsUsed = Math.max(
+            this.#latchedTrainerItemsUsed,
+            b.trainerItemsUsed,
+          );
+        }
+        if (
+          b.playerBagConsumableCount !== null &&
+          b.playerBagConsumableCount !== undefined &&
+          b.playerBagConsumableCount >= 0
+        ) {
+          if (this.#battleStartBagConsumableCount === null) {
+            this.#battleStartBagConsumableCount = b.playerBagConsumableCount;
+          } else if (b.playerBagConsumableCount < this.#battleStartBagConsumableCount) {
+            this.#latchedPlayerItemsUsed = Math.max(
+              this.#latchedPlayerItemsUsed,
+              this.#battleStartBagConsumableCount - b.playerBagConsumableCount,
+            );
+          }
+        }
+      }
+
       const battleLoc = resolveMapHeaderLocation(b.mapHeaderId, this.#profile);
       battleState = {
         dtoAddr: b.dtoAddr,
@@ -979,12 +1015,21 @@ export class PlatinumLiveAssembler {
         enemies,
         activeEnemyIndices,
         seenEnemyIndices,
+        ...(kind === "trainer"
+          ? {
+              trainerItemsUsed: this.#latchedTrainerItemsUsed,
+              playerItemsUsed: this.#latchedPlayerItemsUsed,
+            }
+          : {}),
       };
     } else {
       this.#lastBattleDtoAddr = null;
       this.#latchedOutcomeCode = 0;
       this.#lastActiveEnemyIndices = [];
       this.#seenEnemyIndices.clear();
+      this.#latchedTrainerItemsUsed = 0;
+      this.#battleStartBagConsumableCount = null;
+      this.#latchedPlayerItemsUsed = 0;
     }
 
     const scene: LiveGameScene = !snap.saveValid

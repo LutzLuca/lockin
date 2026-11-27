@@ -305,13 +305,35 @@ export function LiveStatePanel({
               )}
               <span className="text-xs text-slate-400">@ {liveState.battle.locationName}</span>
             </div>
-            <span
-              className={`rounded px-2 py-0.5 text-[11px] font-medium ${
-                BATTLE_OUTCOME_LABELS[liveState.battle.outcome].tone
-              }`}
-            >
-              {BATTLE_OUTCOME_LABELS[liveState.battle.outcome].label}
-            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              {liveState.battle.kind === "trainer" &&
+                (() => {
+                  const trainerUsed = liveState.battle.trainerItemsUsed ?? 0;
+                  const playerUsed = liveState.battle.playerItemsUsed ?? 0;
+                  const remaining = trainerUsed - playerUsed;
+                  const tone =
+                    remaining > 0
+                      ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-200"
+                      : remaining < 0
+                        ? "border-rose-500/45 bg-rose-500/20 text-rose-200"
+                        : "border-slate-700 bg-slate-900 text-slate-300";
+                  return (
+                    <span
+                      title={`Trainer used ${trainerUsed} · You used ${playerUsed}`}
+                      className={`rounded border px-2 py-0.5 font-mono text-[11px] font-medium ${tone}`}
+                    >
+                      Usable Items: {remaining > 0 ? `+${remaining}` : remaining}
+                    </span>
+                  );
+                })()}
+              <span
+                className={`rounded px-2 py-0.5 text-[11px] font-medium ${
+                  BATTLE_OUTCOME_LABELS[liveState.battle.outcome].tone
+                }`}
+              >
+                {BATTLE_OUTCOME_LABELS[liveState.battle.outcome].label}
+              </span>
+            </div>
           </div>
 
           {encounterHint && (

@@ -525,33 +525,57 @@ describe("Gen IV PK4/EK4 decoder & Platinum live assembler", () => {
     };
 
     // Frame 1: trainer sends out slot 0 -> only slot 0 is seen; slots 1 & 2 remain hidden.
-    const s1 = assembler.applyRamSnapshot(baseSnap, 1000);
+    // Both item counters start at 0 (player starts battle with 5 bag consumables).
+    const s1 = assembler.applyRamSnapshot(
+      {
+        ...baseSnap,
+        battle: { ...baseTrainerBattle, trainerItemsUsed: 0, playerBagConsumableCount: 5 },
+      },
+      1000,
+    );
     expect(s1?.battle?.enemies).toHaveLength(3);
     expect(s1?.battle?.seenEnemyIndices).toEqual([0]);
+    expect(s1?.battle?.trainerItemsUsed).toBe(0);
+    expect(s1?.battle?.playerItemsUsed).toBe(0);
 
-    // Frame 2: trainer sends out slot 2 -> slots 0 and 2 are seen, slot 1 still hidden.
+    // Frame 2: trainer uses 2 potions, player uses 1 potion, and trainer sends out slot 2.
     const s2 = assembler.applyRamSnapshot(
       {
         ...baseSnap,
         seq: 2,
         frame: 200,
-        battle: { ...baseTrainerBattle, activeSlots: [0, 2, 6, 6] },
+        battle: {
+          ...baseTrainerBattle,
+          activeSlots: [0, 2, 6, 6],
+          trainerItemsUsed: 2,
+          playerBagConsumableCount: 4,
+        },
       },
       2000,
     );
     expect(s2?.battle?.seenEnemyIndices).toEqual([0, 2]);
+    expect(s2?.battle?.trainerItemsUsed).toBe(2);
+    expect(s2?.battle?.playerItemsUsed).toBe(1);
 
-    // Frame 3: battle ends -> seenEnemyIndices resets for the next battle.
+    // Frame 3: battle ends -> seenEnemyIndices and item counters reset for the next battle.
     assembler.applyRamSnapshot({ ...baseSnap, seq: 3, frame: 300, battle: null }, 3000);
     const s4 = assembler.applyRamSnapshot(
       {
         ...baseSnap,
         seq: 4,
         frame: 400,
-        battle: { ...baseTrainerBattle, dtoAddr: 0x022c6000, activeSlots: [0, 0, 6, 6] },
+        battle: {
+          ...baseTrainerBattle,
+          dtoAddr: 0x022c6000,
+          activeSlots: [0, 0, 6, 6],
+          trainerItemsUsed: 0,
+          playerBagConsumableCount: 4,
+        },
       },
       4000,
     );
     expect(s4?.battle?.seenEnemyIndices).toEqual([0]);
+    expect(s4?.battle?.trainerItemsUsed).toBe(0);
+    expect(s4?.battle?.playerItemsUsed).toBe(0);
   });
 });

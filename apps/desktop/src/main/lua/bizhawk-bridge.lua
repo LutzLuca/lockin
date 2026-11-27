@@ -49,8 +49,16 @@ local CPUD_TASK_ENCOUNTER = 0x02050BD5
 local CPUD_TASK_BATTLE_RUN = 0x02050B19
 local PARTY_PAGE_SIZE = 0x598
 local PARTY_STRUCT_SIZE = 0x590
+local BAG_MEDICINE_OFFSET = 0x51C
+local BAG_MEDICINE_SLOTS = 40
+local BAG_BERRIES_OFFSET = 0x5BC
+local BAG_BERRIES_SLOTS = 64
 local BAG_POKEBALLS_OFFSET = 0x6BC
 local BAG_POKEBALLS_SLOTS = 15
+local BAG_BATTLE_ITEMS_OFFSET = 0x6F8
+local BAG_BATTLE_ITEMS_SLOTS = 30
+local AI_TRAINER_ITEMS_OFFSET = 0x39C
+local AI_TRAINER_ITEM_COUNTS_OFFSET = 0x3CD
 local BOX_SIZE = 4080
 local BOX_COUNT = 18
 local BOX_NAMES_OFFSET = 0x11EE4
@@ -314,6 +322,28 @@ local function readHasPokeballs(bagAddr)
   return false
 end
 
+local function readBagPocketTotal(bagAddr, offset, slots)
+  local pocket = bagAddr + offset
+  local total = 0
+  for i = 0, slots - 1 do
+    local itemId = r16(pocket + i * 4) or 0
+    local qty = r16(pocket + i * 4 + 2) or 0
+    if itemId >= 1 and itemId <= 512 and qty >= 1 and qty <= 999 then
+      total = total + qty
+    end
+  end
+  return total
+end
+
+local function readBagBattleConsumableCount(bagAddr)
+  if not isRamPtr(bagAddr, 0x770) then
+    return nil
+  end
+  return readBagPocketTotal(bagAddr, BAG_MEDICINE_OFFSET, BAG_MEDICINE_SLOTS)
+    + readBagPocketTotal(bagAddr, BAG_BERRIES_OFFSET, BAG_BERRIES_SLOTS)
+    + readBagPocketTotal(bagAddr, BAG_BATTLE_ITEMS_OFFSET, BAG_BATTLE_ITEMS_SLOTS)
+end
+
 local function inspectBattle(saveLayout, fieldAddr)
   local isBattleChild = false
   local execState = -1
@@ -439,6 +469,7 @@ local function inspectBattle(saveLayout, fieldAddr)
   local enemy2PartyPtr = inLiveLoop and r32(childData + 0x74) or r32(dto + 0x10)
 
   local activeSlots = nil
+  local trainerItemsUsed = nil
   if inLiveLoop then
     local ctx = r32(childData + 0x30)
     if isRamPtr(ctx, 0x21A0) then
@@ -448,8 +479,29 @@ local function inspectBattle(saveLayout, fieldAddr)
         r8(ctx + 0x219E) or 6,
         r8(ctx + 0x219F) or 6,
       }
+      local c0 = r8(ctx + AI_TRAINER_ITEM_COUNTS_OFFSET)
+      local c1 = r8(ctx + AI_TRAINER_ITEM_COUNTS_OFFSET + 1)
+      if c0 ~= nil and c1 ~= nil and c0 <= 4 and c1 <= 4 then
+        local rem0 = 0
+        local rem1 = 0
+        for i = 0, 3 do
+          if (r16(ctx + AI_TRAINER_ITEMS_OFFSET + i * 2) or 0) ~= 0 then
+            rem0 = rem0 + 1
+          end
+          if (r16(ctx + AI_TRAINER_ITEMS_OFFSET + 8 + i * 2) or 0) ~= 0 then
+            rem1 = rem1 + 1
+          end
+        end
+        if rem0 <= c0 and rem1 <= c1 then
+          trainerItemsUsed = (c0 - rem0) + (c1 - rem1)
+        end
+      end
     end
   end
+
+  local battleBagPtr = inLiveLoop and r32(childData + 0x58) or nil
+  local activeBagPtr = isRamPtr(battleBagPtr, 0x770) and battleBagPtr or saveLayout.bag
+  local playerBagConsumableCount = readBagBattleConsumableCount(activeBagPtr)
 
   return {
     dtoAddr = dto,
@@ -469,6 +521,8 @@ local function inspectBattle(saveLayout, fieldAddr)
     caughtBattlerIdx = caughtBattlerIdx,
     battleStatusFlags = battleStatusFlags,
     activeSlots = activeSlots,
+    trainerItemsUsed = trainerItemsUsed,
+    playerBagConsumableCount = playerBagConsumableCount,
     playerPartyPtr = isRamPtr(playerPartyPtr, PARTY_STRUCT_SIZE) and playerPartyPtr or nil,
     enemyPartyPtr = isRamPtr(enemyPartyPtr, PARTY_STRUCT_SIZE) and enemyPartyPtr or nil,
     partnerPartyPtr = isRamPtr(partnerPartyPtr, PARTY_STRUCT_SIZE) and partnerPartyPtr or nil,
@@ -621,6 +675,8 @@ local function pollCpudFrame(frame, overrideReason)
           tostring(battle.liveResult),
           tostring(battle.dtoResult),
           tostring(battle.caughtBattlerIdx),
+          tostring(battle.trainerItemsUsed),
+          tostring(battle.playerBagConsumableCount),
           activeKey,
           pHash,
           eHash,
@@ -708,6 +764,10 @@ local function pollCpudFrame(frame, overrideReason)
         .. tostring(battle.battleStatusFlags)
         .. ',"activeSlots":'
         .. activeJson
+        .. ',"trainerItemsUsed":'
+        .. (battle.trainerItemsUsed ~= nil and tostring(battle.trainerItemsUsed) or "null")
+        .. ',"playerBagConsumableCount":'
+        .. (battle.playerBagConsumableCount ~= nil and tostring(battle.playerBagConsumableCount) or "null")
         .. ',"playerPartyB64":'
         .. jsonStrOrNull(pBin)
         .. ',"enemyPartyB64":'
