@@ -1,0 +1,962 @@
+import type {
+  AttemptEventPayload,
+  LiveGameState,
+  MemberPresence,
+  MemberRunBinding,
+  RoomLogEntry,
+  RoomMemberInfo,
+  RoomSummary,
+  SoulLinkOverridePayload,
+  SoulLinkRules,
+} from "@lockin/domain";
+import { describe, expect, it } from "vitest";
+import { LiveObservationDetector } from "./detector.ts";
+import { projectSoulLinkState } from "./soul-link-projector.ts";
+
+function makeRoom(
+  rules: SoulLinkRules = { sharedDupesClause: true, primaryTypeClause: false },
+): RoomSummary {
+  return {
+    roomCode: "K7P9M-2XQ4V",
+    name: "Platinum Link",
+    hostMemberId: "alice",
+    rules,
+    activeRunNumber: 1,
+    createdAtMs: 1000,
+    updatedAtMs: 1000,
+  };
+}
+
+function makeMembers(...names: readonly [string, string][]): RoomMemberInfo[] {
+  return names.map(([memberId, displayName], idx) => ({
+    memberId,
+    displayName,
+    joinedAtMs: 1000 + idx * 10,
+    leftAtMs: null,
+  }));
+}
+
+function makeBindings(...pairs: readonly [string, string][]): MemberRunBinding[] {
+  return pairs.map(([memberId, attemptId]) => ({
+    runNumber: 1,
+    memberId,
+    attemptId,
+    updatedAtMs: 1000,
+  }));
+}
+
+function makeAttemptLogEntry(params: {
+  readonly serverSeq: number;
+  readonly entryId: string;
+  readonly memberId: string;
+  readonly attemptId: string;
+  readonly clientSeq: number;
+  readonly observedServerSeq: number;
+  readonly payload: AttemptEventPayload;
+}): RoomLogEntry {
+  return {
+    serverSeq: params.serverSeq,
+    entryId: params.entryId,
+    receivedAtMs: 2000 + params.serverSeq * 10,
+    payload: {
+      kind: "attempt_event",
+      runNumber: 1,
+      memberId: params.memberId,
+      attemptId: params.attemptId,
+      clientSeq: params.clientSeq,
+      source: "auto",
+      epoch: 1,
+      frame: params.serverSeq * 10,
+      createdAtMs: 2000 + params.serverSeq * 10,
+      observedServerSeq: params.observedServerSeq,
+      payload: params.payload,
+    },
+  };
+}
+
+function makeOverrideLogEntry(
+  serverSeq: number,
+  entryId: string,
+  byMemberId: string,
+  override: SoulLinkOverridePayload,
+): RoomLogEntry {
+  return {
+    serverSeq,
+    entryId,
+    receivedAtMs: 2000 + serverSeq * 10,
+    payload: {
+      kind: "link_override",
+      runNumber: 1,
+      byMemberId,
+      override,
+    },
+  };
+}
+
+function makeStarterPayload(
+  pokemonId: string,
+  speciesId: number,
+  name: string,
+): AttemptEventPayload {
+  return {
+    type: "pokemon_obtained",
+    pokemonId,
+    identityKey: `${pokemonId}:1`,
+    instanceKey: `${pokemonId}:1:0`,
+    speciesId,
+    speciesName: name,
+    nickname: name,
+    displayName: name,
+    isShiny: false,
+    isEgg: false,
+    metLocationId: 16,
+    metLocationName: "Route 201",
+    eggLocationId: 0,
+    eggLocationName: null,
+    originKind: "starter",
+    areaKey: "starter",
+    areaName: "Starter",
+    sourcePokemonId: null,
+    sourceSpeciesId: null,
+    linkedEncounterEventId: null,
+  };
+}
+
+function makeWildPayload(
+  pokemonId: string,
+  speciesId: number,
+  name: string,
+  areaKey: string,
+  areaName: string,
+): AttemptEventPayload {
+  return {
+    type: "pokemon_obtained",
+    pokemonId,
+    identityKey: `${pokemonId}:1`,
+    instanceKey: `${pokemonId}:1:0`,
+    speciesId,
+    speciesName: name,
+    nickname: name,
+    displayName: name,
+    isShiny: false,
+    isEgg: false,
+    metLocationId: 17,
+    metLocationName: areaName,
+    eggLocationId: 0,
+    eggLocationName: null,
+    originKind: "wild_capture",
+    areaKey,
+    areaName,
+    sourcePokemonId: null,
+    sourceSpeciesId: null,
+    linkedEncounterEventId: null,
+  };
+}
+
+function makeLiveStateWithParty(
+  party: readonly {
+    readonly slot: number;
+    readonly instanceKey: string;
+    readonly speciesId: number;
+    readonly speciesName: string;
+    readonly displayName: string;
+    readonly hp?: number;
+  }[],
+  inBattle = false,
+): LiveGameState {
+  return {
+    profile: "cpud_rev0",
+    epoch: 1,
+    seq: 1,
+    frame: 500,
+    updatedAtMs: 5000,
+    scene: inBattle ? "battle" : "overworld",
+    trainer: { tid: 12345, sid: 1, badges: 0, badgeCount: 0 },
+    location: { mapHeaderId: 16, locationId: 16, name: "Route 201", settled: true },
+    hasPokeballs: true,
+    party: party.map((m) => ({
+      slot: m.slot,
+      identityKey: m.instanceKey,
+      instanceKey: m.instanceKey,
+      pid: m.slot + 100,
+      otId: 12345,
+      speciesId: m.speciesId,
+      speciesName: m.speciesName,
+      nickname: m.displayName,
+      displayName: m.displayName,
+      isNicknamed: m.displayName !== m.speciesName,
+      isEgg: false,
+      isShiny: false,
+      gender: "male",
+      form: 0,
+      abilityId: 1,
+      abilityName: null,
+      heldItemId: 0,
+      heldItemName: null,
+      metLocationId: 16,
+      metLocationName: "Route 201",
+      eggLocationId: 0,
+      eggLocationName: null,
+      metLevel: 3,
+      originGameId: 12,
+      level: 5,
+      hp: m.hp ?? 20,
+      maxHp: 20,
+      statusRaw: 0,
+      statusConditions: [],
+    })),
+    boxedCount: 0,
+    currentBox: 0,
+    boxedPokemon: [],
+    battle: inBattle
+      ? {
+          dtoAddr: 0x02250000,
+          kind: "trainer",
+          isDouble: false,
+          isPartner: false,
+          inLiveLoop: true,
+          battleType: 1,
+          outcome: "in_progress",
+          rawOutcomeCode: 0,
+          mapHeaderId: 16,
+          locationName: "Route 201",
+          caughtBattlerIdx: 0,
+          activeSlots: [0, 0, 0, 0],
+          enemies: [],
+          activeEnemyIndices: [],
+        }
+      : null,
+    warning: null,
+  };
+}
+
+describe("projectSoulLinkState", () => {
+  it("Acceptance Gate #1: reproduces the Starly shared-dupe race identically across both upload orders", () => {
+    const room = makeRoom({ sharedDupesClause: true, primaryTypeClause: false });
+    const members = makeMembers(["alice", "Alice"], ["bob", "Bob"]);
+    const bindings = makeBindings(["alice", "att-a"], ["bob", "att-b"]);
+
+    const startA: AttemptEventPayload = {
+      type: "challenge_started",
+      trigger: "pokeballs_obtained",
+      areaKey: "loc:16",
+      areaName: "Route 201",
+    };
+    const startB: AttemptEventPayload = { ...startA };
+    const aliceCatchesStarly: AttemptEventPayload = {
+      type: "pokemon_obtained",
+      pokemonId: "a-starly",
+      identityKey: "a1:1",
+      instanceKey: "a1:1:0",
+      speciesId: 396,
+      speciesName: "Starly",
+      nickname: "Starly",
+      displayName: "Starly",
+      isShiny: false,
+      isEgg: false,
+      metLocationId: 16,
+      metLocationName: "Route 201",
+      eggLocationId: 0,
+      eggLocationName: null,
+      originKind: "wild_capture",
+      areaKey: "loc:16",
+      areaName: "Route 201",
+      sourcePokemonId: null,
+      sourceSpeciesId: null,
+      linkedEncounterEventId: null,
+    };
+    const bobFleesStarly: AttemptEventPayload = {
+      type: "encounter_resolved",
+      areaKey: "loc:17",
+      areaName: "Route 202",
+      mapHeaderId: 17,
+      locationId: 17,
+      encounterKind: "wild",
+      speciesId: 396,
+      speciesName: "Starly",
+      level: 3,
+      isShiny: false,
+      outcome: "fled",
+      caughtPokemonId: null,
+    };
+
+    // Case 1A: Alice's Starly was already visible (serverSeq 3) when Bob fled Starly (observedServerSeq 3) -> reroll!
+    const syncedLog: RoomLogEntry[] = [
+      makeAttemptLogEntry({
+        serverSeq: 1,
+        entryId: "a-start",
+        memberId: "alice",
+        attemptId: "att-a",
+        clientSeq: 1,
+        observedServerSeq: 0,
+        payload: startA,
+      }),
+      makeAttemptLogEntry({
+        serverSeq: 2,
+        entryId: "b-start",
+        memberId: "bob",
+        attemptId: "att-b",
+        clientSeq: 1,
+        observedServerSeq: 1,
+        payload: startB,
+      }),
+      makeAttemptLogEntry({
+        serverSeq: 3,
+        entryId: "a-catch",
+        memberId: "alice",
+        attemptId: "att-a",
+        clientSeq: 2,
+        observedServerSeq: 2,
+        payload: aliceCatchesStarly,
+      }),
+      makeAttemptLogEntry({
+        serverSeq: 4,
+        entryId: "b-flee",
+        memberId: "bob",
+        attemptId: "att-b",
+        clientSeq: 2,
+        observedServerSeq: 3,
+        payload: bobFleesStarly,
+      }),
+    ];
+
+    const syncedProj = projectSoulLinkState({
+      room,
+      runNumber: 1,
+      localMemberId: "bob",
+      members,
+      bindings,
+      logEntries: syncedLog,
+    });
+    const bobRoute202 = syncedProj.members
+      .find((m) => m.memberId === "bob")
+      ?.tracker?.areaSlots.find((s) => s.slotKey === "loc:17:wild:0");
+    expect(bobRoute202?.status).toBe("open");
+    expect(bobRoute202?.rerolls).toHaveLength(1);
+
+    const startEntryA = syncedLog[0];
+    const startEntryB = syncedLog[1];
+    if (!startEntryA || !startEntryB) throw new Error("Missing start log entries");
+
+    // Case 1B: Offline race — Bob fled Starly while only having observed serverSeq 2 (before Alice's catch).
+    // Verify BOTH upload orders produce the exact same outcome (Route 202 failed on both clients).
+    const orderAliceFirst: RoomLogEntry[] = [
+      startEntryA,
+      startEntryB,
+      makeAttemptLogEntry({
+        serverSeq: 3,
+        entryId: "a-catch",
+        memberId: "alice",
+        attemptId: "att-a",
+        clientSeq: 2,
+        observedServerSeq: 2,
+        payload: aliceCatchesStarly,
+      }),
+      makeAttemptLogEntry({
+        serverSeq: 4,
+        entryId: "b-flee",
+        memberId: "bob",
+        attemptId: "att-b",
+        clientSeq: 2,
+        observedServerSeq: 2,
+        payload: bobFleesStarly,
+      }),
+    ];
+    const orderBobFirst: RoomLogEntry[] = [
+      startEntryA,
+      startEntryB,
+      makeAttemptLogEntry({
+        serverSeq: 3,
+        entryId: "b-flee",
+        memberId: "bob",
+        attemptId: "att-b",
+        clientSeq: 2,
+        observedServerSeq: 2,
+        payload: bobFleesStarly,
+      }),
+      makeAttemptLogEntry({
+        serverSeq: 4,
+        entryId: "a-catch",
+        memberId: "alice",
+        attemptId: "att-a",
+        clientSeq: 2,
+        observedServerSeq: 2,
+        payload: aliceCatchesStarly,
+      }),
+    ];
+
+    const projOrder1 = projectSoulLinkState({
+      room,
+      runNumber: 1,
+      localMemberId: "alice",
+      members,
+      bindings,
+      logEntries: orderAliceFirst,
+    });
+    const projOrder2 = projectSoulLinkState({
+      room,
+      runNumber: 1,
+      localMemberId: "bob",
+      members,
+      bindings,
+      logEntries: orderBobFirst,
+    });
+
+    const slot1 = projOrder1.members
+      .find((m) => m.memberId === "bob")
+      ?.tracker?.areaSlots.find((s) => s.slotKey === "loc:17:wild:0");
+    const slot2 = projOrder2.members
+      .find((m) => m.memberId === "bob")
+      ?.tracker?.areaSlots.find((s) => s.slotKey === "loc:17:wild:0");
+    expect(slot1?.status).toBe("failed");
+    expect(slot2?.status).toBe("failed");
+  });
+
+  it("Acceptance Gate #2: shared-duplicate catch keeps route open so a subsequent flee is detected and resolves the route", () => {
+    // Verify detector does not suppress follow-up flee when the caught species was externally excluded.
+    let idSeq = 0;
+    const detector = new LiveObservationDetector([], () => `det-${++idSeq}`, {
+      externalExcludedFamilies: new Set([396]),
+    });
+
+    // Simulate Bob receiving Poké Balls, then catching a duplicate Starly on Route 202, then fleeing Bidoof on Route 202.
+    const baseState = makeLiveStateWithParty([
+      {
+        slot: 0,
+        instanceKey: "starter:1",
+        speciesId: 387,
+        speciesName: "Turtwig",
+        displayName: "Turtwig",
+      },
+    ]);
+    detector.observe({ ...baseState, frame: 100 });
+
+    const starterTemplate = baseState.party[0];
+    if (!starterTemplate) throw new Error("Missing starter template");
+
+    const starlyEnemy = {
+      ...starterTemplate,
+      slot: 0,
+      pid: 999,
+      identityKey: "3e7:1",
+      instanceKey: "3e7:1:0",
+      speciesId: 396,
+      speciesName: "Starly",
+      nickname: "Starly",
+      displayName: "Starly",
+    };
+
+    const starlyBattleObj = {
+      dtoAddr: 0x02251000,
+      kind: "wild" as const,
+      isDouble: false,
+      isPartner: false,
+      inLiveLoop: true,
+      battleType: 0,
+      outcome: "in_progress" as const,
+      rawOutcomeCode: 0,
+      mapHeaderId: 17,
+      locationName: "Route 202",
+      caughtBattlerIdx: 0,
+      activeSlots: [0, 0, 0, 0],
+      enemies: [starlyEnemy],
+      activeEnemyIndices: [0],
+    };
+
+    const wildStarlyBattle: LiveGameState = {
+      ...baseState,
+      frame: 120,
+      scene: "battle",
+      location: { mapHeaderId: 17, locationId: 17, name: "Route 202", settled: true },
+      battle: starlyBattleObj,
+    };
+    detector.observe(wildStarlyBattle);
+
+    // Starly captured into party slot 1.
+    const caughtStarly = starlyEnemy;
+    detector.observe({
+      ...wildStarlyBattle,
+      frame: 140,
+      party: [...baseState.party, { ...caughtStarly, slot: 1 }],
+      battle: { ...starlyBattleObj, outcome: "captured" },
+    });
+    // Back to overworld.
+    detector.observe({
+      ...baseState,
+      frame: 160,
+      location: { mapHeaderId: 17, locationId: 17, name: "Route 202", settled: true },
+      party: [...baseState.party, { ...caughtStarly, slot: 1 }],
+      battle: null,
+    });
+
+    // Next encounter on Route 202: wild Bidoof, fled!
+    const bidoofBattleObj = {
+      dtoAddr: 0x02252000,
+      kind: "wild" as const,
+      isDouble: false,
+      isPartner: false,
+      inLiveLoop: true,
+      battleType: 0,
+      outcome: "in_progress" as const,
+      rawOutcomeCode: 0,
+      mapHeaderId: 17,
+      locationName: "Route 202",
+      caughtBattlerIdx: 0,
+      activeSlots: [0, 0, 0, 0],
+      enemies: [
+        {
+          ...starterTemplate,
+          slot: 0,
+          pid: 888,
+          identityKey: "378:1",
+          instanceKey: "378:1:0",
+          speciesId: 399,
+          speciesName: "Bidoof",
+          nickname: "Bidoof",
+          displayName: "Bidoof",
+        },
+      ],
+      activeEnemyIndices: [0],
+    };
+    const wildBidoofBattle: LiveGameState = {
+      ...baseState,
+      frame: 180,
+      scene: "battle",
+      location: { mapHeaderId: 17, locationId: 17, name: "Route 202", settled: true },
+      party: [...baseState.party, { ...caughtStarly, slot: 1 }],
+      battle: bidoofBattleObj,
+    };
+    detector.observe(wildBidoofBattle);
+    detector.observe({
+      ...wildBidoofBattle,
+      frame: 190,
+      battle: { ...bidoofBattleObj, outcome: "fled" },
+    });
+    const fleeEmitted = detector.observe({
+      ...baseState,
+      frame: 200,
+      location: { mapHeaderId: 17, locationId: 17, name: "Route 202", settled: true },
+      party: [...baseState.party, { ...caughtStarly, slot: 1 }],
+      battle: null,
+    });
+    expect(
+      fleeEmitted.some(
+        (e) =>
+          e.payload.type === "encounter_resolved" &&
+          e.payload.speciesId === 399 &&
+          e.payload.outcome === "fled",
+      ),
+    ).toBe(true);
+  });
+
+  it("Acceptance Gate #3: 3-player linked death grants mid-battle grace only to the survivor in that battle and retires after battle", () => {
+    const room = makeRoom();
+    const members = makeMembers(["alice", "Alice"], ["bob", "Bob"], ["carol", "Carol"]);
+    const bindings = makeBindings(["alice", "att-a"], ["bob", "att-b"], ["carol", "att-c"]);
+
+    const logEntries: RoomLogEntry[] = [
+      makeAttemptLogEntry({
+        serverSeq: 1,
+        entryId: "a-s",
+        memberId: "alice",
+        attemptId: "att-a",
+        clientSeq: 1,
+        observedServerSeq: 0,
+        payload: makeStarterPayload("a-turtwig", 387, "Turtwig"),
+      }),
+      makeAttemptLogEntry({
+        serverSeq: 2,
+        entryId: "b-s",
+        memberId: "bob",
+        attemptId: "att-b",
+        clientSeq: 1,
+        observedServerSeq: 1,
+        payload: makeStarterPayload("b-chimchar", 390, "Chimchar"),
+      }),
+      makeAttemptLogEntry({
+        serverSeq: 3,
+        entryId: "c-s",
+        memberId: "carol",
+        attemptId: "att-c",
+        clientSeq: 1,
+        observedServerSeq: 2,
+        payload: makeStarterPayload("c-piplup", 393, "Piplup"),
+      }),
+      makeAttemptLogEntry({
+        serverSeq: 4,
+        entryId: "b-start",
+        memberId: "bob",
+        attemptId: "att-b",
+        clientSeq: 2,
+        observedServerSeq: 3,
+        payload: {
+          type: "challenge_started",
+          trigger: "pokeballs_obtained",
+          areaKey: "loc:16",
+          areaName: "Route 201",
+        },
+      }),
+      makeAttemptLogEntry({
+        serverSeq: 5,
+        entryId: "b-death",
+        memberId: "bob",
+        attemptId: "att-b",
+        clientSeq: 3,
+        observedServerSeq: 4,
+        payload: {
+          type: "pokemon_fainted",
+          pokemonId: "b-chimchar",
+          speciesId: 390,
+          speciesName: "Chimchar",
+          displayName: "Chimchar",
+          level: 8,
+          areaKey: "loc:17",
+          areaName: "Route 202",
+          inBattle: true,
+          battleKind: "trainer",
+          opponentSpeciesId: 403,
+          opponentSpeciesName: "Shinx",
+        },
+      }),
+    ];
+
+    const aliceInBattleState = makeLiveStateWithParty(
+      [
+        {
+          slot: 0,
+          instanceKey: "a-turtwig:1:0",
+          speciesId: 387,
+          speciesName: "Turtwig",
+          displayName: "Turtwig",
+        },
+      ],
+      true,
+    );
+
+    // Alice is in battle B1 when Bob's Chimchar dies (even after reconnecting mid-battle B1):
+    const aliceDuringBattle = projectSoulLinkState({
+      room,
+      runNumber: 1,
+      localMemberId: "alice",
+      members,
+      bindings,
+      logEntries,
+      localLiveState: aliceInBattleState,
+      activeBattleId: "battle-1",
+      battleGraceRecords: [
+        {
+          deathEventId: "b-death",
+          memberId: "alice",
+          pokemonId: "a-turtwig",
+          battleId: "battle-1",
+        },
+      ],
+    });
+    const aliceProj = aliceDuringBattle.members.find((m) => m.memberId === "alice");
+    const carolProj = aliceDuringBattle.members.find((m) => m.memberId === "carol");
+    expect(aliceProj?.pokemonEffectiveStatus["a-turtwig"]).toBe("linked_dead_grace");
+    expect(carolProj?.pokemonEffectiveStatus["c-piplup"]).toBe("linked_dead");
+    expect(aliceDuringBattle.warnings.some((w) => w.code === "linked_dead_grace")).toBe(true);
+    expect(aliceDuringBattle.warnings.some((w) => w.code === "linked_dead_in_party")).toBe(false);
+
+    // Once Alice finishes battle B1 (activeBattleId = null) and is back in overworld with Turtwig still in party:
+    const aliceAfterBattle = projectSoulLinkState({
+      room,
+      runNumber: 1,
+      localMemberId: "alice",
+      members,
+      bindings,
+      logEntries,
+      localLiveState: makeLiveStateWithParty(
+        [
+          {
+            slot: 0,
+            instanceKey: "a-turtwig:1:0",
+            speciesId: 387,
+            speciesName: "Turtwig",
+            displayName: "Turtwig",
+          },
+        ],
+        false,
+      ),
+      activeBattleId: null,
+      battleGraceRecords: [
+        {
+          deathEventId: "b-death",
+          memberId: "alice",
+          pokemonId: "a-turtwig",
+          battleId: "battle-1",
+        },
+      ],
+    });
+    expect(
+      aliceAfterBattle.members.find((m) => m.memberId === "alice")?.pokemonEffectiveStatus[
+        "a-turtwig"
+      ],
+    ).toBe("linked_dead");
+    expect(aliceAfterBattle.warnings.some((w) => w.code === "linked_dead_in_party")).toBe(true);
+
+    // If Bob revives Chimchar via manual correction, Alice's and Carol's starters become alive again!
+    const afterRevive = projectSoulLinkState({
+      room,
+      runNumber: 1,
+      localMemberId: "alice",
+      members,
+      bindings,
+      logEntries: [
+        ...logEntries,
+        makeAttemptLogEntry({
+          serverSeq: 6,
+          entryId: "b-revive",
+          memberId: "bob",
+          attemptId: "att-b",
+          clientSeq: 4,
+          observedServerSeq: 5,
+          payload: {
+            type: "player_correction",
+            action: "revive_pokemon",
+            pokemonId: "b-chimchar",
+            reason: "misclick",
+          },
+        }),
+      ],
+    });
+    expect(
+      afterRevive.members.find((m) => m.memberId === "alice")?.pokemonEffectiveStatus["a-turtwig"],
+    ).toBe("alive");
+    expect(
+      afterRevive.members.find((m) => m.memberId === "carol")?.pokemonEffectiveStatus["c-piplup"],
+    ).toBe("alive");
+  });
+
+  it("supports persistent unlink/relink overrides without moving an old death onto a new partner, and evaluates Primary-Type Party Clause", () => {
+    const room = makeRoom({ sharedDupesClause: true, primaryTypeClause: true });
+    const members = makeMembers(["alice", "Alice"], ["bob", "Bob"]);
+    const bindings = makeBindings(["alice", "att-a"], ["bob", "att-b"]);
+
+    const logEntries: RoomLogEntry[] = [
+      makeAttemptLogEntry({
+        serverSeq: 1,
+        entryId: "a1",
+        memberId: "alice",
+        attemptId: "att-a",
+        clientSeq: 1,
+        observedServerSeq: 0,
+        payload: makeStarterPayload("a-piplup", 393, "Piplup"),
+      }),
+      makeAttemptLogEntry({
+        serverSeq: 2,
+        entryId: "b1",
+        memberId: "bob",
+        attemptId: "att-b",
+        clientSeq: 1,
+        observedServerSeq: 1,
+        payload: makeStarterPayload("b-turtwig", 387, "Turtwig"),
+      }),
+      // Unlink Alice's starter persistently.
+      makeOverrideLogEntry(3, "ov-unlink", "alice", {
+        action: "unlink_pokemon",
+        memberId: "alice",
+        attemptId: "att-a",
+        pokemonId: "a-piplup",
+      }),
+    ];
+
+    // Primary-Type Clause: Alice has Piplup (Water = 11) + Psyduck (Water = 11), Bob has Buizel (Water = 11).
+    const speciesPrimaryTypes = Array.from({ length: 500 }, () => -1);
+    speciesPrimaryTypes[393] = 11; // Water
+    speciesPrimaryTypes[54] = 11; // Water
+
+    const bobPresence: MemberPresence = {
+      memberId: "bob",
+      connected: true,
+      telemetry: {
+        runNumber: 1,
+        attemptId: "att-b",
+        scene: "overworld",
+        areaKey: "loc:16",
+        areaName: "Route 201",
+        badgeCount: 0,
+        battle: null,
+        party: [
+          {
+            slot: 0,
+            instanceKey: "b-buizel:1:0",
+            speciesId: 418,
+            speciesName: "Buizel",
+            displayName: "Buizel",
+            level: 9,
+            hp: 25,
+            maxHp: 25,
+            isShiny: false,
+            isEgg: false,
+            primaryTypeId: 11,
+            primaryTypeName: "Water",
+            statusConditions: [],
+          },
+        ],
+        updatedAtMs: 5000,
+      },
+    };
+
+    const proj = projectSoulLinkState({
+      room,
+      runNumber: 1,
+      localMemberId: "alice",
+      members,
+      bindings,
+      logEntries,
+      localLiveState: makeLiveStateWithParty([
+        {
+          slot: 0,
+          instanceKey: "a-piplup:1:0",
+          speciesId: 393,
+          speciesName: "Piplup",
+          displayName: "Piplup",
+        },
+        {
+          slot: 1,
+          instanceKey: "a-psyduck:1:0",
+          speciesId: 54,
+          speciesName: "Psyduck",
+          displayName: "Psyduck",
+        },
+      ]),
+      localSpeciesPrimaryTypes: speciesPrimaryTypes,
+      presences: new Map([["bob", bobPresence]]),
+    });
+
+    // Starter group should not contain Alice's explicitly unlinked Piplup.
+    const starterGroup = proj.groups.find((g) => g.groupId === "slot:starter:starter:0");
+    expect(starterGroup?.members.find((m) => m.memberId === "alice")?.pokemonId).toBeNull();
+    expect(starterGroup?.members.find((m) => m.memberId === "bob")?.pokemonId).toBe("b-turtwig");
+
+    // Primary-Type Clause emits ONE consolidated Water warning naming all 3 Pokémon!
+    const typeWarnings = proj.warnings.filter((w) => w.code === "primary_type_conflict");
+    expect(typeWarnings).toHaveLength(1);
+    expect(typeWarnings[0]?.message).toContain("Water");
+    expect(typeWarnings[0]?.message).toContain("Piplup (Alice)");
+    expect(typeWarnings[0]?.message).toContain("Psyduck (Alice)");
+    expect(typeWarnings[0]?.message).toContain("Buizel (Bob)");
+    expect(proj.primaryTypeCoveragePartial).toBe(false);
+  });
+
+  it("seeds area links strictly from primaryPokemonId (not duplicate extras) and does not leak old deaths onto replacements", () => {
+    const room = makeRoom({ sharedDupesClause: true, primaryTypeClause: false });
+    const members = makeMembers(["alice", "Alice"], ["bob", "Bob"]);
+    const bindings = makeBindings(["alice", "att-a"], ["bob", "att-b"]);
+
+    const logEntries: RoomLogEntry[] = [
+      makeAttemptLogEntry({
+        serverSeq: 1,
+        entryId: "a-s",
+        memberId: "alice",
+        attemptId: "att-a",
+        clientSeq: 1,
+        observedServerSeq: 0,
+        payload: makeStarterPayload("a-turtwig", 387, "Turtwig"),
+      }),
+      makeAttemptLogEntry({
+        serverSeq: 2,
+        entryId: "b-s",
+        memberId: "bob",
+        attemptId: "att-b",
+        clientSeq: 1,
+        observedServerSeq: 1,
+        payload: makeStarterPayload("b-chimchar", 390, "Chimchar"),
+      }),
+      makeAttemptLogEntry({
+        serverSeq: 3,
+        entryId: "a-starly",
+        memberId: "alice",
+        attemptId: "att-a",
+        clientSeq: 2,
+        observedServerSeq: 2,
+        payload: makeWildPayload("a-starly", 396, "Starly", "loc:16", "Route 201"),
+      }),
+      // Bob catches duplicate Starly on Route 202, then legal Bidoof on Route 202.
+      makeAttemptLogEntry({
+        serverSeq: 4,
+        entryId: "b-dup-starly",
+        memberId: "bob",
+        attemptId: "att-b",
+        clientSeq: 2,
+        observedServerSeq: 3,
+        payload: makeWildPayload("b-dup-starly", 396, "Starly", "loc:17", "Route 202"),
+      }),
+      makeAttemptLogEntry({
+        serverSeq: 5,
+        entryId: "b-bidoof",
+        memberId: "bob",
+        attemptId: "att-b",
+        clientSeq: 3,
+        observedServerSeq: 4,
+        payload: makeWildPayload("b-bidoof", 399, "Bidoof", "loc:17", "Route 202"),
+      }),
+      // Bob's starter dies while linked to Alice's Turtwig.
+      makeAttemptLogEntry({
+        serverSeq: 6,
+        entryId: "b-start",
+        memberId: "bob",
+        attemptId: "att-b",
+        clientSeq: 4,
+        observedServerSeq: 5,
+        payload: {
+          type: "challenge_started",
+          trigger: "pokeballs_obtained",
+          areaKey: "loc:16",
+          areaName: "Route 201",
+        },
+      }),
+      makeAttemptLogEntry({
+        serverSeq: 7,
+        entryId: "b-die",
+        memberId: "bob",
+        attemptId: "att-b",
+        clientSeq: 5,
+        observedServerSeq: 6,
+        payload: {
+          type: "pokemon_fainted",
+          pokemonId: "b-chimchar",
+          speciesId: 390,
+          speciesName: "Chimchar",
+          displayName: "Chimchar",
+          level: 6,
+          areaKey: "loc:17",
+          areaName: "Route 202",
+          inBattle: true,
+          battleKind: "trainer",
+          opponentSpeciesId: 403,
+          opponentSpeciesName: "Shinx",
+        },
+      }),
+      // Later, Alice manually replaces her starter slot with her Starly — old death must NOT leak onto Starly!
+      makeOverrideLogEntry(8, "ov-replace", "alice", {
+        action: "assign_group_member",
+        groupId: "slot:starter:starter:0",
+        label: null,
+        memberId: "alice",
+        attemptId: "att-a",
+        pokemonId: "a-starly",
+      }),
+    ];
+
+    const proj = projectSoulLinkState({
+      room,
+      runNumber: 1,
+      localMemberId: "alice",
+      members,
+      bindings,
+      logEntries,
+    });
+
+    // Route 202 must select Bob's legal Bidoof, NOT his duplicate Starly.
+    const route202 = proj.groups.find((g) => g.groupId === "slot:loc:17:wild:0");
+    expect(route202?.members.find((m) => m.memberId === "bob")?.pokemonId).toBe("b-bidoof");
+
+    // Alice's original Turtwig stays linked_dead, while replacement Starly stays alive!
+    const aliceProj = proj.members.find((m) => m.memberId === "alice");
+    expect(aliceProj?.pokemonEffectiveStatus["a-turtwig"]).toBe("linked_dead");
+    expect(aliceProj?.pokemonEffectiveStatus["a-starly"]).toBe("alive");
+  });
+});

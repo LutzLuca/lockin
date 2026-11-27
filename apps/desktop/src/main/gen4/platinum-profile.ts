@@ -18,6 +18,7 @@ export interface PlatinumRomProfile {
   readonly locations: readonly string[];
   readonly specialLocations: readonly string[];
   readonly eventLocations: readonly string[];
+  readonly speciesPrimaryTypes: readonly number[];
 }
 
 export function decodeGen4RomMessageText(bytes: Uint8Array): string {
@@ -256,6 +257,19 @@ export function derivePlatinumRomProfile(rom: Buffer): PlatinumRomProfile {
     throw new Error("Incomplete Platinum text banks in ROM.");
   }
 
+  let speciesPrimaryTypes: number[] = [];
+  const personalNarc = files.get("poketool/personal/pl_personal.narc");
+  if (personalNarc) {
+    try {
+      const personalMembers = parseNarcMembers(personalNarc);
+      speciesPrimaryTypes = personalMembers.map((entry) =>
+        entry.length > 6 ? (entry[6] ?? -1) : -1,
+      );
+    } catch {
+      speciesPrimaryTypes = [];
+    }
+  }
+
   return {
     gameCode: "CPUD",
     revision: 0,
@@ -267,6 +281,7 @@ export function derivePlatinumRomProfile(rom: Buffer): PlatinumRomProfile {
     locations,
     specialLocations,
     eventLocations,
+    speciesPrimaryTypes,
   };
 }
 

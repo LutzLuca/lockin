@@ -146,6 +146,8 @@ export interface ProjectAttemptOptions {
   readonly liveState?: LiveGameState | null;
   readonly resolveAreaName?: (areaKey: string) => string | null;
   readonly knownAreas?: readonly AreaChoice[];
+  readonly getExternalExcludedFamilies?: (event: AttemptEventRecord) => ReadonlySet<number> | null;
+  readonly liveExternalExcludedFamilies?: ReadonlySet<number> | null;
 }
 
 export function projectAttemptState(
@@ -153,7 +155,13 @@ export function projectAttemptState(
   events: readonly AttemptEventRecord[],
   options: ProjectAttemptOptions = {},
 ): AttemptTrackerView {
-  const { liveState = null, resolveAreaName, knownAreas = [] } = options;
+  const {
+    liveState = null,
+    resolveAreaName,
+    knownAreas = [],
+    getExternalExcludedFamilies,
+    liveExternalExcludedFamilies = null,
+  } = options;
 
   let challengeStarted = false;
   let challengeStartManuallySet = false;
@@ -392,6 +400,7 @@ export function projectAttemptState(
     slot: MutableAreaSlot,
     linkedEncounterEventId: string | null,
     isManualClassification: boolean,
+    externalExcluded: ReadonlySet<number> | null,
   ): void => {
     const pending = linkedEncounterEventId
       ? pendingCapturesByEventId.get(linkedEncounterEventId)
@@ -440,7 +449,10 @@ export function projectAttemptState(
     }
 
     const familyRoot = getGen4FamilyRoot(mon.currentSpeciesId);
-    const isDuplicate = !mon.isShiny && familyRoot > 0 && excludedFamilies.has(familyRoot);
+    const isDuplicate =
+      !mon.isShiny &&
+      familyRoot > 0 &&
+      (excludedFamilies.has(familyRoot) || (externalExcluded?.has(familyRoot) ?? false));
     const role = decideCaptureRole(slot, mon.isShiny, isDuplicate);
     applyResolvedCaptureRole(mon, slot, role, isDuplicate);
   };
@@ -557,7 +569,14 @@ export function projectAttemptState(
             captureEncounterKind,
             record.createdAtMs,
           );
-          attachPokemonToAreaSlot(mon, slot, payload.linkedEncounterEventId, false);
+          const externalExcluded = getExternalExcludedFamilies?.(record) ?? null;
+          attachPokemonToAreaSlot(
+            mon,
+            slot,
+            payload.linkedEncounterEventId,
+            false,
+            externalExcluded,
+          );
         } else {
           mon.unresolved = true;
         }
@@ -617,8 +636,11 @@ export function projectAttemptState(
             payload.encounterKind,
             record.createdAtMs,
           );
+          const externalExcluded = getExternalExcludedFamilies?.(record) ?? null;
           const wasDuplicate =
-            !payload.isShiny && familyRootId > 0 && excludedFamilies.has(familyRootId);
+            !payload.isShiny &&
+            familyRootId > 0 &&
+            (excludedFamilies.has(familyRootId) || (externalExcluded?.has(familyRootId) ?? false));
           const role = decideCaptureRole(slot, payload.isShiny, wasDuplicate);
           pendingCapturesByEventId.set(record.id, {
             eventId: record.id,
@@ -655,7 +677,11 @@ export function projectAttemptState(
           break;
         }
 
-        if (familyRootId > 0 && excludedFamilies.has(familyRootId)) {
+        const externalExcluded = getExternalExcludedFamilies?.(record) ?? null;
+        if (
+          familyRootId > 0 &&
+          (excludedFamilies.has(familyRootId) || (externalExcluded?.has(familyRootId) ?? false))
+        ) {
           slot.rerolls.push({
             eventId: record.id,
             speciesId: payload.speciesId,
@@ -843,7 +869,7 @@ export function projectAttemptState(
                 kind,
                 record.createdAtMs,
               );
-              attachPokemonToAreaSlot(mon, slot, null, true);
+              attachPokemonToAreaSlot(mon, slot, null, true, null);
             } else {
               const effectiveAreaKey = targetAreaKey ?? kind;
               mon.assignedSlot = {
@@ -1118,7 +1144,10 @@ export function projectAttemptState(
             level: enemy.level,
             isShiny: enemy.isShiny,
             familyRootId,
-            isDuplicateFamily: familyRootId > 0 && excludedFamilies.has(familyRootId),
+            isDuplicateFamily:
+              familyRootId > 0 &&
+              (excludedFamilies.has(familyRootId) ||
+                (liveExternalExcludedFamilies?.has(familyRootId) ?? false)),
           };
         }),
       };

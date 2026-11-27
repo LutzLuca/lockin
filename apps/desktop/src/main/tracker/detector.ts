@@ -46,6 +46,7 @@ interface EnemySnapshot {
 }
 
 interface PendingBattle {
+  readonly battleId: string;
   readonly dtoAddr: number;
   readonly encounterKind: EncounterTrackKind | null;
   readonly battleKind: BattleKind;
@@ -220,8 +221,10 @@ export class LiveObservationDetector {
   readonly #nonShinyOwnersByAreaKind = new Map<string, Set<string>>();
   readonly #forcedSuppressedAreaKinds = new Set<string>();
   readonly #ownedFamilies = new Set<number>();
+  readonly #externalExcludedFamilies = new Set<number>();
   readonly #lastHpByPokemonId = new Map<string, number>();
 
+  #disableGrindingSuppression = false;
   #challengeStarted = false;
   #challengeStartManuallySet = false;
   #activeEpoch: number | null = null;
@@ -232,11 +235,36 @@ export class LiveObservationDetector {
   constructor(
     existingEvents: readonly AttemptEventRecord[] = [],
     nextId: () => string = randomUUID,
+    options: {
+      readonly externalExcludedFamilies?: ReadonlySet<number>;
+      readonly disableGrindingSuppression?: boolean;
+    } = {},
   ) {
     this.#nextId = nextId;
+    this.#disableGrindingSuppression = options.disableGrindingSuppression ?? false;
+    if (options.externalExcludedFamilies) {
+      for (const rootId of options.externalExcludedFamilies) {
+        if (rootId > 0) this.#externalExcludedFamilies.add(rootId);
+      }
+    }
     for (const record of existingEvents) {
       this.#applyHistoricalEvent(record.payload);
     }
+  }
+
+  setExternalExcludedFamilies(families: ReadonlySet<number>): void {
+    this.#externalExcludedFamilies.clear();
+    for (const rootId of families) {
+      if (rootId > 0) this.#externalExcludedFamilies.add(rootId);
+    }
+  }
+
+  setDisableGrindingSuppression(disabled: boolean): void {
+    this.#disableGrindingSuppression = disabled;
+  }
+
+  getActiveBattleId(): string | null {
+    return this.#activeBattle?.battleId ?? null;
   }
 
   applyPlayerCorrection(payload: PlayerCorrectionPayload): void {
@@ -272,6 +300,7 @@ export class LiveObservationDetector {
   }
 
   #isAreaKindSuppressedForGrinding(areaKindKey: string): boolean {
+    if (this.#disableGrindingSuppression) return false;
     if (this.#forcedSuppressedAreaKinds.has(areaKindKey)) return true;
     const owners = this.#nonShinyOwnersByAreaKind.get(areaKindKey);
     return owners !== undefined && owners.size > 0;
@@ -289,7 +318,9 @@ export class LiveObservationDetector {
         const pidPart = payload.identityKey.split(":")[0] ?? "0";
         const pid = Number.parseInt(pidPart, 16) >>> 0;
         const familyRoot = getGen4FamilyRoot(payload.speciesId);
-        const wasDuplicate = familyRoot > 0 && this.#ownedFamilies.has(familyRoot);
+        const wasDuplicate =
+          familyRoot > 0 &&
+          (this.#ownedFamilies.has(familyRoot) || this.#externalExcludedFamilies.has(familyRoot));
 
         this.#registerKnown({
           pokemonId: payload.pokemonId,
@@ -650,7 +681,9 @@ export class LiveObservationDetector {
     }
 
     const familyRoot = getGen4FamilyRoot(mon.speciesId);
-    const wasDuplicate = familyRoot > 0 && this.#ownedFamilies.has(familyRoot);
+    const wasDuplicate =
+      familyRoot > 0 &&
+      (this.#ownedFamilies.has(familyRoot) || this.#externalExcludedFamilies.has(familyRoot));
 
     const known: KnownPokemon = {
       pokemonId,
@@ -706,15 +739,16 @@ export class LiveObservationDetector {
   }
 
   observe(state: LiveGameState): readonly DetectedEvent[] {
-    if (state.scene === "booting" || state.scene === "title") {
-      return [];
-    }
-
-    const emitted: DetectedEvent[] = [];
     const isNewEpoch = this.#activeEpoch !== state.epoch;
     if (isNewEpoch) {
       this.#resetLiveStateForEpoch(state.epoch);
     }
+    if (state.scene === "booting" || state.scene === "title") {
+      this.#activeBattle = null;
+      return [];
+    }
+
+    const emitted: DetectedEvent[] = [];
 
     if (this.#recentCapturedBattles.length > 0) {
       this.#recentCapturedBattles = this.#recentCapturedBattles.filter(
@@ -753,7 +787,15 @@ export class LiveObservationDetector {
     let battleLostThisFrame = false;
     if (state.battle) {
       const b = state.battle;
-      if (this.#activeBattle && this.#activeBattle.dtoAddr !== b.dtoAddr) {
+      const isConsecutiveBattleAtSameDto =
+        this.#activeBattle !== null &&
+        this.#activeBattle.dtoAddr === b.dtoAddr &&
+        ((this.#activeBattle.latestOutcome !== "in_progress" && b.outcome === "in_progress") ||
+          this.#activeBattle.battleKind !== b.kind);
+      if (
+        this.#activeBattle &&
+        (this.#activeBattle.dtoAddr !== b.dtoAddr || isConsecutiveBattleAtSameDto)
+      ) {
         this.#finalizeBattle(this.#activeBattle, state, emitted);
         this.#activeBattle = null;
       }
@@ -764,6 +806,7 @@ export class LiveObservationDetector {
           enemiesByPid.set(enemy.pid, toEnemySnapshot(enemy));
         }
         this.#activeBattle = {
+          battleId: this.#nextId(),
           dtoAddr: b.dtoAddr,
           encounterKind: toEncounterTrackKind(b.kind),
           battleKind: b.kind,

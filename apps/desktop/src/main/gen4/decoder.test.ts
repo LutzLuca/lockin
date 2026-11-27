@@ -76,6 +76,7 @@ function makeTestProfile(): PlatinumRomProfile {
     locations,
     specialLocations,
     eventLocations,
+    speciesPrimaryTypes: [],
   };
 }
 
