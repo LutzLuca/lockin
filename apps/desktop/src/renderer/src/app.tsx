@@ -35,6 +35,7 @@ export function App() {
     randomizerJarPath: null,
     javaPath: "java",
     syncServerUrl: DEFAULT_SYNC_SERVER_URL,
+    hideUnseenTrainerPokemon: true,
   });
   const [syncUrlDraft, setSyncUrlDraft] = useState(DEFAULT_SYNC_SERVER_URL);
   const [toolStatus, setToolStatus] = useState<ToolStatus | null>(null);
@@ -522,6 +523,7 @@ export function App() {
               linkedDeadLabelsByInstance={
                 linkedDeadLabelsByInstance.size > 0 ? linkedDeadLabelsByInstance : undefined
               }
+              hideUnseenTrainerPokemon={settings.hideUnseenTrainerPokemon ?? true}
             />
           </section>
         )}
@@ -704,6 +706,23 @@ export function App() {
               )
             </span>
           </div>
+
+          <label className="mt-3 flex items-center gap-2 rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2 text-xs text-slate-300">
+            <input
+              type="checkbox"
+              disabled={Boolean(busy)}
+              checked={settings.hideUnseenTrainerPokemon ?? true}
+              onChange={(e) =>
+                void runAction("Saving battle overlay preference...", async () => {
+                  await api.saveSettings({
+                    ...settings,
+                    hideUnseenTrainerPokemon: e.target.checked,
+                  });
+                })
+              }
+            />
+            Hide unseen trainer Pokémon in battle overlay (show &ldquo;?&rdquo; until sent out)
+          </label>
         </section>
 
         <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">

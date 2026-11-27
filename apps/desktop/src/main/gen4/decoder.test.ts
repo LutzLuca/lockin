@@ -474,4 +474,84 @@ describe("Gen IV PK4/EK4 decoder & Platinum live assembler", () => {
     );
     expect(recovered?.warning).toBeNull();
   });
+
+  it("tracks seenEnemyIndices incrementally during multi-Pokemon trainer battles and resets on exit", () => {
+    const assembler = new PlatinumLiveAssembler(profile);
+    const partyBuf = buildPartyBuffer([Buffer.from(LIVE_CPUD_LEDIAN_HEX, "hex")]);
+    const trainerTeam = buildPartyBuffer([
+      buildSyntheticGen4Mon({ pid: 0x10000001, speciesId: 74, level: 12, hp: 30, maxHp: 30 }),
+      buildSyntheticGen4Mon({ pid: 0x10000002, speciesId: 95, level: 12, hp: 32, maxHp: 32 }),
+      buildSyntheticGen4Mon({ pid: 0x10000003, speciesId: 408, level: 14, hp: 40, maxHp: 40 }),
+    ]);
+
+    const baseTrainerBattle: NonNullable<BizHawkRamSnapshot["battle"]> = {
+      dtoAddr: 0x022c5000,
+      taskFunc: 0x02050f85,
+      isWildTask: false,
+      isSafariTask: false,
+      isScriptedTask: false,
+      execState: 2,
+      procState: 9,
+      inLiveLoop: true,
+      battleType: 1, // trainer
+      liveResult: 0,
+      dtoResult: 0,
+      terrain: 2,
+      mapLabel: 16,
+      mapHeaderId: 411,
+      caughtBattlerIdx: 0,
+      battleStatusFlags: 0,
+      activeSlots: [0, 0, 6, 6],
+      playerPartyB64: Buffer.from(partyBuf).toString("base64"),
+      enemyPartyB64: Buffer.from(trainerTeam).toString("base64"),
+      partnerPartyB64: null,
+      enemy2PartyB64: null,
+    };
+
+    const baseSnap: BizHawkRamSnapshot = {
+      type: "ram_snapshot",
+      profile: "cpud_rev0",
+      epoch: 1,
+      seq: 1,
+      frame: 100,
+      reason: "edge",
+      saveValid: true,
+      fieldActive: true,
+      runningFieldMap: 0,
+      trainer: { tid: 14295, sid: 16651, badges: 0 },
+      location: { mapHeaderId: 411, warpId: 1, x: 10, z: 20, facing: 0 },
+      partyB64: Buffer.from(partyBuf).toString("base64"),
+      battle: baseTrainerBattle,
+    };
+
+    // Frame 1: trainer sends out slot 0 -> only slot 0 is seen; slots 1 & 2 remain hidden.
+    const s1 = assembler.applyRamSnapshot(baseSnap, 1000);
+    expect(s1?.battle?.enemies).toHaveLength(3);
+    expect(s1?.battle?.seenEnemyIndices).toEqual([0]);
+
+    // Frame 2: trainer sends out slot 2 -> slots 0 and 2 are seen, slot 1 still hidden.
+    const s2 = assembler.applyRamSnapshot(
+      {
+        ...baseSnap,
+        seq: 2,
+        frame: 200,
+        battle: { ...baseTrainerBattle, activeSlots: [0, 2, 6, 6] },
+      },
+      2000,
+    );
+    expect(s2?.battle?.seenEnemyIndices).toEqual([0, 2]);
+
+    // Frame 3: battle ends -> seenEnemyIndices resets for the next battle.
+    assembler.applyRamSnapshot({ ...baseSnap, seq: 3, frame: 300, battle: null }, 3000);
+    const s4 = assembler.applyRamSnapshot(
+      {
+        ...baseSnap,
+        seq: 4,
+        frame: 400,
+        battle: { ...baseTrainerBattle, dtoAddr: 0x022c6000, activeSlots: [0, 0, 6, 6] },
+      },
+      4000,
+    );
+    expect(s4?.battle?.seenEnemyIndices).toEqual([0]);
+  });
 });

@@ -208,7 +208,13 @@ const makeLockinDb = Effect.gen(function* () {
     Result: SettingRowSchema,
     execute: () => sql`
       SELECT key, value FROM settings
-      WHERE key IN ('bizhawkPath', 'randomizerJarPath', 'javaPath', 'syncServerUrl')
+      WHERE key IN (
+        'bizhawkPath',
+        'randomizerJarPath',
+        'javaPath',
+        'syncServerUrl',
+        'hideUnseenTrainerPokemon'
+      )
     `,
   });
 
@@ -760,6 +766,7 @@ const makeLockinDb = Effect.gen(function* () {
         randomizerJarPath: map.get("randomizerJarPath") ?? null,
         javaPath: map.get("javaPath") ?? "java",
         syncServerUrl: map.get("syncServerUrl") ?? DEFAULT_SYNC_SERVER_URL,
+        hideUnseenTrainerPokemon: map.get("hideUnseenTrainerPokemon") !== "false",
       };
     }),
   );
@@ -776,6 +783,10 @@ const makeLockinDb = Effect.gen(function* () {
             settings.syncServerUrl?.trim()
               ? settings.syncServerUrl.trim()
               : DEFAULT_SYNC_SERVER_URL,
+          ],
+          [
+            "hideUnseenTrainerPokemon",
+            settings.hideUnseenTrainerPokemon === false ? "false" : "true",
           ],
         ];
         for (const [key, value] of entries) {

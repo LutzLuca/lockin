@@ -48,6 +48,7 @@ export const ToolSettingsSchema = Schema.Struct({
   randomizerJarPath: Schema.NullOr(Schema.String),
   javaPath: Schema.String,
   syncServerUrl: Schema.optionalKey(Schema.String),
+  hideUnseenTrainerPokemon: Schema.optionalKey(Schema.Boolean),
 });
 export type ToolSettings = Schema.Schema.Type<typeof ToolSettingsSchema>;
 
@@ -235,6 +236,7 @@ export interface LiveBattleState {
   readonly activeSlots: readonly number[] | null;
   readonly enemies: readonly DecodedPartyPokemon[];
   readonly activeEnemyIndices: readonly number[];
+  readonly seenEnemyIndices?: readonly number[];
 }
 
 export interface LiveTrainerInfo {

@@ -623,6 +623,7 @@ export class PlatinumLiveAssembler {
   #lastBattleDtoAddr: number | null = null;
   #latchedOutcomeCode = 0;
   #lastActiveEnemyIndices: readonly number[] = [];
+  #seenEnemyIndices = new Set<number>();
   #lastState: LiveGameState | null = null;
 
   constructor(
@@ -650,6 +651,7 @@ export class PlatinumLiveAssembler {
     this.#lastBattleDtoAddr = null;
     this.#latchedOutcomeCode = 0;
     this.#lastActiveEnemyIndices = [];
+    this.#seenEnemyIndices.clear();
     this.#lastState = null;
   }
 
@@ -857,15 +859,22 @@ export class PlatinumLiveAssembler {
     let battleState: LiveBattleState | null = null;
     if (snap.fieldActive && snap.battle) {
       const b = snap.battle;
-      if (this.#lastBattleDtoAddr !== b.dtoAddr) {
+      const rawDto = b.dtoResult & 0x3f;
+      const rawLive = b.liveResult !== null ? b.liveResult & 0x3f : 0;
+      const isNewConsecutiveBattle =
+        this.#lastBattleDtoAddr === b.dtoAddr &&
+        this.#latchedOutcomeCode !== 0 &&
+        rawDto === 0 &&
+        rawLive === 0 &&
+        b.inLiveLoop;
+      if (this.#lastBattleDtoAddr !== b.dtoAddr || isNewConsecutiveBattle) {
         this.#lastBattleDtoAddr = b.dtoAddr;
         this.#latchedOutcomeCode = 0;
         this.#lastActiveEnemyIndices = [];
+        this.#seenEnemyIndices.clear();
       }
 
       const kind = classifyBattleKind(b);
-      const rawDto = b.dtoResult & 0x3f;
-      const rawLive = b.liveResult !== null ? b.liveResult & 0x3f : 0;
       const effectiveRaw =
         rawDto !== 0 ? rawDto : rawLive !== 0 ? rawLive : this.#latchedOutcomeCode;
       if (effectiveRaw !== 0) {
@@ -939,6 +948,20 @@ export class PlatinumLiveAssembler {
         activeEnemyIndices = this.#lastActiveEnemyIndices.filter((idx) => idx < enemies.length);
       }
 
+      for (const idx of activeEnemyIndices) {
+        if (idx < enemies.length) {
+          this.#seenEnemyIndices.add(idx);
+        }
+      }
+      for (const mon of enemies) {
+        if (mon.hp < mon.maxHp || mon.statusRaw !== 0) {
+          this.#seenEnemyIndices.add(mon.slot);
+        }
+      }
+      const seenEnemyIndices = [...this.#seenEnemyIndices]
+        .filter((idx) => idx < enemies.length)
+        .toSorted((a, bIdx) => a - bIdx);
+
       const battleLoc = resolveMapHeaderLocation(b.mapHeaderId, this.#profile);
       battleState = {
         dtoAddr: b.dtoAddr,
@@ -955,11 +978,13 @@ export class PlatinumLiveAssembler {
         activeSlots: b.activeSlots,
         enemies,
         activeEnemyIndices,
+        seenEnemyIndices,
       };
     } else {
       this.#lastBattleDtoAddr = null;
       this.#latchedOutcomeCode = 0;
       this.#lastActiveEnemyIndices = [];
+      this.#seenEnemyIndices.clear();
     }
 
     const scene: LiveGameScene = !snap.saveValid

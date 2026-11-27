@@ -209,6 +209,7 @@ export function LiveStatePanel({
   encounterHint,
   deadInstanceKeys,
   linkedDeadLabelsByInstance,
+  hideUnseenTrainerPokemon = true,
 }: {
   readonly session: LiveSessionStatus;
   readonly liveState: LiveGameState | null;
@@ -217,6 +218,7 @@ export function LiveStatePanel({
   readonly linkedDeadLabelsByInstance?:
     | ReadonlyMap<string, "LINKED DEAD" | "RETIRE AFTER BATTLE" | "LINK BROKEN">
     | undefined;
+  readonly hideUnseenTrainerPokemon?: boolean | undefined;
 }) {
   if (!session.memoryProfile) {
     return (
@@ -340,6 +342,34 @@ export function LiveStatePanel({
           {liveState.battle.enemies.length > 0 && (
             <div className="mt-2.5 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
               {liveState.battle.enemies.map((enemy) => {
+                const isActiveEnemy =
+                  liveState.battle?.activeEnemyIndices.includes(enemy.slot) ?? false;
+                const isSeenEnemy =
+                  isActiveEnemy ||
+                  (liveState.battle?.seenEnemyIndices?.includes(enemy.slot) ?? false);
+                if (
+                  hideUnseenTrainerPokemon &&
+                  liveState.battle?.kind === "trainer" &&
+                  !isSeenEnemy
+                ) {
+                  return (
+                    <div
+                      key={`hidden-enemy-${enemy.slot}`}
+                      className="flex flex-col justify-between rounded-lg border border-slate-800/90 bg-slate-950/60 px-3 py-2.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-mono text-sm font-semibold text-slate-400">?</span>
+                        <span className="rounded bg-slate-800/80 px-1.5 py-0.5 text-[10px] text-slate-400">
+                          Unseen
+                        </span>
+                      </div>
+                      <div className="mt-2">
+                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-800/80" />
+                        <div className="mt-1 text-[11px] text-slate-500">Not yet faced</div>
+                      </div>
+                    </div>
+                  );
+                }
                 const enemyHint = encounterHint?.enemies.find((e) => e.slot === enemy.slot);
                 let badge: { readonly label: string; readonly tone: string } | null = null;
                 if (encounterHint && enemyHint) {
@@ -368,7 +398,7 @@ export function LiveStatePanel({
                   <PokemonCard
                     key={`${enemy.instanceKey}-${enemy.slot}`}
                     mon={enemy}
-                    highlight={liveState.battle?.activeEnemyIndices.includes(enemy.slot) ?? false}
+                    highlight={isActiveEnemy}
                     compact
                     badge={badge}
                   />

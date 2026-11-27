@@ -21,14 +21,17 @@ describe("LockinDb (Effect SqlSchema)", () => {
           randomizerJarPath: null,
           javaPath: "java",
           syncServerUrl: "http://127.0.0.1:8787",
+          hideUnseenTrainerPokemon: true,
         });
 
         const saved = yield* db.saveToolSettings({
           bizhawkPath: "C:\\BizHawk\\EmuHawk.exe",
           randomizerJarPath: "C:\\Tools\\PokeRandoZX.jar",
           javaPath: "java",
+          hideUnseenTrainerPokemon: false,
         });
         expect(saved.bizhawkPath).toBe("C:\\BizHawk\\EmuHawk.exe");
+        expect(saved.hideUnseenTrainerPokemon).toBe(false);
 
         const now = 1_700_000_000_000;
         const created = yield* db.createChallengeWithFirstAttempt(

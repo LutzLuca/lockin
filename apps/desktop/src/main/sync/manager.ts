@@ -99,12 +99,17 @@ function buildTelemetryFromLive(
               formatCanonicalAreaKey(live.location?.locationId ?? null, live.battle.mapHeaderId) ??
               areaKey,
             areaName: live.battle.locationName || live.location?.name || "Unknown",
-            enemies: live.battle.enemies.slice(0, 4).map((e) => ({
-              speciesId: e.speciesId,
-              speciesName: e.speciesName,
-              level: e.level,
-              isShiny: e.isShiny,
-            })),
+            enemies: (live.battle.kind === "trainer"
+              ? live.battle.enemies.filter((e) => live.battle?.activeEnemyIndices.includes(e.slot))
+              : live.battle.enemies
+            )
+              .slice(0, 4)
+              .map((e) => ({
+                speciesId: e.speciesId,
+                speciesName: e.speciesName,
+                level: e.level,
+                isShiny: e.isShiny,
+              })),
           }
         : null,
     party: live.party.slice(0, 6).map((mon) => {
