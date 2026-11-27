@@ -1161,6 +1161,33 @@ export function projectSoulLinkWithLive(
     });
   }
 
+  // Enrich the local member's live encounter hint if a partner already broke this route's link.
+  const localProjIdx = memberProjections.findIndex((m) => m.isLocal);
+  const localProj = localProjIdx >= 0 ? memberProjections[localProjIdx] : undefined;
+  const localHint = localProj?.tracker?.liveEncounterHint;
+  if (localProj?.tracker && localHint) {
+    const slotGroupId = `slot:${localHint.areaKey}:${localHint.encounterKind}:0`;
+    const slotGroup = groupViews.find((g) => g.groupId === slotGroupId);
+    if (
+      slotGroup &&
+      (slotGroup.status === "broken_failed" || slotGroup.status === "linked_dead") &&
+      localHint.slotStatus === "open"
+    ) {
+      memberProjections[localProjIdx] = {
+        ...localProj,
+        tracker: {
+          ...localProj.tracker,
+          liveEncounterHint: {
+            ...localHint,
+            linkBrokenReason:
+              slotGroup.brokenReason ??
+              (slotGroup.status === "linked_dead" ? "Linked Pokémon fainted" : "Link broken"),
+          },
+        },
+      };
+    }
+  }
+
   // Primary-Type Party Clause (optional room rule, default OFF):
   // One primary type across the combined active parties of all room members.
   let primaryTypeCoveragePartial = false;

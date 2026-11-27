@@ -634,6 +634,7 @@ export interface LiveEncounterHint {
   readonly encounterKind: EncounterTrackKind;
   readonly slotStatus: AreaSlotStatus;
   readonly challengeStarted: boolean;
+  readonly linkBrokenReason?: string | null;
   readonly enemies: readonly LiveEncounterEnemyHint[];
 }
 

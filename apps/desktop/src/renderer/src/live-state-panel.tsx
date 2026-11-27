@@ -307,6 +307,13 @@ export function LiveStatePanel({
                 <span className="rounded border border-amber-500/35 bg-amber-950/35 px-2 py-0.5 text-amber-200">
                   Pre-challenge (before Poké Balls)
                 </span>
+              ) : encounterHint.linkBrokenReason ? (
+                <>
+                  <span className="rounded border border-rose-500/40 bg-rose-950/40 px-2 py-0.5 font-medium text-rose-200">
+                    Link Broken
+                  </span>
+                  <span className="text-rose-300/90">{encounterHint.linkBrokenReason}</span>
+                </>
               ) : encounterHint.slotStatus === "open" ? (
                 <span className="rounded border border-sky-500/35 bg-sky-950/35 px-2 py-0.5 text-sky-200">
                   Area Open
@@ -337,7 +344,8 @@ export function LiveStatePanel({
                     };
                   } else if (
                     encounterHint.challengeStarted &&
-                    encounterHint.slotStatus === "open"
+                    encounterHint.slotStatus === "open" &&
+                    !encounterHint.linkBrokenReason
                   ) {
                     badge = {
                       label: "New family",
