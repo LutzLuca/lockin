@@ -714,4 +714,100 @@ describe("LiveObservationDetector", () => {
     expect(obtained[3]?.areaKey).toBe("loc:6");
     expect(obtained[3]?.areaName).toBe("Jubelstadt");
   });
+
+  it("preserves epoch baseline guard across boot/title frames and respects causal initialSuppressedSlots", () => {
+    let seqId = 0;
+    const raichuHist: AttemptEventRecord[] = [
+      {
+        id: "hist-1",
+        attemptId: "att-1",
+        seq: 1,
+        source: "auto",
+        epoch: 1,
+        frame: 100,
+        createdAtMs: 1000,
+        payload: {
+          type: "pokemon_obtained",
+          pokemonId: "mon-pika",
+          identityKey: "12345678:410b37d7",
+          instanceKey: "12345678:410b37d7:std",
+          speciesId: 26,
+          speciesName: "RAICHU",
+          nickname: "Sparky",
+          displayName: "Sparky",
+          isShiny: false,
+          isEgg: false,
+          metLocationId: 16,
+          metLocationName: "Route 201",
+          eggLocationId: 0,
+          eggLocationName: null,
+          originKind: "wild_capture",
+          areaKey: "loc:16",
+          areaName: "Route 201",
+          sourcePokemonId: null,
+          sourceSpeciesId: null,
+          linkedEncounterEventId: null,
+        },
+      },
+    ];
+
+    // Rehydrate with empty initialSuppressedSlots (e.g. Route 201 catch was a shared dupe, so slot is still open).
+    const detector = new LiveObservationDetector(raichuHist, () => `ev-${++seqId}`, {
+      initialSuppressedSlots: [],
+    });
+
+    // Epoch 2 starts with a booting frame, then loads an older save where the same mon is still Pikachu.
+    expect(
+      detector.observe(makeState({ epoch: 2, frame: 1, scene: "booting", party: [] })),
+    ).toEqual([]);
+    const loaded = detector.observe(
+      makeState({
+        epoch: 2,
+        frame: 50,
+        scene: "overworld",
+        hasPokeballs: true,
+        party: [
+          makePartyMon({
+            pid: 0x12345678,
+            speciesId: 25,
+            speciesName: "PIKACHU",
+            nickname: "Sparky",
+            displayName: "Sparky",
+          }),
+        ],
+      }),
+    );
+    // Must NOT emit a bogus backwards evolution (Raichu -> Pikachu).
+    expect(loaded.some((e) => e.payload.type === "pokemon_updated")).toBe(false);
+
+    // Because Route 201 was NOT suppressed in initialSuppressedSlots, fleeing a Bidoof on Route 201 IS emitted.
+    const bidoofBattle = makeWildBattle({
+      dtoAddr: 0x022c9000,
+      outcome: "fled",
+      rawOutcomeCode: 5,
+      enemies: [makePartyMon({ pid: 0x99887766, speciesId: 399, speciesName: "BIDIZA" })],
+    });
+    detector.observe(
+      makeState({
+        epoch: 2,
+        frame: 100,
+        scene: "battle",
+        hasPokeballs: true,
+        party: [makePartyMon({ pid: 0x12345678, speciesId: 25, speciesName: "PIKACHU" })],
+        battle: bidoofBattle,
+      }),
+    );
+    const fled = detector.observe(
+      makeState({
+        epoch: 2,
+        frame: 120,
+        scene: "overworld",
+        hasPokeballs: true,
+        party: [makePartyMon({ pid: 0x12345678, speciesId: 25, speciesName: "PIKACHU" })],
+        battle: null,
+      }),
+    );
+    expect(fled).toHaveLength(1);
+    expect(fled[0]?.payload.type).toBe("encounter_resolved");
+  });
 });

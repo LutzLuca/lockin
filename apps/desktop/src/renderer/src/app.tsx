@@ -527,9 +527,13 @@ export function App() {
                 await api.bindSyncAttempt({ roomId: displayedRoom.roomId, runNumber, attemptId });
               })
             }
-            onStartRun={(boundAttemptId) =>
+            onStartRun={(expectedActiveRunNumber, boundAttemptId) =>
               runAction("Starting new Soul Link run...", async () => {
-                await api.startSyncRun({ roomId: displayedRoom.roomId, boundAttemptId });
+                await api.startSyncRun({
+                  roomId: displayedRoom.roomId,
+                  expectedActiveRunNumber,
+                  boundAttemptId,
+                });
               })
             }
             onUpdateRules={(rules) =>
@@ -577,6 +581,7 @@ export function App() {
           <TrackerPanel
             title={`Attempt Tracker — ${inspectedTracker.label}`}
             view={inspectedTracker.view}
+            linkedStatusByPokemonId={inspectedTracker.view.linkedStatusByPokemonId}
             busy={Boolean(busy)}
             onCorrect={(payload) => handleApplyCorrection(inspectedTracker.view.attemptId, payload)}
             onClose={() => {

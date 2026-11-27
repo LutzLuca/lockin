@@ -3,6 +3,7 @@ import {
   DEFAULT_SYNC_SERVER_URL,
   formatRoomCodeFromRandomBytes,
   MAX_PUSH_EVENTS_PER_BATCH,
+  normalizeRoomCode,
   ROOM_CODE_LENGTH,
   RoomJoinResponseSchema,
   SYNC_PROTOCOL_VERSION,
@@ -55,6 +56,22 @@ function toWebSocketBaseUrl(httpBaseUrl: string): string {
   return `${parsed.origin}${parsed.pathname.replace(/\/+$/, "")}`;
 }
 
+export function makeSyncRoomKey(serverUrl: string, roomCode: string): string {
+  const normalizedUrl = normalizeSyncServerUrl(serverUrl);
+  const normalizedCode = normalizeRoomCode(roomCode) ?? roomCode.trim().toUpperCase();
+  return `${normalizedUrl}::${normalizedCode}`;
+}
+
+export class SyncHttpError extends Error {
+  readonly statusCode: number;
+
+  constructor(statusCode: number, message: string) {
+    super(message);
+    this.name = "SyncHttpError";
+    this.statusCode = statusCode;
+  }
+}
+
 async function parseErrorMessage(response: Response): Promise<string> {
   try {
     const body: unknown = await response.json();
@@ -99,7 +116,7 @@ export async function createRemoteRoom(params: {
     }),
   });
   if (!response.ok) {
-    throw new Error(await parseErrorMessage(response));
+    throw new SyncHttpError(response.status, await parseErrorMessage(response));
   }
   return decodeJoinResponse(await response.json());
 }
@@ -127,7 +144,7 @@ export async function joinRemoteRoom(params: {
     },
   );
   if (!response.ok) {
-    throw new Error(await parseErrorMessage(response));
+    throw new SyncHttpError(response.status, await parseErrorMessage(response));
   }
   return decodeJoinResponse(await response.json());
 }
@@ -186,11 +203,13 @@ interface OutboxInFlightBatch {
 export class SoulLinkRoomConnection {
   readonly #serverUrl: string;
   readonly #roomCode: string;
+  readonly #roomKey: string;
   readonly #memberId: string;
   readonly #memberToken: string;
   readonly #callbacks: RoomConnectionCallbacks;
 
   #ws: WebSocket | null = null;
+  #connectionGen = 0;
   #state: SyncConnectionState = "disconnected";
   #lastError: string | null = null;
   #disposed = false;
@@ -221,6 +240,7 @@ export class SoulLinkRoomConnection {
   }) {
     this.#serverUrl = normalizeSyncServerUrl(params.serverUrl);
     this.#roomCode = params.roomCode;
+    this.#roomKey = makeSyncRoomKey(this.#serverUrl, params.roomCode);
     this.#memberId = params.memberId;
     this.#memberToken = params.memberToken;
     this.#callbacks = params.callbacks;
@@ -241,6 +261,7 @@ export class SoulLinkRoomConnection {
 
   dispose(): void {
     this.#disposed = true;
+    this.#connectionGen += 1;
     this.#clearTimers();
     this.#rejectAllPendingMutations(new Error("Sync connection closed."));
     const ws = this.#ws;
@@ -412,8 +433,13 @@ export class SoulLinkRoomConnection {
     });
   }
 
+  #isActiveGeneration(gen: number): boolean {
+    return !this.#disposed && gen === this.#connectionGen;
+  }
+
   #connect(): void {
     if (this.#disposed) return;
+    const gen = ++this.#connectionGen;
     this.#clearTimers();
     this.#catchingUp = true;
     this.#bufferedLiveEntries = [];
@@ -426,12 +452,12 @@ export class SoulLinkRoomConnection {
     this.#ws = ws;
 
     ws.addEventListener("open", () => {
-      if (this.#ws !== ws || this.#disposed) return;
+      if (!this.#isActiveGeneration(gen) || this.#ws !== ws) return;
       this.#setState("authenticating", null);
       void this.#callbacks
         .getAppliedServerSeq()
         .then((sinceServerSeq) => {
-          if (this.#ws !== ws || this.#disposed) return;
+          if (!this.#isActiveGeneration(gen) || this.#ws !== ws) return;
           this.#send({
             type: "hello",
             protocolVersion: SYNC_PROTOCOL_VERSION,
@@ -446,7 +472,7 @@ export class SoulLinkRoomConnection {
     });
 
     ws.addEventListener("message", (event) => {
-      if (this.#ws !== ws || this.#disposed) return;
+      if (!this.#isActiveGeneration(gen) || this.#ws !== ws) return;
       const text = typeof event.data === "string" ? event.data : "";
       let decoded: SyncServerMessage;
       try {
@@ -454,11 +480,11 @@ export class SoulLinkRoomConnection {
       } catch {
         return;
       }
-      this.#handleMessage(decoded);
+      this.#handleMessage(decoded, gen);
     });
 
     ws.addEventListener("close", (ev) => {
-      if (this.#ws !== ws) return;
+      if (!this.#isActiveGeneration(gen) || this.#ws !== ws) return;
       this.#ws = null;
       this.#clearTimers();
       this.#outboxInFlight = null;
@@ -474,7 +500,7 @@ export class SoulLinkRoomConnection {
     });
 
     ws.addEventListener("error", () => {
-      if (this.#ws !== ws || this.#disposed) return;
+      if (!this.#isActiveGeneration(gen) || this.#ws !== ws) return;
       this.#lastError = `Unable to reach sync server at ${this.#serverUrl}.`;
     });
   }
@@ -489,16 +515,27 @@ export class SoulLinkRoomConnection {
     }, delayMs);
   }
 
-  #enqueueApply(fn: () => Promise<void>): void {
+  #enqueueApply(gen: number, fn: () => Promise<void>): void {
     this.#applyChain = this.#applyChain
       .catch(() => undefined)
-      .then(fn)
+      .then(async () => {
+        if (!this.#isActiveGeneration(gen)) return;
+        await fn();
+      })
       .catch((err: unknown) => {
-        this.#lastError = err instanceof Error ? err.message : String(err);
+        if (!this.#isActiveGeneration(gen)) return;
+        const msg = err instanceof Error ? err.message : String(err);
+        this.#setState(this.#state, `Local sync apply failed: ${msg}`);
+        // Force a clean reconnect so catch-up restarts from the durable SQLite appliedServerSeq.
+        try {
+          this.#ws?.close(4500, "Local sync apply failed");
+        } catch {
+          // Ignore close errors.
+        }
       });
   }
 
-  #handleMessage(message: SyncServerMessage): void {
+  #handleMessage(message: SyncServerMessage, gen: number): void {
     switch (message.type) {
       case "welcome": {
         this.#reconnectAttempt = 0;
@@ -508,31 +545,33 @@ export class SoulLinkRoomConnection {
           this.#send({ type: "ping", atMs: Date.now() });
         }, HEARTBEAT_INTERVAL_MS);
 
-        this.#enqueueApply(async () => {
+        this.#enqueueApply(gen, async () => {
           await this.#callbacks.onApplyWelcome({
             room: message.room,
             members: message.members,
             bindings: message.bindings,
             entries: message.entries,
           });
+          if (!this.#isActiveGeneration(gen)) return;
           if (message.hasMore) {
             this.#send({ type: "sync_pull", sinceServerSeq: message.nextSinceServerSeq });
           } else {
-            await this.#finishCatchUp();
+            await this.#finishCatchUp(gen);
           }
         });
         return;
       }
 
       case "sync_page": {
-        this.#enqueueApply(async () => {
+        this.#enqueueApply(gen, async () => {
           if (message.entries.length > 0) {
             await this.#callbacks.onApplyLogEntries(message.entries);
+            if (!this.#isActiveGeneration(gen)) return;
           }
           if (message.hasMore) {
             this.#send({ type: "sync_pull", sinceServerSeq: message.nextSinceServerSeq });
           } else {
-            await this.#finishCatchUp();
+            await this.#finishCatchUp(gen);
           }
         });
         return;
@@ -543,8 +582,9 @@ export class SoulLinkRoomConnection {
           this.#bufferedLiveEntries.push(...message.entries);
           return;
         }
-        this.#enqueueApply(async () => {
+        this.#enqueueApply(gen, async () => {
           const applied = await this.#callbacks.onApplyLogEntries(message.entries);
+          if (!this.#isActiveGeneration(gen)) return;
           if (applied.hasGap) {
             this.#catchingUp = true;
             this.#send({ type: "sync_pull", sinceServerSeq: applied.appliedServerSeq });
@@ -566,12 +606,13 @@ export class SoulLinkRoomConnection {
         }
         this.#outboxSeqOverride.delete(key);
         this.#stalledBindings.delete(key);
-        this.#enqueueApply(async () => {
+        this.#enqueueApply(gen, async () => {
           await this.#callbacks.onPushAck({
             runNumber: message.runNumber,
             attemptId: message.attemptId,
             ackedClientSeq: message.ackedClientSeq,
           });
+          if (!this.#isActiveGeneration(gen)) return;
           void this.#drainOutbox();
         });
         return;
@@ -654,25 +695,28 @@ export class SoulLinkRoomConnection {
     }
   }
 
-  async #drainBufferedLiveEntries(): Promise<boolean> {
+  async #drainBufferedLiveEntries(gen: number): Promise<boolean> {
+    if (!this.#isActiveGeneration(gen)) return true;
     if (this.#bufferedLiveEntries.length === 0) return false;
     const buffered = this.#bufferedLiveEntries;
     this.#bufferedLiveEntries = [];
     const applied = await this.#callbacks.onApplyLogEntries(buffered);
+    if (!this.#isActiveGeneration(gen)) return true;
     if (applied.hasGap) {
       this.#send({ type: "sync_pull", sinceServerSeq: applied.appliedServerSeq });
       return true;
     }
-    return this.#drainBufferedLiveEntries();
+    return this.#drainBufferedLiveEntries(gen);
   }
 
-  async #finishCatchUp(): Promise<void> {
-    const pulledGap = await this.#drainBufferedLiveEntries();
-    if (pulledGap) {
+  async #finishCatchUp(gen: number): Promise<void> {
+    const pulledGap = await this.#drainBufferedLiveEntries(gen);
+    if (pulledGap || !this.#isActiveGeneration(gen)) {
       return;
     }
     this.#catchingUp = false;
     await this.#callbacks.onCatchUpFinished();
+    if (!this.#isActiveGeneration(gen)) return;
     const telemetry = this.#callbacks.getLatestTelemetry();
     if (telemetry) {
       this.publishTelemetry(telemetry, true);
@@ -724,7 +768,10 @@ export class SoulLinkRoomConnection {
         epoch: ev.epoch,
         frame: ev.frame,
         createdAtMs: ev.createdAtMs,
-        observedServerSeq: ev.observedServerSeq ?? 0,
+        observedServerSeq:
+          ev.observedRoomKey && ev.observedRoomKey !== this.#roomKey
+            ? 0
+            : (ev.observedServerSeq ?? 0),
         payload: ev.payload,
       }));
       const sent = this.#send({

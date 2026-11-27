@@ -86,6 +86,7 @@ const AttemptEventRowSchema = Schema.Struct({
   epoch: Schema.NullOr(Schema.Number),
   frame: Schema.NullOr(Schema.Number),
   observedServerSeq: Schema.Number,
+  observedRoomKey: Schema.NullOr(Schema.String),
   payload: Schema.fromJsonString(AttemptEventPayloadSchema),
   createdAtMs: Schema.Number,
 });
@@ -99,6 +100,7 @@ const InsertAttemptEventInputSchema = Schema.Struct({
   epoch: Schema.NullOr(Schema.Number),
   frame: Schema.NullOr(Schema.Number),
   observedServerSeq: Schema.Number,
+  observedRoomKey: Schema.NullOr(Schema.String),
   payloadJson: Schema.String,
   createdAtMs: Schema.Number,
 });
@@ -160,6 +162,16 @@ const SyncBattleGraceRowSchema = Schema.Struct({
   battleId: Schema.String,
 });
 
+const PendingSyncJoinRowSchema = Schema.Struct({
+  challengeId: Schema.String,
+  serverUrl: Schema.String,
+  roomCode: Schema.String,
+  memberId: Schema.String,
+  memberToken: Schema.String,
+  createdAtMs: Schema.Number,
+});
+export type PendingSyncJoinRecord = Schema.Schema.Type<typeof PendingSyncJoinRowSchema>;
+
 const encodeEventPayloadJson = Schema.encodeSync(Schema.fromJsonString(AttemptEventPayloadSchema));
 const encodeRoomLogPayloadJson = Schema.encodeSync(Schema.fromJsonString(RoomLogPayloadSchema));
 const encodeSoulLinkRulesJson = Schema.encodeSync(Schema.fromJsonString(SoulLinkRulesSchema));
@@ -170,6 +182,7 @@ export interface NewAttemptEventInput {
   readonly epoch: number | null;
   readonly frame: number | null;
   readonly observedServerSeq?: number;
+  readonly observedRoomKey?: string | null;
   readonly createdAtMs: number;
   readonly payload: AttemptEventPayload;
 }
@@ -361,6 +374,7 @@ const makeLockinDb = Effect.gen(function* () {
         epoch,
         frame,
         observed_server_seq AS observedServerSeq,
+        observed_room_key AS observedRoomKey,
         payload_json AS payload,
         created_at_ms AS createdAtMs
       FROM attempt_events
@@ -385,6 +399,7 @@ const makeLockinDb = Effect.gen(function* () {
         epoch,
         frame,
         observed_server_seq AS observedServerSeq,
+        observed_room_key AS observedRoomKey,
         payload_json AS payload,
         created_at_ms AS createdAtMs
       FROM attempt_events
@@ -406,10 +421,10 @@ const makeLockinDb = Effect.gen(function* () {
     Request: InsertAttemptEventInputSchema,
     execute: (row) => sql`
       INSERT INTO attempt_events (
-        id, attempt_id, seq, source, event_type, epoch, frame, observed_server_seq, payload_json, created_at_ms
+        id, attempt_id, seq, source, event_type, epoch, frame, observed_server_seq, observed_room_key, payload_json, created_at_ms
       ) VALUES (
         ${row.id}, ${row.attemptId}, ${row.seq}, ${row.source}, ${row.eventType},
-        ${row.epoch}, ${row.frame}, ${row.observedServerSeq}, ${row.payloadJson}, ${row.createdAtMs}
+        ${row.epoch}, ${row.frame}, ${row.observedServerSeq}, ${row.observedRoomKey}, ${row.payloadJson}, ${row.createdAtMs}
       )
     `,
   });
@@ -570,6 +585,28 @@ const makeLockinDb = Effect.gen(function* () {
     `,
   });
 
+  const selectPendingSyncJoin = SqlSchema.findOneOption({
+    Request: Schema.Struct({
+      challengeId: Schema.String,
+      serverUrl: Schema.String,
+      roomCode: Schema.String,
+    }),
+    Result: PendingSyncJoinRowSchema,
+    execute: (req) => sql`
+      SELECT
+        challenge_id AS challengeId,
+        server_url AS serverUrl,
+        room_code AS roomCode,
+        member_id AS memberId,
+        member_token AS memberToken,
+        created_at_ms AS createdAtMs
+      FROM sync_pending_joins
+      WHERE challenge_id = ${req.challengeId}
+        AND server_url = ${req.serverUrl}
+        AND room_code = ${req.roomCode}
+    `,
+  });
+
   const initSchema = Effect.gen(function* () {
     yield* sql`PRAGMA foreign_keys = ON`;
     yield* sql`PRAGMA busy_timeout = 5000`;
@@ -623,6 +660,7 @@ const makeLockinDb = Effect.gen(function* () {
         epoch INTEGER,
         frame INTEGER,
         observed_server_seq INTEGER NOT NULL DEFAULT 0,
+        observed_room_key TEXT,
         payload_json TEXT NOT NULL,
         created_at_ms INTEGER NOT NULL,
         UNIQUE(attempt_id, seq)
@@ -631,6 +669,9 @@ const makeLockinDb = Effect.gen(function* () {
     const eventColumns = yield* selectAttemptEventTableInfo(undefined);
     if (!eventColumns.some((col) => col.name === "observed_server_seq")) {
       yield* sql`ALTER TABLE attempt_events ADD COLUMN observed_server_seq INTEGER NOT NULL DEFAULT 0`;
+    }
+    if (!eventColumns.some((col) => col.name === "observed_room_key")) {
+      yield* sql`ALTER TABLE attempt_events ADD COLUMN observed_room_key TEXT`;
     }
     yield* sql`
       CREATE INDEX IF NOT EXISTS idx_attempt_events_attempt_seq
@@ -696,6 +737,17 @@ const makeLockinDb = Effect.gen(function* () {
         battle_id TEXT NOT NULL,
         created_at_ms INTEGER NOT NULL,
         PRIMARY KEY (room_id, death_event_id, member_id, pokemon_id)
+      )
+    `;
+    yield* sql`
+      CREATE TABLE IF NOT EXISTS sync_pending_joins (
+        challenge_id TEXT NOT NULL REFERENCES challenges(id) ON DELETE CASCADE,
+        server_url TEXT NOT NULL,
+        room_code TEXT NOT NULL,
+        member_id TEXT NOT NULL,
+        member_token TEXT NOT NULL,
+        created_at_ms INTEGER NOT NULL,
+        PRIMARY KEY (challenge_id, server_url, room_code)
       )
     `;
   });
@@ -842,6 +894,7 @@ const makeLockinDb = Effect.gen(function* () {
             for (const input of inputs) {
               const seq = nextSeq++;
               const observedServerSeq = input.observedServerSeq ?? 0;
+              const observedRoomKey = input.observedRoomKey ?? null;
               const payloadJson = encodeEventPayloadJson(input.payload);
               yield* insertAttemptEventQuery({
                 id: input.id,
@@ -852,6 +905,7 @@ const makeLockinDb = Effect.gen(function* () {
                 epoch: input.epoch,
                 frame: input.frame,
                 observedServerSeq,
+                observedRoomKey,
                 payloadJson,
                 createdAtMs: input.createdAtMs,
               });
@@ -863,6 +917,7 @@ const makeLockinDb = Effect.gen(function* () {
                 epoch: input.epoch,
                 frame: input.frame,
                 observedServerSeq,
+                observedRoomKey,
                 createdAtMs: input.createdAtMs,
                 payload: input.payload,
               });
@@ -935,6 +990,7 @@ const makeLockinDb = Effect.gen(function* () {
         for (const b of params.bindings) {
           yield* upsertSyncBindingRow(r.id, b);
         }
+        yield* sql`DELETE FROM sync_pending_joins WHERE challenge_id = ${r.challengeId}`;
       }),
     );
 
@@ -1088,6 +1144,26 @@ const makeLockinDb = Effect.gen(function* () {
           }),
         );
 
+  const savePendingSyncJoin = (record: PendingSyncJoinRecord) => sql`
+    INSERT INTO sync_pending_joins (
+      challenge_id, server_url, room_code, member_id, member_token, created_at_ms
+    ) VALUES (
+      ${record.challengeId}, ${record.serverUrl}, ${record.roomCode},
+      ${record.memberId}, ${record.memberToken}, ${record.createdAtMs}
+    )
+    ON CONFLICT(challenge_id, server_url, room_code) DO UPDATE SET
+      member_id = excluded.member_id,
+      member_token = excluded.member_token,
+      created_at_ms = excluded.created_at_ms
+  `;
+
+  const deletePendingSyncJoin = (challengeId: string, serverUrl: string, roomCode: string) => sql`
+    DELETE FROM sync_pending_joins
+    WHERE challenge_id = ${challengeId}
+      AND server_url = ${serverUrl}
+      AND room_code = ${roomCode}
+  `;
+
   const deleteSyncRoom = (roomId: string) => sql`DELETE FROM sync_rooms WHERE id = ${roomId}`;
 
   return {
@@ -1118,6 +1194,12 @@ const makeLockinDb = Effect.gen(function* () {
     listSyncRoomBindings: (roomId: string) => selectSyncRoomBindings(roomId),
     listSyncRoomLog: (roomId: string) => selectSyncRoomLog(roomId),
     listSyncBattleGrace: (roomId: string) => selectSyncBattleGrace(roomId),
+    getPendingSyncJoin: (challengeId: string, serverUrl: string, roomCode: string) =>
+      selectPendingSyncJoin({ challengeId, serverUrl, roomCode }).pipe(
+        Effect.map((opt) => Option.getOrNull(opt)),
+      ),
+    savePendingSyncJoin,
+    deletePendingSyncJoin,
     upsertSyncRoom,
     applySyncedRoomSnapshotAndEntries,
     updateSyncBindingAck,

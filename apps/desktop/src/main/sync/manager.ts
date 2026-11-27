@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import {
   DEFAULT_SOUL_LINK_RULES,
   formatCanonicalAreaKey,
+  normalizeRoomCode,
   type ApplySoulLinkOverrideInput,
   type AreaChoice,
   type AttemptEventRecord,
@@ -23,14 +24,21 @@ import type { Effect } from "effect";
 import type { LockinDbService, SyncRoomRecord } from "../db.ts";
 import type { PlatinumRomProfile } from "../gen4/platinum-profile.ts";
 import { resolveGen4PrimaryType } from "../gen4/types.ts";
-import { projectSoulLinkState } from "../tracker/soul-link-projector.ts";
+import {
+  prepareSoulLinkHistory,
+  projectSoulLinkState,
+  projectSoulLinkWithLive,
+  type PreparedSoulLinkHistory,
+} from "../tracker/soul-link-projector.ts";
 import {
   createRemoteRoom,
   generateClientRoomCode,
   generateMemberToken,
   joinRemoteRoom,
+  makeSyncRoomKey,
   normalizeSyncServerUrl,
   SoulLinkRoomConnection,
+  SyncHttpError,
 } from "./client.ts";
 
 export interface ActiveLiveContext {
@@ -42,11 +50,23 @@ export interface ActiveLiveContext {
   readonly knownAreas: readonly AreaChoice[];
 }
 
+interface CachedRoomHistory {
+  readonly historyVersion: number;
+  readonly romProfile: PlatinumRomProfile | null;
+  readonly room: SyncRoomRecord;
+  readonly localBindingAttemptId: string | null;
+  existingGrace: readonly SoulLinkBattleGraceRecord[];
+  readonly prepared: PreparedSoulLinkHistory;
+}
+
 interface ManagedRoomRuntime {
   readonly roomId: string;
   readonly connection: SoulLinkRoomConnection;
   readonly presences: Map<string, MemberPresence>;
   readonly seenDeathEventIds: Set<string>;
+  readonly localBoundAttemptIds: Set<string>;
+  historyVersion: number;
+  cachedHistory: CachedRoomHistory | null;
   catchUpCompleted: boolean;
   connectionState: SyncConnectionState;
   lastError: string | null;
@@ -171,13 +191,28 @@ export class SoulLinkManager {
     return null;
   }
 
-  getObservedServerSeqForAttempt(attemptId: string): number {
-    return this.#findSnapshotBoundTo(attemptId)?.projected.appliedServerSeq ?? 0;
+  getObservationCursorForAttempt(attemptId: string): {
+    readonly observedServerSeq: number;
+    readonly observedRoomKey: string | null;
+  } {
+    const snap = this.#findSnapshotBoundTo(attemptId);
+    if (!snap) {
+      return { observedServerSeq: 0, observedRoomKey: null };
+    }
+    return {
+      observedServerSeq: snap.projected.appliedServerSeq,
+      observedRoomKey: makeSyncRoomKey(snap.serverUrl, snap.roomCode),
+    };
   }
 
   getProjectedTrackerForAttempt(attemptId: string): AttemptTrackerView | null {
     const snap = this.#findSnapshotBoundTo(attemptId);
-    return snap?.projected.members.find((m) => m.isLocal)?.tracker ?? null;
+    const localMember = snap?.projected.members.find((m) => m.isLocal);
+    if (!localMember?.tracker) return null;
+    return {
+      ...localMember.tracker,
+      linkedStatusByPokemonId: localMember.pokemonEffectiveStatus,
+    };
   }
 
   async projectOfflineAttemptTracker(
@@ -210,6 +245,7 @@ export class SoulLinkManager {
       },
       runNumber: binding.runNumber,
       localMemberId: room.localMemberId,
+      localRoomKey: makeSyncRoomKey(room.serverUrl, room.roomCode),
       members,
       bindings,
       logEntries,
@@ -218,7 +254,12 @@ export class SoulLinkManager {
       resolveAreaName,
       knownAreas,
     });
-    return projected.members.find((m) => m.isLocal)?.tracker ?? null;
+    const localMember = projected.members.find((m) => m.isLocal);
+    if (!localMember?.tracker) return null;
+    return {
+      ...localMember.tracker,
+      linkedStatusByPokemonId: localMember.pokemonEffectiveStatus,
+    };
   }
 
   getSharedDupesContextForAttempt(attemptId: string): {
@@ -240,16 +281,22 @@ export class SoulLinkManager {
   }
 
   notifyLocalEventsAppended(attemptId: string): void {
+    let anyMatched = false;
     for (const rt of this.#runtimes.values()) {
-      const localMember = rt.lastSnapshot?.projected.members.find((m) => m.isLocal);
-      if (!localMember || localMember.boundAttemptId === attemptId) {
+      // Wake outbox for ANY persisted local binding across current or prior runs.
+      if (rt.localBoundAttemptIds.size === 0 || rt.localBoundAttemptIds.has(attemptId)) {
+        rt.historyVersion += 1;
         rt.connection.notifyLocalEventsAppended();
+        anyMatched = true;
       }
     }
-    this.#scheduleRecompute();
+    if (anyMatched) {
+      this.#scheduleRecompute();
+    }
   }
 
   notifyLiveStateUpdated(immediatePresence = false): void {
+    if (this.#runtimes.size === 0) return;
     const ctx = this.#getActiveLiveContext();
     for (const rt of this.#runtimes.values()) {
       const snap = rt.lastSnapshot;
@@ -309,7 +356,8 @@ export class SoulLinkManager {
         bindings: joined.bindings,
       }),
     );
-    this.#createRuntime(record);
+    const rt = this.#createRuntime(record);
+    rt.historyVersion += 1;
     await this.recomputeAllSnapshots();
     const snap = this.#runtimes.get(record.id)?.lastSnapshot;
     if (!snap) throw new Error("Failed to project Soul Link room.");
@@ -371,18 +419,48 @@ export class SoulLinkManager {
       input.boundAttemptId,
       async (defaultUrl) => {
         const serverUrl = input.serverUrl ? normalizeSyncServerUrl(input.serverUrl) : defaultUrl;
-        const memberId = randomUUID();
-        const memberToken = generateMemberToken();
+        const normalizedCode =
+          normalizeRoomCode(input.roomCode.trim()) ?? input.roomCode.trim().toUpperCase();
         const displayName = input.displayName.trim();
 
-        const joined = await joinRemoteRoom({
-          serverUrl,
-          roomCode: input.roomCode.trim(),
-          displayName,
-          memberId,
-          memberToken,
-          boundAttemptId: input.boundAttemptId,
-        });
+        // Persist pending join credentials before calling the server so a lost HTTP response
+        // retries idempotently instead of creating duplicate ghost members in the room.
+        const existingPending = await this.#runDb((db) =>
+          db.getPendingSyncJoin(input.challengeId, serverUrl, normalizedCode),
+        );
+        const memberId = existingPending?.memberId ?? randomUUID();
+        const memberToken = existingPending?.memberToken ?? generateMemberToken();
+        if (!existingPending) {
+          await this.#runDb((db) =>
+            db.savePendingSyncJoin({
+              challengeId: input.challengeId,
+              serverUrl,
+              roomCode: normalizedCode,
+              memberId,
+              memberToken,
+              createdAtMs: Date.now(),
+            }),
+          );
+        }
+
+        let joined: RoomJoinResponse;
+        try {
+          joined = await joinRemoteRoom({
+            serverUrl,
+            roomCode: input.roomCode.trim(),
+            displayName,
+            memberId,
+            memberToken,
+            boundAttemptId: input.boundAttemptId,
+          });
+        } catch (err) {
+          if (err instanceof SyncHttpError && err.statusCode >= 400 && err.statusCode < 500) {
+            await this.#runDb((db) =>
+              db.deletePendingSyncJoin(input.challengeId, serverUrl, normalizedCode),
+            );
+          }
+          throw err;
+        }
 
         return this.#persistAndStartRoom(
           {
@@ -432,6 +510,7 @@ export class SoulLinkManager {
     if (!rt || !room) throw new Error(`Sync room not found: ${roomId}`);
     await fn(rt, room);
     await rt.connection.waitForApplied();
+    rt.historyVersion += 1;
     await this.recomputeAllSnapshots();
     if (notifyOutbox) {
       rt.connection.notifyLocalEventsAppended();
@@ -457,7 +536,7 @@ export class SoulLinkManager {
       input.roomId,
       async (rt, room) => {
         await this.#assertAttemptOwnership(room.challengeId, input.boundAttemptId);
-        await rt.connection.startRun(room.activeRunNumber, input.boundAttemptId);
+        await rt.connection.startRun(input.expectedActiveRunNumber, input.boundAttemptId);
       },
       Boolean(input.boundAttemptId),
     );
@@ -484,6 +563,9 @@ export class SoulLinkManager {
       roomId: room.id,
       presences,
       seenDeathEventIds: new Set(),
+      localBoundAttemptIds: new Set(),
+      historyVersion: 1,
+      cachedHistory: null,
       catchUpCompleted: false,
       connectionState: "disconnected",
       lastError: null,
@@ -526,6 +608,7 @@ export class SoulLinkManager {
                 entries: welcome.entries,
               }),
             );
+            runtime.historyVersion += 1;
             this.#scheduleRecompute();
             return res;
           },
@@ -536,6 +619,7 @@ export class SoulLinkManager {
                 entries,
               }),
             );
+            runtime.historyVersion += 1;
             this.#scheduleRecompute();
             return res;
           },
@@ -568,6 +652,9 @@ export class SoulLinkManager {
           onStateChange: (state, errorMessage) => {
             runtime.connectionState = state;
             runtime.lastError = errorMessage;
+            if (state !== "connected") {
+              presences.clear();
+            }
             this.#scheduleRecompute();
           },
           getLatestTelemetry: () => {
@@ -615,10 +702,19 @@ export class SoulLinkManager {
   }
 
   async recomputeAllSnapshots(): Promise<void> {
-    const rooms = await this.#runDb((db) => db.listSyncRooms());
     const liveCtx = this.#getActiveLiveContext();
+    const runtimes = [...this.#runtimes.values()];
+    if (runtimes.length === 0) {
+      this.#lastSnapshots = [];
+      for (const listener of this.#listeners) {
+        listener(this.#lastSnapshots);
+      }
+      this.#onPartnerStateChanged();
+      return;
+    }
+
     const computed = await Promise.all(
-      rooms.map((room) => this.#computeRoomSnapshot(room, liveCtx)),
+      runtimes.map((rt) => this.#computeRoomSnapshot(rt, liveCtx)),
     );
     const snapshots = computed.filter((snap): snap is SoulLinkRoomSnapshot => snap !== null);
 
@@ -629,13 +725,22 @@ export class SoulLinkManager {
     this.#onPartnerStateChanged();
   }
 
-  async #computeRoomSnapshot(
-    room: SyncRoomRecord,
+  async #ensurePreparedHistory(
+    runtime: ManagedRoomRuntime,
     liveCtx: ActiveLiveContext,
-  ): Promise<SoulLinkRoomSnapshot | null> {
-    // Only init/createRoom/joinRoom may create runtimes so a left room can never be reopened.
-    const runtime = this.#runtimes.get(room.id);
-    if (!runtime) return null;
+  ): Promise<CachedRoomHistory | null> {
+    const cached = runtime.cachedHistory;
+    if (
+      cached &&
+      cached.historyVersion === runtime.historyVersion &&
+      cached.romProfile === liveCtx.romProfile
+    ) {
+      return cached;
+    }
+
+    const targetVersion = runtime.historyVersion;
+    const room = await this.#runDb((db) => db.getSyncRoomById(runtime.roomId));
+    if (!room) return null;
 
     const [members, bindings, logEntries, existingGrace] = await Promise.all([
       this.#runDb((db) => db.listSyncRoomMembers(room.id)),
@@ -644,6 +749,13 @@ export class SoulLinkManager {
       this.#runDb((db) => db.listSyncBattleGrace(room.id)),
     ]);
 
+    runtime.localBoundAttemptIds.clear();
+    for (const b of bindings) {
+      if (b.memberId === room.localMemberId) {
+        runtime.localBoundAttemptIds.add(b.attemptId);
+      }
+    }
+
     const localBinding = bindings.find(
       (b) => b.runNumber === room.activeRunNumber && b.memberId === room.localMemberId,
     );
@@ -651,46 +763,72 @@ export class SoulLinkManager {
       ? await this.#runDb((db) => db.listAttemptEvents(localBinding.attemptId))
       : [];
 
-    const isLiveBound = Boolean(
-      liveCtx.attemptId && localBinding && localBinding.attemptId === liveCtx.attemptId,
-    );
+    const prepared = prepareSoulLinkHistory({
+      room: {
+        roomCode: room.roomCode,
+        name: room.roomName,
+        hostMemberId: room.hostMemberId,
+        rules: room.rules,
+        activeRunNumber: room.activeRunNumber,
+        createdAtMs: room.createdAtMs,
+        updatedAtMs: room.updatedAtMs,
+      },
+      runNumber: room.activeRunNumber,
+      localMemberId: room.localMemberId,
+      localRoomKey: makeSyncRoomKey(room.serverUrl, room.roomCode),
+      members,
+      bindings,
+      logEntries,
+      appliedServerSeq: room.appliedServerSeq,
+      localPendingEvents,
+      resolveAreaName: liveCtx.resolveAreaName,
+      knownAreas: liveCtx.knownAreas,
+    });
 
-    const roomSummary = {
-      roomCode: room.roomCode,
-      name: room.roomName,
-      hostMemberId: room.hostMemberId,
-      rules: room.rules,
-      activeRunNumber: room.activeRunNumber,
-      createdAtMs: room.createdAtMs,
-      updatedAtMs: room.updatedAtMs,
+    const nextCache: CachedRoomHistory = {
+      historyVersion: targetVersion,
+      romProfile: liveCtx.romProfile,
+      room,
+      localBindingAttemptId: localBinding?.attemptId ?? null,
+      existingGrace,
+      prepared,
     };
+    runtime.cachedHistory = nextCache;
+    return nextCache;
+  }
+
+  async #computeRoomSnapshot(
+    runtime: ManagedRoomRuntime,
+    liveCtx: ActiveLiveContext,
+  ): Promise<SoulLinkRoomSnapshot | null> {
+    if (!this.#runtimes.has(runtime.roomId)) return null;
+    const historyCache = await this.#ensurePreparedHistory(runtime, liveCtx);
+    if (!historyCache) return null;
+
+    const { room, localBindingAttemptId, prepared } = historyCache;
+    const isLiveBound = Boolean(
+      liveCtx.attemptId && localBindingAttemptId && localBindingAttemptId === liveCtx.attemptId,
+    );
+    const localTelemetry = isLiveBound
+      ? buildTelemetryFromLive(liveCtx, room.activeRunNumber)
+      : null;
 
     const projectOnce = (graceRecords: readonly SoulLinkBattleGraceRecord[]) =>
-      projectSoulLinkState({
-        room: roomSummary,
-        runNumber: room.activeRunNumber,
-        localMemberId: room.localMemberId,
-        members,
-        bindings,
-        logEntries,
-        appliedServerSeq: room.appliedServerSeq,
-        localPendingEvents,
+      projectSoulLinkWithLive(prepared, {
         localLiveState: isLiveBound ? liveCtx.liveState : null,
         localSpeciesPrimaryTypes: isLiveBound
           ? (liveCtx.romProfile?.speciesPrimaryTypes ?? null)
           : null,
+        localTelemetry,
         presences: runtime.presences,
-        resolveAreaName: liveCtx.resolveAreaName,
-        knownAreas: liveCtx.knownAreas,
         activeBattleId: isLiveBound ? liveCtx.activeBattleId : null,
         battleGraceRecords: graceRecords,
       });
 
-    let projected = projectOnce(existingGrace);
+    let projected = projectOnce(historyCache.existingGrace);
     const localMemberProj = projected.members.find((m) => m.isLocal);
     if (localMemberProj) {
       const newlyObservedGrace: SoulLinkBattleGraceRecord[] = [];
-      const newlySeenNonGraceIds: string[] = [];
       const activeBattleId = isLiveBound ? liveCtx.activeBattleId : null;
 
       for (const [pokemonId, detail] of Object.entries(localMemberProj.linkedDeathDetails)) {
@@ -704,24 +842,28 @@ export class SoulLinkManager {
               pokemonId,
               battleId: activeBattleId,
             });
-          } else {
-            newlySeenNonGraceIds.push(deathId);
           }
         }
       }
 
-      for (const deathId of newlySeenNonGraceIds) {
+      // Mark ALL observed partner deaths as seen — including deaths observed while the local slot
+      // was still empty — so a later catch in a subsequent battle never gains mid-battle grace.
+      for (const deathId of projected.activeDeathEventIds) {
         runtime.seenDeathEventIds.add(deathId);
+      }
+      for (const detail of Object.values(localMemberProj.linkedDeathDetails)) {
+        for (const deathId of detail.allDeathEventIds) {
+          runtime.seenDeathEventIds.add(deathId);
+        }
       }
 
       if (newlyObservedGrace.length > 0) {
         await this.#runDb((db) =>
           db.recordSyncBattleGrace(room.id, newlyObservedGrace, Date.now()),
         );
-        for (const rec of newlyObservedGrace) {
-          runtime.seenDeathEventIds.add(rec.deathEventId);
-        }
-        projected = projectOnce([...existingGrace, ...newlyObservedGrace]);
+        const nextGrace = [...historyCache.existingGrace, ...newlyObservedGrace];
+        historyCache.existingGrace = nextGrace;
+        projected = projectOnce(nextGrace);
       }
     }
 

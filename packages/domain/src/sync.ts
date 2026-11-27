@@ -8,6 +8,7 @@ import {
   NonEmptyStringSchema,
   PokemonStatusConditionSchema,
   type AttemptTrackerView,
+  type SoulLinkPokemonEffectiveStatus,
 } from "./core.ts";
 
 export const SYNC_PROTOCOL_VERSION = 1 as const;
@@ -90,7 +91,7 @@ export const SoulLinkOverridePayloadSchema = Schema.Union([
   Schema.Struct({
     action: Schema.Literal("override_group_status"),
     groupId: BoundedIdSchema,
-    status: Schema.Literals(["active", "broken", "ignored"]),
+    status: Schema.NullOr(Schema.Literals(["active", "broken", "ignored"])),
     reason: Schema.NullOr(BoundedReasonSchema),
   }),
 ]);
@@ -395,12 +396,7 @@ export type SyncConnectionState =
   | "connected"
   | "error";
 
-export type SoulLinkPokemonEffectiveStatus =
-  | "alive"
-  | "dead"
-  | "linked_dead"
-  | "linked_dead_grace"
-  | "ignored";
+export type { SoulLinkPokemonEffectiveStatus };
 
 export type SoulLinkGroupStatus =
   | "linked"
@@ -438,6 +434,7 @@ export interface SoulLinkGroupView {
   readonly slotKey: string | null;
   readonly areaKey: string | null;
   readonly status: SoulLinkGroupStatus;
+  readonly statusOverride: "active" | "broken" | "ignored" | null;
   readonly overridden: boolean;
   readonly overrideReason: string | null;
   readonly members: readonly SoulLinkGroupMemberSlot[];
@@ -492,6 +489,7 @@ export interface SoulLinkProjectedState {
   readonly groups: readonly SoulLinkGroupView[];
   readonly sharedExcludedFamilyRootIds: readonly number[];
   readonly sharedExcludedFamilyOwners: Readonly<Record<number, readonly string[]>>;
+  readonly activeDeathEventIds: readonly string[];
   readonly warnings: readonly SoulLinkWarning[];
   readonly primaryTypeCoveragePartial: boolean;
 }
@@ -545,6 +543,7 @@ export type BindSyncAttemptInput = Schema.Schema.Type<typeof BindSyncAttemptInpu
 
 export const StartSyncRunInputSchema = Schema.Struct({
   roomId: BoundedIdSchema,
+  expectedActiveRunNumber: PosIntSchema,
   boundAttemptId: Schema.NullOr(BoundedIdSchema),
 });
 export type StartSyncRunInput = Schema.Schema.Type<typeof StartSyncRunInputSchema>;

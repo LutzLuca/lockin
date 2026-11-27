@@ -469,6 +469,7 @@ export interface AttemptEventRecord {
   readonly frame: number | null;
   readonly createdAtMs: number;
   readonly observedServerSeq?: number;
+  readonly observedRoomKey?: string | null;
   readonly payload: AttemptEventPayload;
 }
 
@@ -488,6 +489,13 @@ export interface LinkSlotKey {
 }
 
 export type TrackedPokemonStatus = "alive" | "dead" | "ignored";
+
+export type SoulLinkPokemonEffectiveStatus =
+  | "alive"
+  | "dead"
+  | "linked_dead"
+  | "linked_dead_grace"
+  | "ignored";
 
 export type TrackedPokemonLocationKind = "party" | "boxed" | "missing" | "unknown";
 
@@ -664,6 +672,7 @@ export interface AttemptTrackerView {
   readonly liveEncounterHint: LiveEncounterHint | null;
   readonly currentAreaKey: string | null;
   readonly currentAreaName: string | null;
+  readonly linkedStatusByPokemonId?: Readonly<Record<string, SoulLinkPokemonEffectiveStatus>>;
 }
 
 export function formatSlotKey(key: LinkSlotKey): string {

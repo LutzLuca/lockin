@@ -321,6 +321,23 @@ function GroupRow({
           </button>
 
           <span className="ml-auto flex items-center gap-1.5">
+            {group.statusOverride !== null && (
+              <button
+                type="button"
+                disabled={disabled}
+                onClick={() =>
+                  void onOverride({
+                    action: "override_group_status",
+                    groupId: group.groupId,
+                    status: null,
+                    reason: null,
+                  })
+                }
+                className="rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-300 hover:bg-slate-800"
+              >
+                Reset Auto
+              </button>
+            )}
             {group.status !== "linked" && (
               <button
                 type="button"
@@ -381,7 +398,10 @@ export function SoulLinkPanel({
   readonly localAttempts: readonly AttemptRecord[];
   readonly busy: boolean;
   readonly onBindAttempt: (runNumber: number, attemptId: string) => Promise<boolean>;
-  readonly onStartRun: (boundAttemptId: string | null) => Promise<boolean>;
+  readonly onStartRun: (
+    expectedActiveRunNumber: number,
+    boundAttemptId: string | null,
+  ) => Promise<boolean>;
   readonly onUpdateRules: (rules: SoulLinkRules) => Promise<boolean>;
   readonly onApplyOverride: (
     runNumber: number,
@@ -486,7 +506,7 @@ export function SoulLinkPanel({
           <button
             type="button"
             disabled={busy || isOffline}
-            onClick={() => void onStartRun(null)}
+            onClick={() => void onStartRun(snapshot.activeRunNumber, null)}
             className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-40"
           >
             + Start Run #{snapshot.activeRunNumber + 1}

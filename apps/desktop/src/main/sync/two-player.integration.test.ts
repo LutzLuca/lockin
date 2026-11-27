@@ -264,6 +264,34 @@ describe("Two-player desktop LockinService sync integration", () => {
       expect(aliceSeesRejoined.projected.appliedServerSeq).toBeGreaterThan(
         bobSeesRule.projected.appliedServerSeq,
       );
+
+      // Alice starts Run #2; Bob clicking with a stale expectedActiveRunNumber (1) MUST be rejected.
+      await alice.startSyncRun({
+        roomId: aliceRoom.roomId,
+        expectedActiveRunNumber: 1,
+        boundAttemptId: null,
+      });
+      await waitForRoomCondition(bob, bobRejoined.roomId, (s) => s.activeRunNumber === 2);
+      await expect(
+        bob.startSyncRun({
+          roomId: bobRejoined.roomId,
+          expectedActiveRunNumber: 1,
+          boundAttemptId: null,
+        }),
+      ).rejects.toThrow(/already #2/i);
+
+      // Appending a correction to Run #1's bound attempt after Run #2 starts must still wake the outbox and sync.
+      await alice.appendPlayerCorrection(aliceCh.attempt.id, {
+        type: "player_correction",
+        action: "set_challenge_started",
+        started: false,
+      });
+      const bobSeesRun1Correction = await waitForRoomCondition(
+        bob,
+        bobRejoined.roomId,
+        (s) => s.projected.appliedServerSeq > aliceSeesRejoined.projected.appliedServerSeq + 1,
+      );
+      expect(bobSeesRun1Correction.activeRunNumber).toBe(2);
     } finally {
       await Promise.all([alice.dispose(), bob.dispose()]);
       await worker.stop();

@@ -960,4 +960,319 @@ describe("projectSoulLinkState", () => {
     expect(aliceProj?.pokemonEffectiveStatus["a-turtwig"]).toBe("linked_dead");
     expect(aliceProj?.pokemonEffectiveStatus["a-starly"]).toBe("alive");
   });
+
+  it("retains late-catch death identity across Pair Here, preserves deaths on leave/rebind, scopes Mark Active, and ignores foreign room cursors", () => {
+    const room = makeRoom({ sharedDupesClause: true, primaryTypeClause: false });
+    const members = makeMembers(["alice", "Alice"], ["bob", "Bob"]);
+    const bindings = makeBindings(["alice", "att-a"], ["bob", "att-b"]);
+
+    // 1. Late-catch death identity: Bob's Route 202 mon dies while Alice's Route 202 slot is empty.
+    // Alice catches Bidoof later (receives linked_dead), then uses Pair Here to put Shinx in Route 202.
+    // Bidoof MUST stay linked_dead and Shinx MUST stay alive.
+    const lateCatchLog: RoomLogEntry[] = [
+      makeAttemptLogEntry({
+        serverSeq: 1,
+        entryId: "b-start",
+        memberId: "bob",
+        attemptId: "att-b",
+        clientSeq: 1,
+        observedServerSeq: 0,
+        payload: {
+          type: "challenge_started",
+          trigger: "pokeballs_obtained",
+          areaKey: "loc:16",
+          areaName: "Route 201",
+        },
+      }),
+      makeAttemptLogEntry({
+        serverSeq: 2,
+        entryId: "b-r202",
+        memberId: "bob",
+        attemptId: "att-b",
+        clientSeq: 2,
+        observedServerSeq: 1,
+        payload: makeWildPayload("b-r202", 396, "Starly", "loc:17", "Route 202"),
+      }),
+      makeAttemptLogEntry({
+        serverSeq: 3,
+        entryId: "b-r202-die",
+        memberId: "bob",
+        attemptId: "att-b",
+        clientSeq: 3,
+        observedServerSeq: 2,
+        payload: {
+          type: "pokemon_fainted",
+          pokemonId: "b-r202",
+          speciesId: 396,
+          speciesName: "Starly",
+          displayName: "Starly",
+          level: 4,
+          areaKey: "loc:17",
+          areaName: "Route 202",
+          inBattle: true,
+          battleKind: "wild",
+          opponentSpeciesId: 399,
+          opponentSpeciesName: "Bidoof",
+        },
+      }),
+      makeAttemptLogEntry({
+        serverSeq: 4,
+        entryId: "a-bidoof",
+        memberId: "alice",
+        attemptId: "att-a",
+        clientSeq: 1,
+        observedServerSeq: 3,
+        payload: makeWildPayload("a-bidoof", 399, "Bidoof", "loc:17", "Route 202"),
+      }),
+      makeAttemptLogEntry({
+        serverSeq: 5,
+        entryId: "a-shinx",
+        memberId: "alice",
+        attemptId: "att-a",
+        clientSeq: 2,
+        observedServerSeq: 4,
+        payload: makeWildPayload("a-shinx", 403, "Shinx", "loc:18", "Route 203"),
+      }),
+      makeOverrideLogEntry(6, "ov-late-replace", "alice", {
+        action: "assign_group_member",
+        groupId: "slot:loc:17:wild:0",
+        label: null,
+        memberId: "alice",
+        attemptId: "att-a",
+        pokemonId: "a-shinx",
+      }),
+    ];
+
+    // Before Alice catches Bidoof (seq 3), Bob's death is already exposed in activeDeathEventIds.
+    const atDeathProj = projectSoulLinkState({
+      room,
+      runNumber: 1,
+      localMemberId: "alice",
+      members,
+      bindings,
+      logEntries: lateCatchLog.slice(0, 3),
+    });
+    expect(atDeathProj.activeDeathEventIds).toContain("b-r202-die");
+
+    const lateProj = projectSoulLinkState({
+      room,
+      runNumber: 1,
+      localMemberId: "alice",
+      members,
+      bindings,
+      logEntries: lateCatchLog,
+    });
+    const aliceLate = lateProj.members.find((m) => m.memberId === "alice");
+    expect(aliceLate?.pokemonEffectiveStatus["a-bidoof"]).toBe("linked_dead");
+    expect(aliceLate?.pokemonEffectiveStatus["a-shinx"]).toBe("alive");
+
+    // 2. Partner leaving or rebinding does NOT revive Alice's linked-dead starter.
+    const leaveRebindLog: RoomLogEntry[] = [
+      makeAttemptLogEntry({
+        serverSeq: 1,
+        entryId: "a-turtwig",
+        memberId: "alice",
+        attemptId: "att-a",
+        clientSeq: 1,
+        observedServerSeq: 0,
+        payload: makeStarterPayload("a-turtwig", 387, "Turtwig"),
+      }),
+      makeAttemptLogEntry({
+        serverSeq: 2,
+        entryId: "b-chimchar",
+        memberId: "bob",
+        attemptId: "att-b",
+        clientSeq: 1,
+        observedServerSeq: 1,
+        payload: makeStarterPayload("b-chimchar", 390, "Chimchar"),
+      }),
+      makeAttemptLogEntry({
+        serverSeq: 3,
+        entryId: "b-start",
+        memberId: "bob",
+        attemptId: "att-b",
+        clientSeq: 2,
+        observedServerSeq: 2,
+        payload: {
+          type: "challenge_started",
+          trigger: "pokeballs_obtained",
+          areaKey: "loc:16",
+          areaName: "Route 201",
+        },
+      }),
+      makeAttemptLogEntry({
+        serverSeq: 4,
+        entryId: "b-die",
+        memberId: "bob",
+        attemptId: "att-b",
+        clientSeq: 3,
+        observedServerSeq: 3,
+        payload: {
+          type: "pokemon_fainted",
+          pokemonId: "b-chimchar",
+          speciesId: 390,
+          speciesName: "Chimchar",
+          displayName: "Chimchar",
+          level: 5,
+          areaKey: "loc:16",
+          areaName: "Route 201",
+          inBattle: true,
+          battleKind: "wild",
+          opponentSpeciesId: 396,
+          opponentSpeciesName: "Starly",
+        },
+      }),
+      {
+        serverSeq: 5,
+        entryId: "b-rebind",
+        receivedAtMs: 2500,
+        payload: { kind: "member_binding", runNumber: 1, memberId: "bob", attemptId: "att-b2" },
+      },
+      {
+        serverSeq: 6,
+        entryId: "b-left",
+        receivedAtMs: 2600,
+        payload: { kind: "member_left", memberId: "bob" },
+      },
+    ];
+    const membersWithBobLeft: RoomMemberInfo[] = [
+      { memberId: "alice", displayName: "Alice", joinedAtMs: 1000, leftAtMs: null },
+      { memberId: "bob", displayName: "Bob", joinedAtMs: 1010, leftAtMs: 2600 },
+    ];
+    const afterLeaveProj = projectSoulLinkState({
+      room,
+      runNumber: 1,
+      localMemberId: "alice",
+      members: membersWithBobLeft,
+      bindings: [
+        { runNumber: 1, memberId: "alice", attemptId: "att-a", updatedAtMs: 1000 },
+        { runNumber: 1, memberId: "bob", attemptId: "att-b2", updatedAtMs: 2500 },
+      ],
+      logEntries: leaveRebindLog,
+    });
+    expect(
+      afterLeaveProj.members.find((m) => m.memberId === "alice")?.pokemonEffectiveStatus[
+        "a-turtwig"
+      ],
+    ).toBe("linked_dead");
+
+    // 3. Mark Active clears prior breaks but does NOT suppress future deaths; status: null resets auto.
+    const markActiveLog: RoomLogEntry[] = [
+      makeAttemptLogEntry({
+        serverSeq: 1,
+        entryId: "a-turtwig",
+        memberId: "alice",
+        attemptId: "att-a",
+        clientSeq: 1,
+        observedServerSeq: 0,
+        payload: makeStarterPayload("a-turtwig", 387, "Turtwig"),
+      }),
+      makeOverrideLogEntry(2, "ov-active", "alice", {
+        action: "override_group_status",
+        groupId: "slot:starter:starter:0",
+        status: "active",
+        reason: null,
+      }),
+      makeAttemptLogEntry({
+        serverSeq: 3,
+        entryId: "b-chimchar",
+        memberId: "bob",
+        attemptId: "att-b",
+        clientSeq: 1,
+        observedServerSeq: 2,
+        payload: makeStarterPayload("b-chimchar", 390, "Chimchar"),
+      }),
+      makeAttemptLogEntry({
+        serverSeq: 4,
+        entryId: "b-start",
+        memberId: "bob",
+        attemptId: "att-b",
+        clientSeq: 2,
+        observedServerSeq: 3,
+        payload: {
+          type: "challenge_started",
+          trigger: "pokeballs_obtained",
+          areaKey: "loc:16",
+          areaName: "Route 201",
+        },
+      }),
+      makeAttemptLogEntry({
+        serverSeq: 5,
+        entryId: "b-later-die",
+        memberId: "bob",
+        attemptId: "att-b",
+        clientSeq: 3,
+        observedServerSeq: 4,
+        payload: {
+          type: "pokemon_fainted",
+          pokemonId: "b-chimchar",
+          speciesId: 390,
+          speciesName: "Chimchar",
+          displayName: "Chimchar",
+          level: 5,
+          areaKey: "loc:16",
+          areaName: "Route 201",
+          inBattle: true,
+          battleKind: "wild",
+          opponentSpeciesId: 396,
+          opponentSpeciesName: "Starly",
+        },
+      }),
+    ];
+    const markActiveProj = projectSoulLinkState({
+      room,
+      runNumber: 1,
+      localMemberId: "alice",
+      members,
+      bindings,
+      logEntries: markActiveLog,
+    });
+    expect(markActiveProj.groups.find((g) => g.groupId === "slot:starter:starter:0")?.status).toBe(
+      "linked_dead",
+    );
+    expect(
+      markActiveProj.members.find((m) => m.memberId === "alice")?.pokemonEffectiveStatus[
+        "a-turtwig"
+      ],
+    ).toBe("linked_dead");
+
+    // 4. Foreign roomKey on pending local event ignores foreign observedServerSeq.
+    const foreignRoomProj = projectSoulLinkState({
+      room,
+      runNumber: 1,
+      localMemberId: "alice",
+      localRoomKey: "http://127.0.0.1:8787::ROOMB",
+      members,
+      bindings,
+      logEntries: [
+        makeAttemptLogEntry({
+          serverSeq: 1,
+          entryId: "b-starly",
+          memberId: "bob",
+          attemptId: "att-b",
+          clientSeq: 1,
+          observedServerSeq: 0,
+          payload: makeWildPayload("b-starly", 396, "Starly", "loc:16", "Route 201"),
+        }),
+      ],
+      localPendingEvents: [
+        {
+          id: "a-pending-starly",
+          attemptId: "att-a",
+          seq: 1,
+          source: "auto",
+          epoch: 1,
+          frame: 100,
+          createdAtMs: 3000,
+          observedServerSeq: 50,
+          observedRoomKey: "http://127.0.0.1:8787::ROOMA",
+          payload: makeWildPayload("a-pending-starly", 396, "Starly", "loc:17", "Route 202"),
+        },
+      ],
+    });
+    const aliceR202 = foreignRoomProj.members
+      .find((m) => m.memberId === "alice")
+      ?.tracker?.areaSlots.find((s) => s.slotKey === "loc:17:wild:0");
+    expect(aliceR202?.status).toBe("caught");
+  });
 });

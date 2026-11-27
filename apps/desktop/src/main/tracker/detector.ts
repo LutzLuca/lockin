@@ -222,6 +222,7 @@ export class LiveObservationDetector {
   #challengeStarted = false;
   #challengeStartManuallySet = false;
   #activeEpoch: number | null = null;
+  #awaitingEpochBaseline = false;
   #activeBattle: PendingBattle | null = null;
   #recentCapturedBattles: RecentCapturedBattle[] = [];
   #partyWipedInCurrentStreak = false;
@@ -232,6 +233,10 @@ export class LiveObservationDetector {
     options: {
       readonly externalExcludedFamilies?: ReadonlySet<number>;
       readonly disableGrindingSuppression?: boolean;
+      readonly initialSuppressedSlots?: readonly {
+        readonly areaKindKey: string;
+        readonly primaryPokemonId: string | null;
+      }[];
     } = {},
   ) {
     this.#nextId = nextId;
@@ -243,6 +248,17 @@ export class LiveObservationDetector {
     }
     for (const record of existingEvents) {
       this.#applyHistoricalEvent(record.payload);
+    }
+    if (options.initialSuppressedSlots) {
+      this.#nonShinyOwnersByAreaKind.clear();
+      this.#forcedSuppressedAreaKinds.clear();
+      for (const slot of options.initialSuppressedSlots) {
+        if (slot.primaryPokemonId) {
+          this.#addAreaKindOwner(slot.areaKindKey, slot.primaryPokemonId);
+        } else {
+          this.#forcedSuppressedAreaKinds.add(slot.areaKindKey);
+        }
+      }
     }
   }
 
@@ -402,6 +418,7 @@ export class LiveObservationDetector {
 
   #resetLiveStateForEpoch(epoch: number): void {
     this.#activeEpoch = epoch;
+    this.#awaitingEpochBaseline = true;
     this.#activeBattle = null;
     this.#recentCapturedBattles = [];
     this.#lastHpByPokemonId.clear();
@@ -846,6 +863,9 @@ export class LiveObservationDetector {
 
     const partyConfirmed = state.warning === null;
     if (partyConfirmed) {
+      const isEpochBaseline = this.#awaitingEpochBaseline;
+      this.#awaitingEpochBaseline = false;
+
       const currentInstanceKeys = new Set<string>();
       for (const mon of state.party) currentInstanceKeys.add(mon.instanceKey);
       if (state.currentBox !== null) {
@@ -861,7 +881,7 @@ export class LiveObservationDetector {
         const known = this.#processObservedMon(
           mon,
           state,
-          isNewEpoch,
+          isEpochBaseline,
           currentInstanceKeys,
           areaKey,
           areaName,
@@ -875,7 +895,7 @@ export class LiveObservationDetector {
           this.#processObservedMon(
             mon,
             state,
-            isNewEpoch,
+            isEpochBaseline,
             currentInstanceKeys,
             areaKey,
             areaName,
@@ -888,7 +908,7 @@ export class LiveObservationDetector {
       const nonEggParty = currentPartyRefs.filter((item) => !item.known.isEgg);
       for (const { known, hp, level } of nonEggParty) {
         const prevHp = this.#lastHpByPokemonId.get(known.pokemonId);
-        if (!isNewEpoch && prevHp !== undefined && prevHp > 0 && hp === 0) {
+        if (!isEpochBaseline && prevHp !== undefined && prevHp > 0 && hp === 0) {
           faintedThisFrame = true;
           const activeEnemy = state.battle ? pickPrimaryEnemy(state.battle) : null;
           emitted.push({
@@ -917,7 +937,7 @@ export class LiveObservationDetector {
 
       if (nonEggParty.length > 0 && nonEggParty.every((item) => item.hp === 0)) {
         if (
-          !isNewEpoch &&
+          !isEpochBaseline &&
           !this.#partyWipedInCurrentStreak &&
           (faintedThisFrame || battleLostThisFrame)
         ) {

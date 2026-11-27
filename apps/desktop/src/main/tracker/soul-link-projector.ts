@@ -7,6 +7,7 @@ import {
   type LiveGameState,
   type MemberPresence,
   type MemberRunBinding,
+  type MemberTelemetry,
   type RoomLogEntry,
   type RoomMemberInfo,
   type RoomSummary,
@@ -26,23 +27,30 @@ import {
 import { resolveGen4PrimaryType } from "../gen4/types.ts";
 import { projectAttemptState } from "./projector.ts";
 
-export interface ProjectSoulLinkInput {
+export interface ProjectSoulLinkHistoryInput {
   readonly room: RoomSummary;
   readonly runNumber: number;
   readonly localMemberId: string;
+  readonly localRoomKey?: string | null;
   readonly members: readonly RoomMemberInfo[];
   readonly bindings: readonly MemberRunBinding[];
   readonly logEntries: readonly RoomLogEntry[];
   readonly appliedServerSeq?: number;
   readonly localPendingEvents?: readonly AttemptEventRecord[];
-  readonly localLiveState?: LiveGameState | null;
-  readonly localSpeciesPrimaryTypes?: readonly number[] | null;
-  readonly presences?: ReadonlyMap<string, MemberPresence>;
   readonly resolveAreaName?: (areaKey: string) => string | null;
   readonly knownAreas?: readonly AreaChoice[];
+}
+
+export interface ProjectSoulLinkLiveInput {
+  readonly localLiveState?: LiveGameState | null;
+  readonly localSpeciesPrimaryTypes?: readonly number[] | null;
+  readonly localTelemetry?: MemberTelemetry | null;
+  readonly presences?: ReadonlyMap<string, MemberPresence>;
   readonly activeBattleId?: string | null;
   readonly battleGraceRecords?: readonly SoulLinkBattleGraceRecord[];
 }
+
+export type ProjectSoulLinkInput = ProjectSoulLinkHistoryInput & ProjectSoulLinkLiveInput;
 
 interface IndexedAttemptEvent {
   readonly serverSeq: number;
@@ -73,6 +81,7 @@ interface MutableGroupState {
   readonly selections: Map<string, PokemonRef>;
   readonly manualMembers: Set<string>;
   statusOverride: "active" | "broken" | "ignored" | null;
+  statusOverrideSeq: number | null;
   overrideReason: string | null;
 }
 
@@ -82,6 +91,36 @@ interface LinkedDeathCause {
   readonly sourceMemberName: string;
   readonly sourcePokemonName: string;
   readonly groupId: string;
+}
+
+interface BrokenGroupInfo {
+  readonly byMemberName: string;
+  readonly reason: string;
+  readonly isDeath: boolean;
+}
+
+export interface PreparedSoulLinkHistory {
+  readonly room: RoomSummary;
+  readonly runNumber: number;
+  readonly localMemberId: string;
+  readonly appliedServerSeq: number;
+  readonly memberOrder: readonly RoomMemberInfo[];
+  readonly activeMembers: readonly RoomMemberInfo[];
+  readonly boundAttemptByMember: ReadonlyMap<string, string>;
+  readonly baseTrackers: ReadonlyMap<
+    string,
+    { readonly attemptId: string; readonly view: AttemptTrackerView }
+  >;
+  readonly finalGroupState: {
+    readonly groups: ReadonlyMap<string, MutableGroupState>;
+    readonly groupByPokemonKey: ReadonlyMap<string, string>;
+  };
+  readonly linkedDeathCausesByPokemonKey: ReadonlyMap<string, readonly LinkedDeathCause[]>;
+  readonly unsuppressedDeadPokemonKeys: ReadonlySet<string>;
+  readonly brokenGroupInfo: ReadonlyMap<string, BrokenGroupInfo>;
+  readonly activeDeathEventIds: readonly string[];
+  readonly sharedFamilyOwners: ReadonlyMap<number, readonly string[]>;
+  readonly projectLocalWithLive: (liveState: LiveGameState | null) => AttemptTrackerView | null;
 }
 
 function pokemonRefKey(memberId: string, attemptId: string, pokemonId: string): string {
@@ -126,7 +165,11 @@ function applyOverridesToGroups(params: {
   >();
   const groupStatusOverrides = new Map<
     string,
-    { readonly status: "active" | "broken" | "ignored"; readonly reason: string | null }
+    {
+      readonly status: "active" | "broken" | "ignored";
+      readonly reason: string | null;
+      readonly serverSeq: number;
+    }
   >();
   const groupLabels = new Map<string, string>();
 
@@ -165,7 +208,15 @@ function applyOverridesToGroups(params: {
         break;
       }
       case "override_group_status": {
-        groupStatusOverrides.set(ov.groupId, { status: ov.status, reason: ov.reason });
+        if (ov.status === null) {
+          groupStatusOverrides.delete(ov.groupId);
+        } else {
+          groupStatusOverrides.set(ov.groupId, {
+            status: ov.status,
+            reason: ov.reason,
+            serverSeq: item.serverSeq,
+          });
+        }
         break;
       }
     }
@@ -192,6 +243,7 @@ function applyOverridesToGroups(params: {
       selections: new Map(),
       manualMembers: new Set(),
       statusOverride: null,
+      statusOverrideSeq: null,
       overrideReason: null,
     };
     groups.set(groupId, created);
@@ -283,6 +335,7 @@ function applyOverridesToGroups(params: {
     const group = groups.get(groupId);
     if (group) {
       group.statusOverride = ov.status;
+      group.statusOverrideSeq = ov.serverSeq;
       group.overrideReason = ov.reason;
     }
   }
@@ -319,7 +372,9 @@ function getLatestAttemptByMember(
   return result;
 }
 
-export function projectSoulLinkState(input: ProjectSoulLinkInput): SoulLinkProjectedState {
+export function prepareSoulLinkHistory(
+  input: ProjectSoulLinkHistoryInput,
+): PreparedSoulLinkHistory {
   const allSorted = input.logEntries.toSorted((a, b) => a.serverSeq - b.serverSeq);
   const appliedServerSeq = input.appliedServerSeq ?? allSorted.at(-1)?.serverSeq ?? 0;
   const sortedLog =
@@ -347,7 +402,16 @@ export function projectSoulLinkState(input: ProjectSoulLinkInput): SoulLinkProje
   }[] = [];
   const overridesForRun: OverrideLogItem[] = [];
   const syncedEventsByMemberAttempt = new Map<string, IndexedAttemptEvent[]>();
+  const allMemberAttempts = new Map<
+    string,
+    { readonly memberId: string; readonly attemptId: string }
+  >();
   const eventServerSeqByMemberEvent = new Map<string, number>();
+  const eventSeqsByMember = new Map<string, number[]>();
+
+  for (const [memberId, attemptId] of boundAttemptByMember.entries()) {
+    allMemberAttempts.set(memberAttemptKey(memberId, attemptId), { memberId, attemptId });
+  }
 
   for (const entry of sortedLog) {
     const p = entry.payload;
@@ -361,10 +425,15 @@ export function projectSoulLinkState(input: ProjectSoulLinkInput): SoulLinkProje
         memberId: p.memberId,
         attemptId: p.attemptId,
       });
+      allMemberAttempts.set(memberAttemptKey(p.memberId, p.attemptId), {
+        memberId: p.memberId,
+        attemptId: p.attemptId,
+      });
     } else if (p.kind === "link_override" && p.runNumber === input.runNumber) {
       overridesForRun.push({ serverSeq: entry.serverSeq, override: p.override });
     } else if (p.kind === "attempt_event" && p.runNumber === input.runNumber) {
       const key = memberAttemptKey(p.memberId, p.attemptId);
+      allMemberAttempts.set(key, { memberId: p.memberId, attemptId: p.attemptId });
       const list = syncedEventsByMemberAttempt.get(key) ?? [];
       list.push({
         serverSeq: entry.serverSeq,
@@ -382,22 +451,34 @@ export function projectSoulLinkState(input: ProjectSoulLinkInput): SoulLinkProje
       });
       syncedEventsByMemberAttempt.set(key, list);
       eventServerSeqByMemberEvent.set(`${p.memberId}::${p.eventId}`, entry.serverSeq);
+      const memberSeqs = eventSeqsByMember.get(p.memberId) ?? [];
+      memberSeqs.push(entry.serverSeq);
+      eventSeqsByMember.set(p.memberId, memberSeqs);
     }
   }
 
   // Merge local unsynced events for the local member's bound attempt.
   const localAttemptId = boundAttemptByMember.get(input.localMemberId) ?? null;
+  let hasLocalPending = false;
   if (localAttemptId && input.localPendingEvents && input.localPendingEvents.length > 0) {
     const key = memberAttemptKey(input.localMemberId, localAttemptId);
+    allMemberAttempts.set(key, { memberId: input.localMemberId, attemptId: localAttemptId });
     const existingList = syncedEventsByMemberAttempt.get(key) ?? [];
     const seenIds = new Set(existingList.map((item) => item.record.id));
     for (const pending of input.localPendingEvents) {
       if (pending.attemptId !== localAttemptId || seenIds.has(pending.id)) continue;
+      hasLocalPending = true;
+      const observedServerSeq =
+        pending.observedRoomKey &&
+        input.localRoomKey &&
+        pending.observedRoomKey !== input.localRoomKey
+          ? 0
+          : (pending.observedServerSeq ?? 0);
       existingList.push({
         serverSeq: Number.POSITIVE_INFINITY,
         record: {
           ...pending,
-          observedServerSeq: pending.observedServerSeq ?? 0,
+          observedServerSeq,
         },
       });
       seenIds.add(pending.id);
@@ -424,6 +505,14 @@ export function projectSoulLinkState(input: ProjectSoulLinkInput): SoulLinkProje
     return boundAttemptByMember.get(memberId) ?? null;
   };
 
+  const isMemberActiveAt = (member: RoomMemberInfo, cutoffServerSeq: number): boolean => {
+    const leftSeq = leftServerSeqByMember.get(member.memberId);
+    if (leftSeq !== undefined) {
+      return leftSeq > cutoffServerSeq;
+    }
+    return member.leftAtMs === null;
+  };
+
   const isSharedDupesEnabledAt = (cutoffServerSeq: number): boolean => {
     if (rulesTimeline.length === 0) {
       return input.room.rules.sharedDupesClause;
@@ -440,36 +529,17 @@ export function projectSoulLinkState(input: ProjectSoulLinkInput): SoulLinkProje
     return active;
   };
 
-  // Memoized causal projection of each member's prefix up to `cutoffServerSeq`.
+  // Memoized causal projection keyed by `(memberId, attemptId, filteredEventCount)`.
+  // Because every event in `filtered` satisfies `ownServerSeq <= cutoffServerSeq`,
+  // `min(observed, cutoffServerSeq, ownServerSeq - 1)` depends only on `filtered` itself.
   const prefixCache = new Map<string, AttemptTrackerView>();
 
-  const projectMemberPrefix = (
+  const buildExternalExcludedLookup = (
     memberId: string,
     cutoffServerSeq: number,
-    includeLiveState: boolean,
-    liveExternalFamilies: ReadonlySet<number> | null,
-  ): AttemptTrackerView | null => {
-    const attemptId =
-      cutoffServerSeq === Number.POSITIVE_INFINITY
-        ? (boundAttemptByMember.get(memberId) ?? null)
-        : getBoundAttemptAt(memberId, cutoffServerSeq);
-    if (!attemptId) return null;
-
-    const allEvents = syncedEventsByMemberAttempt.get(memberAttemptKey(memberId, attemptId)) ?? [];
-    const filtered = allEvents.filter((item) => item.serverSeq <= cutoffServerSeq);
-    const cacheKey = `${memberId}:${attemptId}:${filtered.length}:${cutoffServerSeq === Number.POSITIVE_INFINITY ? "inf" : cutoffServerSeq}`;
-    if (!includeLiveState) {
-      const cached = prefixCache.get(cacheKey);
-      if (cached) return cached;
-    }
-
-    const records = filtered.map((item) => item.record);
-    const serverSeqByRecordId = new Map<string, number>();
-    for (const item of filtered) {
-      serverSeqByRecordId.set(item.record.id, item.serverSeq);
-    }
-
-    const getExternalExcludedFamilies = (event: AttemptEventRecord): ReadonlySet<number> | null => {
+    serverSeqByRecordId: ReadonlyMap<string, number>,
+  ): ((event: AttemptEventRecord) => ReadonlySet<number> | null) => {
+    return (event: AttemptEventRecord): ReadonlySet<number> | null => {
       const observed = event.observedServerSeq ?? 0;
       if (observed <= 0) return null;
       const ownServerSeq = serverSeqByRecordId.get(event.id) ?? Number.POSITIVE_INFINITY;
@@ -480,11 +550,10 @@ export function projectSoulLinkState(input: ProjectSoulLinkInput): SoulLinkProje
       const union = new Set<number>();
       for (const other of memberOrder) {
         if (other.memberId === memberId) continue;
-        // Include a departed member only if they were still active at `effectiveCutoff`.
-        const leftSeq = leftServerSeqByMember.get(other.memberId);
-        if (leftSeq !== undefined && leftSeq <= effectiveCutoff) continue;
-        if (leftSeq === undefined && other.leftAtMs !== null) continue;
-        const otherView = projectMemberPrefix(other.memberId, effectiveCutoff, false, null);
+        if (!isMemberActiveAt(other, effectiveCutoff)) continue;
+        const otherAttempt = getBoundAttemptAt(other.memberId, effectiveCutoff);
+        if (!otherAttempt) continue;
+        const otherView = projectMemberAttemptPrefix(other.memberId, otherAttempt, effectiveCutoff);
         if (!otherView) continue;
         for (const rootId of otherView.excludedFamilyRootIds) {
           union.add(rootId);
@@ -492,25 +561,45 @@ export function projectSoulLinkState(input: ProjectSoulLinkInput): SoulLinkProje
       }
       return union;
     };
+  };
+
+  const projectMemberAttemptPrefix = (
+    memberId: string,
+    attemptId: string,
+    cutoffServerSeq: number,
+  ): AttemptTrackerView | null => {
+    const allEvents = syncedEventsByMemberAttempt.get(memberAttemptKey(memberId, attemptId)) ?? [];
+    const filtered =
+      cutoffServerSeq === Number.POSITIVE_INFINITY
+        ? allEvents
+        : allEvents.filter((item) => item.serverSeq <= cutoffServerSeq);
+    const cacheKey = `${memberId}:${attemptId}:${filtered.length}`;
+    const cached = prefixCache.get(cacheKey);
+    if (cached) return cached;
+
+    const records = filtered.map((item) => item.record);
+    const serverSeqByRecordId = new Map<string, number>();
+    for (const item of filtered) {
+      serverSeqByRecordId.set(item.record.id, item.serverSeq);
+    }
 
     const view = projectAttemptState(attemptId, records, {
-      liveState:
-        includeLiveState && memberId === input.localMemberId
-          ? (input.localLiveState ?? null)
-          : null,
+      liveState: null,
       ...(input.resolveAreaName ? { resolveAreaName: input.resolveAreaName } : {}),
       ...(input.knownAreas ? { knownAreas: input.knownAreas } : {}),
-      getExternalExcludedFamilies,
-      liveExternalExcludedFamilies: includeLiveState ? liveExternalFamilies : null,
+      getExternalExcludedFamilies: buildExternalExcludedLookup(
+        memberId,
+        cutoffServerSeq,
+        serverSeqByRecordId,
+      ),
+      liveExternalExcludedFamilies: null,
     });
 
-    if (!includeLiveState) {
-      prefixCache.set(cacheKey, view);
-    }
+    prefixCache.set(cacheKey, view);
     return view;
   };
 
-  // First project every active member's full historical state (without live hint) for shared exclusions.
+  // First project every active member's current bound attempt (without live overlay) for shared exclusions.
   const baseTrackers = new Map<
     string,
     { readonly attemptId: string; readonly view: AttemptTrackerView }
@@ -520,7 +609,7 @@ export function projectSoulLinkState(input: ProjectSoulLinkInput): SoulLinkProje
   for (const member of activeMembers) {
     const attemptId = boundAttemptByMember.get(member.memberId);
     if (!attemptId) continue;
-    const view = projectMemberPrefix(member.memberId, Number.POSITIVE_INFINITY, false, null);
+    const view = projectMemberAttemptPrefix(member.memberId, attemptId, Number.POSITIVE_INFINITY);
     if (!view) continue;
     baseTrackers.set(member.memberId, { attemptId, view });
     for (const rootId of view.excludedFamilyRootIds) {
@@ -543,36 +632,20 @@ export function projectSoulLinkState(input: ProjectSoulLinkInput): SoulLinkProje
     }
   }
 
-  // Re-project local member with liveState + liveExternalForLocal.
-  const finalTrackers = new Map<
-    string,
-    { readonly attemptId: string; readonly view: AttemptTrackerView }
-  >(baseTrackers);
-  const localAttempt = boundAttemptByMember.get(input.localMemberId);
-  if (localAttempt) {
-    const localWithLive = projectMemberPrefix(
-      input.localMemberId,
-      Number.POSITIVE_INFINITY,
-      true,
-      input.room.rules.sharedDupesClause ? liveExternalForLocal : null,
-    );
-    if (localWithLive) {
-      finalTrackers.set(input.localMemberId, { attemptId: localAttempt, view: localWithLive });
-    }
-  }
-
-  // Build final groups from all overrides.
+  // Build final groups from active members and all overrides.
   const finalGroupState = applyOverridesToGroups({
-    trackersByMember: finalTrackers,
+    trackersByMember: baseTrackers,
     overrides: overridesForRun,
   });
 
-  // Propagate active deaths using group membership captured at each death's serverSeq!
+  // Propagate active deaths across ALL (memberId, attemptId) pairs seen in this run so leaving or
+  // rebinding cannot silently revive a surviving partner, while explicit revivals in the source
+  // attempt still clear the death.
   const linkedDeathCausesByPokemonKey = new Map<string, LinkedDeathCause[]>();
-  const brokenGroupInfo = new Map<
-    string,
-    { readonly byMemberName: string; readonly reason: string; readonly isDeath: boolean }
-  >();
+  const unsuppressedDeadPokemonKeys = new Set<string>();
+  const brokenGroupInfo = new Map<string, BrokenGroupInfo>();
+  const activeDeathEventIdSet = new Set<string>();
+  const overrideSeqs = overridesForRun.map((o) => o.serverSeq);
 
   const recordLinkedDeathCause = (targetKey: string, cause: LinkedDeathCause): void => {
     const list = linkedDeathCausesByPokemonKey.get(targetKey) ?? [];
@@ -582,34 +655,94 @@ export function projectSoulLinkState(input: ProjectSoulLinkInput): SoulLinkProje
     }
   };
 
-  for (const member of activeMembers) {
-    const tracker = finalTrackers.get(member.memberId);
-    if (!tracker) continue;
-    for (const mon of tracker.view.pokemon) {
+  const findFirstLateCatchAfterDeath = (
+    targetMemberId: string,
+    groupId: string,
+    deathServerSeq: number,
+  ): PokemonRef | null => {
+    const memberSeqs = eventSeqsByMember.get(targetMemberId) ?? [];
+    const candidateSet = new Set<number>();
+    for (const seq of memberSeqs) {
+      if (seq > deathServerSeq) candidateSet.add(seq);
+    }
+    for (const seq of overrideSeqs) {
+      if (seq > deathServerSeq) candidateSet.add(seq);
+    }
+    const candidates = [...candidateSet].toSorted((a, b) => a - b);
+    if (
+      deathServerSeq !== Number.POSITIVE_INFINITY &&
+      (hasLocalPending || candidates.length === 0)
+    ) {
+      candidates.push(Number.POSITIVE_INFINITY);
+    }
+
+    for (const seq of candidates) {
+      const targetAtt =
+        seq === Number.POSITIVE_INFINITY
+          ? (boundAttemptByMember.get(targetMemberId) ?? null)
+          : getBoundAttemptAt(targetMemberId, seq);
+      if (!targetAtt) continue;
+      const targetView = projectMemberAttemptPrefix(targetMemberId, targetAtt, seq);
+      if (!targetView) continue;
+
+      const singleMap = new Map<
+        string,
+        { readonly attemptId: string; readonly view: AttemptTrackerView }
+      >([[targetMemberId, { attemptId: targetAtt, view: targetView }]]);
+      const stepOverrides =
+        seq === Number.POSITIVE_INFINITY
+          ? overridesForRun
+          : overridesForRun.filter((o) => o.serverSeq <= seq);
+      const stepState = applyOverridesToGroups({
+        trackersByMember: singleMap,
+        overrides: stepOverrides,
+      });
+      const sel = stepState.groups.get(groupId)?.selections.get(targetMemberId);
+      if (sel) {
+        return sel;
+      }
+    }
+    return null;
+  };
+
+  for (const { memberId, attemptId } of allMemberAttempts.values()) {
+    const fullView = projectMemberAttemptPrefix(memberId, attemptId, Number.POSITIVE_INFINITY);
+    if (!fullView) continue;
+    const memberName = memberNameById.get(memberId) ?? memberId;
+
+    for (const mon of fullView.pokemon) {
       if (mon.status !== "dead" || !mon.death) continue;
       const deathEventId = mon.death.eventId;
       const deathServerSeq =
-        eventServerSeqByMemberEvent.get(`${member.memberId}::${deathEventId}`) ??
-        Number.POSITIVE_INFINITY;
-      const overridesAtDeath = overridesForRun.filter((o) => o.serverSeq <= deathServerSeq);
+        eventServerSeqByMemberEvent.get(`${memberId}::${deathEventId}`) ?? Number.POSITIVE_INFINITY;
+      const overridesAtDeath =
+        deathServerSeq === Number.POSITIVE_INFINITY
+          ? overridesForRun
+          : overridesForRun.filter((o) => o.serverSeq <= deathServerSeq);
 
-      // Snapshot BOTH tracker state and overrides at `deathServerSeq` so later reclassifications or relinks
-      // cannot erase an existing partner's linked death or leak an old death onto a replacement partner.
+      // Snapshot BOTH tracker state and overrides at `deathServerSeq` across all members who were
+      // active at that sequence so later leaves, rebinds, or relinks cannot erase an incurred linked death.
       let trackersAtDeath: ReadonlyMap<
         string,
         { readonly attemptId: string; readonly view: AttemptTrackerView }
       >;
       if (deathServerSeq === Number.POSITIVE_INFINITY) {
-        trackersAtDeath = finalTrackers;
+        const snapMap = new Map(baseTrackers);
+        if (!snapMap.has(memberId) || snapMap.get(memberId)?.attemptId !== attemptId) {
+          snapMap.set(memberId, { attemptId, view: fullView });
+        }
+        trackersAtDeath = snapMap;
       } else {
         const snapMap = new Map<
           string,
           { readonly attemptId: string; readonly view: AttemptTrackerView }
         >();
-        for (const m of activeMembers) {
-          const attAtDeath = getBoundAttemptAt(m.memberId, deathServerSeq);
+        for (const m of memberOrder) {
+          if (m.memberId !== memberId && !isMemberActiveAt(m, deathServerSeq)) continue;
+          const attAtDeath =
+            m.memberId === memberId ? attemptId : getBoundAttemptAt(m.memberId, deathServerSeq);
           if (!attAtDeath) continue;
-          const viewAtDeath = projectMemberPrefix(m.memberId, deathServerSeq, false, null);
+          const viewAtDeath = projectMemberAttemptPrefix(m.memberId, attAtDeath, deathServerSeq);
           if (viewAtDeath) {
             snapMap.set(m.memberId, { attemptId: attAtDeath, view: viewAtDeath });
           }
@@ -622,62 +755,156 @@ export function projectSoulLinkState(input: ProjectSoulLinkInput): SoulLinkProje
         overrides: overridesAtDeath,
       });
 
-      const deadKey = pokemonRefKey(member.memberId, tracker.attemptId, mon.pokemonId);
+      const deadKey = pokemonRefKey(memberId, attemptId, mon.pokemonId);
       const groupIdAtDeath = stateAtDeath.groupByPokemonKey.get(deadKey);
       if (!groupIdAtDeath) continue;
 
       const finalGroup = finalGroupState.groups.get(groupIdAtDeath);
-      if (finalGroup?.statusOverride === "active" || finalGroup?.statusOverride === "ignored") {
+      if (finalGroup?.statusOverride === "ignored") {
         continue;
       }
+      // `Mark Active` only clears deaths that had already occurred at or before the override;
+      // any subsequent death still propagates and breaks the pair.
+      if (
+        finalGroup?.statusOverride === "active" &&
+        finalGroup.statusOverrideSeq !== null &&
+        deathServerSeq <= finalGroup.statusOverrideSeq
+      ) {
+        continue;
+      }
+
       const groupAtDeath = stateAtDeath.groups.get(groupIdAtDeath);
       if (!groupAtDeath) continue;
 
+      unsuppressedDeadPokemonKeys.add(deadKey);
+      if (memberId !== input.localMemberId) {
+        activeDeathEventIdSet.add(deathEventId);
+      }
+
       const cause: LinkedDeathCause = {
         deathEventId,
-        sourceMemberId: member.memberId,
-        sourceMemberName: member.displayName,
+        sourceMemberId: memberId,
+        sourceMemberName: memberName,
         sourcePokemonName: mon.displayName,
         groupId: groupIdAtDeath,
       };
 
       if (!brokenGroupInfo.has(groupIdAtDeath)) {
         brokenGroupInfo.set(groupIdAtDeath, {
-          byMemberName: member.displayName,
-          reason: `${mon.displayName} (${member.displayName}) died`,
+          byMemberName: memberName,
+          reason: `${mon.displayName} (${memberName}) died`,
           isDeath: true,
         });
       }
 
       // 1. Affect every partner who was linked with this Pokémon when it died.
       for (const partnerRef of groupAtDeath.selections.values()) {
-        if (partnerRef.memberId === member.memberId) continue;
+        if (partnerRef.memberId === memberId) continue;
         recordLinkedDeathCause(
           pokemonRefKey(partnerRef.memberId, partnerRef.attemptId, partnerRef.pokemonId),
           cause,
         );
       }
 
-      // 2. For canonical slot groups, also affect a late catch ONLY for members whose slot was empty at death
-      // (never onto a replacement Pokémon that later replaced a previously occupied partner!).
-      if (groupAtDeath.slotKey !== null && finalGroup) {
-        for (const partnerRef of finalGroup.selections.values()) {
-          if (partnerRef.memberId === member.memberId) continue;
-          if (groupAtDeath.selections.has(partnerRef.memberId)) continue;
-          recordLinkedDeathCause(
-            pokemonRefKey(partnerRef.memberId, partnerRef.attemptId, partnerRef.pokemonId),
-            cause,
+      // 2. For canonical slot groups, also affect the FIRST late catch for active members whose slot
+      // was empty at death, retaining that Pokémon's identity across later Pair Here overrides.
+      if (groupAtDeath.slotKey !== null) {
+        for (const targetMember of activeMembers) {
+          if (targetMember.memberId === memberId) continue;
+          if (groupAtDeath.selections.has(targetMember.memberId)) continue;
+          const firstLateCatch = findFirstLateCatchAfterDeath(
+            targetMember.memberId,
+            groupIdAtDeath,
+            deathServerSeq,
           );
+          if (firstLateCatch) {
+            recordLinkedDeathCause(
+              pokemonRefKey(
+                firstLateCatch.memberId,
+                firstLateCatch.attemptId,
+                firstLateCatch.pokemonId,
+              ),
+              cause,
+            );
+          }
         }
       }
     }
   }
 
+  // Fast live overlay helper for the local member using the already-warmed `prefixCache`.
+  const localEvents = localAttemptId
+    ? (syncedEventsByMemberAttempt.get(memberAttemptKey(input.localMemberId, localAttemptId)) ?? [])
+    : [];
+  const localRecords = localEvents.map((item) => item.record);
+  const localServerSeqById = new Map<string, number>();
+  for (const item of localEvents) {
+    localServerSeqById.set(item.record.id, item.serverSeq);
+  }
+  const localExternalLookup = buildExternalExcludedLookup(
+    input.localMemberId,
+    Number.POSITIVE_INFINITY,
+    localServerSeqById,
+  );
+  const liveExternalOption = input.room.rules.sharedDupesClause ? liveExternalForLocal : null;
+
+  const projectLocalWithLive = (liveState: LiveGameState | null): AttemptTrackerView | null => {
+    if (!localAttemptId) return null;
+    if (!liveState) {
+      return baseTrackers.get(input.localMemberId)?.view ?? null;
+    }
+    return projectAttemptState(localAttemptId, localRecords, {
+      liveState,
+      ...(input.resolveAreaName ? { resolveAreaName: input.resolveAreaName } : {}),
+      ...(input.knownAreas ? { knownAreas: input.knownAreas } : {}),
+      getExternalExcludedFamilies: localExternalLookup,
+      liveExternalExcludedFamilies: liveExternalOption,
+    });
+  };
+
+  return {
+    room: input.room,
+    runNumber: input.runNumber,
+    localMemberId: input.localMemberId,
+    appliedServerSeq,
+    memberOrder,
+    activeMembers,
+    boundAttemptByMember,
+    baseTrackers,
+    finalGroupState,
+    linkedDeathCausesByPokemonKey,
+    unsuppressedDeadPokemonKeys,
+    brokenGroupInfo,
+    activeDeathEventIds: [...activeDeathEventIdSet],
+    sharedFamilyOwners,
+    projectLocalWithLive,
+  };
+}
+
+export function projectSoulLinkWithLive(
+  history: PreparedSoulLinkHistory,
+  live: ProjectSoulLinkLiveInput,
+): SoulLinkProjectedState {
+  const finalTrackers = new Map<
+    string,
+    { readonly attemptId: string; readonly view: AttemptTrackerView }
+  >(history.baseTrackers);
+  const localAttempt = history.boundAttemptByMember.get(history.localMemberId);
+  if (localAttempt && live.localLiveState) {
+    const localWithLive = history.projectLocalWithLive(live.localLiveState);
+    if (localWithLive) {
+      finalTrackers.set(history.localMemberId, {
+        attemptId: localAttempt,
+        view: localWithLive,
+      });
+    }
+  }
+
   // Index battle grace records for the active local battle.
   const graceKeySet = new Set<string>();
-  if (input.activeBattleId && input.battleGraceRecords) {
-    for (const rec of input.battleGraceRecords) {
-      if (rec.battleId === input.activeBattleId) {
+  if (live.activeBattleId && live.battleGraceRecords) {
+    for (const rec of live.battleGraceRecords) {
+      if (rec.battleId === live.activeBattleId) {
         graceKeySet.add(`${rec.memberId}::${rec.pokemonId}::${rec.deathEventId}`);
       }
     }
@@ -690,16 +917,16 @@ export function projectSoulLinkState(input: ProjectSoulLinkInput): SoulLinkProje
   const effectiveStatusByPokemonKey = new Map<string, SoulLinkPokemonEffectiveStatus>();
   const primaryCauseByPokemonKey = new Map<string, LinkedDeathCause>();
 
-  for (const member of memberOrder) {
+  for (const member of history.memberOrder) {
     const trackerEntry = finalTrackers.get(member.memberId);
-    const presence = input.presences?.get(member.memberId);
+    const presence = live.presences?.get(member.memberId);
     const effectiveMap: Record<string, SoulLinkPokemonEffectiveStatus> = {};
     const linkedDetailsMap: Record<string, SoulLinkLinkedDeathDetail> = {};
 
     if (trackerEntry) {
       for (const mon of trackerEntry.view.pokemon) {
         const key = pokemonRefKey(member.memberId, trackerEntry.attemptId, mon.pokemonId);
-        const causes = linkedDeathCausesByPokemonKey.get(key) ?? [];
+        const causes = history.linkedDeathCausesByPokemonKey.get(key) ?? [];
 
         if (mon.status === "ignored") {
           effectiveMap[mon.pokemonId] = "ignored";
@@ -716,9 +943,9 @@ export function projectSoulLinkState(input: ProjectSoulLinkInput): SoulLinkProje
         if (primaryCause) {
           primaryCauseByPokemonKey.set(key, primaryCause);
           const allInGrace =
-            member.memberId === input.localMemberId &&
-            input.activeBattleId !== null &&
-            input.activeBattleId !== undefined &&
+            member.memberId === history.localMemberId &&
+            live.activeBattleId !== null &&
+            live.activeBattleId !== undefined &&
             mon.location === "party" &&
             causes.every((c) =>
               graceKeySet.has(`${member.memberId}::${mon.pokemonId}::${c.deathEventId}`),
@@ -739,7 +966,7 @@ export function projectSoulLinkState(input: ProjectSoulLinkInput): SoulLinkProje
             inBattleGrace: allInGrace,
           };
 
-          if (member.memberId === input.localMemberId && mon.location === "party") {
+          if (member.memberId === history.localMemberId && mon.location === "party") {
             if (allInGrace) {
               warnings.push({
                 code: "linked_dead_grace",
@@ -763,15 +990,18 @@ export function projectSoulLinkState(input: ProjectSoulLinkInput): SoulLinkProje
       }
     }
 
+    const isLocal = member.memberId === history.localMemberId;
     memberProjections.push({
       memberId: member.memberId,
       displayName: member.displayName,
-      isLocal: member.memberId === input.localMemberId,
+      isLocal,
       joinedAtMs: member.joinedAtMs,
       leftAtMs: member.leftAtMs,
-      boundAttemptId: boundAttemptByMember.get(member.memberId) ?? null,
-      connected: member.memberId === input.localMemberId ? true : (presence?.connected ?? false),
-      telemetry: presence?.telemetry ?? null,
+      boundAttemptId: history.boundAttemptByMember.get(member.memberId) ?? null,
+      connected: isLocal ? true : (presence?.connected ?? false),
+      telemetry: isLocal
+        ? (live.localTelemetry ?? presence?.telemetry ?? null)
+        : (presence?.telemetry ?? null),
       tracker: trackerEntry?.view ?? null,
       pokemonEffectiveStatus: effectiveMap,
       linkedDeathDetails: linkedDetailsMap,
@@ -781,14 +1011,14 @@ export function projectSoulLinkState(input: ProjectSoulLinkInput): SoulLinkProje
   // Build final SoulLinkGroupView list.
   const groupViews: SoulLinkGroupView[] = [];
 
-  for (const group of finalGroupState.groups.values()) {
+  for (const group of history.finalGroupState.groups.values()) {
     const memberSlots: SoulLinkGroupMemberSlot[] = [];
     let failedByMemberName: string | null = null;
     let failedReason: string | null = null;
-    let anyDead = false;
+    let anyUnsuppressedDead = false;
     let occupiedCount = 0;
 
-    for (const member of activeMembers) {
+    for (const member of history.activeMembers) {
       const trackerEntry = finalTrackers.get(member.memberId);
       const selected = group.selections.get(member.memberId);
       const areaSlot: AreaSlotView | undefined =
@@ -803,8 +1033,8 @@ export function projectSoulLinkState(input: ProjectSoulLinkInput): SoulLinkProje
           const refKey = pokemonRefKey(member.memberId, selected.attemptId, mon.pokemonId);
           const effectiveStatus = effectiveStatusByPokemonKey.get(refKey) ?? mon.status;
           const cause = primaryCauseByPokemonKey.get(refKey);
-          if (mon.status === "dead") {
-            anyDead = true;
+          if (mon.status === "dead" && history.unsuppressedDeadPokemonKeys.has(refKey)) {
+            anyUnsuppressedDead = true;
           }
           memberSlots.push({
             memberId: member.memberId,
@@ -867,7 +1097,7 @@ export function projectSoulLinkState(input: ProjectSoulLinkInput): SoulLinkProje
       });
     }
 
-    const deathBreak = brokenGroupInfo.get(group.groupId);
+    const deathBreak = history.brokenGroupInfo.get(group.groupId);
     let status: SoulLinkGroupStatus;
     let brokenByMemberName: string | null = null;
     let brokenReason: string | null = null;
@@ -877,19 +1107,21 @@ export function projectSoulLinkState(input: ProjectSoulLinkInput): SoulLinkProje
     } else if (group.statusOverride === "broken") {
       status = "broken_failed";
       brokenReason = group.overrideReason ?? "Marked broken manually";
-    } else if (group.statusOverride === "active") {
-      status = occupiedCount >= Math.max(2, activeMembers.length) ? "linked" : "waiting_partner";
-    } else if (anyDead || deathBreak?.isDeath) {
+    } else if (anyUnsuppressedDead || deathBreak?.isDeath) {
       status = "linked_dead";
       brokenByMemberName = deathBreak?.byMemberName ?? null;
       brokenReason = deathBreak?.reason ?? "Linked Pokémon fainted";
+    } else if (group.statusOverride === "active") {
+      status =
+        occupiedCount >= Math.max(2, history.activeMembers.length) ? "linked" : "waiting_partner";
     } else if (failedByMemberName) {
       status = "broken_failed";
       brokenByMemberName = failedByMemberName;
       brokenReason = failedReason;
       if (occupiedCount > 0) {
         const localMemberInGroup = memberSlots.find(
-          (s) => s.memberId === input.localMemberId && s.pokemonId !== null && s.status === "alive",
+          (s) =>
+            s.memberId === history.localMemberId && s.pokemonId !== null && s.status === "alive",
         );
         if (localMemberInGroup) {
           warnings.push({
@@ -900,7 +1132,7 @@ export function projectSoulLinkState(input: ProjectSoulLinkInput): SoulLinkProje
           });
         }
       }
-    } else if (occupiedCount >= Math.max(2, activeMembers.length)) {
+    } else if (occupiedCount >= Math.max(2, history.activeMembers.length)) {
       status = "linked";
     } else {
       status = "waiting_partner";
@@ -912,6 +1144,7 @@ export function projectSoulLinkState(input: ProjectSoulLinkInput): SoulLinkProje
       slotKey: group.slotKey,
       areaKey: group.areaKey,
       status,
+      statusOverride: group.statusOverride,
       overridden: group.statusOverride !== null || group.manualMembers.size > 0,
       overrideReason: group.overrideReason,
       members: memberSlots,
@@ -923,7 +1156,7 @@ export function projectSoulLinkState(input: ProjectSoulLinkInput): SoulLinkProje
   // Primary-Type Party Clause (optional room rule, default OFF):
   // One primary type across the combined active parties of all room members.
   let primaryTypeCoveragePartial = false;
-  if (input.room.rules.primaryTypeClause) {
+  if (history.room.rules.primaryTypeClause) {
     const byPrimaryType = new Map<
       number,
       {
@@ -932,17 +1165,17 @@ export function projectSoulLinkState(input: ProjectSoulLinkInput): SoulLinkProje
       }
     >();
 
-    for (const member of activeMembers) {
-      const boundAtt = boundAttemptByMember.get(member.memberId) ?? null;
-      if (member.memberId === input.localMemberId) {
-        const live = input.localLiveState;
-        if (boundAtt && live && live.warning === null) {
-          for (const mon of live.party) {
+    for (const member of history.activeMembers) {
+      const boundAtt = history.boundAttemptByMember.get(member.memberId) ?? null;
+      if (member.memberId === history.localMemberId) {
+        const liveState = live.localLiveState;
+        if (boundAtt && liveState && liveState.warning === null) {
+          for (const mon of liveState.party) {
             if (mon.isEgg) continue;
             const resolved = resolveGen4PrimaryType(
               mon.speciesId,
               mon.form,
-              input.localSpeciesPrimaryTypes,
+              live.localSpeciesPrimaryTypes,
             );
             if (resolved.typeId === null || !resolved.typeName) {
               primaryTypeCoveragePartial = true;
@@ -961,12 +1194,12 @@ export function projectSoulLinkState(input: ProjectSoulLinkInput): SoulLinkProje
         continue;
       }
 
-      const presence = input.presences?.get(member.memberId);
+      const presence = live.presences?.get(member.memberId);
       if (
         !boundAtt ||
         !presence?.connected ||
         !presence.telemetry ||
-        presence.telemetry.runNumber !== input.runNumber ||
+        presence.telemetry.runNumber !== history.runNumber ||
         presence.telemetry.attemptId !== boundAtt
       ) {
         primaryTypeCoveragePartial = true;
@@ -999,22 +1232,27 @@ export function projectSoulLinkState(input: ProjectSoulLinkInput): SoulLinkProje
   }
 
   const sharedExcludedFamilyOwners: Record<number, readonly string[]> = {};
-  for (const [rootId, owners] of sharedFamilyOwners.entries()) {
+  for (const [rootId, owners] of history.sharedFamilyOwners.entries()) {
     sharedExcludedFamilyOwners[rootId] = owners;
   }
 
   return {
-    roomCode: input.room.roomCode,
-    roomName: input.room.name,
-    runNumber: input.runNumber,
-    rules: input.room.rules,
-    appliedServerSeq,
-    localMemberId: input.localMemberId,
+    roomCode: history.room.roomCode,
+    roomName: history.room.name,
+    runNumber: history.runNumber,
+    rules: history.room.rules,
+    appliedServerSeq: history.appliedServerSeq,
+    localMemberId: history.localMemberId,
     members: memberProjections,
     groups: groupViews,
-    sharedExcludedFamilyRootIds: [...sharedFamilyOwners.keys()].toSorted((a, b) => a - b),
+    sharedExcludedFamilyRootIds: [...history.sharedFamilyOwners.keys()].toSorted((a, b) => a - b),
     sharedExcludedFamilyOwners,
+    activeDeathEventIds: history.activeDeathEventIds,
     warnings,
     primaryTypeCoveragePartial,
   };
+}
+
+export function projectSoulLinkState(input: ProjectSoulLinkInput): SoulLinkProjectedState {
+  return projectSoulLinkWithLive(prepareSoulLinkHistory(input), input);
 }

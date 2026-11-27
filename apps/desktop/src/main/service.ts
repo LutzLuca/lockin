@@ -311,10 +311,10 @@ export class LockinService {
     attemptId: string,
     payload: PlayerCorrectionPayload,
   ): Promise<AttemptEventRecord> {
+    const observation = this.#soulLink.getObservationCursorForAttempt(attemptId);
     const resultPromise = this.#eventWriteChain
       .catch(() => undefined)
       .then(async () => {
-        const observedServerSeq = this.#soulLink.getObservedServerSeqForAttempt(attemptId);
         const rows = await this.#runDb((db) =>
           db.appendAttemptEvents(attemptId, [
             {
@@ -322,7 +322,8 @@ export class LockinService {
               source: "player",
               epoch: null,
               frame: null,
-              observedServerSeq,
+              observedServerSeq: observation.observedServerSeq,
+              observedRoomKey: observation.observedRoomKey,
               createdAtMs: Date.now(),
               payload,
             },
@@ -366,10 +367,10 @@ export class LockinService {
     traceRecorder: DebugTraceRecorder,
   ): void {
     if (events.length === 0) return;
+    const observation = this.#soulLink.getObservationCursorForAttempt(attemptId);
     this.#eventWriteChain = this.#eventWriteChain
       .catch(() => undefined)
       .then(async () => {
-        const observedServerSeq = this.#soulLink.getObservedServerSeqForAttempt(attemptId);
         const rows = await this.#runDb((db) =>
           db.appendAttemptEvents(
             attemptId,
@@ -378,7 +379,8 @@ export class LockinService {
               source: "auto" as const,
               epoch: ev.epoch,
               frame: ev.frame,
-              observedServerSeq,
+              observedServerSeq: observation.observedServerSeq,
+              observedRoomKey: observation.observedRoomKey,
               createdAtMs: ev.createdAtMs,
               payload: ev.payload,
             })),
@@ -797,9 +799,26 @@ export class LockinService {
           const existingEvents = [...(await this.#runDb((db) => db.listAttemptEvents(attempt.id)))];
           if (memoryProfile === "cpud_rev0") {
             const sharedCtx = this.#soulLink.getSharedDupesContextForAttempt(attempt.id);
+            const projectedForAttempt =
+              this.#soulLink.getProjectedTrackerForAttempt(attempt.id) ??
+              (await this.#soulLink.projectOfflineAttemptTracker(
+                attempt.id,
+                attempt.challengeId,
+                (areaKey) => resolveProfileAreaName(loadedProfile, areaKey),
+                buildProfileKnownAreas(loadedProfile),
+              ));
+            const initialSuppressedSlots = projectedForAttempt
+              ? projectedForAttempt.areaSlots
+                  .filter((slot) => slot.status === "caught")
+                  .map((slot) => ({
+                    areaKindKey: `${slot.areaKey}:${slot.encounterKind}`,
+                    primaryPokemonId: slot.primaryPokemonId,
+                  }))
+              : undefined;
             detector = new LiveObservationDetector(existingEvents, undefined, {
               externalExcludedFamilies: sharedCtx.externalExcludedFamilies,
               disableGrindingSuppression: sharedCtx.boundToSharedDupesRoom,
+              ...(initialSuppressedSlots !== undefined ? { initialSuppressedSlots } : {}),
             });
           }
           this.#activeSession = session;
