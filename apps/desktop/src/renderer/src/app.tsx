@@ -350,7 +350,10 @@ export function App() {
   const activeLocalLinkedStatus = activeSessionRoom?.projected.members.find(
     (m) => m.isLocal,
   )?.pokemonEffectiveStatus;
-  const linkedDeadLabelsByInstance = new Map<string, "LINKED DEAD" | "RETIRE AFTER BATTLE">();
+  const linkedDeadLabelsByInstance = new Map<
+    string,
+    "LINKED DEAD" | "RETIRE AFTER BATTLE" | "LINK BROKEN"
+  >();
   if (activeTracker && activeLocalLinkedStatus) {
     for (const mon of activeTracker.pokemon) {
       const eff = activeLocalLinkedStatus[mon.pokemonId];
@@ -358,6 +361,8 @@ export function App() {
         linkedDeadLabelsByInstance.set(mon.instanceKey, "LINKED DEAD");
       } else if (eff === "linked_dead_grace") {
         linkedDeadLabelsByInstance.set(mon.instanceKey, "RETIRE AFTER BATTLE");
+      } else if (eff === "link_broken") {
+        linkedDeadLabelsByInstance.set(mon.instanceKey, "LINK BROKEN");
       }
     }
   }

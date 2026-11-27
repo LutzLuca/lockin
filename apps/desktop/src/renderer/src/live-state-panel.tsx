@@ -65,7 +65,12 @@ function PokemonCard({
   readonly highlight?: boolean;
   readonly compact?: boolean;
   readonly markedDead?: boolean;
-  readonly linkedDeadLabel?: "LINKED DEAD" | "RETIRE AFTER BATTLE" | null | undefined;
+  readonly linkedDeadLabel?:
+    | "LINKED DEAD"
+    | "RETIRE AFTER BATTLE"
+    | "LINK BROKEN"
+    | null
+    | undefined;
   readonly badge?: { readonly label: string; readonly tone: string } | null | undefined;
 }) {
   const pct =
@@ -73,7 +78,8 @@ function PokemonCard({
   const fainted = !mon.isEgg && mon.hp === 0;
   const showSpeciesSub =
     !mon.isEgg && mon.displayName.toLowerCase() !== mon.speciesName.toLowerCase();
-  const isHardDead = markedDead || linkedDeadLabel === "LINKED DEAD";
+  const isHardDead =
+    markedDead || linkedDeadLabel === "LINKED DEAD" || linkedDeadLabel === "LINK BROKEN";
   const isGrace = !markedDead && linkedDeadLabel === "RETIRE AFTER BATTLE";
 
   return (
@@ -143,6 +149,11 @@ function PokemonCard({
               LINKED DEAD
             </span>
           )}
+          {!markedDead && linkedDeadLabel === "LINK BROKEN" && (
+            <span className="rounded border border-rose-500/45 bg-rose-500/25 px-1.5 py-0.5 text-[10px] font-semibold text-rose-200">
+              LINK BROKEN
+            </span>
+          )}
           {!markedDead && linkedDeadLabel === "RETIRE AFTER BATTLE" && (
             <span className="rounded border border-amber-500/45 bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-200">
               RETIRE AFTER BATTLE
@@ -204,7 +215,7 @@ export function LiveStatePanel({
   readonly encounterHint?: LiveEncounterHint | null | undefined;
   readonly deadInstanceKeys?: ReadonlySet<string> | undefined;
   readonly linkedDeadLabelsByInstance?:
-    | ReadonlyMap<string, "LINKED DEAD" | "RETIRE AFTER BATTLE">
+    | ReadonlyMap<string, "LINKED DEAD" | "RETIRE AFTER BATTLE" | "LINK BROKEN">
     | undefined;
 }) {
   if (!session.memoryProfile) {
@@ -412,7 +423,7 @@ export function LiveStatePanel({
                 <span
                   key={`${mon.instanceKey}-${mon.box}-${mon.slot}`}
                   className={`rounded border px-2 py-0.5 text-[11px] ${
-                    isDead || linkedLabel === "LINKED DEAD"
+                    isDead || linkedLabel === "LINKED DEAD" || linkedLabel === "LINK BROKEN"
                       ? "border-rose-500/40 bg-rose-950/30 text-rose-200 line-through"
                       : "border-slate-800 bg-slate-900 text-slate-200"
                   }`}

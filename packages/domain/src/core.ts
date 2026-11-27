@@ -495,6 +495,7 @@ export type SoulLinkPokemonEffectiveStatus =
   | "dead"
   | "linked_dead"
   | "linked_dead_grace"
+  | "link_broken"
   | "ignored";
 
 export type TrackedPokemonLocationKind = "party" | "boxed" | "missing" | "unknown";

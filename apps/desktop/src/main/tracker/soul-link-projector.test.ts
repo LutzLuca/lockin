@@ -1275,4 +1275,311 @@ describe("projectSoulLinkState", () => {
       ?.tracker?.areaSlots.find((s) => s.slotKey === "loc:17:wild:0");
     expect(aliceR202?.status).toBe("caught");
   });
+
+  it("formats failure outcomes, surfaces broken links in live hints, badges broken-link mons (clearing warning when boxed), and preserves first death cause", () => {
+    const room = makeRoom({ sharedDupesClause: true, primaryTypeClause: false });
+    const members = makeMembers(["p1", "Jaullink"], ["p2", "Player2"]);
+    const bindings = makeBindings(["p1", "att-1"], ["p2", "att-2"]);
+
+    const logEntries: RoomLogEntry[] = [
+      makeAttemptLogEntry({
+        serverSeq: 1,
+        entryId: "p1-start",
+        memberId: "p1",
+        attemptId: "att-1",
+        clientSeq: 1,
+        observedServerSeq: 0,
+        payload: {
+          type: "challenge_started",
+          trigger: "pokeballs_obtained",
+          areaKey: "loc:16",
+          areaName: "Route 201",
+        },
+      }),
+      makeAttemptLogEntry({
+        serverSeq: 2,
+        entryId: "p2-start",
+        memberId: "p2",
+        attemptId: "att-2",
+        clientSeq: 1,
+        observedServerSeq: 1,
+        payload: {
+          type: "challenge_started",
+          trigger: "pokeballs_obtained",
+          areaKey: "loc:16",
+          areaName: "Route 201",
+        },
+      }),
+      // Route 201 linked pair: Golking (P1) + Quiekel (P2)
+      makeAttemptLogEntry({
+        serverSeq: 3,
+        entryId: "p1-golking",
+        memberId: "p1",
+        attemptId: "att-1",
+        clientSeq: 2,
+        observedServerSeq: 2,
+        payload: makeWildPayload("p1-golking", 119, "GOLKING", "loc:16", "Route 201"),
+      }),
+      makeAttemptLogEntry({
+        serverSeq: 4,
+        entryId: "p2-quiekel",
+        memberId: "p2",
+        attemptId: "att-2",
+        clientSeq: 2,
+        observedServerSeq: 3,
+        payload: makeWildPayload("p2-quiekel", 220, "QUIEKEL", "loc:16", "Route 201"),
+      }),
+      // Quiekel (P2) dies FIRST at seq 5, then Golking (P1) dies later at seq 6.
+      makeAttemptLogEntry({
+        serverSeq: 5,
+        entryId: "p2-quiekel-die",
+        memberId: "p2",
+        attemptId: "att-2",
+        clientSeq: 3,
+        observedServerSeq: 4,
+        payload: {
+          type: "pokemon_fainted",
+          pokemonId: "p2-quiekel",
+          speciesId: 220,
+          speciesName: "QUIEKEL",
+          displayName: "QUIEKEL",
+          level: 3,
+          areaKey: "loc:16",
+          areaName: "Route 201",
+          inBattle: true,
+          battleKind: "wild",
+          opponentSpeciesId: 396,
+          opponentSpeciesName: "Starly",
+        },
+      }),
+      makeAttemptLogEntry({
+        serverSeq: 6,
+        entryId: "p1-golking-die",
+        memberId: "p1",
+        attemptId: "att-1",
+        clientSeq: 3,
+        observedServerSeq: 5,
+        payload: {
+          type: "pokemon_fainted",
+          pokemonId: "p1-golking",
+          speciesId: 119,
+          speciesName: "GOLKING",
+          displayName: "GOLKING",
+          level: 4,
+          areaKey: "loc:16",
+          areaName: "Route 201",
+          inBattle: true,
+          battleKind: "wild",
+          opponentSpeciesId: 396,
+          opponentSpeciesName: "Starly",
+        },
+      }),
+      // Route 202: P1 defeats (win) Minun -> breaks Route 202 for P2 too.
+      makeAttemptLogEntry({
+        serverSeq: 7,
+        entryId: "p1-minun-ko",
+        memberId: "p1",
+        attemptId: "att-1",
+        clientSeq: 4,
+        observedServerSeq: 6,
+        payload: {
+          type: "encounter_resolved",
+          areaKey: "loc:17",
+          areaName: "Route 202",
+          mapHeaderId: 17,
+          locationId: 17,
+          encounterKind: "wild",
+          speciesId: 312,
+          speciesName: "MINUN",
+          level: 4,
+          isShiny: false,
+          outcome: "win",
+          caughtPokemonId: null,
+        },
+      }),
+      // Erzelingen-Tor (loc:46): P1 catches Voltobal, P2 flees from Formeo.
+      makeAttemptLogEntry({
+        serverSeq: 8,
+        entryId: "p1-voltobal",
+        memberId: "p1",
+        attemptId: "att-1",
+        clientSeq: 5,
+        observedServerSeq: 7,
+        payload: makeWildPayload("p1-voltobal", 100, "VOLTOBAL", "loc:46", "Erzelingen-Tor"),
+      }),
+      makeAttemptLogEntry({
+        serverSeq: 9,
+        entryId: "p2-formeo-fled",
+        memberId: "p2",
+        attemptId: "att-2",
+        clientSeq: 4,
+        observedServerSeq: 8,
+        payload: {
+          type: "encounter_resolved",
+          areaKey: "loc:46",
+          areaName: "Erzelingen-Tor",
+          mapHeaderId: 46,
+          locationId: 46,
+          encounterKind: "wild",
+          speciesId: 351,
+          speciesName: "FORMEO",
+          level: 6,
+          isShiny: false,
+          outcome: "fled",
+          caughtPokemonId: null,
+        },
+      }),
+    ];
+
+    // P1 has Voltobal in active party -> gets link_broken badge + broken_slot_conflict warning.
+    const liveWithVoltobalInParty = makeLiveStateWithParty([
+      {
+        slot: 0,
+        instanceKey: "p1-voltobal:1:0",
+        speciesId: 100,
+        speciesName: "VOLTOBAL",
+        displayName: "VOLTOBAL",
+      },
+    ]);
+    const projInParty = projectSoulLinkState({
+      room,
+      runNumber: 1,
+      localMemberId: "p1",
+      members,
+      bindings,
+      logEntries,
+      localLiveState: liveWithVoltobalInParty,
+    });
+
+    // First death cause (QUIEKEL • Jaullink vs Player2) is preserved as QUIEKEL (Player2) died.
+    const r201 = projInParty.groups.find((g) => g.groupId === "slot:loc:16:wild:0");
+    expect(r201?.brokenReason).toBe("QUIEKEL (Player2) died");
+
+    // Failure reasons use exact outcome wording instead of generic "missed".
+    const r202 = projInParty.groups.find((g) => g.groupId === "slot:loc:17:wild:0");
+    expect(r202?.brokenReason).toBe("Jaullink defeated MINUN");
+    expect(r202?.members.find((m) => m.memberId === "p1")?.failedOutcome).toBe("win");
+
+    const gate = projInParty.groups.find((g) => g.groupId === "slot:loc:46:wild:0");
+    expect(gate?.brokenReason).toBe("Player2 fled from FORMEO");
+    expect(gate?.members.find((m) => m.memberId === "p1")?.status).toBe("link_broken");
+
+    const p1InParty = projInParty.members.find((m) => m.memberId === "p1");
+    expect(p1InParty?.pokemonEffectiveStatus["p1-voltobal"]).toBe("link_broken");
+    expect(projInParty.warnings.some((w) => w.code === "broken_slot_conflict")).toBe(true);
+
+    // Move Voltobal to PC box -> keeps link_broken badge, clears broken_slot_conflict warning!
+    const liveWithVoltobalBoxed: LiveGameState = {
+      ...makeLiveStateWithParty([]),
+      boxedCount: 1,
+      boxedPokemon: [
+        {
+          box: 0,
+          boxName: "BOX 1",
+          slot: 0,
+          identityKey: "p1-voltobal:1",
+          instanceKey: "p1-voltobal:1:0",
+          pid: 100,
+          otId: 12345,
+          speciesId: 100,
+          speciesName: "VOLTOBAL",
+          nickname: "VOLTOBAL",
+          displayName: "VOLTOBAL",
+          isNicknamed: false,
+          isEgg: false,
+          isShiny: false,
+          gender: "genderless",
+          form: 0,
+          abilityId: 1,
+          abilityName: null,
+          heldItemId: 0,
+          heldItemName: null,
+          metLocationId: 46,
+          metLocationName: "Erzelingen-Tor",
+          eggLocationId: 0,
+          eggLocationName: null,
+          metLevel: 6,
+          originGameId: 12,
+        },
+      ],
+    };
+    const projBoxed = projectSoulLinkState({
+      room,
+      runNumber: 1,
+      localMemberId: "p1",
+      members,
+      bindings,
+      logEntries,
+      localLiveState: liveWithVoltobalBoxed,
+    });
+    expect(
+      projBoxed.members.find((m) => m.memberId === "p1")?.pokemonEffectiveStatus["p1-voltobal"],
+    ).toBe("link_broken");
+    expect(projBoxed.warnings.some((w) => w.code === "broken_slot_conflict")).toBe(false);
+
+    // P2 enters wild battle on Route 202 -> liveEncounterHint surfaces linkBrokenReason instead of Area Open!
+    const p2WildOnR202: LiveGameState = {
+      ...makeLiveStateWithParty([], true),
+      location: { mapHeaderId: 9999, locationId: 17, name: "Route 202", settled: true },
+      battle: {
+        dtoAddr: 0x02250000,
+        kind: "wild",
+        isDouble: false,
+        isPartner: false,
+        inLiveLoop: true,
+        battleType: 0,
+        outcome: "in_progress",
+        rawOutcomeCode: 0,
+        mapHeaderId: 9999,
+        locationName: "Route 202",
+        caughtBattlerIdx: 0,
+        activeSlots: [0, 0, 0, 0],
+        enemies: [
+          {
+            slot: 0,
+            identityKey: "xatu:1",
+            instanceKey: "xatu:1:0",
+            pid: 555,
+            otId: 0,
+            speciesId: 178,
+            speciesName: "XATU",
+            nickname: "XATU",
+            displayName: "XATU",
+            isNicknamed: false,
+            isEgg: false,
+            isShiny: false,
+            gender: "female",
+            form: 0,
+            abilityId: 1,
+            abilityName: null,
+            heldItemId: 0,
+            heldItemName: null,
+            metLocationId: 17,
+            metLocationName: "Route 202",
+            eggLocationId: 0,
+            eggLocationName: null,
+            metLevel: 4,
+            originGameId: 12,
+            level: 4,
+            hp: 20,
+            maxHp: 20,
+            statusRaw: 0,
+            statusConditions: [],
+          },
+        ],
+        activeEnemyIndices: [0],
+      },
+    };
+    const p2Proj = projectSoulLinkState({
+      room,
+      runNumber: 1,
+      localMemberId: "p2",
+      members,
+      bindings,
+      logEntries,
+      localLiveState: p2WildOnR202,
+    });
+    const p2Hint = p2Proj.members.find((m) => m.memberId === "p2")?.tracker?.liveEncounterHint;
+    expect(p2Hint?.linkBrokenReason).toBe("Jaullink defeated MINUN");
+  });
 });

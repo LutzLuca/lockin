@@ -706,6 +706,17 @@ export function prepareSoulLinkHistory(
     return null;
   };
 
+  const deadCandidates: {
+    readonly memberId: string;
+    readonly attemptId: string;
+    readonly memberName: string;
+    readonly fullView: AttemptTrackerView;
+    readonly mon: TrackedPokemonView;
+    readonly deathEventId: string;
+    readonly deathServerSeq: number;
+    readonly deathAtMs: number;
+  }[] = [];
+
   for (const { memberId, attemptId } of allMemberAttempts.values()) {
     const fullView = projectMemberAttemptPrefix(memberId, attemptId, Number.POSITIVE_INFINITY);
     if (!fullView) continue;
@@ -716,118 +727,146 @@ export function prepareSoulLinkHistory(
       const deathEventId = mon.death.eventId;
       const deathServerSeq =
         eventServerSeqByMemberEvent.get(`${memberId}::${deathEventId}`) ?? Number.POSITIVE_INFINITY;
-      const overridesAtDeath =
-        deathServerSeq === Number.POSITIVE_INFINITY
-          ? overridesForRun
-          : overridesForRun.filter((o) => o.serverSeq <= deathServerSeq);
+      deadCandidates.push({
+        memberId,
+        attemptId,
+        memberName,
+        fullView,
+        mon,
+        deathEventId,
+        deathServerSeq,
+        deathAtMs: mon.death.atMs,
+      });
+    }
+  }
 
-      // Snapshot BOTH tracker state and overrides at `deathServerSeq` across all members who were
-      // active at that sequence so later leaves, rebinds, or relinks cannot erase an incurred linked death.
-      let trackersAtDeath: ReadonlyMap<
+  // Process deaths in chronological server order so the FIRST death that broke a pair stays the primary cause.
+  deadCandidates.sort((a, b) =>
+    a.deathServerSeq !== b.deathServerSeq
+      ? a.deathServerSeq - b.deathServerSeq
+      : a.deathAtMs - b.deathAtMs,
+  );
+
+  for (const {
+    memberId,
+    attemptId,
+    memberName,
+    fullView,
+    mon,
+    deathEventId,
+    deathServerSeq,
+  } of deadCandidates) {
+    const overridesAtDeath =
+      deathServerSeq === Number.POSITIVE_INFINITY
+        ? overridesForRun
+        : overridesForRun.filter((o) => o.serverSeq <= deathServerSeq);
+
+    // Snapshot BOTH tracker state and overrides at `deathServerSeq` across all members who were
+    // active at that sequence so later leaves, rebinds, or relinks cannot erase an incurred linked death.
+    let trackersAtDeath: ReadonlyMap<
+      string,
+      { readonly attemptId: string; readonly view: AttemptTrackerView }
+    >;
+    if (deathServerSeq === Number.POSITIVE_INFINITY) {
+      const snapMap = new Map(baseTrackers);
+      if (!snapMap.has(memberId) || snapMap.get(memberId)?.attemptId !== attemptId) {
+        snapMap.set(memberId, { attemptId, view: fullView });
+      }
+      trackersAtDeath = snapMap;
+    } else {
+      const snapMap = new Map<
         string,
         { readonly attemptId: string; readonly view: AttemptTrackerView }
-      >;
-      if (deathServerSeq === Number.POSITIVE_INFINITY) {
-        const snapMap = new Map(baseTrackers);
-        if (!snapMap.has(memberId) || snapMap.get(memberId)?.attemptId !== attemptId) {
-          snapMap.set(memberId, { attemptId, view: fullView });
+      >();
+      for (const m of memberOrder) {
+        if (m.memberId !== memberId && !isMemberActiveAt(m, deathServerSeq)) continue;
+        const attAtDeath =
+          m.memberId === memberId ? attemptId : getBoundAttemptAt(m.memberId, deathServerSeq);
+        if (!attAtDeath) continue;
+        const viewAtDeath = projectMemberAttemptPrefix(m.memberId, attAtDeath, deathServerSeq);
+        if (viewAtDeath) {
+          snapMap.set(m.memberId, { attemptId: attAtDeath, view: viewAtDeath });
         }
-        trackersAtDeath = snapMap;
-      } else {
-        const snapMap = new Map<
-          string,
-          { readonly attemptId: string; readonly view: AttemptTrackerView }
-        >();
-        for (const m of memberOrder) {
-          if (m.memberId !== memberId && !isMemberActiveAt(m, deathServerSeq)) continue;
-          const attAtDeath =
-            m.memberId === memberId ? attemptId : getBoundAttemptAt(m.memberId, deathServerSeq);
-          if (!attAtDeath) continue;
-          const viewAtDeath = projectMemberAttemptPrefix(m.memberId, attAtDeath, deathServerSeq);
-          if (viewAtDeath) {
-            snapMap.set(m.memberId, { attemptId: attAtDeath, view: viewAtDeath });
-          }
-        }
-        trackersAtDeath = snapMap;
       }
+      trackersAtDeath = snapMap;
+    }
 
-      const stateAtDeath = applyOverridesToGroups({
-        trackersByMember: trackersAtDeath,
-        overrides: overridesAtDeath,
+    const stateAtDeath = applyOverridesToGroups({
+      trackersByMember: trackersAtDeath,
+      overrides: overridesAtDeath,
+    });
+
+    const deadKey = pokemonRefKey(memberId, attemptId, mon.pokemonId);
+    const groupIdAtDeath = stateAtDeath.groupByPokemonKey.get(deadKey);
+    if (!groupIdAtDeath) continue;
+
+    const finalGroup = finalGroupState.groups.get(groupIdAtDeath);
+    if (finalGroup?.statusOverride === "ignored") {
+      continue;
+    }
+    // `Mark Active` only clears deaths that had already occurred at or before the override;
+    // any subsequent death still propagates and breaks the pair.
+    if (
+      finalGroup?.statusOverride === "active" &&
+      finalGroup.statusOverrideSeq !== null &&
+      deathServerSeq <= finalGroup.statusOverrideSeq
+    ) {
+      continue;
+    }
+
+    const groupAtDeath = stateAtDeath.groups.get(groupIdAtDeath);
+    if (!groupAtDeath) continue;
+
+    unsuppressedDeadPokemonKeys.add(deadKey);
+    if (memberId !== input.localMemberId) {
+      activeDeathEventIdSet.add(deathEventId);
+    }
+
+    const cause: LinkedDeathCause = {
+      deathEventId,
+      sourceMemberId: memberId,
+      sourceMemberName: memberName,
+      sourcePokemonName: mon.displayName,
+      groupId: groupIdAtDeath,
+    };
+
+    if (!brokenGroupInfo.has(groupIdAtDeath)) {
+      brokenGroupInfo.set(groupIdAtDeath, {
+        byMemberName: memberName,
+        reason: `${mon.displayName} (${memberName}) died`,
+        isDeath: true,
       });
+    }
 
-      const deadKey = pokemonRefKey(memberId, attemptId, mon.pokemonId);
-      const groupIdAtDeath = stateAtDeath.groupByPokemonKey.get(deadKey);
-      if (!groupIdAtDeath) continue;
+    // 1. Affect every partner who was linked with this Pokémon when it died.
+    for (const partnerRef of groupAtDeath.selections.values()) {
+      if (partnerRef.memberId === memberId) continue;
+      recordLinkedDeathCause(
+        pokemonRefKey(partnerRef.memberId, partnerRef.attemptId, partnerRef.pokemonId),
+        cause,
+      );
+    }
 
-      const finalGroup = finalGroupState.groups.get(groupIdAtDeath);
-      if (finalGroup?.statusOverride === "ignored") {
-        continue;
-      }
-      // `Mark Active` only clears deaths that had already occurred at or before the override;
-      // any subsequent death still propagates and breaks the pair.
-      if (
-        finalGroup?.statusOverride === "active" &&
-        finalGroup.statusOverrideSeq !== null &&
-        deathServerSeq <= finalGroup.statusOverrideSeq
-      ) {
-        continue;
-      }
-
-      const groupAtDeath = stateAtDeath.groups.get(groupIdAtDeath);
-      if (!groupAtDeath) continue;
-
-      unsuppressedDeadPokemonKeys.add(deadKey);
-      if (memberId !== input.localMemberId) {
-        activeDeathEventIdSet.add(deathEventId);
-      }
-
-      const cause: LinkedDeathCause = {
-        deathEventId,
-        sourceMemberId: memberId,
-        sourceMemberName: memberName,
-        sourcePokemonName: mon.displayName,
-        groupId: groupIdAtDeath,
-      };
-
-      if (!brokenGroupInfo.has(groupIdAtDeath)) {
-        brokenGroupInfo.set(groupIdAtDeath, {
-          byMemberName: memberName,
-          reason: `${mon.displayName} (${memberName}) died`,
-          isDeath: true,
-        });
-      }
-
-      // 1. Affect every partner who was linked with this Pokémon when it died.
-      for (const partnerRef of groupAtDeath.selections.values()) {
-        if (partnerRef.memberId === memberId) continue;
-        recordLinkedDeathCause(
-          pokemonRefKey(partnerRef.memberId, partnerRef.attemptId, partnerRef.pokemonId),
-          cause,
+    // 2. For canonical slot groups, also affect the FIRST late catch for active members whose slot
+    // was empty at death, retaining that Pokémon's identity across later Pair Here overrides.
+    if (groupAtDeath.slotKey !== null) {
+      for (const targetMember of activeMembers) {
+        if (targetMember.memberId === memberId) continue;
+        if (groupAtDeath.selections.has(targetMember.memberId)) continue;
+        const firstLateCatch = findFirstLateCatchAfterDeath(
+          targetMember.memberId,
+          groupIdAtDeath,
+          deathServerSeq,
         );
-      }
-
-      // 2. For canonical slot groups, also affect the FIRST late catch for active members whose slot
-      // was empty at death, retaining that Pokémon's identity across later Pair Here overrides.
-      if (groupAtDeath.slotKey !== null) {
-        for (const targetMember of activeMembers) {
-          if (targetMember.memberId === memberId) continue;
-          if (groupAtDeath.selections.has(targetMember.memberId)) continue;
-          const firstLateCatch = findFirstLateCatchAfterDeath(
-            targetMember.memberId,
-            groupIdAtDeath,
-            deathServerSeq,
+        if (firstLateCatch) {
+          recordLinkedDeathCause(
+            pokemonRefKey(
+              firstLateCatch.memberId,
+              firstLateCatch.attemptId,
+              firstLateCatch.pokemonId,
+            ),
+            cause,
           );
-          if (firstLateCatch) {
-            recordLinkedDeathCause(
-              pokemonRefKey(
-                firstLateCatch.memberId,
-                firstLateCatch.attemptId,
-                firstLateCatch.pokemonId,
-              ),
-              cause,
-            );
-          }
         }
       }
     }
@@ -1126,24 +1165,48 @@ export function projectSoulLinkWithLive(
       status = "broken_failed";
       brokenByMemberName = failedByMemberName;
       brokenReason = failedReason;
-      if (occupiedCount > 0) {
-        const localMemberInGroup = memberSlots.find(
-          (s) =>
-            s.memberId === history.localMemberId && s.pokemonId !== null && s.status === "alive",
-        );
-        if (localMemberInGroup) {
-          warnings.push({
-            code: "broken_slot_conflict",
-            message: `${group.label}: ${failedReason ?? `${failedByMemberName} failed the encounter`} — ${localMemberInGroup.displayNameMon ?? "your encounter"} has no linked partner.`,
-            ...(localMemberInGroup.pokemonId ? { pokemonId: localMemberInGroup.pokemonId } : {}),
-            groupId: group.groupId,
-          });
-        }
-      }
     } else if (occupiedCount >= Math.max(2, history.activeMembers.length)) {
       status = "linked";
     } else {
       status = "waiting_partner";
+    }
+
+    // When a group is broken by a missed/failed partner encounter (or manual broken override),
+    // any surviving Pokémon in that group cannot be used (`link_broken`). Only warn while in party!
+    const resolvedSlots: SoulLinkGroupMemberSlot[] = [];
+    for (const slot of memberSlots) {
+      if (
+        status !== "broken_failed" ||
+        occupiedCount === 0 ||
+        !slot.pokemonId ||
+        slot.status !== "alive"
+      ) {
+        resolvedSlots.push(slot);
+        continue;
+      }
+      const memberIdx = memberProjections.findIndex((m) => m.memberId === slot.memberId);
+      const memberProj = memberIdx >= 0 ? memberProjections[memberIdx] : undefined;
+      if (memberProj) {
+        memberProjections[memberIdx] = {
+          ...memberProj,
+          pokemonEffectiveStatus: {
+            ...memberProj.pokemonEffectiveStatus,
+            [slot.pokemonId]: "link_broken",
+          },
+        };
+        if (slot.memberId === history.localMemberId) {
+          const localMon = memberProj.tracker?.pokemon.find((m) => m.pokemonId === slot.pokemonId);
+          if (localMon?.location === "party") {
+            warnings.push({
+              code: "broken_slot_conflict",
+              message: `${group.label}: ${brokenReason ?? "Link broken"} — ${slot.displayNameMon ?? "your Pokémon"} has no linked partner; box ${slot.displayNameMon ?? "it"} when safe.`,
+              pokemonId: slot.pokemonId,
+              groupId: group.groupId,
+            });
+          }
+        }
+      }
+      resolvedSlots.push({ ...slot, status: "link_broken" });
     }
 
     groupViews.push({
@@ -1155,7 +1218,7 @@ export function projectSoulLinkWithLive(
       statusOverride: group.statusOverride,
       overridden: group.statusOverride !== null || group.manualMembers.size > 0,
       overrideReason: group.overrideReason,
-      members: memberSlots,
+      members: resolvedSlots,
       brokenByMemberName,
       brokenReason,
     });

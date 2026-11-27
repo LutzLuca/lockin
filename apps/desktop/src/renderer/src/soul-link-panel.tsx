@@ -217,7 +217,9 @@ function GroupRow({
                 <div className="truncate font-medium text-slate-100">
                   <span
                     className={
-                      slot.status === "dead" || slot.status === "linked_dead"
+                      slot.status === "dead" ||
+                      slot.status === "linked_dead" ||
+                      slot.status === "link_broken"
                         ? "text-rose-200 line-through"
                         : slot.status === "linked_dead_grace"
                           ? "text-amber-200"
@@ -253,6 +255,11 @@ function GroupRow({
               {slot.status === "linked_dead" && (
                 <span className="rounded bg-rose-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-rose-200">
                   LINKED DEAD
+                </span>
+              )}
+              {slot.status === "link_broken" && (
+                <span className="rounded bg-rose-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-rose-200">
+                  LINK BROKEN
                 </span>
               )}
               {slot.status === "linked_dead_grace" && (

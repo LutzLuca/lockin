@@ -232,6 +232,11 @@ function PokemonRow({
                 LINKED DEAD
               </span>
             )}
+            {linkedStatus === "link_broken" && mon.status === "alive" && (
+              <span className="rounded border border-rose-500/45 bg-rose-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-rose-200">
+                LINK BROKEN
+              </span>
+            )}
             {linkedStatus === "linked_dead_grace" && mon.status === "alive" && (
               <span className="rounded border border-amber-500/45 bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-200">
                 RETIRE AFTER BATTLE
