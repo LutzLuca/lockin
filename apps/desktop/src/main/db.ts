@@ -1177,6 +1177,21 @@ const makeLockinDb = Effect.gen(function* () {
 
   const deleteSyncRoom = (roomId: string) => sql`DELETE FROM sync_rooms WHERE id = ${roomId}`;
 
+  const selectSettingByKey = SqlSchema.findOneOption({
+    Request: Schema.String,
+    Result: SettingRowSchema,
+    execute: (key) => sql`SELECT key, value FROM settings WHERE key = ${key}`,
+  });
+
+  const hasStarterRareCandiesGranted = (attemptId: string) =>
+    selectSettingByKey(`starterRareCandies:${attemptId}`).pipe(Effect.map(Option.isSome));
+
+  const markStarterRareCandiesGranted = (attemptId: string, atMs: number) => sql`
+    INSERT INTO settings (key, value)
+    VALUES (${`starterRareCandies:${attemptId}`}, ${String(atMs)})
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value
+  `;
+
   return {
     initSchema,
     getToolSettings,
@@ -1216,6 +1231,8 @@ const makeLockinDb = Effect.gen(function* () {
     updateSyncBindingAck,
     recordSyncBattleGrace,
     deleteSyncRoom,
+    hasStarterRareCandiesGranted,
+    markStarterRareCandiesGranted,
   } as const;
 });
 

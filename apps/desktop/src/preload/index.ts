@@ -1,4 +1,5 @@
 import type {
+  ApplyBagEditsInput,
   ApplySoulLinkOverrideInput,
   AttemptStatus,
   AttemptTrackerView,
@@ -56,6 +57,8 @@ const api: LockinDesktopApi = {
       ipcRenderer.removeListener("lockin:liveGameState", handler);
     };
   },
+  getLiveBag: () => ipcRenderer.invoke("lockin:getLiveBag"),
+  applyBagEdits: (input: ApplyBagEditsInput) => ipcRenderer.invoke("lockin:applyBagEdits", input),
   getActiveTrackerView: () => ipcRenderer.invoke("lockin:getActiveTrackerView"),
   onTrackerView: (listener: (view: AttemptTrackerView | null) => void) => {
     const handler = (_event: Electron.IpcRendererEvent, view: AttemptTrackerView | null) => {

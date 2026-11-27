@@ -210,6 +210,11 @@ export class SoulLinkManager {
     };
   }
 
+  hasStarterRareCandiesRuleForAttempt(attemptId: string): boolean {
+    const snap = this.#findSnapshotBoundTo(attemptId);
+    return snap?.projected.rules.starterRareCandies === true;
+  }
+
   getProjectedTrackerForAttempt(attemptId: string): AttemptTrackerView | null {
     const snap = this.#findSnapshotBoundTo(attemptId);
     const localMember = snap?.projected.members.find((m) => m.isLocal);

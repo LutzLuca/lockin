@@ -33,6 +33,7 @@ const BoundedReasonSchema = Schema.String.check(Schema.isMaxLength(240));
 export const SoulLinkRulesSchema = Schema.Struct({
   sharedDupesClause: Schema.Boolean,
   primaryTypeClause: Schema.Boolean,
+  starterRareCandies: Schema.optionalKey(Schema.Boolean),
 });
 export type SoulLinkRules = Schema.Schema.Type<typeof SoulLinkRulesSchema>;
 

@@ -1,4 +1,5 @@
 import type {
+  ApplyBagEditsInput,
   ApplySoulLinkOverrideInput,
   AttemptRecord,
   AttemptStatus,
@@ -9,6 +10,7 @@ import type {
   CreateSyncRoomInput,
   FilePickerKind,
   JoinSyncRoomInput,
+  LiveBagState,
   LiveGameState,
   LiveSessionStatus,
   PlayerCorrectionPayload,
@@ -40,6 +42,8 @@ export interface LockinDesktopApi {
   readonly onSessionStatus: (listener: (status: LiveSessionStatus) => void) => () => void;
   readonly getLiveGameState: () => Promise<LiveGameState | null>;
   readonly onLiveGameState: (listener: (state: LiveGameState | null) => void) => () => void;
+  readonly getLiveBag: () => Promise<LiveBagState>;
+  readonly applyBagEdits: (input: ApplyBagEditsInput) => Promise<LiveBagState>;
   readonly getActiveTrackerView: () => Promise<AttemptTrackerView | null>;
   readonly onTrackerView: (listener: (view: AttemptTrackerView | null) => void) => () => void;
   readonly getAttemptTrackerView: (attemptId: string) => Promise<AttemptTrackerView>;

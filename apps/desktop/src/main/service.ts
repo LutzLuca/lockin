@@ -3,6 +3,7 @@ import { copyFile, mkdir, rm, stat } from "node:fs/promises";
 import { extname, join } from "node:path";
 import { SqliteClient } from "@effect/sql-sqlite-node";
 import type {
+  ApplyBagEditsInput,
   ApplySoulLinkOverrideInput,
   AreaChoice,
   AttemptEventRecord,
@@ -15,6 +16,7 @@ import type {
   CreateSyncRoomInput,
   GameSystem,
   JoinSyncRoomInput,
+  LiveBagState,
   LiveGameState,
   LiveSessionStatus,
   PlayerCorrectionPayload,
@@ -30,6 +32,16 @@ import { BizHawkSession, createIdleSessionStatus, type BizHawkMemoryProfile } fr
 import { LockinDb, type LockinDbService } from "./db.ts";
 import { DebugTraceRecorder, type DebugTraceExport } from "./debug-trace.ts";
 import { PlatinumLiveAssembler } from "./gen4/decoder.ts";
+import {
+  PLATINUM_RARE_CANDY_ID,
+  PLATINUM_STARTER_RARE_CANDY_QTY,
+  buildPlatinumItemCatalog,
+  buildPlatinumQuickPresets,
+  computePlatinumBagPocketPatches,
+  decodePlatinumBagPockets,
+  readPlatinumItemQuantity,
+  serializeBagWriteCommand,
+} from "./gen4/items.ts";
 import { loadPlatinumRomProfile, type PlatinumRomProfile } from "./gen4/platinum-profile.ts";
 import { detectJavaVersion, runRandomizer } from "./randomizer.ts";
 import { inspectRomFile, inspectRomHeader } from "./rom.ts";
@@ -79,6 +91,11 @@ export class LockinService {
   #lastTrackerView: AttemptTrackerView | null = null;
   #debugTrace: DebugTraceRecorder | null = null;
   #eventWriteChain: Promise<void> = Promise.resolve();
+  #bagOpChain: Promise<void> = Promise.resolve();
+  readonly #starterCandyPersistedAttempts = new Set<string>();
+  readonly #starterCandyGrantedInSession = new Set<string>();
+  readonly #starterCandyFailedAttempts = new Set<string>();
+  readonly #starterCandyInFlight = new Set<string>();
   readonly #soulLink: SoulLinkManager;
 
   constructor(dataDir: string) {
@@ -103,6 +120,9 @@ export class LockinService {
         this.#syncActiveDetectorWithSoulLink();
         if (this.#activeAttemptId) {
           this.#recomputeActiveTrackerView();
+          if (this.#lastGameState) {
+            this.#maybeAutoGrantStarterRareCandies(this.#activeAttemptId, this.#lastGameState);
+          }
         }
       },
     });
@@ -739,6 +759,8 @@ export class LockinService {
             this.#activeDetector = null;
             this.#activeRomProfile = null;
             this.#activeEvents = [];
+            this.#starterCandyGrantedInSession.clear();
+            this.#starterCandyFailedAttempts.clear();
             this.#sessionReserved = false;
             this.#publishGameState(null);
             this.#publishTrackerView(null);
@@ -747,16 +769,26 @@ export class LockinService {
             listener(status);
           }
         },
-        onCheckpointSaved: (checkpointPath, atMs) =>
-          this.#runDb((db) => db.updateAttemptCheckpoint(attempt.id, checkpointPath, atMs)),
+        onCheckpointSaved: async (checkpointPath, atMs) => {
+          await this.#runDb((db) => db.updateAttemptCheckpoint(attempt.id, checkpointPath, atMs));
+          if (this.#starterCandyGrantedInSession.has(attempt.id)) {
+            await this.#runDb((db) => db.markStarterRareCandiesGranted(attempt.id, atMs));
+            this.#starterCandyPersistedAttempts.add(attempt.id);
+          }
+        },
         onRamSnapshot: (snapshot) => {
           if (!assembler || this.#activeSession !== session) return;
+          if (snapshot.reason === "restore") {
+            this.#starterCandyGrantedInSession.delete(attempt.id);
+            this.#starterCandyFailedAttempts.delete(attempt.id);
+          }
           const decoded = assembler.applyRamSnapshot(snapshot);
           if (decoded) {
             if (detector) {
               this.#enqueueDetectedEvents(attempt.id, detector.observe(decoded), traceRecorder);
             }
             this.#publishGameState(decoded);
+            this.#maybeAutoGrantStarterRareCandies(attempt.id, decoded);
           }
         },
         onPcBoxesDelta: (delta) => {
@@ -853,13 +885,176 @@ export class LockinService {
   }
 
   async saveCheckpoint(): Promise<string> {
+    await this.#bagOpChain.catch(() => undefined);
     if (!this.#activeSession) {
       throw new Error("No active emulator session.");
     }
     return this.#activeSession.saveCheckpoint();
   }
 
+  #buildLiveBagState(read: {
+    readonly canEdit: boolean;
+    readonly reason: string | null;
+    readonly bagBytes: Buffer | null;
+  }): LiveBagState {
+    const profile = this.#activeRomProfile;
+    const pockets = read.bagBytes ? decodePlatinumBagPockets(read.bagBytes, profile) : [];
+    return {
+      supported: true,
+      canEdit: read.canEdit,
+      disabledReason: read.reason,
+      pockets,
+      catalog: buildPlatinumItemCatalog(profile),
+      quickPresets: buildPlatinumQuickPresets(profile),
+    };
+  }
+
+  #serializeBagOp<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.#bagOpChain.catch(() => undefined).then(fn);
+    this.#bagOpChain = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  getLiveBag(): Promise<LiveBagState> {
+    return this.#serializeBagOp(async () => {
+      const session = this.#activeSession;
+      if (!session || session.status.state !== "connected") {
+        return {
+          supported: false,
+          canEdit: false,
+          disabledReason: "Connect to a live BizHawk session to inspect or edit the Bag.",
+          pockets: [],
+          catalog: [],
+          quickPresets: [],
+        };
+      }
+      if (session.status.memoryProfile !== "cpud_rev0") {
+        return {
+          supported: false,
+          canEdit: false,
+          disabledReason: "Bag editing currently supports German Platinum (CPUD rev 0).",
+          pockets: [],
+          catalog: [],
+          quickPresets: [],
+        };
+      }
+      const read = await session.readBag();
+      return this.#buildLiveBagState(read);
+    });
+  }
+
+  applyBagEdits(input: ApplyBagEditsInput): Promise<LiveBagState> {
+    return this.#serializeBagOp(async () => {
+      const session = this.#activeSession;
+      if (!session || session.status.state !== "connected") {
+        throw new Error("BizHawk session is not connected.");
+      }
+      if (session.status.memoryProfile !== "cpud_rev0") {
+        throw new Error("Bag editing currently supports German Platinum (CPUD rev 0).");
+      }
+      const current = await session.readBag();
+      if (!current.canEdit || !current.bagBytes || !current.bagHash) {
+        throw new Error(current.reason ?? "Cannot edit the Bag right now.");
+      }
+      const patches = computePlatinumBagPocketPatches(current.bagBytes, input.edits);
+      if (patches.length === 0) {
+        return this.#buildLiveBagState(current);
+      }
+      const expectedEpoch = current.epoch;
+      const expectedBagHash = current.bagHash;
+      const updated = await session.writeBagCommand((reqId) =>
+        serializeBagWriteCommand(reqId, expectedEpoch, expectedBagHash, patches),
+      );
+      if (this.#activeAttemptId) {
+        this.#starterCandyFailedAttempts.delete(this.#activeAttemptId);
+      }
+      return this.#buildLiveBagState(updated);
+    });
+  }
+
+  #maybeAutoGrantStarterRareCandies(attemptId: string, state: LiveGameState): void {
+    if (
+      state.scene !== "overworld" ||
+      !state.trainer ||
+      state.battle !== null ||
+      this.#activeAttemptId !== attemptId ||
+      this.#starterCandyPersistedAttempts.has(attemptId) ||
+      this.#starterCandyGrantedInSession.has(attemptId) ||
+      this.#starterCandyFailedAttempts.has(attemptId) ||
+      this.#starterCandyInFlight.has(attemptId)
+    ) {
+      return;
+    }
+    const session = this.#activeSession;
+    if (
+      !session ||
+      session.status.state !== "connected" ||
+      session.status.restoreFailed ||
+      session.status.memoryProfile !== "cpud_rev0"
+    ) {
+      return;
+    }
+    if (!this.#soulLink.hasStarterRareCandiesRuleForAttempt(attemptId)) {
+      return;
+    }
+    this.#starterCandyInFlight.add(attemptId);
+    void this.#serializeBagOp(async () => {
+      const stillAuthorized = () =>
+        this.#activeSession === session &&
+        this.#activeAttemptId === attemptId &&
+        session.status.state === "connected" &&
+        !session.status.restoreFailed &&
+        this.#soulLink.hasStarterRareCandiesRuleForAttempt(attemptId);
+
+      if (!stillAuthorized()) return;
+      const alreadyPersisted = await this.#runDb((db) =>
+        db.hasStarterRareCandiesGranted(attemptId),
+      );
+      if (alreadyPersisted) {
+        this.#starterCandyPersistedAttempts.add(attemptId);
+        return;
+      }
+      if (!stillAuthorized()) return;
+      const current = await session.readBag();
+      if (!current.canEdit || !current.bagBytes || !current.bagHash) {
+        // Player may be in a menu, shop, dialogue, or battle; retry next overworld frame.
+        return;
+      }
+      if (!stillAuthorized()) return;
+      const existingQty = readPlatinumItemQuantity(current.bagBytes, PLATINUM_RARE_CANDY_ID);
+      if (existingQty < PLATINUM_STARTER_RARE_CANDY_QTY) {
+        let patches: ReturnType<typeof computePlatinumBagPocketPatches>;
+        try {
+          patches = computePlatinumBagPocketPatches(current.bagBytes, [
+            { itemId: PLATINUM_RARE_CANDY_ID, quantity: PLATINUM_STARTER_RARE_CANDY_QTY },
+          ]);
+        } catch {
+          // Non-transient pocket error (e.g. Medicine full or malformed RAM): stop retrying until bag changes.
+          this.#starterCandyFailedAttempts.add(attemptId);
+          return;
+        }
+        const expectedEpoch = current.epoch;
+        const expectedBagHash = current.bagHash;
+        await session.writeBagCommand((reqId) =>
+          serializeBagWriteCommand(reqId, expectedEpoch, expectedBagHash, patches),
+        );
+      }
+      // Mark granted in-session now; persist to SQLite once a checkpoint is saved so Close Without Saving doesn't burn it.
+      this.#starterCandyGrantedInSession.add(attemptId);
+    })
+      .catch(() => undefined)
+      .finally(() => {
+        this.#starterCandyInFlight.delete(attemptId);
+      });
+  }
+
   async closeSession(saveBeforeClose = false): Promise<void> {
+    if (saveBeforeClose) {
+      await this.#bagOpChain.catch(() => undefined);
+    }
     const session = this.#activeSession;
     if (!session) return;
     await session.close(saveBeforeClose);
@@ -870,6 +1065,8 @@ export class LockinService {
       this.#activeDetector = null;
       this.#activeRomProfile = null;
       this.#activeEvents = [];
+      this.#starterCandyGrantedInSession.clear();
+      this.#starterCandyFailedAttempts.clear();
       this.#sessionReserved = false;
       this.#publishGameState(null);
       this.#publishTrackerView(null);

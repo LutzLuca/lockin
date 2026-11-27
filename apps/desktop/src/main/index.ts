@@ -1,6 +1,7 @@
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
+  ApplyBagEditsInputSchema,
   ApplyPlayerCorrectionInputSchema,
   ApplySoulLinkOverrideInputSchema,
   BindSyncAttemptInputSchema,
@@ -99,6 +100,7 @@ const decodeCreateChallenge = Schema.decodeUnknownSync(CreateChallengeInputSchem
 const decodeCreateAttempt = Schema.decodeUnknownSync(CreateAttemptInputSchema);
 const decodeSetAttemptStatus = Schema.decodeUnknownSync(SetAttemptStatusInputSchema);
 const decodeApplyPlayerCorrection = Schema.decodeUnknownSync(ApplyPlayerCorrectionInputSchema);
+const decodeApplyBagEdits = Schema.decodeUnknownSync(ApplyBagEditsInputSchema);
 const decodeCreateSyncRoom = Schema.decodeUnknownSync(CreateSyncRoomInputSchema);
 const decodeJoinSyncRoom = Schema.decodeUnknownSync(JoinSyncRoomInputSchema);
 const decodeLeaveSyncRoom = Schema.decodeUnknownSync(LeaveSyncRoomInputSchema);
@@ -168,6 +170,10 @@ function registerIpcHandlers(): void {
   );
   handleIpc("lockin:getSessionStatus", () => getService().getSessionStatus());
   handleIpc("lockin:getLiveGameState", () => getService().getLiveGameState());
+  handleIpc("lockin:getLiveBag", () => getService().getLiveBag());
+  handleIpc("lockin:applyBagEdits", (_event, rawInput: unknown) =>
+    getService().applyBagEdits(decodeApplyBagEdits(rawInput)),
+  );
   handleIpc("lockin:getActiveTrackerView", () => getService().getActiveTrackerView());
   handleIpc("lockin:getAttemptTrackerView", (_event, rawAttemptId: unknown) =>
     getService().getAttemptTrackerView(decodeNonEmptyString(rawAttemptId)),

@@ -145,6 +145,22 @@ export const BridgePcBoxesDelta = Schema.Struct({
 });
 export type BizHawkPcBoxesDelta = Schema.Schema.Type<typeof BridgePcBoxesDelta>;
 
+const BridgeBagData = Schema.Struct({
+  type: Schema.Literal("bag_data"),
+  reqId: Schema.String,
+  epoch: Schema.Number,
+  bagHash: Schema.NullOr(Schema.String),
+  canEdit: Schema.Boolean,
+  reason: Schema.NullOr(Schema.String),
+  bagB64: Schema.NullOr(Schema.String),
+});
+
+const BridgeBagError = Schema.Struct({
+  type: Schema.Literal("bag_error"),
+  reqId: Schema.String,
+  message: Schema.String,
+});
+
 export const BizHawkBridgeMessage = Schema.Union([
   BridgeHello,
   BridgeHeartbeat,
@@ -157,6 +173,8 @@ export const BizHawkBridgeMessage = Schema.Union([
   BridgeErrorMsg,
   BridgeRamSnapshot,
   BridgePcBoxesDelta,
+  BridgeBagData,
+  BridgeBagError,
 ]);
 
 export type BizHawkBridgeMessage = Schema.Schema.Type<typeof BizHawkBridgeMessage>;
@@ -852,6 +870,14 @@ export function createIdleSessionStatus(): LiveSessionStatus {
   };
 }
 
+export interface BizHawkBagReadResult {
+  readonly epoch: number;
+  readonly bagHash: string | null;
+  readonly canEdit: boolean;
+  readonly reason: string | null;
+  readonly bagBytes: Buffer | null;
+}
+
 export class BizHawkSession {
   readonly #options: BizHawkLaunchOptions;
   #server: Server | null = null;
@@ -867,6 +893,15 @@ export class BizHawkSession {
   #isClosing = false;
   #checkpointLoaded = false;
   #status: LiveSessionStatus;
+  #bagReqSeq = 0;
+  readonly #pendingBagReqs = new Map<
+    string,
+    {
+      readonly resolve: (result: BizHawkBagReadResult) => void;
+      readonly reject: (err: Error) => void;
+      readonly timer: NodeJS.Timeout;
+    }
+  >();
   #pendingCheckpoint: {
     readonly path: string;
     readonly resolve: (path: string) => void;
@@ -893,6 +928,46 @@ export class BizHawkSession {
 
   requestResync(): void {
     this.#sendCommand("RESYNC");
+  }
+
+  #sendBagRequest(
+    kind: "read" | "write",
+    buildCommand: (reqId: string) => string,
+  ): Promise<BizHawkBagReadResult> {
+    const socket = this.#socket;
+    if (!socket || socket.destroyed || this.#status.state !== "connected") {
+      return Promise.reject(new Error("BizHawk bridge is not connected."));
+    }
+    const reqId = `bag_${++this.#bagReqSeq}`;
+    return new Promise<BizHawkBagReadResult>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (this.#pendingBagReqs.delete(reqId)) {
+          reject(
+            new Error(
+              kind === "write"
+                ? "Bag write timed out (emulator may be paused) — outcome unknown; unpause and click Refresh Bag before retrying."
+                : "Bag read timed out waiting for BizHawk (make sure emulation is not paused).",
+            ),
+          );
+        }
+      }, 6_000);
+      this.#pendingBagReqs.set(reqId, { resolve, reject, timer });
+      try {
+        this.#sendCommand(buildCommand(reqId));
+      } catch (err) {
+        clearTimeout(timer);
+        this.#pendingBagReqs.delete(reqId);
+        reject(err instanceof Error ? err : new Error(String(err)));
+      }
+    });
+  }
+
+  readBag(): Promise<BizHawkBagReadResult> {
+    return this.#sendBagRequest("read", (reqId) => `READ_BAG:${reqId}`);
+  }
+
+  writeBagCommand(buildCommand: (reqId: string) => string): Promise<BizHawkBagReadResult> {
+    return this.#sendBagRequest("write", buildCommand);
   }
 
   #emit(patch: Partial<LiveSessionStatus>): void {
@@ -1343,6 +1418,28 @@ export class BizHawkSession {
         this.#options.onPcBoxesDelta?.(msg);
         return;
       }
+      case "bag_data": {
+        const pending = this.#pendingBagReqs.get(msg.reqId);
+        if (!pending) return;
+        this.#pendingBagReqs.delete(msg.reqId);
+        clearTimeout(pending.timer);
+        pending.resolve({
+          epoch: msg.epoch,
+          bagHash: msg.bagHash,
+          canEdit: msg.canEdit,
+          reason: msg.reason,
+          bagBytes: msg.bagB64 ? Buffer.from(msg.bagB64, "base64") : null,
+        });
+        return;
+      }
+      case "bag_error": {
+        const pending = this.#pendingBagReqs.get(msg.reqId);
+        if (!pending) return;
+        this.#pendingBagReqs.delete(msg.reqId);
+        clearTimeout(pending.timer);
+        pending.reject(new Error(msg.message));
+        return;
+      }
       case "flushed":
       case "closing": {
         this.#emit({
@@ -1400,6 +1497,11 @@ export class BizHawkSession {
   }
 
   #rejectPending(error: Error): void {
+    for (const [reqId, pendingBag] of this.#pendingBagReqs) {
+      clearTimeout(pendingBag.timer);
+      this.#pendingBagReqs.delete(reqId);
+      pendingBag.reject(error);
+    }
     if (!this.#pendingCheckpoint) return;
     clearTimeout(this.#pendingCheckpoint.timer);
     const pending = this.#pendingCheckpoint;

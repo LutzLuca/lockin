@@ -71,6 +71,67 @@ export const SetAttemptStatusInputSchema = Schema.Struct({
   status: AttemptStatusSchema,
 });
 
+export const BagPocketIdSchema = Schema.Literals([
+  "medicine",
+  "items",
+  "pokeballs",
+  "berries",
+  "battle_items",
+  "tms",
+]);
+export type BagPocketId = Schema.Schema.Type<typeof BagPocketIdSchema>;
+
+export const BagItemEditSchema = Schema.Struct({
+  itemId: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(9999)),
+  quantity: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(999)),
+});
+export type BagItemEdit = Schema.Schema.Type<typeof BagItemEditSchema>;
+
+export const ApplyBagEditsInputSchema = Schema.Struct({
+  edits: Schema.Array(BagItemEditSchema).check(Schema.isMinLength(1), Schema.isMaxLength(40)),
+});
+export type ApplyBagEditsInput = Schema.Schema.Type<typeof ApplyBagEditsInputSchema>;
+
+export interface BagSlotItem {
+  readonly slotIndex: number;
+  readonly itemId: number;
+  readonly quantity: number;
+  readonly name: string;
+  readonly maxQuantity: number;
+  readonly editable: boolean;
+}
+
+export interface BagPocketState {
+  readonly id: BagPocketId;
+  readonly label: string;
+  readonly capacity: number;
+  readonly items: readonly BagSlotItem[];
+}
+
+export interface ItemCatalogEntry {
+  readonly itemId: number;
+  readonly name: string;
+  readonly pocket: BagPocketId;
+  readonly maxQuantity: number;
+}
+
+export interface QuickItemPreset {
+  readonly id: string;
+  readonly label: string;
+  readonly itemId: number;
+  readonly pocket: BagPocketId;
+  readonly quantity: number;
+}
+
+export interface LiveBagState {
+  readonly supported: boolean;
+  readonly canEdit: boolean;
+  readonly disabledReason: string | null;
+  readonly pockets: readonly BagPocketState[];
+  readonly catalog: readonly ItemCatalogEntry[];
+  readonly quickPresets: readonly QuickItemPreset[];
+}
+
 export interface RomIdentity {
   readonly system: GameSystem;
   readonly gameId: GameId;

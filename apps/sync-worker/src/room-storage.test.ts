@@ -309,6 +309,36 @@ describe("RoomEngine SQLite state machine", () => {
     expect(reserved.ok).toBe(false);
     if (!reserved.ok) expect(reserved.code).toBe("invalid_message");
 
+    // Enabling starterRareCandies is preserved when an older client omits the field,
+    // and can still be disabled explicitly with false.
+    const enableCandies = engine.updateRules({
+      entryId: "rules-candies-on",
+      memberId: "mem-a",
+      rules: { sharedDupesClause: true, primaryTypeClause: false, starterRareCandies: true },
+      nowMs: 1140,
+    });
+    expect(enableCandies.ok).toBe(true);
+    const legacyUpdate = engine.updateRules({
+      entryId: "rules-legacy-update",
+      memberId: "mem-a",
+      rules: { sharedDupesClause: true, primaryTypeClause: true },
+      nowMs: 1141,
+    });
+    expect(legacyUpdate.ok).toBe(true);
+    if (legacyUpdate.ok && legacyUpdate.entry.payload.kind === "room_rules_updated") {
+      expect(legacyUpdate.entry.payload.rules.starterRareCandies).toBe(true);
+    }
+    const disableCandies = engine.updateRules({
+      entryId: "rules-candies-off",
+      memberId: "mem-a",
+      rules: { sharedDupesClause: true, primaryTypeClause: false, starterRareCandies: false },
+      nowMs: 1142,
+    });
+    expect(disableCandies.ok).toBe(true);
+    if (disableCandies.ok && disableCandies.entry.payload.kind === "room_rules_updated") {
+      expect(disableCandies.entry.payload.rules.starterRareCandies).toBe(false);
+    }
+
     // Atomic startRun rejects stale expectedActiveRunNumber.
     const staleRun = engine.startRun({
       entryId: "run-stale",

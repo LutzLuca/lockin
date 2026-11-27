@@ -14,6 +14,7 @@ import {
   type ToolStatus,
 } from "@lockin/domain";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { BagEditorDrawer } from "./bag-editor-drawer.tsx";
 import { LiveStatePanel } from "./live-state-panel.tsx";
 import { RoomSetupForm } from "./room-setup-form.tsx";
 import { SoulLinkPanel } from "./soul-link-panel.tsx";
@@ -53,6 +54,7 @@ export function App() {
   const [syncRooms, setSyncRooms] = useState<readonly SoulLinkRoomSnapshot[]>([]);
   const [workspace, setWorkspace] = useState<Workspace | null>(null);
   const [livePane, setLivePane] = useState<LivePane | null>(null);
+  const [bagDrawerOpen, setBagDrawerOpen] = useState(false);
   const [openRoomId, setOpenRoomId] = useState<string | null>(null);
   const [roomSetupChallengeId, setRoomSetupChallengeId] = useState<string | null>(null);
   const [session, setSession] = useState<LiveSessionStatus | null>(null);
@@ -89,6 +91,23 @@ export function App() {
     inspectedAttemptIdRef.current = inspectedTracker?.view.attemptId ?? null;
   }, [inspectedTracker]);
 
+  const handleLoadBag = useCallback(() => {
+    if (!api) {
+      return Promise.reject(new Error("Desktop preload bridge unavailable."));
+    }
+    return api.getLiveBag();
+  }, [api]);
+
+  const handleApplyBagEdits = useCallback(
+    (edits: readonly { readonly itemId: number; readonly quantity: number }[]) => {
+      if (!api) {
+        return Promise.reject(new Error("Desktop preload bridge unavailable."));
+      }
+      return api.applyBagEdits({ edits });
+    },
+    [api],
+  );
+
   const refreshData = useCallback(async () => {
     if (!api) return;
     const startSyncSeq = syncPushSeq.current;
@@ -116,6 +135,9 @@ export function App() {
       setSession(next);
       if (next.state !== "idle") {
         setHasTrace(true);
+      }
+      if (next.state === "idle" || next.state === "error") {
+        setBagDrawerOpen(false);
       }
       const cpChanged = next.lastCheckpointPath !== lastSeenCheckpointPath.current;
       if (cpChanged) {
@@ -554,6 +576,21 @@ export function App() {
                 )}
               </div>
               <div className="flex flex-wrap items-center gap-2">
+                {session.memoryProfile && (
+                  <button
+                    type="button"
+                    aria-expanded={bagDrawerOpen}
+                    disabled={session.state !== "connected"}
+                    onClick={() => setBagDrawerOpen((prev) => !prev)}
+                    className={`rounded-lg border px-3 py-1.5 text-xs font-medium disabled:opacity-40 ${
+                      bagDrawerOpen
+                        ? "border-indigo-500/60 bg-indigo-950/60 text-indigo-100"
+                        : "border-indigo-500/35 bg-slate-900 text-indigo-200 hover:bg-indigo-950/40"
+                    }`}
+                  >
+                    {bagDrawerOpen ? "Hide Bag / Cheats" : "Bag / Cheats"}
+                  </button>
+                )}
                 <button
                   type="button"
                   disabled={!canSaveCheckpoint}
@@ -610,6 +647,16 @@ export function App() {
               }
               hideUnseenTrainerPokemon={settings.hideUnseenTrainerPokemon ?? true}
             />
+            {bagDrawerOpen && session.memoryProfile && (
+              <BagEditorDrawer
+                key={liveState?.epoch ?? "init"}
+                scene={liveState?.scene ?? null}
+                challengeStarted={activeTracker?.challengeStarted ?? false}
+                disabled={Boolean(busy) || session.state !== "connected"}
+                onLoadBag={handleLoadBag}
+                onApplyEdits={handleApplyBagEdits}
+              />
+            )}
           </section>
         )}
 

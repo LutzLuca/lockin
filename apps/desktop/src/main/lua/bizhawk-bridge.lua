@@ -210,6 +210,14 @@ local function r16(busAddr)
   return memory.read_u16_le(busAddr - RAM_START)
 end
 
+local function w16(busAddr, value)
+  if busAddr == nil or busAddr < RAM_START or (busAddr + 2) > RAM_END then
+    return false
+  end
+  memory.write_u16_le(busAddr - RAM_START, value)
+  return true
+end
+
 local function r8(busAddr)
   if busAddr == nil or busAddr < RAM_START or (busAddr + 1) > RAM_END then
     return nil
@@ -838,6 +846,189 @@ local function pollCpudFrame(frame, overrideReason)
   end
 end
 
+local function resolveCpudBagContext()
+  if memoryProfile ~= "cpud_rev0" then
+    return nil, false, "Bag editing is only supported for German Platinum (CPUD rev 0)."
+  end
+  if not ensureMainRam() then
+    return nil, false, "Main RAM domain is not ready yet."
+  end
+  local saveAddr = r32(CPUD_SAVE_PTR)
+  local fieldAddr = r32(CPUD_FIELD_PTR)
+  local topApp = r32(CPUD_TOP_APP_PTR)
+  local saveLayout = validateSaveData(saveAddr)
+  if not saveLayout then
+    return nil, false, "Load your save in BizHawk before editing the Bag."
+  end
+  local fieldActive = isRamPtr(topApp, 0x24)
+    and isRamPtr(fieldAddr, 0xC4)
+    and r32(topApp + 4) == CPUD_FIELD_MAIN_CB
+    and r32(topApp + 0x1C) == fieldAddr
+    and r32(fieldAddr + 0x0C) == saveAddr
+  if not fieldActive then
+    return saveLayout, false, "Enter the overworld before editing the Bag."
+  end
+  local battle = inspectBattle(saveLayout, fieldAddr)
+  if battle ~= nil then
+    return saveLayout, false, "Finish the current battle before editing the Bag."
+  end
+  local runningFieldMap = r32(fieldAddr + 0x68) or 0
+  local mgr = r32(fieldAddr)
+  local task = r32(fieldAddr + 0x10) or 0
+  if not isRamPtr(mgr, 0x10) then
+    return saveLayout, false, "Wait until the overworld finishes loading before editing the Bag."
+  end
+  local parentApp = r32(mgr) or 0
+  local childApp = r32(mgr + 4) or 0
+  local paused = r32(mgr + 8) or 0
+  local killing = r32(mgr + 12) or 0
+  if
+    runningFieldMap == 0
+    or parentApp == 0
+    or childApp ~= 0
+    or paused ~= 0
+    or killing ~= 0
+    or task ~= 0
+  then
+    return saveLayout, false, "Close in-game menus, shops, or dialogues before editing the Bag."
+  end
+  return saveLayout, true, nil
+end
+
+local ALLOWED_BAG_POCKETS = {
+  [0x000] = { capacity = 165, maxQty = 999 }, -- Items
+  [0x35C] = { capacity = 100, maxQty = 99 }, -- TMs & HMs
+  [0x51C] = { capacity = 40, maxQty = 999 }, -- Medicine
+  [0x5BC] = { capacity = 64, maxQty = 999 }, -- Berries
+  [0x6BC] = { capacity = 15, maxQty = 999 }, -- Poké Balls
+  [0x6F8] = { capacity = 30, maxQty = 999 }, -- Battle Items
+}
+
+local function sendBagData(reqId, saveLayout, canEdit, reason)
+  local bagBin = saveLayout and readBytes(saveLayout.bag, 0x770) or nil
+  local bagHash = saveLayout and hashRegion(saveLayout.bag, 0x770) or ""
+  local bagHashJson = (saveLayout and bagHash ~= "") and ('"' .. escapeJson(bagHash) .. '"') or "null"
+  local reasonJson = reason and ('"' .. escapeJson(reason) .. '"') or "null"
+  sendJson(
+    '{"type":"bag_data","reqId":"'
+      .. escapeJson(reqId)
+      .. '","epoch":'
+      .. tostring(epoch)
+      .. ',"bagHash":'
+      .. bagHashJson
+      .. ',"canEdit":'
+      .. (canEdit and "true" or "false")
+      .. ',"reason":'
+      .. reasonJson
+      .. ',"bagB64":'
+      .. jsonStrOrNull(bagBin)
+      .. "}"
+  )
+end
+
+local function sendBagError(reqId, message)
+  sendJson(
+    '{"type":"bag_error","reqId":"'
+      .. escapeJson(reqId)
+      .. '","message":"'
+      .. escapeJson(message)
+      .. '"}'
+  )
+end
+
+local function handleWriteBag(payload)
+  local sep1 = payload:find("|", 1, true)
+  if not sep1 then
+    return
+  end
+  local reqId = payload:sub(1, sep1 - 1)
+  local sep2 = payload:find("|", sep1 + 1, true)
+  local sep3 = sep2 and payload:find("|", sep2 + 1, true) or nil
+  if not sep2 or not sep3 then
+    sendBagError(reqId, "Malformed Bag write command.")
+    return
+  end
+  local expectedEpoch = tonumber(payload:sub(sep1 + 1, sep2 - 1))
+  local expectedBagHash = payload:sub(sep2 + 1, sep3 - 1)
+  local rest = payload:sub(sep3 + 1)
+
+  local saveLayout, canEdit, reason = resolveCpudBagContext()
+  if not saveLayout or not canEdit then
+    sendBagError(reqId, reason or "Cannot edit Bag right now.")
+    return
+  end
+
+  if expectedEpoch == nil or expectedEpoch ~= epoch then
+    sendBagError(reqId, "Savestate changed before Bag edit applied. Refresh and retry.")
+    return
+  end
+  local currentBagHash = hashRegion(saveLayout.bag, 0x770)
+  if expectedBagHash == "" or currentBagHash == "" or currentBagHash ~= expectedBagHash then
+    sendBagError(reqId, "Bag changed in-game before edit applied. Refresh and retry.")
+    return
+  end
+
+  local parsedPatches = {}
+  for segment in (rest .. "|"):gmatch("([^|]*)|") do
+    if segment ~= "" then
+      local offStr, capStr, entriesStr = segment:match("^(%d+):(%d+):(.*)$")
+      local offset = tonumber(offStr)
+      local capacity = tonumber(capStr)
+      local pocketRule = offset and ALLOWED_BAG_POCKETS[offset] or nil
+      if not offset or not capacity or not pocketRule or pocketRule.capacity ~= capacity then
+        sendBagError(reqId, "Rejected unsupported Bag pocket offset or capacity.")
+        return
+      end
+      local slots = {}
+      if entriesStr ~= "" then
+        for pair in (entriesStr .. ";"):gmatch("([^;]*);") do
+          if pair ~= "" then
+            local idStr, qtyStr = pair:match("^(%d+),(%d+)$")
+            local itemId = tonumber(idStr)
+            local qty = tonumber(qtyStr)
+            if not itemId or not qty or itemId < 1 or itemId > 512 or qty < 1 or qty > pocketRule.maxQty then
+              sendBagError(reqId, "Rejected invalid item ID or quantity.")
+              return
+            end
+            slots[#slots + 1] = { itemId = itemId, qty = qty }
+          end
+        end
+      end
+      if #slots > capacity then
+        sendBagError(reqId, "Bag pocket patch exceeds pocket capacity.")
+        return
+      end
+      parsedPatches[#parsedPatches + 1] = {
+        offset = offset,
+        capacity = capacity,
+        slots = slots,
+      }
+    end
+  end
+
+  if #parsedPatches == 0 then
+    sendBagData(reqId, saveLayout, true, nil)
+    return
+  end
+
+  for i = 1, #parsedPatches do
+    local patch = parsedPatches[i]
+    local pocketAddr = saveLayout.bag + patch.offset
+    for slotIdx = 0, patch.capacity - 1 do
+      local entry = patch.slots[slotIdx + 1]
+      local itemId = entry and entry.itemId or 0
+      local qty = entry and entry.qty or 0
+      if not w16(pocketAddr + slotIdx * 4, itemId) or not w16(pocketAddr + slotIdx * 4 + 2, qty) then
+        sendBagError(reqId, "Failed writing Bag memory.")
+        return
+      end
+    end
+  end
+
+  pcall(pollCpudFrame, emu.framecount(), "edge")
+  sendBagData(reqId, saveLayout, true, nil)
+end
+
 local function handleCommand(raw)
   if not raw or raw == "" then
     return
@@ -875,6 +1066,12 @@ local function handleCommand(raw)
           .. '"}'
       )
     end
+  elseif line:sub(1, 9) == "READ_BAG:" then
+    local reqId = line:sub(10)
+    local saveLayout, canEdit, reason = resolveCpudBagContext()
+    sendBagData(reqId, saveLayout, canEdit, reason)
+  elseif line:sub(1, 10) == "WRITE_BAG:" then
+    handleWriteBag(line:sub(11))
   elseif line == "RESYNC" then
     resetTrackingState()
   elseif line == "FLUSH" then
@@ -973,7 +1170,7 @@ event.onframeend(function()
     end
   end
 
-  if frame % 10 == 0 then
+  if frame % 5 == 0 then
     local ok, cmd = pcall(function()
       return comm.socketServerResponse()
     end)

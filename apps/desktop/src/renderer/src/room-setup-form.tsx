@@ -26,6 +26,7 @@ export function RoomSetupForm({
   const [roomCode, setRoomCode] = useState("");
   const [sharedDupes, setSharedDupes] = useState(DEFAULT_SOUL_LINK_RULES.sharedDupesClause);
   const [primaryType, setPrimaryType] = useState(DEFAULT_SOUL_LINK_RULES.primaryTypeClause);
+  const [starterRareCandies, setStarterRareCandies] = useState(false);
 
   const canSubmit =
     !busy &&
@@ -43,6 +44,7 @@ export function RoomSetupForm({
         rules: {
           sharedDupesClause: sharedDupes,
           primaryTypeClause: primaryType,
+          ...(starterRareCandies ? { starterRareCandies: true } : {}),
         },
       });
     } else {
@@ -132,6 +134,17 @@ export function RoomSetupForm({
               onChange={(e) => setPrimaryType(e.target.checked)}
             />
             Primary-Type Party Clause
+          </label>
+          <label
+            className="flex items-center gap-1.5"
+            title="Automatically grants 900× Rare Candy once per bound attempt upon entering the overworld"
+          >
+            <input
+              type="checkbox"
+              checked={starterRareCandies}
+              onChange={(e) => setStarterRareCandies(e.target.checked)}
+            />
+            Starter Rare Candies (900×)
           </label>
         </div>
       )}

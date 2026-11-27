@@ -872,16 +872,29 @@ export class RoomEngine {
       const meta = this.#readMeta();
       if (!meta) return { ok: false, code: "room_not_found", message: "Room not found." };
 
-      const payload: RoomLogPayload = {
-        kind: "room_rules_updated",
-        rules: params.rules,
-        updatedByMemberId: params.memberId,
+      const currentRules = meta.rules_json;
+      const mergedRules: SoulLinkRules = {
+        sharedDupesClause: params.rules.sharedDupesClause,
+        primaryTypeClause: params.rules.primaryTypeClause,
+        ...(params.rules.starterRareCandies !== undefined
+          ? { starterRareCandies: params.rules.starterRareCandies }
+          : currentRules.starterRareCandies !== undefined
+            ? { starterRareCandies: currentRules.starterRareCandies }
+            : {}),
       };
-      const expectedJson = encodeLogPayloadJson(payload);
+
       const existing = this.#findLogByEntryId(params.entryId);
       if (existing) {
-        if (existing.payloadJson === expectedJson) {
-          return { ok: true, entry: existing.entry, duplicate: true };
+        if (existing.entry.payload.kind === "room_rules_updated") {
+          const prevRules = existing.entry.payload.rules;
+          const sameRequest =
+            prevRules.sharedDupesClause === params.rules.sharedDupesClause &&
+            prevRules.primaryTypeClause === params.rules.primaryTypeClause &&
+            (params.rules.starterRareCandies === undefined ||
+              prevRules.starterRareCandies === params.rules.starterRareCandies);
+          if (sameRequest) {
+            return { ok: true, entry: existing.entry, duplicate: true };
+          }
         }
         return {
           ok: false,
@@ -890,9 +903,14 @@ export class RoomEngine {
         };
       }
 
+      const payload: RoomLogPayload = {
+        kind: "room_rules_updated",
+        rules: mergedRules,
+        updatedByMemberId: params.memberId,
+      };
       this.#sql.exec(
         "UPDATE room_meta SET rules_json = ?, updated_at_ms = ? WHERE id = 1",
-        encodeRulesJson(params.rules),
+        encodeRulesJson(mergedRules),
         params.nowMs,
       );
       const entry = this.#appendLog(params.entryId, payload, params.nowMs, null, params.memberId);

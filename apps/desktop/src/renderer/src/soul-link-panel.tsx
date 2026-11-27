@@ -618,6 +618,23 @@ export function SoulLinkPanel({
           />
           Primary-Type Party Clause
         </label>
+        <label
+          className="flex items-center gap-2"
+          title="Automatically grants 900× Rare Candy once per bound attempt upon entering the overworld"
+        >
+          <input
+            type="checkbox"
+            disabled={busy || isOffline}
+            checked={projected.rules.starterRareCandies ?? false}
+            onChange={(e) =>
+              void onUpdateRules({
+                ...projected.rules,
+                starterRareCandies: e.target.checked,
+              })
+            }
+          />
+          Starter Rare Candies (900×)
+        </label>
         {projected.rules.primaryTypeClause && projected.primaryTypeCoveragePartial && (
           <span className="text-[11px] text-slate-400">
             (Partial type coverage — waiting for offline/unknown party telemetry)

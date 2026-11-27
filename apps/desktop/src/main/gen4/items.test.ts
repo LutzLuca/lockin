@@ -1,0 +1,170 @@
+import { describe, expect, it } from "vitest";
+import {
+  PLATINUM_BAG_BYTE_SIZE,
+  PLATINUM_RARE_CANDY_ID,
+  buildPlatinumItemCatalog,
+  buildPlatinumQuickPresets,
+  computePlatinumBagPocketPatches,
+  decodePlatinumBagPockets,
+  readPlatinumItemQuantity,
+  serializeBagWriteCommand,
+} from "./items.ts";
+import type { PlatinumRomProfile } from "./platinum-profile.ts";
+
+function makeBagWithEntries(
+  entries: readonly {
+    readonly offset: number;
+    readonly itemId: number;
+    readonly quantity: number;
+  }[],
+): Buffer {
+  const buf = Buffer.alloc(PLATINUM_BAG_BYTE_SIZE, 0);
+  for (const entry of entries) {
+    buf.writeUInt16LE(entry.itemId, entry.offset);
+    buf.writeUInt16LE(entry.quantity, entry.offset + 2);
+  }
+  return buf;
+}
+
+function makeStubProfile(): PlatinumRomProfile {
+  const items = Array.from({ length: 468 }, (_, i) => (i === 0 ? "" : `Item ${i}`));
+  items[2] = "Hyperball";
+  items[23] = "Top-Genesung";
+  items[24] = "Top-Trank";
+  items[27] = "Hyperheiler";
+  items[41] = "Top-Elixier";
+  items[50] = "Sonderbonbon";
+  items[77] = "Top-Schutz";
+  items[328] = "TM01";
+  items[420] = "VM01";
+  return {
+    gameCode: "CPUD",
+    revision: 0,
+    saveDataPointer: 0x021c0934,
+    fieldSystemPointer: 0x021c097c,
+    speciesNames: [],
+    abilities: [],
+    items,
+    locations: [],
+    specialLocations: [],
+    eventLocations: [],
+    speciesPrimaryTypes: [],
+  };
+}
+
+describe("Platinum Gen IV bag codec & catalog", () => {
+  it("decodes pockets, localizes names from ROM profile, and marks HMs read-only", () => {
+    const profile = makeStubProfile();
+    const bag = makeBagWithEntries([
+      { offset: 0x51c, itemId: 50, quantity: 12 }, // Medicine slot 0: Sonderbonbon
+      { offset: 0x000, itemId: 77, quantity: 5 }, // Items slot 0: Top-Schutz
+      { offset: 0x35c, itemId: 328, quantity: 1 }, // TMs slot 0: TM01
+      { offset: 0x35c + 4, itemId: 420, quantity: 1 }, // TMs slot 1: HM01 (read-only)
+    ]);
+
+    const pockets = decodePlatinumBagPockets(bag, profile);
+    const medicine = pockets.find((p) => p.id === "medicine");
+    const tms = pockets.find((p) => p.id === "tms");
+
+    expect(medicine?.items).toEqual([
+      {
+        slotIndex: 0,
+        itemId: 50,
+        quantity: 12,
+        name: "Sonderbonbon",
+        maxQuantity: 999,
+        editable: true,
+      },
+    ]);
+    expect(tms?.items).toEqual([
+      { slotIndex: 0, itemId: 328, quantity: 1, name: "TM01", maxQuantity: 99, editable: true },
+      { slotIndex: 1, itemId: 420, quantity: 1, name: "VM01", maxQuantity: 99, editable: false },
+    ]);
+    expect(readPlatinumItemQuantity(bag, PLATINUM_RARE_CANDY_ID)).toBe(12);
+    expect(readPlatinumItemQuantity(bag, 23)).toBe(0);
+  });
+
+  it("updates existing items, inserts new ones, compacts removals, and sorts TMs/Berries while preserving HMs", () => {
+    const bag = makeBagWithEntries([
+      { offset: 0x51c, itemId: 17, quantity: 3 }, // Potion
+      { offset: 0x51c + 4, itemId: 23, quantity: 2 }, // Full Restore
+      { offset: 0x51c + 8, itemId: 27, quantity: 1 }, // Full Heal
+      { offset: 0x35c, itemId: 350, quantity: 1 }, // TM23
+      { offset: 0x35c + 4, itemId: 420, quantity: 1 }, // HM01 (must remain untouched)
+    ]);
+
+    const patches = computePlatinumBagPocketPatches(bag, [
+      { itemId: 23, quantity: 0 }, // Remove Full Restore -> compacts hole
+      { itemId: 50, quantity: 900 }, // Add Rare Candy
+      { itemId: 328, quantity: 5 }, // Add TM01 -> sorted before TM23 & HM01
+    ]);
+
+    expect(patches).toHaveLength(2);
+    const medPatch = patches.find((p) => p.pocketId === "medicine");
+    const tmPatch = patches.find((p) => p.pocketId === "tms");
+
+    expect(medPatch?.slots).toEqual([
+      { itemId: 17, quantity: 3 },
+      { itemId: 27, quantity: 1 },
+      { itemId: 50, quantity: 900 },
+    ]);
+    expect(tmPatch?.slots).toEqual([
+      { itemId: 328, quantity: 5 },
+      { itemId: 350, quantity: 1 },
+      { itemId: 420, quantity: 1 },
+    ]);
+
+    const cmd = serializeBagWriteCommand("req_1", 3, "deadbeef", patches);
+    expect(cmd).toBe(
+      "WRITE_BAG:req_1|3|deadbeef|1308:40:17,3;27,1;50,900|860:100:328,5;350,1;420,1",
+    );
+  });
+
+  it("rejects malformed duplicate slots or out-of-range quantities in existing RAM pockets", () => {
+    const dupBag = makeBagWithEntries([
+      { offset: 0x51c, itemId: 50, quantity: 2 },
+      { offset: 0x51c + 4, itemId: 50, quantity: 7 },
+    ]);
+    expect(() => computePlatinumBagPocketPatches(dupBag, [{ itemId: 50, quantity: 0 }])).toThrow(
+      /duplicate slots/i,
+    );
+
+    const badTmBag = makeBagWithEntries([{ offset: 0x35c, itemId: 328, quantity: 999 }]);
+    expect(() => computePlatinumBagPocketPatches(badTmBag, [{ itemId: 329, quantity: 1 }])).toThrow(
+      /out-of-range quantity/i,
+    );
+  });
+
+  it("rejects Key Items, HMs, Safari/Cherish Balls, and out-of-range TM quantities", () => {
+    const bag = Buffer.alloc(PLATINUM_BAG_BYTE_SIZE, 0);
+    expect(() => computePlatinumBagPocketPatches(bag, [{ itemId: 420, quantity: 1 }])).toThrow(
+      /not editable/i,
+    );
+    expect(() => computePlatinumBagPocketPatches(bag, [{ itemId: 428, quantity: 1 }])).toThrow(
+      /not editable/i,
+    );
+    expect(() => computePlatinumBagPocketPatches(bag, [{ itemId: 5, quantity: 10 }])).toThrow(
+      /not editable/i,
+    );
+    expect(() => computePlatinumBagPocketPatches(bag, [{ itemId: 328, quantity: 100 }])).toThrow(
+      /Invalid quantity/i,
+    );
+  });
+
+  it("builds localized quick presets and excludes non-editable items from catalog", () => {
+    const profile = makeStubProfile();
+    const presets = buildPlatinumQuickPresets(profile);
+    expect(presets[0]).toMatchObject({
+      id: "rare_candy",
+      label: "Sonderbonbon",
+      itemId: 50,
+      quantity: 900,
+    });
+
+    const catalog = buildPlatinumItemCatalog(profile);
+    expect(catalog.some((c) => c.itemId === 50 && c.pocket === "medicine")).toBe(true);
+    expect(catalog.some((c) => c.itemId === 420)).toBe(false);
+    expect(catalog.some((c) => c.itemId === 428)).toBe(false);
+    expect(catalog.some((c) => c.itemId === 5)).toBe(false);
+  });
+});
