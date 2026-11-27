@@ -64,7 +64,7 @@ local BOX_COUNT = 18
 local BOX_NAMES_OFFSET = 0x11EE4
 local BOX_NAMES_SIZE = 18 * 40
 
-comm.socketServerSetTimeout(2)
+comm.socketServerSetTimeout(1)
 
 local B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
 local b64Chars = {}
@@ -546,7 +546,7 @@ local function jsonStrOrNull(bin)
 end
 
 local function sendPcBoxesIfNeeded(saveLayout, frame, forceCheck)
-  if not forceCheck and not forcePcBaseline and (frame - lastPcCheckFrame) < 30 and frame >= lastPcCheckFrame then
+  if not forceCheck and not forcePcBaseline and (frame - lastPcCheckFrame) < 60 and frame >= lastPcCheckFrame then
     return
   end
   lastPcCheckFrame = frame
@@ -714,7 +714,7 @@ local function pollCpudFrame(frame, overrideReason)
   }, "|")
 
   local edgeChanged = sentinel ~= lastSentinel
-  local heartbeatDue = (frame - lastSnapshotFrame) >= 30 or frame < lastSnapshotFrame
+  local heartbeatDue = (frame - lastSnapshotFrame) >= 180 or frame < lastSnapshotFrame
   local reason = overrideReason
   if not reason then
     if lastSentinel == nil then
@@ -1116,7 +1116,7 @@ event.onframeend(function()
         .. "}"
     )
     lastHeartbeatFrame = frame
-  elseif frame - lastHeartbeatFrame >= 30 or frame < lastHeartbeatFrame then
+  elseif frame - lastHeartbeatFrame >= 60 or frame < lastHeartbeatFrame then
     lastHeartbeatFrame = frame
     sendJson('{"type":"heartbeat","frame":' .. tostring(frame) .. "}")
   end
@@ -1170,7 +1170,7 @@ event.onframeend(function()
     end
   end
 
-  if frame % 5 == 0 then
+  if frame % 10 == 0 then
     local ok, cmd = pcall(function()
       return comm.socketServerResponse()
     end)

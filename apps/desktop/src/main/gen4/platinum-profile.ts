@@ -15,6 +15,8 @@ export interface PlatinumRomProfile {
   readonly speciesNames: readonly string[];
   readonly abilities: readonly string[];
   readonly items: readonly string[];
+  readonly moves: readonly string[];
+  readonly tmHmMoves: readonly number[];
   readonly locations: readonly string[];
   readonly specialLocations: readonly string[];
   readonly eventLocations: readonly string[];
@@ -173,6 +175,130 @@ function uniqueRamPtrs(list: readonly number[]): number[] {
   return [...new Set(list)].filter((p) => p >= 0x02000000 && p < 0x02400000);
 }
 
+const DPP_TM_DATA_PREFIX = Buffer.from([0xd1, 0x00, 0xd2, 0x00, 0xd3, 0x00, 0xd4, 0x00]);
+const PLATINUM_HM_MOVES = [15, 19, 57, 70, 432, 249, 127, 431] as const;
+const PLATINUM_TMHM_COUNT = 100;
+const BLZ_RAW_MAX = 4 * 1024 * 1024;
+
+function invertRange(buf: Uint8Array, start: number, len: number): void {
+  let lo = start;
+  let hi = start + len - 1;
+  while (lo < hi) {
+    const tmp = buf[lo] ?? 0;
+    buf[lo] = buf[hi] ?? 0;
+    buf[hi] = tmp;
+    lo++;
+    hi--;
+  }
+}
+
+/** Decodes Nintendo DS Bottom-LZ (BLZ) compressed ARM9 binaries. Returns null if not BLZ-coded. */
+export function decodeNdsBlz(data: Uint8Array): Buffer | null {
+  const pakLen = data.length;
+  if (pakLen < 8) return null;
+  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  const incLen = view.getUint32(pakLen - 4, true);
+  if (incLen === 0 || incLen > BLZ_RAW_MAX) return null;
+  const hdrLen = data[pakLen - 5] ?? 0;
+  if (hdrLen < 8 || hdrLen > 0x0b || pakLen <= hdrLen) return null;
+  const encLen = view.getUint32(pakLen - 8, true) & 0x00ffffff;
+  if (encLen <= hdrLen || encLen > pakLen) return null;
+
+  const decLen = pakLen - encLen;
+  const compLen = encLen - hdrLen;
+  const rawLen = decLen + encLen + incLen;
+  if (rawLen > BLZ_RAW_MAX || rawLen < decLen) return null;
+
+  const pak = new Uint8Array(pakLen);
+  pak.set(data);
+  invertRange(pak, decLen, compLen);
+
+  const raw = Buffer.alloc(rawLen);
+  raw.set(pak.subarray(0, decLen), 0);
+
+  let pakPos = decLen;
+  const pakEnd = decLen + compLen;
+  let rawPos = decLen;
+  let flags = 0;
+  let mask = 0;
+
+  while (rawPos < rawLen) {
+    mask >>>= 1;
+    if (mask === 0) {
+      if (pakPos >= pakEnd) return null;
+      flags = pak[pakPos++] ?? 0;
+      mask = 0x80;
+    }
+    if ((flags & mask) === 0) {
+      if (pakPos >= pakEnd) return null;
+      raw[rawPos++] = pak[pakPos++] ?? 0;
+    } else {
+      if (pakPos + 1 >= pakEnd) return null;
+      const hi = pak[pakPos++] ?? 0;
+      const lo = pak[pakPos++] ?? 0;
+      const token = (hi << 8) | lo;
+      let copyLen = (token >>> 12) + 3;
+      const dist = (token & 0x0fff) + 3;
+      if (rawPos - dist < 0) return null;
+      if (rawPos + copyLen > rawLen) {
+        copyLen = rawLen - rawPos;
+      }
+      while (copyLen-- > 0) {
+        raw[rawPos] = raw[rawPos - dist] ?? 0;
+        rawPos++;
+      }
+    }
+  }
+
+  invertRange(raw, decLen, rawLen - decLen);
+  return raw;
+}
+
+function scanPlatinumTmHmTable(arm: Buffer): readonly number[] | null {
+  let searchFrom = 0;
+  while (searchFrom < arm.length) {
+    const prefixIdx = arm.indexOf(DPP_TM_DATA_PREFIX, searchFrom);
+    if (prefixIdx === -1) return null;
+    const tableStart = prefixIdx + DPP_TM_DATA_PREFIX.length;
+    if (tableStart + PLATINUM_TMHM_COUNT * 2 > arm.length) return null;
+
+    let hmMatches = true;
+    for (let i = 0; i < PLATINUM_HM_MOVES.length; i++) {
+      const moveId = arm.readUInt16LE(tableStart + (92 + i) * 2);
+      if (moveId !== PLATINUM_HM_MOVES[i]) {
+        hmMatches = false;
+        break;
+      }
+    }
+    if (hmMatches) {
+      const moves: number[] = [];
+      let allValid = true;
+      for (let i = 0; i < PLATINUM_TMHM_COUNT; i++) {
+        const moveId = arm.readUInt16LE(tableStart + i * 2);
+        if (moveId < 1 || moveId > 467) {
+          allValid = false;
+          break;
+        }
+        moves.push(moveId);
+      }
+      if (allValid) return moves;
+    }
+    searchFrom = prefixIdx + 2;
+  }
+  return null;
+}
+
+export function extractPlatinumTmHmMoves(arm: Buffer): readonly number[] {
+  const direct = scanPlatinumTmHmTable(arm);
+  if (direct) return direct;
+  const decompressed = decodeNdsBlz(arm);
+  if (decompressed) {
+    const decoded = scanPlatinumTmHmTable(decompressed);
+    if (decoded) return decoded;
+  }
+  return [];
+}
+
 export function derivePlatinumRomProfile(rom: Buffer): PlatinumRomProfile {
   if (rom.length < 0x200 || rom.toString("ascii", 12, 16) !== "CPUD" || rom[0x1e] !== 0) {
     throw new Error("Expected German Pokemon Platinum (CPUD rev 0) ROM.");
@@ -249,6 +375,8 @@ export function derivePlatinumRomProfile(rom: Buffer): PlatinumRomProfile {
   const speciesNames = readBank(412);
   const abilities = readBank(610);
   const items = readBank(392);
+  const moves = banks[647] ? decodePlatinumMessageBank(banks[647]) : [];
+  const tmHmMoves = extractPlatinumTmHmMoves(arm);
   const locations = readBank(433);
   const eventLocations = readBank(434);
   const specialLocations = readBank(435);
@@ -278,6 +406,8 @@ export function derivePlatinumRomProfile(rom: Buffer): PlatinumRomProfile {
     speciesNames,
     abilities,
     items,
+    moves,
+    tmHmMoves,
     locations,
     specialLocations,
     eventLocations,

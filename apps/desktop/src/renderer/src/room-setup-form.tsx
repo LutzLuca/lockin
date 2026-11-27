@@ -137,14 +137,14 @@ export function RoomSetupForm({
           </label>
           <label
             className="flex items-center gap-1.5"
-            title="Automatically grants 900× Rare Candy once per bound attempt upon entering the overworld"
+            title="Automatically grants 999× Rare Candy once per bound attempt upon entering the overworld"
           >
             <input
               type="checkbox"
               checked={starterRareCandies}
               onChange={(e) => setStarterRareCandies(e.target.checked)}
             />
-            Starter Rare Candies (900×)
+            Starter Rare Candies (999×)
           </label>
         </div>
       )}

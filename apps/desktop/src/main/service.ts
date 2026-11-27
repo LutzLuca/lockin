@@ -71,6 +71,22 @@ function buildProfileKnownAreas(profile: PlatinumRomProfile | null): readonly Ar
   return areas;
 }
 
+function liveGameStateFingerprint(state: LiveGameState | null): string {
+  if (!state) return "null";
+  return JSON.stringify({
+    epoch: state.epoch,
+    scene: state.scene,
+    location: state.location,
+    trainer: state.trainer,
+    hasPokeballs: state.hasPokeballs,
+    currentBox: state.currentBox,
+    boxedCount: state.boxedCount,
+    warning: state.warning,
+    party: state.party,
+    battle: state.battle,
+  });
+}
+
 export class LockinService {
   readonly #dataDir: string;
   readonly #runtime: ManagedRuntime.ManagedRuntime<LockinDb, never>;
@@ -88,6 +104,7 @@ export class LockinService {
   #sessionReserved = false;
   #lastStatus: LiveSessionStatus = createIdleSessionStatus();
   #lastGameState: LiveGameState | null = null;
+  #lastGameStateFingerprint = "null";
   #lastTrackerView: AttemptTrackerView | null = null;
   #debugTrace: DebugTraceRecorder | null = null;
   #eventWriteChain: Promise<void> = Promise.resolve();
@@ -430,9 +447,10 @@ export class LockinService {
       });
   }
 
-  #publishGameState(next: LiveGameState | null): void {
+  #publishGameState(next: LiveGameState | null, nextFingerprint?: string): void {
     const prevScene = this.#lastGameState?.scene ?? null;
     this.#lastGameState = next;
+    this.#lastGameStateFingerprint = nextFingerprint ?? liveGameStateFingerprint(next);
     for (const listener of this.#gameStateListeners) {
       listener(next);
     }
@@ -784,10 +802,19 @@ export class LockinService {
           }
           const decoded = assembler.applyRamSnapshot(snapshot);
           if (decoded) {
+            const fp = liveGameStateFingerprint(decoded);
+            if (
+              snapshot.reason === "heartbeat" &&
+              this.#lastGameState !== null &&
+              fp === this.#lastGameStateFingerprint
+            ) {
+              this.#maybeAutoGrantStarterRareCandies(attempt.id, decoded);
+              return;
+            }
             if (detector) {
               this.#enqueueDetectedEvents(attempt.id, detector.observe(decoded), traceRecorder);
             }
-            this.#publishGameState(decoded);
+            this.#publishGameState(decoded, fp);
             this.#maybeAutoGrantStarterRareCandies(attempt.id, decoded);
           }
         },

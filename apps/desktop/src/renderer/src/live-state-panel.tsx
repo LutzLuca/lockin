@@ -7,6 +7,7 @@ import type {
   LiveSessionStatus,
   PokemonStatusCondition,
 } from "@lockin/domain";
+import { memo } from "react";
 
 const STATUS_LABELS: Readonly<Record<PokemonStatusCondition, { label: string; tone: string }>> = {
   sleep: { label: "SLP", tone: "bg-slate-700 text-slate-200" },
@@ -203,15 +204,17 @@ function PokemonCard({
   );
 }
 
-export function LiveStatePanel({
-  session,
+export const LiveStatePanel = memo(function LiveStatePanel({
+  sessionState,
+  hasMemoryProfile,
   liveState,
   encounterHint,
   deadInstanceKeys,
   linkedDeadLabelsByInstance,
   hideUnseenTrainerPokemon = true,
 }: {
-  readonly session: LiveSessionStatus;
+  readonly sessionState: LiveSessionStatus["state"];
+  readonly hasMemoryProfile: boolean;
   readonly liveState: LiveGameState | null;
   readonly encounterHint?: LiveEncounterHint | null | undefined;
   readonly deadInstanceKeys?: ReadonlySet<string> | undefined;
@@ -220,7 +223,7 @@ export function LiveStatePanel({
     | undefined;
   readonly hideUnseenTrainerPokemon?: boolean | undefined;
 }) {
-  if (!session.memoryProfile) {
+  if (!hasMemoryProfile) {
     return (
       <div className="mt-4 rounded-lg border border-slate-800/80 bg-slate-950/50 px-4 py-3 text-xs text-slate-400">
         Live RAM decoding currently supports German Platinum (CPUD rev 0). Session heartbeat and
@@ -232,14 +235,14 @@ export function LiveStatePanel({
   if (!liveState) {
     return (
       <div className="mt-4 rounded-lg border border-slate-800/80 bg-slate-950/50 px-4 py-3 text-xs text-slate-400">
-        {session.state === "connected"
+        {sessionState === "connected"
           ? "Waiting for live German Platinum (CPUD rev 0) RAM telemetry…"
           : "Connecting to BizHawk memory bridge…"}
       </div>
     );
   }
 
-  const isDisconnected = session.state === "disconnected";
+  const isDisconnected = sessionState === "disconnected";
   const sceneLabel =
     liveState.scene === "battle"
       ? "In Battle"
@@ -492,4 +495,4 @@ export function LiveStatePanel({
       )}
     </div>
   );
-}
+});

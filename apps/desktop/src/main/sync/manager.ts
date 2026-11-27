@@ -146,6 +146,7 @@ export class SoulLinkManager {
   readonly #pendingChallengeOps = new Set<string>();
   readonly #listeners = new Set<(rooms: readonly SoulLinkRoomSnapshot[]) => void>();
   #lastSnapshots: readonly SoulLinkRoomSnapshot[] = [];
+  #lastLiveRecomputeKey = "";
   #recomputeInFlight: Promise<void> | null = null;
   #recomputeDirty = false;
 
@@ -308,17 +309,25 @@ export class SoulLinkManager {
   notifyLiveStateUpdated(immediatePresence = false): void {
     if (this.#runtimes.size === 0) return;
     const ctx = this.#getActiveLiveContext();
+    let liveKey = `${ctx.attemptId ?? ""}|${ctx.activeBattleId ?? ""}`;
     for (const rt of this.#runtimes.values()) {
       const snap = rt.lastSnapshot;
       const localMember = snap?.projected.members.find((m) => m.isLocal);
       if (snap && ctx.attemptId && localMember?.boundAttemptId === ctx.attemptId) {
         const telemetry = buildTelemetryFromLive(ctx, snap.activeRunNumber);
         rt.connection.publishTelemetry(telemetry, immediatePresence);
+        if (telemetry) {
+          const { updatedAtMs: _ignored, ...stableTelemetry } = telemetry;
+          liveKey += `|${rt.roomId}:${JSON.stringify(stableTelemetry)}`;
+        }
       } else if (!ctx.attemptId) {
         rt.connection.publishTelemetry(null, true);
       }
     }
-    this.#scheduleRecompute();
+    if (liveKey !== this.#lastLiveRecomputeKey) {
+      this.#lastLiveRecomputeKey = liveKey;
+      this.#scheduleRecompute();
+    }
   }
 
   async #assertAttemptOwnership(challengeId: string, attemptId: string | null): Promise<void> {

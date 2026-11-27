@@ -13,7 +13,7 @@ import {
   type ToolSettings,
   type ToolStatus,
 } from "@lockin/domain";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BagEditorDrawer } from "./bag-editor-drawer.tsx";
 import { LiveStatePanel } from "./live-state-panel.tsx";
 import { RoomSetupForm } from "./room-setup-form.tsx";
@@ -237,6 +237,42 @@ export function App() {
     };
   }, [api]);
 
+  const activeRunning = Boolean(session && session.state !== "idle" && session.state !== "error");
+  const activeChallengeId = activeRunning ? (session?.challengeId ?? null) : null;
+  const activeSessionRoom = useMemo(
+    () =>
+      activeChallengeId
+        ? (syncRooms.find((r) => r.challengeId === activeChallengeId) ?? null)
+        : null,
+    [activeChallengeId, syncRooms],
+  );
+  const activeLocalLinkedStatus = useMemo(
+    () => activeSessionRoom?.projected.members.find((m) => m.isLocal)?.pokemonEffectiveStatus,
+    [activeSessionRoom],
+  );
+  const deadInstanceKeys = useMemo(() => {
+    if (!activeTracker) return undefined;
+    return new Set(
+      activeTracker.pokemon.filter((m) => m.status === "dead").map((m) => m.instanceKey),
+    );
+  }, [activeTracker]);
+  const linkedDeadLabelsByInstance = useMemo(() => {
+    const map = new Map<string, "LINKED DEAD" | "RETIRE AFTER BATTLE" | "LINK BROKEN">();
+    if (activeTracker && activeLocalLinkedStatus) {
+      for (const mon of activeTracker.pokemon) {
+        const eff = activeLocalLinkedStatus[mon.pokemonId];
+        if (eff === "linked_dead") {
+          map.set(mon.instanceKey, "LINKED DEAD");
+        } else if (eff === "linked_dead_grace") {
+          map.set(mon.instanceKey, "RETIRE AFTER BATTLE");
+        } else if (eff === "link_broken") {
+          map.set(mon.instanceKey, "LINK BROKEN");
+        }
+      }
+    }
+    return map.size > 0 ? map : undefined;
+  }, [activeTracker, activeLocalLinkedStatus]);
+
   if (!api) {
     return (
       <main className="mx-auto max-w-2xl p-8 text-slate-300">
@@ -379,7 +415,6 @@ export function App() {
     }
   };
 
-  const activeRunning = Boolean(session && session.state !== "idle" && session.state !== "error");
   const canSaveCheckpoint = Boolean(
     session && session.state === "connected" && !session.restoreFailed && !busy,
   );
@@ -391,10 +426,6 @@ export function App() {
   );
 
   const syncRoomByChallengeId = new Map(syncRooms.map((r) => [r.challengeId, r]));
-  const activeSessionRoom =
-    activeRunning && session?.challengeId
-      ? (syncRoomByChallengeId.get(session.challengeId) ?? null)
-      : null;
   const explicitlySelectedRoom = openRoomId
     ? (syncRooms.find((r) => r.roomId === openRoomId) ?? null)
     : null;
@@ -419,26 +450,6 @@ export function App() {
   const currentLivePane =
     activeSessionRoom && (!activeTracker || livePane !== "tracker") ? "soul-link" : "tracker";
   const toolsMissing = toolStatus && (!toolStatus.bizhawkOk || !toolStatus.javaOk);
-
-  const activeLocalLinkedStatus = activeSessionRoom?.projected.members.find(
-    (m) => m.isLocal,
-  )?.pokemonEffectiveStatus;
-  const linkedDeadLabelsByInstance = new Map<
-    string,
-    "LINKED DEAD" | "RETIRE AFTER BATTLE" | "LINK BROKEN"
-  >();
-  if (activeTracker && activeLocalLinkedStatus) {
-    for (const mon of activeTracker.pokemon) {
-      const eff = activeLocalLinkedStatus[mon.pokemonId];
-      if (eff === "linked_dead") {
-        linkedDeadLabelsByInstance.set(mon.instanceKey, "LINKED DEAD");
-      } else if (eff === "linked_dead_grace") {
-        linkedDeadLabelsByInstance.set(mon.instanceKey, "RETIRE AFTER BATTLE");
-      } else if (eff === "link_broken") {
-        linkedDeadLabelsByInstance.set(mon.instanceKey, "LINK BROKEN");
-      }
-    }
-  }
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100">
@@ -547,7 +558,7 @@ export function App() {
                   <span
                     className={`inline-block h-2 w-2 rounded-full ${
                       session.state === "connected" && !session.restoreFailed
-                        ? "animate-pulse bg-emerald-400"
+                        ? "bg-emerald-400"
                         : "bg-amber-400"
                     }`}
                   />
@@ -630,21 +641,12 @@ export function App() {
               </div>
             </div>
             <LiveStatePanel
-              session={session}
+              sessionState={session.state}
+              hasMemoryProfile={Boolean(session.memoryProfile)}
               liveState={liveState}
               encounterHint={activeTracker?.liveEncounterHint}
-              deadInstanceKeys={
-                activeTracker
-                  ? new Set(
-                      activeTracker.pokemon
-                        .filter((m) => m.status === "dead")
-                        .map((m) => m.instanceKey),
-                    )
-                  : undefined
-              }
-              linkedDeadLabelsByInstance={
-                linkedDeadLabelsByInstance.size > 0 ? linkedDeadLabelsByInstance : undefined
-              }
+              deadInstanceKeys={deadInstanceKeys}
+              linkedDeadLabelsByInstance={linkedDeadLabelsByInstance}
               hideUnseenTrainerPokemon={settings.hideUnseenTrainerPokemon ?? true}
             />
             {bagDrawerOpen && session.memoryProfile && (

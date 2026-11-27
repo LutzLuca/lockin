@@ -9,7 +9,7 @@ import {
   readPlatinumItemQuantity,
   serializeBagWriteCommand,
 } from "./items.ts";
-import type { PlatinumRomProfile } from "./platinum-profile.ts";
+import { extractPlatinumTmHmMoves, type PlatinumRomProfile } from "./platinum-profile.ts";
 
 function makeBagWithEntries(
   entries: readonly {
@@ -37,6 +37,10 @@ function makeStubProfile(): PlatinumRomProfile {
   items[77] = "Top-Schutz";
   items[328] = "TM01";
   items[420] = "VM01";
+  const moves = Array.from({ length: 468 }, (_, i) => (i === 0 ? "-" : `Move ${i}`));
+  moves[15] = "Zerschneider";
+  moves[89] = "Erdbeben";
+  const tmHmMoves = Array.from({ length: 100 }, (_, i) => (i === 0 ? 89 : i === 92 ? 15 : 1));
   return {
     gameCode: "CPUD",
     revision: 0,
@@ -45,6 +49,8 @@ function makeStubProfile(): PlatinumRomProfile {
     speciesNames: [],
     abilities: [],
     items,
+    moves,
+    tmHmMoves,
     locations: [],
     specialLocations: [],
     eventLocations: [],
@@ -77,8 +83,22 @@ describe("Platinum Gen IV bag codec & catalog", () => {
       },
     ]);
     expect(tms?.items).toEqual([
-      { slotIndex: 0, itemId: 328, quantity: 1, name: "TM01", maxQuantity: 99, editable: true },
-      { slotIndex: 1, itemId: 420, quantity: 1, name: "VM01", maxQuantity: 99, editable: false },
+      {
+        slotIndex: 0,
+        itemId: 328,
+        quantity: 1,
+        name: "TM01 — Erdbeben",
+        maxQuantity: 99,
+        editable: true,
+      },
+      {
+        slotIndex: 1,
+        itemId: 420,
+        quantity: 1,
+        name: "VM01 — Zerschneider",
+        maxQuantity: 99,
+        editable: false,
+      },
     ]);
     expect(readPlatinumItemQuantity(bag, PLATINUM_RARE_CANDY_ID)).toBe(12);
     expect(readPlatinumItemQuantity(bag, 23)).toBe(0);
@@ -158,13 +178,34 @@ describe("Platinum Gen IV bag codec & catalog", () => {
       id: "rare_candy",
       label: "Sonderbonbon",
       itemId: 50,
-      quantity: 900,
+      quantity: 999,
     });
 
     const catalog = buildPlatinumItemCatalog(profile);
     expect(catalog.some((c) => c.itemId === 50 && c.pocket === "medicine")).toBe(true);
+    expect(catalog.some((c) => c.itemId === 328 && c.name === "TM01 — Erdbeben")).toBe(true);
     expect(catalog.some((c) => c.itemId === 420)).toBe(false);
     expect(catalog.some((c) => c.itemId === 428)).toBe(false);
     expect(catalog.some((c) => c.itemId === 5)).toBe(false);
+  });
+
+  it("extracts randomized TM/HM move IDs from Platinum ARM9 using the berry prefix and HM tail", () => {
+    const fakeArm = Buffer.alloc(512, 0);
+    // Prefix: D1 00 D2 00 D3 00 D4 00 at offset 64
+    Buffer.from([0xd1, 0x00, 0xd2, 0x00, 0xd3, 0x00, 0xd4, 0x00]).copy(fakeArm, 64);
+    const tableStart = 72;
+    for (let i = 0; i < 92; i++) {
+      fakeArm.writeUInt16LE(i === 0 ? 89 : i + 1, tableStart + i * 2);
+    }
+    const hms = [15, 19, 57, 70, 432, 249, 127, 431];
+    for (let i = 0; i < hms.length; i++) {
+      fakeArm.writeUInt16LE(hms[i] ?? 15, tableStart + (92 + i) * 2);
+    }
+
+    const extracted = extractPlatinumTmHmMoves(fakeArm);
+    expect(extracted).toHaveLength(100);
+    expect(extracted[0]).toBe(89);
+    expect(extracted[92]).toBe(15);
+    expect(extracted[99]).toBe(431);
   });
 });

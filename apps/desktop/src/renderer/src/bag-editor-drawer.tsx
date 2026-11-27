@@ -1,5 +1,5 @@
 import type { BagItemEdit, BagPocketId, LiveBagState } from "@lockin/domain";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useState } from "react";
 
 function parseStrictNonNegInt(raw: string): number | null {
   const trimmed = raw.trim();
@@ -8,7 +8,7 @@ function parseStrictNonNegInt(raw: string): number | null {
   return Number.isSafeInteger(parsed) ? parsed : null;
 }
 
-export function BagEditorDrawer({
+export const BagEditorDrawer = memo(function BagEditorDrawer({
   scene,
   challengeStarted,
   disabled,
@@ -449,4 +449,4 @@ export function BagEditorDrawer({
       )}
     </div>
   );
-}
+});

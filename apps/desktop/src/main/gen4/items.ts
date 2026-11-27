@@ -10,7 +10,7 @@ import type { PlatinumRomProfile } from "./platinum-profile.ts";
 
 export const PLATINUM_BAG_BYTE_SIZE = 0x770;
 export const PLATINUM_RARE_CANDY_ID = 50;
-export const PLATINUM_STARTER_RARE_CANDY_QTY = 900;
+export const PLATINUM_STARTER_RARE_CANDY_QTY = 999;
 
 export interface PlatinumBagPocketSpec {
   readonly id: BagPocketId;
@@ -175,10 +175,16 @@ export function resolvePlatinumItemName(
   fallback?: string,
 ): string {
   const fromRom = profile?.items[itemId]?.trim();
-  if (fromRom && fromRom.length > 0 && fromRom !== "???") {
-    return fromRom;
+  const baseName =
+    fromRom && fromRom.length > 0 && fromRom !== "???" ? fromRom : (fallback ?? `Item #${itemId}`);
+  if (itemId >= 328 && itemId <= 427 && profile && profile.tmHmMoves.length >= 100) {
+    const moveId = profile.tmHmMoves[itemId - 328];
+    const moveName = moveId !== undefined ? profile.moves[moveId]?.trim() : undefined;
+    if (moveName && moveName.length > 0 && moveName !== "-") {
+      return `${baseName} — ${moveName}`;
+    }
   }
-  return fallback ?? `Item #${itemId}`;
+  return baseName;
 }
 
 export function getPlatinumItemPocket(itemId: number): BagPocketId | null {

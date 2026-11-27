@@ -620,7 +620,7 @@ export function SoulLinkPanel({
         </label>
         <label
           className="flex items-center gap-2"
-          title="Automatically grants 900× Rare Candy once per bound attempt upon entering the overworld"
+          title="Automatically grants 999× Rare Candy once per bound attempt upon entering the overworld"
         >
           <input
             type="checkbox"
@@ -633,7 +633,7 @@ export function SoulLinkPanel({
               })
             }
           />
-          Starter Rare Candies (900×)
+          Starter Rare Candies (999×)
         </label>
         {projected.rules.primaryTypeClause && projected.primaryTypeCoveragePartial && (
           <span className="text-[11px] text-slate-400">

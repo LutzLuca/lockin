@@ -73,6 +73,8 @@ function makeTestProfile(): PlatinumRomProfile {
     speciesNames,
     abilities,
     items,
+    moves: [],
+    tmHmMoves: [],
     locations,
     specialLocations,
     eventLocations,

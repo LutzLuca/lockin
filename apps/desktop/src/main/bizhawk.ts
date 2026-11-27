@@ -892,6 +892,7 @@ export class BizHawkSession {
   #resolveExited: (() => void) | null = null;
   #isClosing = false;
   #checkpointLoaded = false;
+  #lastLivenessEmitMs = 0;
   #status: LiveSessionStatus;
   #bagReqSeq = 0;
   readonly #pendingBagReqs = new Map<
@@ -972,7 +973,23 @@ export class BizHawkSession {
 
   #emit(patch: Partial<LiveSessionStatus>): void {
     this.#status = { ...this.#status, ...patch };
+    this.#lastLivenessEmitMs = Date.now();
     this.#options.onStatusChange(this.#status);
+  }
+
+  #emitConnectedLiveness(frame: number, now: number): void {
+    const wasConnected = this.#status.state === "connected";
+    const patch: Partial<LiveSessionStatus> = {
+      state: "connected",
+      frameCount: frame,
+      connectedAtMs: this.#status.connectedAtMs ?? now,
+      lastHeartbeatMs: now,
+    };
+    this.#status = { ...this.#status, ...patch };
+    if (!wasConnected || now - this.#lastLivenessEmitMs >= 1000) {
+      this.#lastLivenessEmitMs = now;
+      this.#options.onStatusChange(this.#status);
+    }
   }
 
   async start(): Promise<void> {
@@ -1340,12 +1357,7 @@ export class BizHawkSession {
         return;
       }
       case "heartbeat": {
-        this.#emit({
-          state: "connected",
-          frameCount: msg.frame,
-          connectedAtMs: this.#status.connectedAtMs ?? now,
-          lastHeartbeatMs: now,
-        });
+        this.#emitConnectedLiveness(msg.frame, now);
         return;
       }
       case "checkpoint_saved": {
@@ -1399,22 +1411,12 @@ export class BizHawkSession {
         return;
       }
       case "ram_snapshot": {
-        this.#emit({
-          state: "connected",
-          frameCount: msg.frame,
-          connectedAtMs: this.#status.connectedAtMs ?? now,
-          lastHeartbeatMs: now,
-        });
+        this.#emitConnectedLiveness(msg.frame, now);
         this.#options.onRamSnapshot?.(msg);
         return;
       }
       case "pc_boxes_delta": {
-        this.#emit({
-          state: "connected",
-          frameCount: msg.frame,
-          connectedAtMs: this.#status.connectedAtMs ?? now,
-          lastHeartbeatMs: now,
-        });
+        this.#emitConnectedLiveness(msg.frame, now);
         this.#options.onPcBoxesDelta?.(msg);
         return;
       }
