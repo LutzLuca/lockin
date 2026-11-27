@@ -400,6 +400,8 @@ export interface BizHawkPrefSnapshot {
   readonly originalSoundEnabled: unknown;
   readonly hadRunLuaDuringTurbo: boolean;
   readonly originalRunLuaDuringTurbo: unknown;
+  readonly hadSingleInstanceMode: boolean;
+  readonly originalSingleInstanceMode: unknown;
   readonly hadRecentRoms: boolean;
   readonly originalRecentRoms: unknown;
   readonly hadRecentLua: boolean;
@@ -689,6 +691,7 @@ export function prepareAttemptBizHawkConfig(
     }
 
     attemptConfig["RunLuaDuringTurbo"] = true;
+    attemptConfig["SingleInstanceMode"] = false;
     if (headlessMute) {
       attemptConfig["SoundEnabled"] = false;
     }
@@ -705,6 +708,8 @@ export function prepareAttemptBizHawkConfig(
       originalSoundEnabled: basePrefs["SoundEnabled"],
       hadRunLuaDuringTurbo: "RunLuaDuringTurbo" in basePrefs,
       originalRunLuaDuringTurbo: basePrefs["RunLuaDuringTurbo"],
+      hadSingleInstanceMode: "SingleInstanceMode" in basePrefs,
+      originalSingleInstanceMode: basePrefs["SingleInstanceMode"],
       hadRecentRoms: "RecentRoms" in basePrefs,
       originalRecentRoms: basePrefs["RecentRoms"],
       hadRecentLua: "RecentLua" in basePrefs,
@@ -754,6 +759,12 @@ export function syncBackBizHawkPreferences(
       sanitized["RunLuaDuringTurbo"] = snapshot.originalRunLuaDuringTurbo;
     } else {
       delete sanitized["RunLuaDuringTurbo"];
+    }
+
+    if (snapshot.hadSingleInstanceMode) {
+      sanitized["SingleInstanceMode"] = snapshot.originalSingleInstanceMode;
+    } else {
+      delete sanitized["SingleInstanceMode"];
     }
 
     if (snapshot.hadRecentRoms) {

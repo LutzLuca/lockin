@@ -68,6 +68,7 @@ export function App() {
   const receivedLivePush = useRef(false);
   const receivedTrackerPush = useRef(false);
   const receivedSyncPush = useRef(false);
+  const syncPushSeq = useRef(0);
   const prevActiveAttemptRef = useRef<string | null>(null);
   const inspectedAttemptIdRef = useRef<string | null>(null);
 
@@ -77,6 +78,7 @@ export function App() {
 
   const refreshData = useCallback(async () => {
     if (!api) return;
+    const startSyncSeq = syncPushSeq.current;
     const [s, ts, ch, rooms] = await Promise.all([
       api.getSettings(),
       api.checkToolStatus(),
@@ -87,7 +89,9 @@ export function App() {
     setSyncUrlDraft(s.syncServerUrl ?? DEFAULT_SYNC_SERVER_URL);
     setToolStatus(ts);
     setChallenges(ch);
-    setSyncRooms(rooms);
+    if (syncPushSeq.current === startSyncSeq) {
+      setSyncRooms(rooms);
+    }
   }, [api]);
 
   useEffect(() => {
@@ -146,6 +150,7 @@ export function App() {
 
     const unsubSync = api.onSyncRooms((nextRooms) => {
       receivedSyncPush.current = true;
+      syncPushSeq.current += 1;
       setSyncRooms(nextRooms);
     });
 

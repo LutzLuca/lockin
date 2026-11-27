@@ -688,7 +688,7 @@ export class SoulLinkManager {
     }
     const run = async (): Promise<void> => {
       try {
-        await this.recomputeAllSnapshots();
+        await this.#runRecomputePass();
       } catch {
         // Ignore transient recompute errors; next trigger will retry.
       } finally {
@@ -702,6 +702,26 @@ export class SoulLinkManager {
   }
 
   async recomputeAllSnapshots(): Promise<void> {
+    if (this.#recomputeInFlight) {
+      await this.#recomputeInFlight;
+      return this.recomputeAllSnapshots();
+    }
+    const promise = this.#runRecomputePass();
+    this.#recomputeInFlight = promise.then(
+      () => undefined,
+      () => undefined,
+    );
+    try {
+      await promise;
+    } finally {
+      this.#recomputeInFlight = null;
+      if (this.#consumeRecomputeDirty()) {
+        this.#scheduleRecompute();
+      }
+    }
+  }
+
+  async #runRecomputePass(): Promise<void> {
     const liveCtx = this.#getActiveLiveContext();
     const runtimes = [...this.#runtimes.values()];
     if (runtimes.length === 0) {
