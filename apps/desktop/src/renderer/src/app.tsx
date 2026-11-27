@@ -1,4 +1,6 @@
 import {
+  DEFAULT_SOUL_LINK_RULES,
+  DEFAULT_SYNC_SERVER_URL,
   formatGameDisplayName,
   type AttemptStatus,
   type AttemptTrackerView,
@@ -8,11 +10,13 @@ import {
   type LiveSessionStatus,
   type PlayerCorrectionPayload,
   type RomIdentity,
+  type SoulLinkRoomSnapshot,
   type ToolSettings,
   type ToolStatus,
 } from "@lockin/domain";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { LiveStatePanel } from "./live-state-panel.tsx";
+import { SoulLinkPanel } from "./soul-link-panel.tsx";
 import { TrackerPanel } from "./tracker-panel.tsx";
 
 function formatTime(ms: number | null): string {
@@ -30,9 +34,20 @@ export function App() {
     bizhawkPath: null,
     randomizerJarPath: null,
     javaPath: "java",
+    syncServerUrl: DEFAULT_SYNC_SERVER_URL,
   });
+  const [syncUrlDraft, setSyncUrlDraft] = useState(DEFAULT_SYNC_SERVER_URL);
   const [toolStatus, setToolStatus] = useState<ToolStatus | null>(null);
   const [challenges, setChallenges] = useState<readonly ChallengeWithAttempts[]>([]);
+  const [syncRooms, setSyncRooms] = useState<readonly SoulLinkRoomSnapshot[]>([]);
+  const [openRoomId, setOpenRoomId] = useState<string | null>(null);
+  const [roomSetupChallengeId, setRoomSetupChallengeId] = useState<string | null>(null);
+  const [roomSetupTab, setRoomSetupTab] = useState<"create" | "join">("create");
+  const [roomDisplayName, setRoomDisplayName] = useState("");
+  const [roomNameDraft, setRoomNameDraft] = useState("");
+  const [roomCodeDraft, setRoomCodeDraft] = useState("");
+  const [roomSharedDupes, setRoomSharedDupes] = useState(DEFAULT_SOUL_LINK_RULES.sharedDupesClause);
+  const [roomPrimaryType, setRoomPrimaryType] = useState(DEFAULT_SOUL_LINK_RULES.primaryTypeClause);
   const [session, setSession] = useState<LiveSessionStatus | null>(null);
   const [liveState, setLiveState] = useState<LiveGameState | null>(null);
   const [activeTracker, setActiveTracker] = useState<AttemptTrackerView | null>(null);
@@ -58,6 +73,7 @@ export function App() {
   const receivedSessionPush = useRef(false);
   const receivedLivePush = useRef(false);
   const receivedTrackerPush = useRef(false);
+  const receivedSyncPush = useRef(false);
   const prevActiveAttemptRef = useRef<string | null>(null);
   const inspectedAttemptIdRef = useRef<string | null>(null);
 
@@ -67,14 +83,17 @@ export function App() {
 
   const refreshData = useCallback(async () => {
     if (!api) return;
-    const [s, ts, ch] = await Promise.all([
+    const [s, ts, ch, rooms] = await Promise.all([
       api.getSettings(),
       api.checkToolStatus(),
       api.listChallenges(),
+      api.listSyncRooms(),
     ]);
     setSettings(s);
+    setSyncUrlDraft(s.syncServerUrl ?? DEFAULT_SYNC_SERVER_URL);
     setToolStatus(ts);
     setChallenges(ch);
+    setSyncRooms(rooms);
   }, [api]);
 
   useEffect(() => {
@@ -131,6 +150,11 @@ export function App() {
       }
     });
 
+    const unsubSync = api.onSyncRooms((nextRooms) => {
+      receivedSyncPush.current = true;
+      setSyncRooms(nextRooms);
+    });
+
     void api.getSessionStatus().then((initialSess) => {
       if (!cancelled && !receivedSessionPush.current) {
         lastSeenCheckpointPath.current = initialSess.lastCheckpointPath;
@@ -150,6 +174,12 @@ export function App() {
       }
     });
 
+    void api.listSyncRooms().then((initialRooms) => {
+      if (!cancelled && !receivedSyncPush.current) {
+        setSyncRooms(initialRooms);
+      }
+    });
+
     void Promise.all([
       api.getSettings(),
       api.checkToolStatus(),
@@ -158,6 +188,7 @@ export function App() {
     ]).then(([s, ts, ch, traceAvailable]) => {
       if (cancelled) return;
       setSettings(s);
+      setSyncUrlDraft(s.syncServerUrl ?? DEFAULT_SYNC_SERVER_URL);
       setToolStatus(ts);
       setChallenges(ch);
       setHasTrace((prev) => prev || traceAvailable);
@@ -168,6 +199,7 @@ export function App() {
       unsub();
       unsubLive();
       unsubTracker();
+      unsubSync();
     };
   }, [api]);
 
@@ -180,14 +212,16 @@ export function App() {
     );
   }
 
-  const runAction = async (label: string, fn: () => Promise<void>) => {
+  const runAction = async (label: string, fn: () => Promise<void>): Promise<boolean> => {
     setBusy(label);
     setError(null);
     try {
       await fn();
       await refreshData();
+      return true;
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
+      return false;
     } finally {
       setBusy(null);
     }
@@ -301,6 +335,34 @@ export function App() {
     inspectedTracker.view.attemptId === activeTracker.attemptId,
   );
 
+  const syncRoomByChallengeId = new Map(syncRooms.map((r) => [r.challengeId, r]));
+  const activeSessionRoom =
+    activeRunning && session?.challengeId
+      ? (syncRoomByChallengeId.get(session.challengeId) ?? null)
+      : null;
+  const explicitlySelectedRoom = openRoomId
+    ? (syncRooms.find((r) => r.roomId === openRoomId) ?? null)
+    : null;
+  const displayedRoom = explicitlySelectedRoom ?? activeSessionRoom;
+  const displayedRoomChallenge = displayedRoom
+    ? (challenges.find((c) => c.id === displayedRoom.challengeId) ?? null)
+    : null;
+
+  const activeLocalLinkedStatus = activeSessionRoom?.projected.members.find(
+    (m) => m.isLocal,
+  )?.pokemonEffectiveStatus;
+  const linkedDeadLabelsByInstance = new Map<string, "LINKED DEAD" | "RETIRE AFTER BATTLE">();
+  if (activeTracker && activeLocalLinkedStatus) {
+    for (const mon of activeTracker.pokemon) {
+      const eff = activeLocalLinkedStatus[mon.pokemonId];
+      if (eff === "linked_dead") {
+        linkedDeadLabelsByInstance.set(mon.instanceKey, "LINKED DEAD");
+      } else if (eff === "linked_dead_grace") {
+        linkedDeadLabelsByInstance.set(mon.instanceKey, "RETIRE AFTER BATTLE");
+      }
+    }
+  }
+
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100">
       <header className="border-b border-slate-800 bg-slate-900/70 px-6 py-4">
@@ -309,7 +371,7 @@ export function App() {
             <span className="inline-block h-2.5 w-2.5 rounded-full bg-emerald-400" />
             <h1 className="text-lg font-semibold tracking-tight">Lockin</h1>
             <span className="rounded bg-slate-800 px-2 py-0.5 text-xs text-slate-400">
-              Slice 3 • Live Nuzlocke Tracker
+              Slice 4 • Soul Link &amp; Real-Time Sync
             </span>
           </div>
           <div className="flex items-center gap-3">
@@ -453,14 +515,62 @@ export function App() {
                     )
                   : undefined
               }
+              linkedDeadLabelsByInstance={
+                linkedDeadLabelsByInstance.size > 0 ? linkedDeadLabelsByInstance : undefined
+              }
             />
           </section>
+        )}
+
+        {displayedRoom && (
+          <SoulLinkPanel
+            key={`${displayedRoom.roomId}:${displayedRoom.activeRunNumber}`}
+            snapshot={displayedRoom}
+            localAttempts={displayedRoomChallenge?.attempts ?? []}
+            busy={Boolean(busy)}
+            onBindAttempt={(runNumber, attemptId) =>
+              runAction("Binding attempt to Soul Link run...", async () => {
+                await api.bindSyncAttempt({ roomId: displayedRoom.roomId, runNumber, attemptId });
+              })
+            }
+            onStartRun={(boundAttemptId) =>
+              runAction("Starting new Soul Link run...", async () => {
+                await api.startSyncRun({ roomId: displayedRoom.roomId, boundAttemptId });
+              })
+            }
+            onUpdateRules={(rules) =>
+              runAction("Updating Soul Link rules...", async () => {
+                await api.updateSyncRules({ roomId: displayedRoom.roomId, rules });
+              })
+            }
+            onApplyOverride={(runNumber, override) =>
+              runAction("Updating Soul Link pair...", async () => {
+                await api.applySoulLinkOverride({
+                  roomId: displayedRoom.roomId,
+                  runNumber,
+                  override,
+                });
+              })
+            }
+            onLeaveRoom={() =>
+              runAction("Leaving Soul Link room...", async () => {
+                await api.leaveSyncRoom(displayedRoom.roomId);
+                setOpenRoomId(null);
+              })
+            }
+            onClose={
+              activeSessionRoom && displayedRoom.roomId === activeSessionRoom.roomId
+                ? undefined
+                : () => setOpenRoomId(null)
+            }
+          />
         )}
 
         {activeRunning && activeTracker && (
           <TrackerPanel
             title="Live Attempt Tracker"
             view={activeTracker}
+            linkedStatusByPokemonId={activeLocalLinkedStatus}
             busy={Boolean(busy)}
             onCorrect={(payload) => handleApplyCorrection(activeTracker.attemptId, payload)}
           />
@@ -551,6 +661,36 @@ export function App() {
                 {toolStatus?.javaVersion ?? settings.javaPath}
               </p>
             </div>
+          </div>
+
+          <div className="mt-3 flex flex-wrap items-center gap-2 rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2.5 text-xs">
+            <span className="font-semibold text-slate-300">Soul Link Sync Server</span>
+            <input
+              type="text"
+              value={syncUrlDraft}
+              onChange={(e) => setSyncUrlDraft(e.target.value)}
+              placeholder={DEFAULT_SYNC_SERVER_URL}
+              className="min-w-64 flex-1 rounded border border-slate-700 bg-slate-950 px-2.5 py-1 font-mono text-xs text-white placeholder:text-slate-500"
+            />
+            <button
+              type="button"
+              disabled={Boolean(busy)}
+              onClick={() =>
+                void runAction("Saving sync server URL...", async () => {
+                  await api.saveSettings({
+                    ...settings,
+                    syncServerUrl: syncUrlDraft.trim() || DEFAULT_SYNC_SERVER_URL,
+                  });
+                })
+              }
+              className="rounded bg-slate-800 px-3 py-1 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-40"
+            >
+              Save URL
+            </button>
+            <span className="text-[11px] text-slate-500">
+              Local dev: <span className="font-mono">pnpm dev:sync</span> ({DEFAULT_SYNC_SERVER_URL}
+              )
+            </span>
           </div>
         </section>
 
@@ -643,112 +783,267 @@ export function App() {
             </p>
           ) : (
             <div className="mt-3 flex flex-col gap-4">
-              {challenges.map((ch) => (
-                <div key={ch.id} className="rounded-lg border border-slate-800 bg-slate-950/60 p-4">
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <h3 className="text-base font-semibold text-white">{ch.name}</h3>
-                        <span className="rounded bg-slate-800 px-2 py-0.5 text-[11px] uppercase text-slate-300">
-                          {ch.mode === "soul_link" ? "Soul Link" : "Solo"}
-                        </span>
-                        <span className="font-mono text-xs text-slate-400">
-                          {formatGameDisplayName(ch.gameId, ch.language)} [{ch.gameCode}]
-                        </span>
+              {challenges.map((ch) => {
+                const room = syncRoomByChallengeId.get(ch.id);
+                const latestAttempt = ch.attempts[0] ?? null;
+                const isRoomSetupOpen = roomSetupChallengeId === ch.id;
+                return (
+                  <div
+                    key={ch.id}
+                    className="rounded-lg border border-slate-800 bg-slate-950/60 p-4"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <h3 className="text-base font-semibold text-white">{ch.name}</h3>
+                          <span className="rounded bg-slate-800 px-2 py-0.5 text-[11px] uppercase text-slate-300">
+                            {ch.mode === "soul_link" ? "Soul Link" : "Solo"}
+                          </span>
+                          <span className="font-mono text-xs text-slate-400">
+                            {formatGameDisplayName(ch.gameId, ch.language)} [{ch.gameCode}]
+                          </span>
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {ch.mode === "soul_link" && room && (
+                          <button
+                            type="button"
+                            onClick={() => setOpenRoomId(room.roomId)}
+                            className="rounded-lg border border-indigo-500/40 bg-indigo-950/40 px-3 py-1.5 text-xs font-medium text-indigo-200 hover:bg-indigo-900/50"
+                          >
+                            Soul Link: {room.roomCode} ({room.connectionState})
+                          </button>
+                        )}
+                        {ch.mode === "soul_link" && !room && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (isRoomSetupOpen) {
+                                setRoomSetupChallengeId(null);
+                              } else {
+                                setRoomSetupChallengeId(ch.id);
+                                setRoomNameDraft(ch.name);
+                                setRoomCodeDraft("");
+                              }
+                            }}
+                            className="rounded-lg border border-indigo-500/40 bg-indigo-950/40 px-3 py-1.5 text-xs font-medium text-indigo-200 hover:bg-indigo-900/50"
+                          >
+                            {isRoomSetupOpen ? "Cancel Room" : "Create / Join Room"}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={Boolean(busy)}
+                          onClick={() =>
+                            void runAction("Generating fresh randomized attempt...", async () => {
+                              await api.createAttempt(ch.id, Boolean(ch.presetPath));
+                            })
+                          }
+                          className="rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-40"
+                        >
+                          + New Attempt {ch.presetPath ? "(Fresh Seed)" : ""}
+                        </button>
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      disabled={Boolean(busy)}
-                      onClick={() =>
-                        void runAction("Generating fresh randomized attempt...", async () => {
-                          await api.createAttempt(ch.id, Boolean(ch.presetPath));
-                        })
-                      }
-                      className="rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-40"
-                    >
-                      + New Attempt {ch.presetPath ? "(Fresh Seed)" : ""}
-                    </button>
-                  </div>
 
-                  <div className="mt-3 flex flex-col gap-2">
-                    {ch.attempts.map((att) => {
-                      const isThisRunning = session?.attemptId === att.id && activeRunning;
-                      return (
-                        <div
-                          key={att.id}
-                          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-800/80 bg-slate-900/70 px-3 py-2 text-xs"
-                        >
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="font-semibold text-white">
-                              Attempt #{att.attemptNumber}
-                            </span>
-                            <select
-                              aria-label={`Attempt #${att.attemptNumber} status`}
-                              value={att.status}
-                              disabled={Boolean(busy)}
-                              onChange={(e) => {
-                                const v = e.target.value;
-                                const nextStatus: AttemptStatus =
-                                  v === "completed" || v === "failed" ? v : "active";
-                                void runAction("Updating attempt status...", async () => {
-                                  await api.setAttemptStatus(att.id, nextStatus);
-                                });
-                              }}
-                              className="rounded border border-slate-700 bg-slate-800 px-1.5 py-0.5 text-[11px] text-slate-200 disabled:opacity-40"
-                            >
-                              <option value="active">active</option>
-                              <option value="completed">completed</option>
-                              <option value="failed">failed</option>
-                            </select>
-                            {att.randomized && (
-                              <span className="font-mono text-emerald-300">
-                                Seed: {att.randomizerSeed ?? "generated"}
-                              </span>
-                            )}
-                            {att.latestCheckpointAtMs && (
-                              <span className="text-slate-400">
-                                Checkpoint: {formatTime(att.latestCheckpointAtMs)}
-                              </span>
-                            )}
-                          </div>
-                          <div className="flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              disabled={Boolean(busy)}
-                              onClick={() =>
-                                void handleInspectAttempt(
-                                  att.id,
-                                  `${ch.name} • Attempt #${att.attemptNumber}`,
-                                )
-                              }
-                              className="rounded border border-slate-700 bg-slate-800 px-2.5 py-1 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-40"
-                            >
-                              Tracker
-                            </button>
-                            <button
-                              type="button"
-                              disabled={Boolean(busy) || activeRunning || !toolStatus?.bizhawkOk}
-                              onClick={() =>
-                                void runAction("Launching BizHawk...", async () => {
-                                  await api.launchAttempt(att.id);
-                                })
-                              }
-                              className="rounded bg-emerald-600 px-3 py-1 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-40"
-                            >
-                              {isThisRunning
-                                ? "Running"
-                                : att.latestCheckpointPath
-                                  ? "Continue"
-                                  : "Play"}
-                            </button>
-                          </div>
+                    {ch.mode === "soul_link" && !room && isRoomSetupOpen && (
+                      <div className="mt-3 rounded-lg border border-indigo-500/30 bg-indigo-950/20 p-3 text-xs">
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setRoomSetupTab("create")}
+                            className={`rounded px-2.5 py-1 font-medium ${
+                              roomSetupTab === "create"
+                                ? "bg-indigo-600 text-white"
+                                : "bg-slate-800 text-slate-300"
+                            }`}
+                          >
+                            Create Room
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setRoomSetupTab("join")}
+                            className={`rounded px-2.5 py-1 font-medium ${
+                              roomSetupTab === "join"
+                                ? "bg-indigo-600 text-white"
+                                : "bg-slate-800 text-slate-300"
+                            }`}
+                          >
+                            Join by Code
+                          </button>
                         </div>
-                      );
-                    })}
+
+                        <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                          <input
+                            type="text"
+                            value={roomDisplayName}
+                            onChange={(e) => setRoomDisplayName(e.target.value)}
+                            placeholder="Your player name"
+                            className="rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white placeholder:text-slate-500"
+                          />
+                          {roomSetupTab === "create" ? (
+                            <input
+                              type="text"
+                              value={roomNameDraft}
+                              onChange={(e) => setRoomNameDraft(e.target.value)}
+                              placeholder="Room name"
+                              className="rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white placeholder:text-slate-500"
+                            />
+                          ) : (
+                            <input
+                              type="text"
+                              value={roomCodeDraft}
+                              onChange={(e) => setRoomCodeDraft(e.target.value)}
+                              placeholder="Invite code (e.g. K7P9M-2XQ4V)"
+                              className="rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-xs uppercase text-white placeholder:text-slate-500"
+                            />
+                          )}
+                          <button
+                            type="button"
+                            disabled={
+                              Boolean(busy) ||
+                              !roomDisplayName.trim() ||
+                              (roomSetupTab === "create"
+                                ? !roomNameDraft.trim()
+                                : !roomCodeDraft.trim())
+                            }
+                            onClick={() =>
+                              void runAction(
+                                roomSetupTab === "create"
+                                  ? "Creating Soul Link room..."
+                                  : "Joining Soul Link room...",
+                                async () => {
+                                  const createdRoom =
+                                    roomSetupTab === "create"
+                                      ? await api.createSyncRoom({
+                                          challengeId: ch.id,
+                                          roomName: roomNameDraft.trim(),
+                                          displayName: roomDisplayName.trim(),
+                                          boundAttemptId: latestAttempt?.id ?? null,
+                                          rules: {
+                                            sharedDupesClause: roomSharedDupes,
+                                            primaryTypeClause: roomPrimaryType,
+                                          },
+                                        })
+                                      : await api.joinSyncRoom({
+                                          challengeId: ch.id,
+                                          roomCode: roomCodeDraft.trim(),
+                                          displayName: roomDisplayName.trim(),
+                                          boundAttemptId: latestAttempt?.id ?? null,
+                                        });
+                                  setRoomSetupChallengeId(null);
+                                  setOpenRoomId(createdRoom.roomId);
+                                },
+                              )
+                            }
+                            className="rounded bg-indigo-600 px-3 py-1.5 font-semibold text-white hover:bg-indigo-500 disabled:opacity-40"
+                          >
+                            {roomSetupTab === "create" ? "Create & Connect" : "Join & Connect"}
+                          </button>
+                        </div>
+
+                        {roomSetupTab === "create" && (
+                          <div className="mt-2 flex flex-wrap items-center gap-4 text-[11px] text-slate-300">
+                            <label className="flex items-center gap-1.5">
+                              <input
+                                type="checkbox"
+                                checked={roomSharedDupes}
+                                onChange={(e) => setRoomSharedDupes(e.target.checked)}
+                              />
+                              Shared Dupes Clause
+                            </label>
+                            <label className="flex items-center gap-1.5">
+                              <input
+                                type="checkbox"
+                                checked={roomPrimaryType}
+                                onChange={(e) => setRoomPrimaryType(e.target.checked)}
+                              />
+                              Primary-Type Party Clause
+                            </label>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    <div className="mt-3 flex flex-col gap-2">
+                      {ch.attempts.map((att) => {
+                        const isThisRunning = session?.attemptId === att.id && activeRunning;
+                        return (
+                          <div
+                            key={att.id}
+                            className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-800/80 bg-slate-900/70 px-3 py-2 text-xs"
+                          >
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-semibold text-white">
+                                Attempt #{att.attemptNumber}
+                              </span>
+                              <select
+                                aria-label={`Attempt #${att.attemptNumber} status`}
+                                value={att.status}
+                                disabled={Boolean(busy)}
+                                onChange={(e) => {
+                                  const v = e.target.value;
+                                  const nextStatus: AttemptStatus =
+                                    v === "completed" || v === "failed" ? v : "active";
+                                  void runAction("Updating attempt status...", async () => {
+                                    await api.setAttemptStatus(att.id, nextStatus);
+                                  });
+                                }}
+                                className="rounded border border-slate-700 bg-slate-800 px-1.5 py-0.5 text-[11px] text-slate-200 disabled:opacity-40"
+                              >
+                                <option value="active">active</option>
+                                <option value="completed">completed</option>
+                                <option value="failed">failed</option>
+                              </select>
+                              {att.randomized && (
+                                <span className="font-mono text-emerald-300">
+                                  Seed: {att.randomizerSeed ?? "generated"}
+                                </span>
+                              )}
+                              {att.latestCheckpointAtMs && (
+                                <span className="text-slate-400">
+                                  Checkpoint: {formatTime(att.latestCheckpointAtMs)}
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={Boolean(busy)}
+                                onClick={() =>
+                                  void handleInspectAttempt(
+                                    att.id,
+                                    `${ch.name} • Attempt #${att.attemptNumber}`,
+                                  )
+                                }
+                                className="rounded border border-slate-700 bg-slate-800 px-2.5 py-1 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-40"
+                              >
+                                Tracker
+                              </button>
+                              <button
+                                type="button"
+                                disabled={Boolean(busy) || activeRunning || !toolStatus?.bizhawkOk}
+                                onClick={() =>
+                                  void runAction("Launching BizHawk...", async () => {
+                                    await api.launchAttempt(att.id);
+                                  })
+                                }
+                                className="rounded bg-emerald-600 px-3 py-1 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-40"
+                              >
+                                {isThisRunning
+                                  ? "Running"
+                                  : att.latestCheckpointPath
+                                    ? "Continue"
+                                    : "Play"}
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </section>

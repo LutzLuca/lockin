@@ -58,12 +58,14 @@ function PokemonCard({
   highlight = false,
   compact = false,
   markedDead = false,
+  linkedDeadLabel = null,
   badge,
 }: {
   readonly mon: DecodedPartyPokemon;
   readonly highlight?: boolean;
   readonly compact?: boolean;
   readonly markedDead?: boolean;
+  readonly linkedDeadLabel?: "LINKED DEAD" | "RETIRE AFTER BATTLE" | null | undefined;
   readonly badge?: { readonly label: string; readonly tone: string } | null | undefined;
 }) {
   const pct =
@@ -71,17 +73,21 @@ function PokemonCard({
   const fainted = !mon.isEgg && mon.hp === 0;
   const showSpeciesSub =
     !mon.isEgg && mon.displayName.toLowerCase() !== mon.speciesName.toLowerCase();
+  const isHardDead = markedDead || linkedDeadLabel === "LINKED DEAD";
+  const isGrace = !markedDead && linkedDeadLabel === "RETIRE AFTER BATTLE";
 
   return (
     <div
       className={`rounded-lg border px-3 py-2.5 ${
-        markedDead
+        isHardDead
           ? "border-rose-500/60 bg-rose-950/30"
-          : fainted
-            ? "border-rose-500/40 bg-rose-950/20"
-            : highlight
-              ? "border-sky-500/50 bg-sky-950/25"
-              : "border-slate-800 bg-slate-950/70"
+          : isGrace
+            ? "border-amber-500/55 bg-amber-950/25"
+            : fainted
+              ? "border-rose-500/40 bg-rose-950/20"
+              : highlight
+                ? "border-sky-500/50 bg-sky-950/25"
+                : "border-slate-800 bg-slate-950/70"
       }`}
     >
       <div className="flex items-start justify-between gap-2">
@@ -89,7 +95,7 @@ function PokemonCard({
           <div className="flex flex-wrap items-center gap-1.5">
             <span
               className={`truncate text-sm font-semibold ${
-                markedDead ? "text-rose-200 line-through" : "text-white"
+                isHardDead ? "text-rose-200 line-through" : "text-white"
               }`}
             >
               {mon.displayName}
@@ -132,7 +138,17 @@ function PokemonCard({
               DEAD
             </span>
           )}
-          {!markedDead && fainted && (
+          {!markedDead && linkedDeadLabel === "LINKED DEAD" && (
+            <span className="rounded border border-rose-500/45 bg-rose-500/25 px-1.5 py-0.5 text-[10px] font-semibold text-rose-200">
+              LINKED DEAD
+            </span>
+          )}
+          {!markedDead && linkedDeadLabel === "RETIRE AFTER BATTLE" && (
+            <span className="rounded border border-amber-500/45 bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-200">
+              RETIRE AFTER BATTLE
+            </span>
+          )}
+          {!markedDead && !linkedDeadLabel && fainted && (
             <span className="rounded bg-rose-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-rose-300">
               FNT
             </span>
@@ -181,11 +197,15 @@ export function LiveStatePanel({
   liveState,
   encounterHint,
   deadInstanceKeys,
+  linkedDeadLabelsByInstance,
 }: {
   readonly session: LiveSessionStatus;
   readonly liveState: LiveGameState | null;
   readonly encounterHint?: LiveEncounterHint | null | undefined;
   readonly deadInstanceKeys?: ReadonlySet<string> | undefined;
+  readonly linkedDeadLabelsByInstance?:
+    | ReadonlyMap<string, "LINKED DEAD" | "RETIRE AFTER BATTLE">
+    | undefined;
 }) {
   if (!session.memoryProfile) {
     return (
@@ -364,6 +384,7 @@ export function LiveStatePanel({
                 key={`${mon.instanceKey}-${mon.slot}`}
                 mon={mon}
                 markedDead={deadInstanceKeys?.has(mon.instanceKey) ?? false}
+                linkedDeadLabel={linkedDeadLabelsByInstance?.get(mon.instanceKey) ?? null}
               />
             ))}
           </div>
@@ -378,18 +399,19 @@ export function LiveStatePanel({
           <div className="mt-2 flex flex-wrap gap-1.5">
             {liveState.boxedPokemon.map((mon) => {
               const isDead = deadInstanceKeys?.has(mon.instanceKey) ?? false;
+              const linkedLabel = linkedDeadLabelsByInstance?.get(mon.instanceKey) ?? null;
               return (
                 <span
                   key={`${mon.instanceKey}-${mon.box}-${mon.slot}`}
                   className={`rounded border px-2 py-0.5 text-[11px] ${
-                    isDead
+                    isDead || linkedLabel === "LINKED DEAD"
                       ? "border-rose-500/40 bg-rose-950/30 text-rose-200 line-through"
                       : "border-slate-800 bg-slate-900 text-slate-200"
                   }`}
                 >
                   {mon.displayName}
                   {mon.isShiny ? " ★" : ""}
-                  {isDead ? " [DEAD]" : ""}
+                  {isDead ? " [DEAD]" : linkedLabel ? ` [${linkedLabel}]` : ""}
                   <span className="ml-1 text-slate-500">({mon.boxName})</span>
                 </span>
               );

@@ -6,6 +6,7 @@ import type {
   EncounterTrackKind,
   PlayerCorrectionPayload,
   SlotKind,
+  SoulLinkPokemonEffectiveStatus,
   TrackedPokemonView,
 } from "@lockin/domain";
 import { useState } from "react";
@@ -110,11 +111,13 @@ function deriveDefaultAreaKey(mon: TrackedPokemonView): string {
 function PokemonRow({
   mon,
   availableAreas,
+  linkedStatus,
   disabled,
   onCorrect,
 }: {
   readonly mon: TrackedPokemonView;
   readonly availableAreas: readonly AreaChoice[];
+  readonly linkedStatus?: SoulLinkPokemonEffectiveStatus | undefined;
   readonly disabled: boolean;
   readonly onCorrect: (payload: PlayerCorrectionPayload) => Promise<void>;
 }) {
@@ -221,6 +224,16 @@ function PokemonRow({
             {mon.overridden && (
               <span className="text-[10px] text-slate-500" title="Adjusted by player correction">
                 (edited)
+              </span>
+            )}
+            {linkedStatus === "linked_dead" && mon.status === "alive" && (
+              <span className="rounded border border-rose-500/45 bg-rose-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-rose-200">
+                LINKED DEAD
+              </span>
+            )}
+            {linkedStatus === "linked_dead_grace" && mon.status === "alive" && (
+              <span className="rounded border border-amber-500/45 bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-200">
+                RETIRE AFTER BATTLE
               </span>
             )}
           </div>
@@ -557,12 +570,16 @@ function correctionTargetKey(payload: PlayerCorrectionPayload): string {
 export function TrackerPanel({
   title,
   view,
+  linkedStatusByPokemonId,
   busy,
   onCorrect,
   onClose,
 }: {
   readonly title: string;
   readonly view: AttemptTrackerView;
+  readonly linkedStatusByPokemonId?:
+    | Readonly<Record<string, SoulLinkPokemonEffectiveStatus>>
+    | undefined;
   readonly busy: boolean;
   readonly onCorrect: (payload: PlayerCorrectionPayload) => Promise<void>;
   readonly onClose?: (() => void) | undefined;
@@ -713,6 +730,7 @@ export function TrackerPanel({
                 key={mon.pokemonId}
                 mon={mon}
                 availableAreas={view.availableAreas}
+                linkedStatus={linkedStatusByPokemonId?.[mon.pokemonId]}
                 disabled={isTargetDisabled(`pokemon:${mon.pokemonId}`)}
                 onCorrect={runCorrection}
               />
@@ -764,6 +782,7 @@ export function TrackerPanel({
                       key={mon.pokemonId}
                       mon={mon}
                       availableAreas={view.availableAreas}
+                      linkedStatus={linkedStatusByPokemonId?.[mon.pokemonId]}
                       disabled={isTargetDisabled(`pokemon:${mon.pokemonId}`)}
                       onCorrect={runCorrection}
                     />
@@ -781,6 +800,7 @@ export function TrackerPanel({
                       key={mon.pokemonId}
                       mon={mon}
                       availableAreas={view.availableAreas}
+                      linkedStatus={linkedStatusByPokemonId?.[mon.pokemonId]}
                       disabled={isTargetDisabled(`pokemon:${mon.pokemonId}`)}
                       onCorrect={runCorrection}
                     />
@@ -799,6 +819,7 @@ export function TrackerPanel({
                       key={mon.pokemonId}
                       mon={mon}
                       availableAreas={view.availableAreas}
+                      linkedStatus={linkedStatusByPokemonId?.[mon.pokemonId]}
                       disabled={isTargetDisabled(`pokemon:${mon.pokemonId}`)}
                       onCorrect={runCorrection}
                     />

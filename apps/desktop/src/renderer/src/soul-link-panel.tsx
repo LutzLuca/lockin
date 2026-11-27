@@ -1,0 +1,659 @@
+import type {
+  AttemptRecord,
+  SoulLinkGroupStatus,
+  SoulLinkGroupView,
+  SoulLinkMemberProjection,
+  SoulLinkOverridePayload,
+  SoulLinkRoomSnapshot,
+  SoulLinkRules,
+  SyncConnectionState,
+} from "@lockin/domain";
+import { useState } from "react";
+
+const CONNECTION_STYLES: Readonly<Record<SyncConnectionState, { label: string; dot: string }>> = {
+  connected: { label: "Connected", dot: "bg-emerald-400" },
+  connecting: { label: "Connecting…", dot: "bg-sky-400 animate-pulse" },
+  authenticating: { label: "Authenticating…", dot: "bg-sky-400 animate-pulse" },
+  disconnected: { label: "Offline (Local)", dot: "bg-amber-400" },
+  error: { label: "Sync Error", dot: "bg-rose-400" },
+};
+
+const GROUP_STATUS_STYLES: Readonly<Record<SoulLinkGroupStatus, { label: string; badge: string }>> =
+  {
+    linked: {
+      label: "Linked",
+      badge: "border-emerald-500/35 bg-emerald-500/15 text-emerald-300",
+    },
+    waiting_partner: {
+      label: "Waiting",
+      badge: "border-sky-500/35 bg-sky-500/15 text-sky-300",
+    },
+    linked_dead: {
+      label: "Linked Dead",
+      badge: "border-rose-500/40 bg-rose-500/20 text-rose-200",
+    },
+    broken_failed: {
+      label: "Broken",
+      badge: "border-rose-500/35 bg-rose-950/50 text-rose-300",
+    },
+    ignored: {
+      label: "Ignored",
+      badge: "border-slate-700 bg-slate-800 text-slate-400",
+    },
+  };
+
+function MemberPresenceCard({
+  member,
+  showPrimaryTypes,
+}: {
+  readonly member: SoulLinkMemberProjection;
+  readonly showPrimaryTypes: boolean;
+}) {
+  const telemetry = member.telemetry;
+  const sceneText = !telemetry
+    ? member.connected
+      ? "Online (idle)"
+      : "Offline"
+    : telemetry.scene === "battle"
+      ? `In Battle${telemetry.battle ? ` (${telemetry.battle.kind})` : ""}`
+      : telemetry.scene === "overworld"
+        ? "Overworld"
+        : telemetry.scene === "title"
+          ? "Title"
+          : "Booting";
+
+  return (
+    <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-3 text-xs">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <span
+            className={`inline-block h-2 w-2 shrink-0 rounded-full ${
+              member.connected ? "bg-emerald-400" : "bg-slate-600"
+            }`}
+          />
+          <span className="truncate font-semibold text-white">{member.displayName}</span>
+          {member.isLocal && (
+            <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300">
+              You
+            </span>
+          )}
+        </div>
+        <div className="flex shrink-0 items-center gap-2 font-mono text-[11px] text-slate-400">
+          {telemetry?.badgeCount !== null && telemetry?.badgeCount !== undefined && (
+            <span>Badges {telemetry.badgeCount}/8</span>
+          )}
+          <span className="text-slate-500">{sceneText}</span>
+        </div>
+      </div>
+
+      {telemetry?.areaName && (
+        <div className="mt-1 text-[11px] text-slate-400">
+          Location: <span className="text-slate-200">{telemetry.areaName}</span>
+          {telemetry.battle && telemetry.battle.enemies.length > 0 && (
+            <span className="ml-2 text-sky-300">
+              • vs{" "}
+              {telemetry.battle.enemies
+                .map((e) => `${e.speciesName}${e.isShiny ? " ★" : ""} Lv.${e.level}`)
+                .join(", ")}
+            </span>
+          )}
+        </div>
+      )}
+
+      {telemetry && telemetry.party.length > 0 && (
+        <div className="mt-2 flex flex-wrap gap-1.5">
+          {telemetry.party.map((mon) => {
+            const fainted = !mon.isEgg && mon.hp === 0;
+            return (
+              <span
+                key={`${mon.instanceKey}-${mon.slot}`}
+                className={`rounded border px-2 py-0.5 text-[11px] ${
+                  fainted
+                    ? "border-rose-500/40 bg-rose-950/30 text-rose-200"
+                    : "border-slate-800 bg-slate-900 text-slate-200"
+                }`}
+              >
+                {mon.displayName}
+                {mon.isShiny ? " ★" : ""}
+                {!mon.isEgg ? ` Lv.${mon.level}` : " (Egg)"}
+                {showPrimaryTypes && mon.primaryTypeName ? (
+                  <span className="ml-1 text-slate-400">[{mon.primaryTypeName}]</span>
+                ) : null}
+              </span>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function GroupRow({
+  group,
+  members,
+  disabled,
+  onOverride,
+}: {
+  readonly group: SoulLinkGroupView;
+  readonly members: readonly SoulLinkMemberProjection[];
+  readonly disabled: boolean;
+  readonly onOverride: (override: SoulLinkOverridePayload) => Promise<boolean>;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [targetMemberId, setTargetMemberId] = useState<string>(() => members[0]?.memberId ?? "");
+  const [selectedPokemonId, setSelectedPokemonId] = useState<string>("");
+
+  const statusStyle = GROUP_STATUS_STYLES[group.status];
+  const selectedMember = members.find((m) => m.memberId === targetMemberId) ?? members[0];
+  const candidatePokemon =
+    selectedMember?.tracker?.pokemon.filter((m) => m.status !== "ignored") ?? [];
+  const effectivePokemonId = candidatePokemon.some((m) => m.pokemonId === selectedPokemonId)
+    ? selectedPokemonId
+    : "";
+
+  const handleAssign = async () => {
+    if (!selectedMember?.boundAttemptId || !effectivePokemonId) return;
+    const ok = await onOverride({
+      action: "assign_group_member",
+      groupId: group.groupId,
+      label: group.label,
+      memberId: selectedMember.memberId,
+      attemptId: selectedMember.boundAttemptId,
+      pokemonId: effectivePokemonId,
+    });
+    if (ok) {
+      setSelectedPokemonId("");
+      setEditing(false);
+    }
+  };
+
+  return (
+    <div
+      className={`rounded-lg border px-3 py-2.5 text-xs ${
+        group.status === "linked_dead"
+          ? "border-rose-500/35 bg-rose-950/15"
+          : group.status === "broken_failed"
+            ? "border-rose-500/25 bg-rose-950/10"
+            : group.status === "ignored"
+              ? "border-slate-800 bg-slate-950/30 opacity-65"
+              : "border-slate-800 bg-slate-950/60"
+      }`}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="font-semibold text-white">{group.label}</span>
+          <span
+            className={`rounded border px-1.5 py-0.5 text-[10px] font-medium ${statusStyle.badge}`}
+          >
+            {statusStyle.label}
+          </span>
+          {group.overridden && <span className="text-[10px] text-slate-500">(edited)</span>}
+          {group.brokenReason && (
+            <span className="text-[11px] text-rose-300/90">{group.brokenReason}</span>
+          )}
+        </div>
+        <button
+          type="button"
+          disabled={disabled}
+          onClick={() => setEditing((prev) => !prev)}
+          className="rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-[11px] text-slate-300 hover:bg-slate-800 disabled:opacity-40"
+        >
+          {editing ? "Close" : "Adjust Link"}
+        </button>
+      </div>
+
+      <div className="mt-2 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+        {group.members.map((slot) => (
+          <div
+            key={slot.memberId}
+            className="flex items-center justify-between gap-2 rounded border border-slate-800/80 bg-slate-900/60 px-2.5 py-1.5"
+          >
+            <div className="min-w-0">
+              <div className="text-[10px] uppercase tracking-wider text-slate-500">
+                {slot.displayName}
+              </div>
+              {slot.pokemonId ? (
+                <div className="truncate font-medium text-slate-100">
+                  <span
+                    className={
+                      slot.status === "dead" || slot.status === "linked_dead"
+                        ? "text-rose-200 line-through"
+                        : slot.status === "linked_dead_grace"
+                          ? "text-amber-200"
+                          : "text-white"
+                    }
+                  >
+                    {slot.displayNameMon}
+                  </span>
+                  {slot.isShiny ? " ★" : ""}
+                  {slot.speciesName &&
+                  slot.displayNameMon &&
+                  slot.speciesName.toLowerCase() !== slot.displayNameMon.toLowerCase() ? (
+                    <span className="ml-1 text-[11px] text-slate-400">({slot.speciesName})</span>
+                  ) : null}
+                </div>
+              ) : slot.status === "failed" ? (
+                <div className="text-[11px] text-rose-300">
+                  Missed {slot.failedSpeciesName ?? "encounter"}
+                </div>
+              ) : (
+                <div className="text-[11px] text-slate-500">Not caught yet</div>
+              )}
+            </div>
+
+            <div className="flex shrink-0 items-center gap-1">
+              {slot.status === "dead" && (
+                <span className="rounded bg-rose-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-rose-200">
+                  DEAD
+                </span>
+              )}
+              {slot.status === "linked_dead" && (
+                <span className="rounded bg-rose-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-rose-200">
+                  LINKED DEAD
+                </span>
+              )}
+              {slot.status === "linked_dead_grace" && (
+                <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-200">
+                  RETIRE AFTER BATTLE
+                </span>
+              )}
+              {slot.pokemonId && slot.attemptId && editing && (
+                <button
+                  type="button"
+                  disabled={disabled}
+                  onClick={() =>
+                    void onOverride({
+                      action: "unlink_pokemon",
+                      memberId: slot.memberId,
+                      attemptId: slot.attemptId ?? "",
+                      pokemonId: slot.pokemonId ?? "",
+                    })
+                  }
+                  className="rounded border border-slate-700 bg-slate-950 px-1.5 py-0.5 text-[10px] text-slate-300 hover:bg-slate-800"
+                >
+                  Unlink
+                </button>
+              )}
+            </div>
+          </div>
+        ))}
+      </div>
+
+      {editing && (
+        <div className="mt-2.5 flex flex-wrap items-center gap-2 border-t border-slate-800 pt-2">
+          <span className="text-[11px] text-slate-400">Assign:</span>
+          <select
+            value={selectedMember?.memberId ?? ""}
+            disabled={disabled}
+            onChange={(e) => {
+              setTargetMemberId(e.target.value);
+              setSelectedPokemonId("");
+            }}
+            className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] text-white"
+          >
+            {members.map((m) => (
+              <option key={m.memberId} value={m.memberId}>
+                {m.displayName}
+              </option>
+            ))}
+          </select>
+          <select
+            value={effectivePokemonId}
+            disabled={disabled || candidatePokemon.length === 0}
+            onChange={(e) => setSelectedPokemonId(e.target.value)}
+            className="max-w-52 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] text-white"
+          >
+            <option value="">Choose Pokémon…</option>
+            {candidatePokemon.map((mon) => (
+              <option key={mon.pokemonId} value={mon.pokemonId}>
+                {mon.displayName}
+                {mon.isShiny ? " ★" : ""} ({mon.currentSpeciesName})
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            disabled={disabled || !effectivePokemonId}
+            onClick={() => void handleAssign()}
+            className="rounded bg-sky-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-sky-500 disabled:opacity-40"
+          >
+            Pair Here
+          </button>
+
+          <span className="ml-auto flex items-center gap-1.5">
+            {group.status !== "linked" && (
+              <button
+                type="button"
+                disabled={disabled}
+                onClick={() =>
+                  void onOverride({
+                    action: "override_group_status",
+                    groupId: group.groupId,
+                    status: "active",
+                    reason: null,
+                  })
+                }
+                className="rounded border border-emerald-500/35 bg-emerald-950/35 px-2 py-1 text-[11px] text-emerald-200 hover:bg-emerald-900/40"
+              >
+                Mark Active
+              </button>
+            )}
+            {group.status !== "ignored" && (
+              <button
+                type="button"
+                disabled={disabled}
+                onClick={() =>
+                  void onOverride({
+                    action: "override_group_status",
+                    groupId: group.groupId,
+                    status: "ignored",
+                    reason: null,
+                  })
+                }
+                className="rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-400 hover:bg-slate-800"
+              >
+                Ignore Pair
+              </button>
+            )}
+          </span>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function createCustomGroupId(): string {
+  return `custom:${crypto.randomUUID()}`;
+}
+
+export function SoulLinkPanel({
+  snapshot,
+  localAttempts,
+  busy,
+  onBindAttempt,
+  onStartRun,
+  onUpdateRules,
+  onApplyOverride,
+  onLeaveRoom,
+  onClose,
+}: {
+  readonly snapshot: SoulLinkRoomSnapshot;
+  readonly localAttempts: readonly AttemptRecord[];
+  readonly busy: boolean;
+  readonly onBindAttempt: (runNumber: number, attemptId: string) => Promise<boolean>;
+  readonly onStartRun: (boundAttemptId: string | null) => Promise<boolean>;
+  readonly onUpdateRules: (rules: SoulLinkRules) => Promise<boolean>;
+  readonly onApplyOverride: (
+    runNumber: number,
+    override: SoulLinkOverridePayload,
+  ) => Promise<boolean>;
+  readonly onLeaveRoom: () => Promise<boolean>;
+  readonly onClose?: (() => void) | undefined;
+}) {
+  const [copied, setCopied] = useState(false);
+  const [confirmLeave, setConfirmLeave] = useState(false);
+  const [customLabel, setCustomLabel] = useState("");
+  const [customMonId, setCustomMonId] = useState("");
+
+  const connStyle = CONNECTION_STYLES[snapshot.connectionState];
+  const isOffline = snapshot.connectionState !== "connected";
+  const projected = snapshot.projected;
+  const activeMembers = projected.members.filter((m) => m.leftAtMs === null);
+  const localMember = projected.members.find((m) => m.isLocal);
+  const localUnignoredMons =
+    localMember?.tracker?.pokemon.filter((m) => m.status !== "ignored") ?? [];
+
+  const handleCopyCode = () => {
+    void navigator.clipboard.writeText(snapshot.roomCode).then(() => {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
+    });
+  };
+
+  const handleCreateCustomGroup = async () => {
+    if (!localMember?.boundAttemptId || !customMonId) return;
+    const label = customLabel.trim() || "Custom Link";
+    const groupId = createCustomGroupId();
+    const ok = await onApplyOverride(snapshot.activeRunNumber, {
+      action: "assign_group_member",
+      groupId,
+      label,
+      memberId: localMember.memberId,
+      attemptId: localMember.boundAttemptId,
+      pokemonId: customMonId,
+    });
+    if (ok) {
+      setCustomLabel("");
+      setCustomMonId("");
+    }
+  };
+
+  return (
+    <section className="rounded-xl border border-indigo-500/35 bg-slate-900/75 p-5">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="text-sm font-semibold uppercase tracking-wider text-indigo-300">
+              Soul Link — {snapshot.roomName}
+            </h2>
+            <button
+              type="button"
+              onClick={handleCopyCode}
+              title="Copy room invite code"
+              className="rounded border border-indigo-500/40 bg-indigo-950/50 px-2 py-0.5 font-mono text-xs font-semibold text-indigo-200 hover:bg-indigo-900/50"
+            >
+              {snapshot.roomCode} {copied ? "✓" : "Copy"}
+            </button>
+            <span className="flex items-center gap-1.5 rounded-full border border-slate-700 bg-slate-950/70 px-2 py-0.5 text-[11px] text-slate-300">
+              <span className={`inline-block h-2 w-2 rounded-full ${connStyle.dot}`} />
+              {connStyle.label}
+            </span>
+            <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-[11px] text-slate-300">
+              Run #{snapshot.activeRunNumber}
+            </span>
+          </div>
+          <p className="mt-1 text-xs text-slate-400">
+            Server: <span className="font-mono text-slate-300">{snapshot.serverUrl}</span> • Synced
+            seq #{projected.appliedServerSeq} • {activeMembers.length} active player
+            {activeMembers.length === 1 ? "" : "s"}
+          </p>
+          {snapshot.lastError && (
+            <p className="mt-1 text-xs text-amber-300">{snapshot.lastError}</p>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {localAttempts.length > 0 && (
+            <select
+              aria-label="Bound local attempt"
+              disabled={busy || isOffline}
+              value={localMember?.boundAttemptId ?? ""}
+              onChange={(e) => {
+                if (e.target.value) {
+                  void onBindAttempt(snapshot.activeRunNumber, e.target.value);
+                }
+              }}
+              className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-200 disabled:opacity-40"
+            >
+              <option value="">Bind local attempt…</option>
+              {localAttempts.map((att) => (
+                <option key={att.id} value={att.id}>
+                  Local Attempt #{att.attemptNumber} ({att.status})
+                </option>
+              ))}
+            </select>
+          )}
+          <button
+            type="button"
+            disabled={busy || isOffline}
+            onClick={() => void onStartRun(null)}
+            className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-40"
+          >
+            + Start Run #{snapshot.activeRunNumber + 1}
+          </button>
+          {confirmLeave ? (
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  setConfirmLeave(false);
+                  void onLeaveRoom();
+                }}
+                className="rounded-lg bg-rose-600 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-rose-500"
+              >
+                Confirm Leave
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmLeave(false)}
+                className="rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs text-slate-300"
+              >
+                Cancel
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => setConfirmLeave(true)}
+              className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-400 hover:text-rose-300"
+            >
+              Leave
+            </button>
+          )}
+          {onClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-400 hover:text-white"
+            >
+              Hide
+            </button>
+          )}
+        </div>
+      </div>
+
+      <div className="mt-3 flex flex-wrap items-center gap-4 text-xs text-slate-300">
+        <label className="flex items-center gap-2">
+          <input
+            type="checkbox"
+            disabled={busy || isOffline}
+            checked={projected.rules.sharedDupesClause}
+            onChange={(e) =>
+              void onUpdateRules({
+                ...projected.rules,
+                sharedDupesClause: e.target.checked,
+              })
+            }
+          />
+          Shared Dupes Clause
+        </label>
+        <label className="flex items-center gap-2">
+          <input
+            type="checkbox"
+            disabled={busy || isOffline}
+            checked={projected.rules.primaryTypeClause}
+            onChange={(e) =>
+              void onUpdateRules({
+                ...projected.rules,
+                primaryTypeClause: e.target.checked,
+              })
+            }
+          />
+          Primary-Type Party Clause
+        </label>
+        {projected.rules.primaryTypeClause && projected.primaryTypeCoveragePartial && (
+          <span className="text-[11px] text-slate-400">
+            (Partial type coverage — waiting for offline/unknown party telemetry)
+          </span>
+        )}
+      </div>
+
+      {projected.warnings.length > 0 && (
+        <div className="mt-3 flex flex-col gap-1 rounded-lg border border-amber-500/35 bg-amber-950/25 px-3.5 py-2.5 text-xs text-amber-200">
+          {projected.warnings.map((w) => (
+            <div key={`${w.code}-${w.pokemonId ?? w.groupId ?? w.primaryTypeName ?? w.message}`}>
+              {w.code === "linked_dead_grace" ? "ℹ" : "⚠"} {w.message}
+            </div>
+          ))}
+        </div>
+      )}
+
+      <div className="mt-4 grid gap-2.5 md:grid-cols-2 lg:grid-cols-3">
+        {activeMembers.map((member) => (
+          <MemberPresenceCard
+            key={member.memberId}
+            member={member}
+            showPrimaryTypes={projected.rules.primaryTypeClause}
+          />
+        ))}
+      </div>
+
+      <div className="mt-4">
+        <div className="mb-2 flex items-center justify-between">
+          <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+            Linked Pairs ({projected.groups.length})
+          </h3>
+          <span className="text-[11px] text-slate-500">
+            Shared excluded families: {projected.sharedExcludedFamilyRootIds.length}
+          </span>
+        </div>
+
+        {projected.groups.length === 0 ? (
+          <p className="text-xs text-slate-500">
+            No linked encounters recorded in Run #{snapshot.activeRunNumber} yet. Bind your active
+            attempt and start playing to auto-link Starter &amp; Route encounters.
+          </p>
+        ) : (
+          <div className="flex flex-col gap-2">
+            {projected.groups.map((group) => (
+              <GroupRow
+                key={group.groupId}
+                group={group}
+                members={activeMembers}
+                disabled={busy || isOffline}
+                onOverride={(ov) => onApplyOverride(snapshot.activeRunNumber, ov)}
+              />
+            ))}
+          </div>
+        )}
+
+        {localMember?.boundAttemptId && localUnignoredMons.length > 0 && (
+          <div className="mt-3 flex flex-wrap items-center gap-2 rounded-lg border border-slate-800/80 bg-slate-950/40 px-3 py-2 text-xs">
+            <span className="text-[11px] text-slate-400">Create custom link group:</span>
+            <input
+              type="text"
+              value={customLabel}
+              disabled={busy || isOffline}
+              onChange={(e) => setCustomLabel(e.target.value)}
+              placeholder="Label (e.g. Gift Egg)"
+              className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] text-white placeholder:text-slate-500"
+            />
+            <select
+              value={customMonId}
+              disabled={busy || isOffline}
+              onChange={(e) => setCustomMonId(e.target.value)}
+              className="max-w-52 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] text-white"
+            >
+              <option value="">Choose your Pokémon…</option>
+              {localUnignoredMons.map((m) => (
+                <option key={m.pokemonId} value={m.pokemonId}>
+                  {m.displayName} ({m.currentSpeciesName})
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              disabled={busy || isOffline || !customMonId}
+              onClick={() => void handleCreateCustomGroup()}
+              className="rounded bg-indigo-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-indigo-500 disabled:opacity-40"
+            >
+              + Add Group
+            </button>
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}
