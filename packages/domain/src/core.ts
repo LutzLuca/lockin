@@ -679,6 +679,29 @@ export function formatSlotKey(key: LinkSlotKey): string {
   return `${key.areaKey}:${key.kind}:${key.index}`;
 }
 
+export function formatFailedEncounterReason(
+  outcome: BattleOutcome | null | undefined,
+  speciesName: string,
+  actorName?: string,
+): string {
+  if (outcome === "win") {
+    return actorName ? `${actorName} defeated ${speciesName}` : `Defeated ${speciesName}`;
+  }
+  if (outcome === "fled") {
+    return actorName ? `${actorName} fled from ${speciesName}` : `Fled from ${speciesName}`;
+  }
+  if (outcome === "enemy_fled") {
+    return actorName ? `${speciesName} fled from ${actorName}` : `${speciesName} fled`;
+  }
+  if (outcome === "lose") {
+    return actorName ? `${actorName} lost to ${speciesName}` : `Lost to ${speciesName}`;
+  }
+  if (outcome === "draw") {
+    return actorName ? `${actorName} drew with ${speciesName}` : `Drew with ${speciesName}`;
+  }
+  return actorName ? `${actorName} missed ${speciesName}` : `Missed ${speciesName}`;
+}
+
 export function formatGameDisplayName(gameId: GameId, language: RomLanguage): string {
   const names: Record<GameId, string> = {
     firered: "Pokemon FireRed",

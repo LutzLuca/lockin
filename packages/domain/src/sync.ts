@@ -8,6 +8,7 @@ import {
   NonEmptyStringSchema,
   PokemonStatusConditionSchema,
   type AttemptTrackerView,
+  type BattleOutcome,
   type SoulLinkPokemonEffectiveStatus,
 } from "./core.ts";
 
@@ -422,6 +423,7 @@ export interface SoulLinkGroupMemberSlot {
   readonly isShiny: boolean;
   readonly status: SoulLinkPokemonEffectiveStatus | "empty" | "failed";
   readonly failedSpeciesName: string | null;
+  readonly failedOutcome: BattleOutcome | null;
   readonly isManualOverride: boolean;
   readonly linkedDeathSourceMemberName: string | null;
   readonly linkedDeathSourceMonName: string | null;

@@ -1,13 +1,14 @@
-import type {
-  AreaChoice,
-  AreaSlotStatus,
-  AreaSlotView,
-  AttemptTrackerView,
-  EncounterTrackKind,
-  PlayerCorrectionPayload,
-  SlotKind,
-  SoulLinkPokemonEffectiveStatus,
-  TrackedPokemonView,
+import {
+  formatFailedEncounterReason,
+  type AreaChoice,
+  type AreaSlotStatus,
+  type AreaSlotView,
+  type AttemptTrackerView,
+  type EncounterTrackKind,
+  type PlayerCorrectionPayload,
+  type SlotKind,
+  type SoulLinkPokemonEffectiveStatus,
+  type TrackedPokemonView,
 } from "@lockin/domain";
 import { useState } from "react";
 
@@ -467,8 +468,11 @@ function AreaSlotRow({
             )}
             {slot.failedEncounter && (
               <span className="text-rose-300">
-                Missed: {slot.failedEncounter.speciesName} Lv.{slot.failedEncounter.level} (
-                {slot.failedEncounter.outcome})
+                {formatFailedEncounterReason(
+                  slot.failedEncounter.outcome,
+                  slot.failedEncounter.speciesName,
+                )}{" "}
+                Lv.{slot.failedEncounter.level}
               </span>
             )}
             {alts.length > 0 && (

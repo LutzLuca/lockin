@@ -1,5 +1,6 @@
 import {
   DEFAULT_SOUL_LINK_RULES,
+  formatFailedEncounterReason,
   type AreaChoice,
   type AreaSlotView,
   type AttemptEventRecord,
@@ -1046,6 +1047,7 @@ export function projectSoulLinkWithLive(
             isShiny: mon.isShiny,
             status: effectiveStatus,
             failedSpeciesName: null,
+            failedOutcome: null,
             isManualOverride: group.manualMembers.has(member.memberId),
             linkedDeathSourceMemberName: cause?.sourceMemberName ?? null,
             linkedDeathSourceMonName: cause?.sourcePokemonName ?? null,
@@ -1059,7 +1061,11 @@ export function projectSoulLinkWithLive(
         if (!failedByMemberName) {
           failedByMemberName = member.displayName;
           failedReason = areaSlot.failedEncounter
-            ? `${member.displayName} missed ${areaSlot.failedEncounter.speciesName}`
+            ? formatFailedEncounterReason(
+                areaSlot.failedEncounter.outcome,
+                areaSlot.failedEncounter.speciesName,
+                member.displayName,
+              )
             : `${member.displayName} failed this encounter`;
         }
         memberSlots.push({
@@ -1072,6 +1078,7 @@ export function projectSoulLinkWithLive(
           isShiny: false,
           status: "failed",
           failedSpeciesName: areaSlot.failedEncounter?.speciesName ?? null,
+          failedOutcome: areaSlot.failedEncounter?.outcome ?? null,
           isManualOverride: false,
           linkedDeathSourceMemberName: null,
           linkedDeathSourceMonName: null,
@@ -1090,6 +1097,7 @@ export function projectSoulLinkWithLive(
         isShiny: false,
         status: "empty",
         failedSpeciesName: null,
+        failedOutcome: null,
         isManualOverride: false,
         linkedDeathSourceMemberName: null,
         linkedDeathSourceMonName: null,

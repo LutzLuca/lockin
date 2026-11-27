@@ -1,12 +1,13 @@
-import type {
-  AttemptRecord,
-  SoulLinkGroupStatus,
-  SoulLinkGroupView,
-  SoulLinkMemberProjection,
-  SoulLinkOverridePayload,
-  SoulLinkRoomSnapshot,
-  SoulLinkRules,
-  SyncConnectionState,
+import {
+  formatFailedEncounterReason,
+  type AttemptRecord,
+  type SoulLinkGroupStatus,
+  type SoulLinkGroupView,
+  type SoulLinkMemberProjection,
+  type SoulLinkOverridePayload,
+  type SoulLinkRoomSnapshot,
+  type SoulLinkRules,
+  type SyncConnectionState,
 } from "@lockin/domain";
 import { useState } from "react";
 
@@ -234,7 +235,9 @@ function GroupRow({
                 </div>
               ) : slot.status === "failed" ? (
                 <div className="text-[11px] text-rose-300">
-                  Missed {slot.failedSpeciesName ?? "encounter"}
+                  {slot.failedSpeciesName
+                    ? formatFailedEncounterReason(slot.failedOutcome, slot.failedSpeciesName)
+                    : "Failed encounter"}
                 </div>
               ) : (
                 <div className="text-[11px] text-slate-500">Not caught yet</div>
