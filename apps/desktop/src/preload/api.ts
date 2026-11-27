@@ -1,16 +1,23 @@
 import type {
+  ApplySoulLinkOverrideInput,
   AttemptRecord,
   AttemptStatus,
   AttemptTrackerView,
+  BindSyncAttemptInput,
   ChallengeWithAttempts,
   CreateChallengeInput,
+  CreateSyncRoomInput,
   FilePickerKind,
+  JoinSyncRoomInput,
   LiveGameState,
   LiveSessionStatus,
   PlayerCorrectionPayload,
   RomIdentity,
+  SoulLinkRoomSnapshot,
+  StartSyncRunInput,
   ToolSettings,
   ToolStatus,
+  UpdateSyncRulesInput,
 } from "@lockin/domain";
 
 export interface LockinDesktopApi {
@@ -40,6 +47,17 @@ export interface LockinDesktopApi {
     attemptId: string,
     payload: PlayerCorrectionPayload,
   ) => Promise<AttemptTrackerView>;
+  readonly listSyncRooms: () => Promise<readonly SoulLinkRoomSnapshot[]>;
+  readonly createSyncRoom: (input: CreateSyncRoomInput) => Promise<SoulLinkRoomSnapshot>;
+  readonly joinSyncRoom: (input: JoinSyncRoomInput) => Promise<SoulLinkRoomSnapshot>;
+  readonly leaveSyncRoom: (roomId: string) => Promise<void>;
+  readonly bindSyncAttempt: (input: BindSyncAttemptInput) => Promise<SoulLinkRoomSnapshot>;
+  readonly startSyncRun: (input: StartSyncRunInput) => Promise<SoulLinkRoomSnapshot>;
+  readonly updateSyncRules: (input: UpdateSyncRulesInput) => Promise<SoulLinkRoomSnapshot>;
+  readonly applySoulLinkOverride: (
+    input: ApplySoulLinkOverrideInput,
+  ) => Promise<SoulLinkRoomSnapshot>;
+  readonly onSyncRooms: (listener: (rooms: readonly SoulLinkRoomSnapshot[]) => void) => () => void;
   readonly hasDebugTrace: () => Promise<boolean>;
   readonly exportDebugTrace: () => Promise<string | null>;
 }

@@ -3,9 +3,12 @@ import {
   AttemptEventSourceSchema,
   AttemptStatusSchema,
   ChallengeModeSchema,
+  DEFAULT_SYNC_SERVER_URL,
   GameIdSchema,
   GameSystemSchema,
   RomLanguageSchema,
+  RoomLogPayloadSchema,
+  SoulLinkRulesSchema,
   type AttemptEventPayload,
   type AttemptEventRecord,
   type AttemptEventSource,
@@ -13,6 +16,11 @@ import {
   type AttemptStatus,
   type ChallengeRecord,
   type ChallengeWithAttempts,
+  type MemberRunBinding,
+  type RoomLogEntry,
+  type RoomMemberInfo,
+  type SoulLinkBattleGraceRecord,
+  type SoulLinkRules,
   type ToolSettings,
 } from "@lockin/domain";
 import { Context, Effect, Layer, Option, Schema } from "effect";
@@ -77,6 +85,7 @@ const AttemptEventRowSchema = Schema.Struct({
   source: AttemptEventSourceSchema,
   epoch: Schema.NullOr(Schema.Number),
   frame: Schema.NullOr(Schema.Number),
+  observedServerSeq: Schema.Number,
   payload: Schema.fromJsonString(AttemptEventPayloadSchema),
   createdAtMs: Schema.Number,
 });
@@ -89,6 +98,7 @@ const InsertAttemptEventInputSchema = Schema.Struct({
   eventType: Schema.String,
   epoch: Schema.NullOr(Schema.Number),
   frame: Schema.NullOr(Schema.Number),
+  observedServerSeq: Schema.Number,
   payloadJson: Schema.String,
   createdAtMs: Schema.Number,
 });
@@ -97,13 +107,69 @@ const MaxEventSeqRowSchema = Schema.Struct({
   maxSeq: Schema.NullOr(Schema.Number),
 });
 
+const TableInfoRowSchema = Schema.Struct({
+  name: Schema.String,
+});
+
+const SyncRoomRowSchema = Schema.Struct({
+  id: Schema.String,
+  challengeId: Schema.String,
+  serverUrl: Schema.String,
+  roomCode: Schema.String,
+  roomName: Schema.String,
+  hostMemberId: Schema.String,
+  rules: Schema.fromJsonString(SoulLinkRulesSchema),
+  activeRunNumber: Schema.Number,
+  localMemberId: Schema.String,
+  localMemberToken: Schema.String,
+  localDisplayName: Schema.String,
+  createRequestId: Schema.NullOr(Schema.String),
+  appliedServerSeq: Schema.Number,
+  createdAtMs: Schema.Number,
+  updatedAtMs: Schema.Number,
+});
+export type SyncRoomRecord = Schema.Schema.Type<typeof SyncRoomRowSchema>;
+
+const SyncMemberRowSchema = Schema.Struct({
+  memberId: Schema.String,
+  displayName: Schema.String,
+  joinedAtMs: Schema.Number,
+  leftAtMs: Schema.NullOr(Schema.Number),
+});
+
+const SyncBindingRowSchema = Schema.Struct({
+  runNumber: Schema.Number,
+  memberId: Schema.String,
+  attemptId: Schema.String,
+  ackedClientSeq: Schema.Number,
+  updatedAtMs: Schema.Number,
+});
+export type SyncRoomBindingRecord = Schema.Schema.Type<typeof SyncBindingRowSchema>;
+
+const SyncLogRowSchema = Schema.Struct({
+  serverSeq: Schema.Number,
+  entryId: Schema.String,
+  payload: Schema.fromJsonString(RoomLogPayloadSchema),
+  receivedAtMs: Schema.Number,
+});
+
+const SyncBattleGraceRowSchema = Schema.Struct({
+  deathEventId: Schema.String,
+  memberId: Schema.String,
+  pokemonId: Schema.String,
+  battleId: Schema.String,
+});
+
 const encodeEventPayloadJson = Schema.encodeSync(Schema.fromJsonString(AttemptEventPayloadSchema));
+const encodeRoomLogPayloadJson = Schema.encodeSync(Schema.fromJsonString(RoomLogPayloadSchema));
+const encodeSoulLinkRulesJson = Schema.encodeSync(Schema.fromJsonString(SoulLinkRulesSchema));
 
 export interface NewAttemptEventInput {
   readonly id: string;
   readonly source: AttemptEventSource;
   readonly epoch: number | null;
   readonly frame: number | null;
+  readonly observedServerSeq?: number;
   readonly createdAtMs: number;
   readonly payload: AttemptEventPayload;
 }
@@ -129,7 +195,7 @@ const makeLockinDb = Effect.gen(function* () {
     Result: SettingRowSchema,
     execute: () => sql`
       SELECT key, value FROM settings
-      WHERE key IN ('bizhawkPath', 'randomizerJarPath', 'javaPath')
+      WHERE key IN ('bizhawkPath', 'randomizerJarPath', 'javaPath', 'syncServerUrl')
     `,
   });
 
@@ -294,11 +360,37 @@ const makeLockinDb = Effect.gen(function* () {
         source,
         epoch,
         frame,
+        observed_server_seq AS observedServerSeq,
         payload_json AS payload,
         created_at_ms AS createdAtMs
       FROM attempt_events
       WHERE attempt_id = ${attemptId}
       ORDER BY seq ASC
+    `,
+  });
+
+  const selectAttemptEventsAfterSeq = SqlSchema.findAll({
+    Request: Schema.Struct({
+      attemptId: Schema.String,
+      afterSeq: Schema.Number,
+      limit: Schema.Number,
+    }),
+    Result: AttemptEventRowSchema,
+    execute: (req) => sql`
+      SELECT
+        id,
+        attempt_id AS attemptId,
+        seq,
+        source,
+        epoch,
+        frame,
+        observed_server_seq AS observedServerSeq,
+        payload_json AS payload,
+        created_at_ms AS createdAtMs
+      FROM attempt_events
+      WHERE attempt_id = ${req.attemptId} AND seq > ${req.afterSeq}
+      ORDER BY seq ASC
+      LIMIT ${req.limit}
     `,
   });
 
@@ -314,11 +406,152 @@ const makeLockinDb = Effect.gen(function* () {
     Request: InsertAttemptEventInputSchema,
     execute: (row) => sql`
       INSERT INTO attempt_events (
-        id, attempt_id, seq, source, event_type, epoch, frame, payload_json, created_at_ms
+        id, attempt_id, seq, source, event_type, epoch, frame, observed_server_seq, payload_json, created_at_ms
       ) VALUES (
         ${row.id}, ${row.attemptId}, ${row.seq}, ${row.source}, ${row.eventType},
-        ${row.epoch}, ${row.frame}, ${row.payloadJson}, ${row.createdAtMs}
+        ${row.epoch}, ${row.frame}, ${row.observedServerSeq}, ${row.payloadJson}, ${row.createdAtMs}
       )
+    `,
+  });
+
+  const selectAttemptEventTableInfo = SqlSchema.findAll({
+    Request: Schema.Void,
+    Result: TableInfoRowSchema,
+    execute: () => sql`PRAGMA table_info(attempt_events)`,
+  });
+
+  const selectAllSyncRooms = SqlSchema.findAll({
+    Request: Schema.Void,
+    Result: SyncRoomRowSchema,
+    execute: () => sql`
+      SELECT
+        id,
+        challenge_id AS challengeId,
+        server_url AS serverUrl,
+        room_code AS roomCode,
+        room_name AS roomName,
+        host_member_id AS hostMemberId,
+        rules_json AS rules,
+        active_run_number AS activeRunNumber,
+        local_member_id AS localMemberId,
+        local_member_token AS localMemberToken,
+        local_display_name AS localDisplayName,
+        create_request_id AS createRequestId,
+        applied_server_seq AS appliedServerSeq,
+        created_at_ms AS createdAtMs,
+        updated_at_ms AS updatedAtMs
+      FROM sync_rooms
+      ORDER BY updated_at_ms DESC
+    `,
+  });
+
+  const selectSyncRoomById = SqlSchema.findOneOption({
+    Request: Schema.String,
+    Result: SyncRoomRowSchema,
+    execute: (id) => sql`
+      SELECT
+        id,
+        challenge_id AS challengeId,
+        server_url AS serverUrl,
+        room_code AS roomCode,
+        room_name AS roomName,
+        host_member_id AS hostMemberId,
+        rules_json AS rules,
+        active_run_number AS activeRunNumber,
+        local_member_id AS localMemberId,
+        local_member_token AS localMemberToken,
+        local_display_name AS localDisplayName,
+        create_request_id AS createRequestId,
+        applied_server_seq AS appliedServerSeq,
+        created_at_ms AS createdAtMs,
+        updated_at_ms AS updatedAtMs
+      FROM sync_rooms
+      WHERE id = ${id}
+    `,
+  });
+
+  const selectSyncRoomByChallengeId = SqlSchema.findOneOption({
+    Request: Schema.String,
+    Result: SyncRoomRowSchema,
+    execute: (challengeId) => sql`
+      SELECT
+        id,
+        challenge_id AS challengeId,
+        server_url AS serverUrl,
+        room_code AS roomCode,
+        room_name AS roomName,
+        host_member_id AS hostMemberId,
+        rules_json AS rules,
+        active_run_number AS activeRunNumber,
+        local_member_id AS localMemberId,
+        local_member_token AS localMemberToken,
+        local_display_name AS localDisplayName,
+        create_request_id AS createRequestId,
+        applied_server_seq AS appliedServerSeq,
+        created_at_ms AS createdAtMs,
+        updated_at_ms AS updatedAtMs
+      FROM sync_rooms
+      WHERE challenge_id = ${challengeId}
+    `,
+  });
+
+  const selectSyncRoomMembers = SqlSchema.findAll({
+    Request: Schema.String,
+    Result: SyncMemberRowSchema,
+    execute: (roomId) => sql`
+      SELECT
+        member_id AS memberId,
+        display_name AS displayName,
+        joined_at_ms AS joinedAtMs,
+        left_at_ms AS leftAtMs
+      FROM sync_room_members
+      WHERE room_id = ${roomId}
+      ORDER BY joined_at_ms ASC
+    `,
+  });
+
+  const selectSyncRoomBindings = SqlSchema.findAll({
+    Request: Schema.String,
+    Result: SyncBindingRowSchema,
+    execute: (roomId) => sql`
+      SELECT
+        run_number AS runNumber,
+        member_id AS memberId,
+        attempt_id AS attemptId,
+        acked_client_seq AS ackedClientSeq,
+        updated_at_ms AS updatedAtMs
+      FROM sync_room_bindings
+      WHERE room_id = ${roomId}
+      ORDER BY run_number ASC, updated_at_ms ASC
+    `,
+  });
+
+  const selectSyncRoomLog = SqlSchema.findAll({
+    Request: Schema.String,
+    Result: SyncLogRowSchema,
+    execute: (roomId) => sql`
+      SELECT
+        server_seq AS serverSeq,
+        entry_id AS entryId,
+        payload_json AS payload,
+        received_at_ms AS receivedAtMs
+      FROM sync_room_log
+      WHERE room_id = ${roomId}
+      ORDER BY server_seq ASC
+    `,
+  });
+
+  const selectSyncBattleGrace = SqlSchema.findAll({
+    Request: Schema.String,
+    Result: SyncBattleGraceRowSchema,
+    execute: (roomId) => sql`
+      SELECT
+        death_event_id AS deathEventId,
+        member_id AS memberId,
+        pokemon_id AS pokemonId,
+        battle_id AS battleId
+      FROM sync_battle_grace
+      WHERE room_id = ${roomId}
     `,
   });
 
@@ -374,14 +607,81 @@ const makeLockinDb = Effect.gen(function* () {
         event_type TEXT NOT NULL,
         epoch INTEGER,
         frame INTEGER,
+        observed_server_seq INTEGER NOT NULL DEFAULT 0,
         payload_json TEXT NOT NULL,
         created_at_ms INTEGER NOT NULL,
         UNIQUE(attempt_id, seq)
       )
     `;
+    const eventColumns = yield* selectAttemptEventTableInfo(undefined);
+    if (!eventColumns.some((col) => col.name === "observed_server_seq")) {
+      yield* sql`ALTER TABLE attempt_events ADD COLUMN observed_server_seq INTEGER NOT NULL DEFAULT 0`;
+    }
     yield* sql`
       CREATE INDEX IF NOT EXISTS idx_attempt_events_attempt_seq
       ON attempt_events(attempt_id, seq)
+    `;
+    yield* sql`
+      CREATE TABLE IF NOT EXISTS sync_rooms (
+        id TEXT PRIMARY KEY,
+        challenge_id TEXT NOT NULL UNIQUE REFERENCES challenges(id) ON DELETE CASCADE,
+        server_url TEXT NOT NULL,
+        room_code TEXT NOT NULL,
+        room_name TEXT NOT NULL,
+        host_member_id TEXT NOT NULL,
+        rules_json TEXT NOT NULL,
+        active_run_number INTEGER NOT NULL,
+        local_member_id TEXT NOT NULL,
+        local_member_token TEXT NOT NULL,
+        local_display_name TEXT NOT NULL,
+        create_request_id TEXT,
+        applied_server_seq INTEGER NOT NULL DEFAULT 0,
+        created_at_ms INTEGER NOT NULL,
+        updated_at_ms INTEGER NOT NULL
+      )
+    `;
+    yield* sql`
+      CREATE TABLE IF NOT EXISTS sync_room_members (
+        room_id TEXT NOT NULL REFERENCES sync_rooms(id) ON DELETE CASCADE,
+        member_id TEXT NOT NULL,
+        display_name TEXT NOT NULL,
+        joined_at_ms INTEGER NOT NULL,
+        left_at_ms INTEGER,
+        PRIMARY KEY (room_id, member_id)
+      )
+    `;
+    yield* sql`
+      CREATE TABLE IF NOT EXISTS sync_room_bindings (
+        room_id TEXT NOT NULL REFERENCES sync_rooms(id) ON DELETE CASCADE,
+        run_number INTEGER NOT NULL,
+        member_id TEXT NOT NULL,
+        attempt_id TEXT NOT NULL,
+        acked_client_seq INTEGER NOT NULL DEFAULT 0,
+        updated_at_ms INTEGER NOT NULL,
+        PRIMARY KEY (room_id, run_number, member_id)
+      )
+    `;
+    yield* sql`
+      CREATE TABLE IF NOT EXISTS sync_room_log (
+        room_id TEXT NOT NULL REFERENCES sync_rooms(id) ON DELETE CASCADE,
+        server_seq INTEGER NOT NULL,
+        entry_id TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        received_at_ms INTEGER NOT NULL,
+        PRIMARY KEY (room_id, server_seq),
+        UNIQUE (room_id, entry_id)
+      )
+    `;
+    yield* sql`
+      CREATE TABLE IF NOT EXISTS sync_battle_grace (
+        room_id TEXT NOT NULL REFERENCES sync_rooms(id) ON DELETE CASCADE,
+        death_event_id TEXT NOT NULL,
+        member_id TEXT NOT NULL,
+        pokemon_id TEXT NOT NULL,
+        battle_id TEXT NOT NULL,
+        created_at_ms INTEGER NOT NULL,
+        PRIMARY KEY (room_id, death_event_id, member_id, pokemon_id)
+      )
     `;
   });
 
@@ -392,6 +692,7 @@ const makeLockinDb = Effect.gen(function* () {
         bizhawkPath: map.get("bizhawkPath") ?? null,
         randomizerJarPath: map.get("randomizerJarPath") ?? null,
         javaPath: map.get("javaPath") ?? "java",
+        syncServerUrl: map.get("syncServerUrl") ?? DEFAULT_SYNC_SERVER_URL,
       };
     }),
   );
@@ -403,6 +704,12 @@ const makeLockinDb = Effect.gen(function* () {
           ["bizhawkPath", settings.bizhawkPath],
           ["randomizerJarPath", settings.randomizerJarPath],
           ["javaPath", settings.javaPath.trim() || "java"],
+          [
+            "syncServerUrl",
+            settings.syncServerUrl?.trim()
+              ? settings.syncServerUrl.trim()
+              : DEFAULT_SYNC_SERVER_URL,
+          ],
         ];
         for (const [key, value] of entries) {
           if (value === null || value.trim().length === 0) {
@@ -519,6 +826,7 @@ const makeLockinDb = Effect.gen(function* () {
             const appended: AttemptEventRecord[] = [];
             for (const input of inputs) {
               const seq = nextSeq++;
+              const observedServerSeq = input.observedServerSeq ?? 0;
               const payloadJson = encodeEventPayloadJson(input.payload);
               yield* insertAttemptEventQuery({
                 id: input.id,
@@ -528,6 +836,7 @@ const makeLockinDb = Effect.gen(function* () {
                 eventType: input.payload.type,
                 epoch: input.epoch,
                 frame: input.frame,
+                observedServerSeq,
                 payloadJson,
                 createdAtMs: input.createdAtMs,
               });
@@ -538,6 +847,7 @@ const makeLockinDb = Effect.gen(function* () {
                 source: input.source,
                 epoch: input.epoch,
                 frame: input.frame,
+                observedServerSeq,
                 createdAtMs: input.createdAtMs,
                 payload: input.payload,
               });
@@ -545,6 +855,234 @@ const makeLockinDb = Effect.gen(function* () {
             return appended;
           }),
         );
+
+  const upsertSyncRoom = (params: {
+    readonly room: SyncRoomRecord;
+    readonly members: readonly RoomMemberInfo[];
+    readonly bindings: readonly MemberRunBinding[];
+  }) =>
+    sql.withTransaction(
+      Effect.gen(function* () {
+        const r = params.room;
+        const rulesJson = encodeSoulLinkRulesJson(r.rules);
+        yield* sql`
+          INSERT INTO sync_rooms (
+            id, challenge_id, server_url, room_code, room_name, host_member_id, rules_json,
+            active_run_number, local_member_id, local_member_token, local_display_name,
+            create_request_id, applied_server_seq, created_at_ms, updated_at_ms
+          ) VALUES (
+            ${r.id}, ${r.challengeId}, ${r.serverUrl}, ${r.roomCode}, ${r.roomName},
+            ${r.hostMemberId}, ${rulesJson}, ${r.activeRunNumber}, ${r.localMemberId},
+            ${r.localMemberToken}, ${r.localDisplayName}, ${r.createRequestId},
+            ${r.appliedServerSeq}, ${r.createdAtMs}, ${r.updatedAtMs}
+          )
+          ON CONFLICT(id) DO UPDATE SET
+            room_name = excluded.room_name,
+            host_member_id = excluded.host_member_id,
+            rules_json = excluded.rules_json,
+            active_run_number = excluded.active_run_number,
+            updated_at_ms = excluded.updated_at_ms
+        `;
+        for (const m of params.members) {
+          yield* sql`
+            INSERT INTO sync_room_members (room_id, member_id, display_name, joined_at_ms, left_at_ms)
+            VALUES (${r.id}, ${m.memberId}, ${m.displayName}, ${m.joinedAtMs}, ${m.leftAtMs})
+            ON CONFLICT(room_id, member_id) DO UPDATE SET
+              display_name = excluded.display_name,
+              left_at_ms = excluded.left_at_ms
+          `;
+        }
+        for (const b of params.bindings) {
+          yield* sql`
+            INSERT INTO sync_room_bindings (
+              room_id, run_number, member_id, attempt_id, acked_client_seq, updated_at_ms
+            ) VALUES (
+              ${r.id}, ${b.runNumber}, ${b.memberId}, ${b.attemptId}, 0, ${b.updatedAtMs}
+            )
+            ON CONFLICT(room_id, run_number, member_id) DO UPDATE SET
+              attempt_id = excluded.attempt_id,
+              acked_client_seq = CASE
+                WHEN sync_room_bindings.attempt_id = excluded.attempt_id THEN sync_room_bindings.acked_client_seq
+                ELSE 0
+              END,
+              updated_at_ms = excluded.updated_at_ms
+          `;
+        }
+      }),
+    );
+
+  const applySyncedRoomSnapshotAndEntries = (params: {
+    readonly roomId: string;
+    readonly roomUpdate?: {
+      readonly roomName: string;
+      readonly hostMemberId: string;
+      readonly rules: SoulLinkRules;
+      readonly activeRunNumber: number;
+      readonly updatedAtMs: number;
+    };
+    readonly members?: readonly RoomMemberInfo[];
+    readonly bindings?: readonly MemberRunBinding[];
+    readonly entries: readonly RoomLogEntry[];
+  }) =>
+    sql.withTransaction(
+      Effect.gen(function* () {
+        const roomOpt = yield* selectSyncRoomById(params.roomId);
+        const existingRoom = Option.getOrNull(roomOpt);
+        if (!existingRoom) {
+          return { appliedServerSeq: 0, hasGap: false, localBindingUpdated: false };
+        }
+
+        let activeRunNumber = params.roomUpdate?.activeRunNumber ?? existingRoom.activeRunNumber;
+        let rules = params.roomUpdate?.rules ?? existingRoom.rules;
+        let updatedAtMs = params.roomUpdate?.updatedAtMs ?? existingRoom.updatedAtMs;
+        let localBindingUpdated = false;
+
+        if (params.members) {
+          for (const m of params.members) {
+            yield* sql`
+              INSERT INTO sync_room_members (room_id, member_id, display_name, joined_at_ms, left_at_ms)
+              VALUES (${params.roomId}, ${m.memberId}, ${m.displayName}, ${m.joinedAtMs}, ${m.leftAtMs})
+              ON CONFLICT(room_id, member_id) DO UPDATE SET
+                display_name = excluded.display_name,
+                left_at_ms = excluded.left_at_ms
+            `;
+          }
+        }
+        if (params.bindings) {
+          for (const b of params.bindings) {
+            if (b.memberId === existingRoom.localMemberId) {
+              localBindingUpdated = true;
+            }
+            yield* sql`
+              INSERT INTO sync_room_bindings (
+                room_id, run_number, member_id, attempt_id, acked_client_seq, updated_at_ms
+              ) VALUES (
+                ${params.roomId}, ${b.runNumber}, ${b.memberId}, ${b.attemptId}, 0, ${b.updatedAtMs}
+              )
+              ON CONFLICT(room_id, run_number, member_id) DO UPDATE SET
+                attempt_id = excluded.attempt_id,
+                acked_client_seq = CASE
+                  WHEN sync_room_bindings.attempt_id = excluded.attempt_id THEN sync_room_bindings.acked_client_seq
+                  ELSE 0
+                END,
+                updated_at_ms = excluded.updated_at_ms
+            `;
+          }
+        }
+
+        // 1. Durably store all received entries in sync_room_log first without skipping gaps.
+        for (const entry of params.entries) {
+          const payloadJson = encodeRoomLogPayloadJson(entry.payload);
+          yield* sql`
+            INSERT OR IGNORE INTO sync_room_log (room_id, server_seq, entry_id, payload_json, received_at_ms)
+            VALUES (${params.roomId}, ${entry.serverSeq}, ${entry.entryId}, ${payloadJson}, ${entry.receivedAtMs})
+          `;
+        }
+
+        // 2. Apply side effects strictly across the contiguous prefix above existingRoom.appliedServerSeq.
+        let appliedSeq = existingRoom.appliedServerSeq;
+        let hasGap = false;
+        const allLogRows = yield* selectSyncRoomLog(params.roomId);
+        for (const entry of allLogRows) {
+          if (entry.serverSeq <= appliedSeq) continue;
+          if (entry.serverSeq !== appliedSeq + 1) {
+            hasGap = true;
+            break;
+          }
+          appliedSeq = entry.serverSeq;
+          updatedAtMs = Math.max(updatedAtMs, entry.receivedAtMs);
+
+          const p = entry.payload;
+          if (p.kind === "member_joined") {
+            yield* sql`
+              INSERT INTO sync_room_members (room_id, member_id, display_name, joined_at_ms, left_at_ms)
+              VALUES (${params.roomId}, ${p.memberId}, ${p.displayName}, ${entry.receivedAtMs}, NULL)
+              ON CONFLICT(room_id, member_id) DO UPDATE SET
+                display_name = excluded.display_name
+            `;
+          } else if (p.kind === "member_left") {
+            yield* sql`
+              UPDATE sync_room_members
+              SET left_at_ms = ${entry.receivedAtMs}
+              WHERE room_id = ${params.roomId} AND member_id = ${p.memberId}
+            `;
+          } else if (p.kind === "member_binding") {
+            if (p.memberId === existingRoom.localMemberId) {
+              localBindingUpdated = true;
+            }
+            yield* sql`
+              INSERT INTO sync_room_bindings (
+                room_id, run_number, member_id, attempt_id, acked_client_seq, updated_at_ms
+              ) VALUES (
+                ${params.roomId}, ${p.runNumber}, ${p.memberId}, ${p.attemptId}, 0, ${entry.receivedAtMs}
+              )
+              ON CONFLICT(room_id, run_number, member_id) DO UPDATE SET
+                attempt_id = excluded.attempt_id,
+                acked_client_seq = CASE
+                  WHEN sync_room_bindings.attempt_id = excluded.attempt_id THEN sync_room_bindings.acked_client_seq
+                  ELSE 0
+                END,
+                updated_at_ms = excluded.updated_at_ms
+            `;
+          } else if (p.kind === "run_started") {
+            activeRunNumber = Math.max(activeRunNumber, p.runNumber);
+          } else if (p.kind === "room_rules_updated") {
+            rules = p.rules;
+          }
+        }
+
+        const rulesJson = encodeSoulLinkRulesJson(rules);
+        yield* sql`
+          UPDATE sync_rooms
+          SET room_name = ${params.roomUpdate?.roomName ?? existingRoom.roomName},
+              host_member_id = ${params.roomUpdate?.hostMemberId ?? existingRoom.hostMemberId},
+              rules_json = ${rulesJson},
+              active_run_number = ${activeRunNumber},
+              applied_server_seq = ${appliedSeq},
+              updated_at_ms = ${updatedAtMs}
+          WHERE id = ${params.roomId}
+        `;
+        return { appliedServerSeq: appliedSeq, hasGap, localBindingUpdated };
+      }),
+    );
+
+  const updateSyncBindingAck = (
+    roomId: string,
+    runNumber: number,
+    memberId: string,
+    attemptId: string,
+    ackedClientSeq: number,
+  ) => sql`
+    UPDATE sync_room_bindings
+    SET acked_client_seq = MAX(acked_client_seq, ${ackedClientSeq})
+    WHERE room_id = ${roomId}
+      AND run_number = ${runNumber}
+      AND member_id = ${memberId}
+      AND attempt_id = ${attemptId}
+  `;
+
+  const recordSyncBattleGrace = (
+    roomId: string,
+    records: readonly SoulLinkBattleGraceRecord[],
+    nowMs: number,
+  ) =>
+    records.length === 0
+      ? Effect.void
+      : sql.withTransaction(
+          Effect.gen(function* () {
+            for (const rec of records) {
+              yield* sql`
+                INSERT OR IGNORE INTO sync_battle_grace (
+                  room_id, death_event_id, member_id, pokemon_id, battle_id, created_at_ms
+                ) VALUES (
+                  ${roomId}, ${rec.deathEventId}, ${rec.memberId}, ${rec.pokemonId}, ${rec.battleId}, ${nowMs}
+                )
+              `;
+            }
+          }),
+        );
+
+  const deleteSyncRoom = (roomId: string) => sql`DELETE FROM sync_rooms WHERE id = ${roomId}`;
 
   return {
     initSchema,
@@ -562,7 +1100,23 @@ const makeLockinDb = Effect.gen(function* () {
     updateAttemptStatus: (attemptId: string, status: AttemptStatus, atMs: number) =>
       updateStatusQuery({ attemptId, status, atMs }),
     listAttemptEvents: (attemptId: string) => selectAttemptEvents(attemptId),
+    listAttemptEventsAfterSeq: (attemptId: string, afterSeq: number, limit: number) =>
+      selectAttemptEventsAfterSeq({ attemptId, afterSeq, limit }),
     appendAttemptEvents,
+    listSyncRooms: () => selectAllSyncRooms(undefined),
+    getSyncRoomById: (id: string) =>
+      selectSyncRoomById(id).pipe(Effect.map((opt) => Option.getOrNull(opt))),
+    getSyncRoomByChallengeId: (challengeId: string) =>
+      selectSyncRoomByChallengeId(challengeId).pipe(Effect.map((opt) => Option.getOrNull(opt))),
+    listSyncRoomMembers: (roomId: string) => selectSyncRoomMembers(roomId),
+    listSyncRoomBindings: (roomId: string) => selectSyncRoomBindings(roomId),
+    listSyncRoomLog: (roomId: string) => selectSyncRoomLog(roomId),
+    listSyncBattleGrace: (roomId: string) => selectSyncBattleGrace(roomId),
+    upsertSyncRoom,
+    applySyncedRoomSnapshotAndEntries,
+    updateSyncBindingAck,
+    recordSyncBattleGrace,
+    deleteSyncRoom,
   } as const;
 });
 

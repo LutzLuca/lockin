@@ -1,12 +1,19 @@
 import type {
+  ApplySoulLinkOverrideInput,
   AttemptStatus,
   AttemptTrackerView,
+  BindSyncAttemptInput,
   CreateChallengeInput,
+  CreateSyncRoomInput,
   FilePickerKind,
+  JoinSyncRoomInput,
   LiveGameState,
   LiveSessionStatus,
   PlayerCorrectionPayload,
+  SoulLinkRoomSnapshot,
+  StartSyncRunInput,
   ToolSettings,
+  UpdateSyncRulesInput,
 } from "@lockin/domain";
 import { contextBridge, ipcRenderer } from "electron";
 import type { LockinDesktopApi } from "./api.ts";
@@ -63,6 +70,27 @@ const api: LockinDesktopApi = {
     ipcRenderer.invoke("lockin:getAttemptTrackerView", attemptId),
   applyPlayerCorrection: (attemptId: string, payload: PlayerCorrectionPayload) =>
     ipcRenderer.invoke("lockin:applyPlayerCorrection", { attemptId, payload }),
+  listSyncRooms: () => ipcRenderer.invoke("lockin:listSyncRooms"),
+  createSyncRoom: (input: CreateSyncRoomInput) =>
+    ipcRenderer.invoke("lockin:createSyncRoom", input),
+  joinSyncRoom: (input: JoinSyncRoomInput) => ipcRenderer.invoke("lockin:joinSyncRoom", input),
+  leaveSyncRoom: (roomId: string) => ipcRenderer.invoke("lockin:leaveSyncRoom", roomId),
+  bindSyncAttempt: (input: BindSyncAttemptInput) =>
+    ipcRenderer.invoke("lockin:bindSyncAttempt", input),
+  startSyncRun: (input: StartSyncRunInput) => ipcRenderer.invoke("lockin:startSyncRun", input),
+  updateSyncRules: (input: UpdateSyncRulesInput) =>
+    ipcRenderer.invoke("lockin:updateSyncRules", input),
+  applySoulLinkOverride: (input: ApplySoulLinkOverrideInput) =>
+    ipcRenderer.invoke("lockin:applySoulLinkOverride", input),
+  onSyncRooms: (listener: (rooms: readonly SoulLinkRoomSnapshot[]) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, rooms: readonly SoulLinkRoomSnapshot[]) => {
+      listener(rooms);
+    };
+    ipcRenderer.on("lockin:syncRooms", handler);
+    return () => {
+      ipcRenderer.removeListener("lockin:syncRooms", handler);
+    };
+  },
   hasDebugTrace: () => ipcRenderer.invoke("lockin:hasDebugTrace"),
   exportDebugTrace: () => ipcRenderer.invoke("lockin:exportDebugTrace"),
 };

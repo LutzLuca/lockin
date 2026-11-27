@@ -2,12 +2,18 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   ApplyPlayerCorrectionInputSchema,
+  ApplySoulLinkOverrideInputSchema,
+  BindSyncAttemptInputSchema,
   CreateAttemptInputSchema,
   CreateChallengeInputSchema,
+  CreateSyncRoomInputSchema,
   FilePickerKindSchema,
+  JoinSyncRoomInputSchema,
   NonEmptyStringSchema,
   SetAttemptStatusInputSchema,
+  StartSyncRunInputSchema,
   ToolSettingsSchema,
+  UpdateSyncRulesInputSchema,
   type FilePickerKind,
 } from "@lockin/domain";
 import { Schema } from "effect";
@@ -18,6 +24,43 @@ let mainWindow: BrowserWindow | null = null;
 let service: LockinService | null = null;
 let isQuitting = false;
 let disposePromise: Promise<void> | null = null;
+
+function resolveInstanceProfile(): string | null {
+  const envProfile = process.env["LOCKIN_PROFILE"]?.trim();
+  if (envProfile) return envProfile;
+
+  for (let i = 0; i < process.argv.length; i++) {
+    const arg = process.argv[i];
+    if (arg === "--profile") {
+      const next = process.argv[i + 1]?.trim();
+      if (next) return next;
+    } else if (arg?.startsWith("--profile=")) {
+      const value = arg.slice("--profile=".length).trim();
+      if (value) return value;
+    }
+  }
+
+  // When running multiple `pnpm dev` sessions side-by-side, Vite auto-increments past port 5173.
+  // Keep the primary 5173 instance on default userData and isolate extra dev instances automatically.
+  const devServerUrl = process.env["ELECTRON_RENDERER_URL"];
+  if (devServerUrl && !process.env["LOCKIN_DATA_DIR"]) {
+    try {
+      const port = Number.parseInt(new URL(devServerUrl).port, 10);
+      if (Number.isInteger(port) && port > 5173) {
+        return `dev-${port - 5172}`;
+      }
+    } catch {
+      // Ignore malformed dev URL.
+    }
+  }
+  return null;
+}
+
+const instanceProfile = resolveInstanceProfile();
+if (instanceProfile) {
+  const safeProfile = instanceProfile.replaceAll(/[^a-zA-Z0-9_-]/g, "_");
+  app.setPath("userData", join(app.getPath("userData"), "profiles", safeProfile));
+}
 
 function getService(): LockinService {
   if (!service) {
@@ -55,6 +98,12 @@ const decodeCreateChallenge = Schema.decodeUnknownSync(CreateChallengeInputSchem
 const decodeCreateAttempt = Schema.decodeUnknownSync(CreateAttemptInputSchema);
 const decodeSetAttemptStatus = Schema.decodeUnknownSync(SetAttemptStatusInputSchema);
 const decodeApplyPlayerCorrection = Schema.decodeUnknownSync(ApplyPlayerCorrectionInputSchema);
+const decodeCreateSyncRoom = Schema.decodeUnknownSync(CreateSyncRoomInputSchema);
+const decodeJoinSyncRoom = Schema.decodeUnknownSync(JoinSyncRoomInputSchema);
+const decodeBindSyncAttempt = Schema.decodeUnknownSync(BindSyncAttemptInputSchema);
+const decodeStartSyncRun = Schema.decodeUnknownSync(StartSyncRunInputSchema);
+const decodeUpdateSyncRules = Schema.decodeUnknownSync(UpdateSyncRulesInputSchema);
+const decodeApplySoulLinkOverride = Schema.decodeUnknownSync(ApplySoulLinkOverrideInputSchema);
 
 function handleIpc<R>(
   channel: string,
@@ -125,6 +174,28 @@ function registerIpcHandlers(): void {
     const { attemptId, payload } = decodeApplyPlayerCorrection(rawInput);
     return getService().applyPlayerCorrectionAndProject(attemptId, payload);
   });
+  handleIpc("lockin:listSyncRooms", () => getService().listSyncRooms());
+  handleIpc("lockin:createSyncRoom", (_event, rawInput: unknown) =>
+    getService().createSyncRoom(decodeCreateSyncRoom(rawInput)),
+  );
+  handleIpc("lockin:joinSyncRoom", (_event, rawInput: unknown) =>
+    getService().joinSyncRoom(decodeJoinSyncRoom(rawInput)),
+  );
+  handleIpc("lockin:leaveSyncRoom", (_event, rawRoomId: unknown) =>
+    getService().leaveSyncRoom(decodeNonEmptyString(rawRoomId)),
+  );
+  handleIpc("lockin:bindSyncAttempt", (_event, rawInput: unknown) =>
+    getService().bindSyncAttempt(decodeBindSyncAttempt(rawInput)),
+  );
+  handleIpc("lockin:startSyncRun", (_event, rawInput: unknown) =>
+    getService().startSyncRun(decodeStartSyncRun(rawInput)),
+  );
+  handleIpc("lockin:updateSyncRules", (_event, rawInput: unknown) =>
+    getService().updateSyncRules(decodeUpdateSyncRules(rawInput)),
+  );
+  handleIpc("lockin:applySoulLinkOverride", (_event, rawInput: unknown) =>
+    getService().applySoulLinkOverride(decodeApplySoulLinkOverride(rawInput)),
+  );
   handleIpc("lockin:hasDebugTrace", () => getService().hasDebugTrace());
   handleIpc("lockin:exportDebugTrace", async () => {
     const trace = getService().exportDebugTrace();
@@ -154,6 +225,7 @@ function registerIpcHandlers(): void {
 
 function createMainWindow(): BrowserWindow {
   const window = new BrowserWindow({
+    title: instanceProfile ? `Lockin (${instanceProfile})` : "Lockin",
     width: 1180,
     height: 780,
     minWidth: 900,
@@ -210,6 +282,12 @@ void app
     service.subscribeTrackerView((trackerView) => {
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send("lockin:trackerView", trackerView);
+      }
+    });
+
+    service.subscribeSyncRooms((rooms) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send("lockin:syncRooms", rooms);
       }
     });
 

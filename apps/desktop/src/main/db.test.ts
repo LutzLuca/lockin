@@ -20,6 +20,7 @@ describe("LockinDb (Effect SqlSchema)", () => {
           bizhawkPath: null,
           randomizerJarPath: null,
           javaPath: "java",
+          syncServerUrl: "http://127.0.0.1:8787",
         });
 
         const saved = yield* db.saveToolSettings({

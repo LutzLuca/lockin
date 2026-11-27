@@ -3,20 +3,27 @@ import { copyFile, mkdir, rm, stat } from "node:fs/promises";
 import { extname, join } from "node:path";
 import { SqliteClient } from "@effect/sql-sqlite-node";
 import type {
+  ApplySoulLinkOverrideInput,
   AreaChoice,
   AttemptEventRecord,
   AttemptRecord,
   AttemptStatus,
   AttemptTrackerView,
+  BindSyncAttemptInput,
   ChallengeWithAttempts,
   CreateChallengeInput,
+  CreateSyncRoomInput,
   GameSystem,
+  JoinSyncRoomInput,
   LiveGameState,
   LiveSessionStatus,
   PlayerCorrectionPayload,
   RomIdentity,
+  SoulLinkRoomSnapshot,
+  StartSyncRunInput,
   ToolSettings,
   ToolStatus,
+  UpdateSyncRulesInput,
 } from "@lockin/domain";
 import { Effect, Layer, ManagedRuntime } from "effect";
 import { BizHawkSession, createIdleSessionStatus, type BizHawkMemoryProfile } from "./bizhawk.ts";
@@ -26,6 +33,7 @@ import { PlatinumLiveAssembler } from "./gen4/decoder.ts";
 import { loadPlatinumRomProfile, type PlatinumRomProfile } from "./gen4/platinum-profile.ts";
 import { detectJavaVersion, runRandomizer } from "./randomizer.ts";
 import { inspectRomFile, inspectRomHeader } from "./rom.ts";
+import { SoulLinkManager } from "./sync/manager.ts";
 import { LiveObservationDetector, type DetectedEvent } from "./tracker/detector.ts";
 import { projectAttemptState } from "./tracker/projector.ts";
 
@@ -71,6 +79,7 @@ export class LockinService {
   #lastTrackerView: AttemptTrackerView | null = null;
   #debugTrace: DebugTraceRecorder | null = null;
   #eventWriteChain: Promise<void> = Promise.resolve();
+  readonly #soulLink: SoulLinkManager;
 
   constructor(dataDir: string) {
     this.#dataDir = dataDir;
@@ -80,6 +89,30 @@ export class LockinService {
       Layer.orDie,
     );
     this.#runtime = ManagedRuntime.make(dbLayer);
+    this.#soulLink = new SoulLinkManager({
+      runDb: (fn) => this.#runDb(fn),
+      getActiveLiveContext: () => ({
+        attemptId: this.#activeAttemptId,
+        liveState: this.#lastGameState,
+        romProfile: this.#activeRomProfile,
+        activeBattleId: this.#activeDetector?.getActiveBattleId() ?? null,
+        resolveAreaName: (areaKey) => resolveProfileAreaName(this.#activeRomProfile, areaKey),
+        knownAreas: buildProfileKnownAreas(this.#activeRomProfile),
+      }),
+      onPartnerStateChanged: () => {
+        this.#syncActiveDetectorWithSoulLink();
+        if (this.#activeAttemptId) {
+          this.#recomputeActiveTrackerView();
+        }
+      },
+    });
+  }
+
+  #syncActiveDetectorWithSoulLink(): void {
+    if (!this.#activeAttemptId || !this.#activeDetector) return;
+    const ctx = this.#soulLink.getSharedDupesContextForAttempt(this.#activeAttemptId);
+    this.#activeDetector.setExternalExcludedFamilies(ctx.externalExcludedFamilies);
+    this.#activeDetector.setDisableGrindingSuppression(ctx.boundToSharedDupesRoom);
   }
 
   #runDb<A, E>(fn: (db: LockinDbService) => Effect.Effect<A, E>): Promise<A> {
@@ -94,9 +127,11 @@ export class LockinService {
   async init(): Promise<void> {
     await mkdir(this.#dataDir, { recursive: true });
     await this.#runDb((db) => db.initSchema);
+    await this.#soulLink.init();
   }
 
   async dispose(): Promise<void> {
+    this.#soulLink.dispose();
     const session = this.#activeSession;
     if (session) {
       await session.close(false).catch(() => undefined);
@@ -158,13 +193,53 @@ export class LockinService {
       return null;
     }
     const profile = this.#activeRomProfile;
+    const sharedCtx = this.#soulLink.getSharedDupesContextForAttempt(this.#activeAttemptId);
     const view = projectAttemptState(this.#activeAttemptId, this.#activeEvents, {
       liveState: this.#lastGameState,
       resolveAreaName: (areaKey) => resolveProfileAreaName(profile, areaKey),
       knownAreas: buildProfileKnownAreas(profile),
+      liveExternalExcludedFamilies: sharedCtx.boundToSharedDupesRoom
+        ? sharedCtx.externalExcludedFamilies
+        : null,
     });
     this.#publishTrackerView(view);
     return view;
+  }
+
+  subscribeSyncRooms(listener: (rooms: readonly SoulLinkRoomSnapshot[]) => void): () => void {
+    return this.#soulLink.subscribe(listener);
+  }
+
+  listSyncRooms(): readonly SoulLinkRoomSnapshot[] {
+    return this.#soulLink.getSnapshots();
+  }
+
+  createSyncRoom(input: CreateSyncRoomInput): Promise<SoulLinkRoomSnapshot> {
+    return this.#soulLink.createRoom(input);
+  }
+
+  joinSyncRoom(input: JoinSyncRoomInput): Promise<SoulLinkRoomSnapshot> {
+    return this.#soulLink.joinRoom(input);
+  }
+
+  leaveSyncRoom(roomId: string): Promise<void> {
+    return this.#soulLink.leaveRoom(roomId);
+  }
+
+  bindSyncAttempt(input: BindSyncAttemptInput): Promise<SoulLinkRoomSnapshot> {
+    return this.#soulLink.bindAttempt(input);
+  }
+
+  startSyncRun(input: StartSyncRunInput): Promise<SoulLinkRoomSnapshot> {
+    return this.#soulLink.startRun(input);
+  }
+
+  updateSyncRules(input: UpdateSyncRulesInput): Promise<SoulLinkRoomSnapshot> {
+    return this.#soulLink.updateRules(input);
+  }
+
+  applySoulLinkOverride(input: ApplySoulLinkOverrideInput): Promise<SoulLinkRoomSnapshot> {
+    return this.#soulLink.applyLinkOverride(input);
   }
 
   async getAttemptTrackerView(attemptId: string): Promise<AttemptTrackerView> {
@@ -223,6 +298,7 @@ export class LockinService {
     const resultPromise = this.#eventWriteChain
       .catch(() => undefined)
       .then(async () => {
+        const observedServerSeq = this.#soulLink.getObservedServerSeqForAttempt(attemptId);
         const rows = await this.#runDb((db) =>
           db.appendAttemptEvents(attemptId, [
             {
@@ -230,6 +306,7 @@ export class LockinService {
               source: "player",
               epoch: null,
               frame: null,
+              observedServerSeq,
               createdAtMs: Date.now(),
               payload,
             },
@@ -246,6 +323,7 @@ export class LockinService {
           }
           this.#recomputeActiveTrackerView();
         }
+        this.#soulLink.notifyLocalEventsAppended(attemptId);
         for (const listener of this.#eventListeners) {
           listener(attemptId, rows);
         }
@@ -275,6 +353,7 @@ export class LockinService {
     this.#eventWriteChain = this.#eventWriteChain
       .catch(() => undefined)
       .then(async () => {
+        const observedServerSeq = this.#soulLink.getObservedServerSeqForAttempt(attemptId);
         const rows = await this.#runDb((db) =>
           db.appendAttemptEvents(
             attemptId,
@@ -283,6 +362,7 @@ export class LockinService {
               source: "auto" as const,
               epoch: ev.epoch,
               frame: ev.frame,
+              observedServerSeq,
               createdAtMs: ev.createdAtMs,
               payload: ev.payload,
             })),
@@ -293,6 +373,7 @@ export class LockinService {
             this.#activeEvents.push(...rows);
             this.#recomputeActiveTrackerView();
           }
+          this.#soulLink.notifyLocalEventsAppended(attemptId);
           for (const listener of this.#eventListeners) {
             listener(attemptId, rows);
           }
@@ -312,6 +393,7 @@ export class LockinService {
   }
 
   #publishGameState(next: LiveGameState | null): void {
+    const prevScene = this.#lastGameState?.scene ?? null;
     this.#lastGameState = next;
     for (const listener of this.#gameStateListeners) {
       listener(next);
@@ -319,6 +401,8 @@ export class LockinService {
     if (this.#activeAttemptId) {
       this.#recomputeActiveTrackerView();
     }
+    const sceneChanged = prevScene !== (next?.scene ?? null);
+    this.#soulLink.notifyLiveStateUpdated(sceneChanged || next === null);
   }
 
   async getSettings(): Promise<ToolSettings> {
@@ -696,7 +780,11 @@ export class LockinService {
         .then(async () => {
           const existingEvents = [...(await this.#runDb((db) => db.listAttemptEvents(attempt.id)))];
           if (memoryProfile === "cpud_rev0") {
-            detector = new LiveObservationDetector(existingEvents);
+            const sharedCtx = this.#soulLink.getSharedDupesContextForAttempt(attempt.id);
+            detector = new LiveObservationDetector(existingEvents, undefined, {
+              externalExcludedFamilies: sharedCtx.externalExcludedFamilies,
+              disableGrindingSuppression: sharedCtx.boundToSharedDupesRoom,
+            });
           }
           this.#activeSession = session;
           this.#activeAttemptId = attempt.id;
@@ -704,6 +792,7 @@ export class LockinService {
           this.#activeRomProfile = loadedProfile;
           this.#activeEvents = existingEvents;
           this.#recomputeActiveTrackerView();
+          this.#soulLink.notifyLiveStateUpdated(true);
         });
       this.#eventWriteChain = installPromise.then(
         () => undefined,
