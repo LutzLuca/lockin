@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "dev": "pnpm --filter @lockin/desktop dev",
+    "dev:sync": "pnpm --filter @lockin/sync-worker dev",
     "build": "pnpm --filter @lockin/desktop build",
     "typecheck": "pnpm -r run typecheck",
     "test": "vitest run",

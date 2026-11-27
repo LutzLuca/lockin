@@ -4,6 +4,7 @@ packages:
 
 catalog:
   effect: 4.1.6
+  "@cloudflare/workers-types": 5.20261127.1
   "@effect/sql-sqlite-node": 4.1.6
   "@effect/vitest": 4.1.6
   "@types/node": 24.19.4
@@ -22,6 +23,7 @@ catalog:
   typescript: 7.0.2
   vite: 8.3.8
   vitest: 5.1.2
+  wrangler: 4.168.0
 
 minimumReleaseAgeExclude:
   - "@effect/sql-sqlite-node@4.1.6"
@@ -32,6 +34,9 @@ minimumReleaseAgeExclude:
   - effect@4.1.6
   - vitest@5.1.2
   - "@types/node@24.19.4"
+  - "@cloudflare/workers-types@5.20261127.1"
 
 allowBuilds:
   electron: true
+  esbuild: true
+  workerd: true

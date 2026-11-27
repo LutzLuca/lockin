@@ -1,0 +1,24 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "lockin-sync-worker",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-01-01",
+  "dev": {
+    "ip": "127.0.0.1",
+    "port": 8787,
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "SOUL_LINK_ROOM",
+        "class_name": "SoulLinkRoom",
+      },
+    ],
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["SoulLinkRoom"],
+    },
+  ],
+}

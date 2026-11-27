@@ -1,0 +1,561 @@
+import { Schema } from "effect";
+import {
+  AttemptEventPayloadSchema,
+  AttemptEventSourceSchema,
+  BattleKindSchema,
+  BattleOutcomeSchema,
+  LiveGameSceneSchema,
+  NonEmptyStringSchema,
+  PokemonStatusConditionSchema,
+  type AttemptTrackerView,
+} from "./core.ts";
+
+export const SYNC_PROTOCOL_VERSION = 1 as const;
+export const DEFAULT_SYNC_SERVER_URL = "http://127.0.0.1:8787";
+export const MAX_ROOM_MEMBERS = 8;
+export const MAX_PUSH_EVENTS_PER_BATCH = 100;
+export const MAX_SYNC_PAGE_ROWS = 200;
+export const MAX_SYNC_PAGE_BYTES = 512 * 1024;
+export const MAX_WS_PAYLOAD_BYTES = 1024 * 1024;
+export const MAX_HTTP_BODY_BYTES = 64 * 1024;
+
+const FiniteNumberSchema = Schema.Finite;
+const NonNegIntSchema = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
+const PosIntSchema = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1));
+const BoundedIdSchema = NonEmptyStringSchema.check(Schema.isMaxLength(128));
+const BoundedNameSchema = NonEmptyStringSchema.check(Schema.isMaxLength(80));
+const BoundedTokenSchema = Schema.String.check(Schema.isMinLength(16), Schema.isMaxLength(256));
+const BoundedShortStringSchema = Schema.String.check(Schema.isMaxLength(160));
+const BoundedReasonSchema = Schema.String.check(Schema.isMaxLength(240));
+
+export const SoulLinkRulesSchema = Schema.Struct({
+  sharedDupesClause: Schema.Boolean,
+  primaryTypeClause: Schema.Boolean,
+});
+export type SoulLinkRules = Schema.Schema.Type<typeof SoulLinkRulesSchema>;
+
+export const DEFAULT_SOUL_LINK_RULES: SoulLinkRules = {
+  sharedDupesClause: true,
+  primaryTypeClause: false,
+};
+
+export const RoomMemberInfoSchema = Schema.Struct({
+  memberId: BoundedIdSchema,
+  displayName: BoundedNameSchema,
+  joinedAtMs: FiniteNumberSchema,
+  leftAtMs: Schema.NullOr(FiniteNumberSchema),
+});
+export type RoomMemberInfo = Schema.Schema.Type<typeof RoomMemberInfoSchema>;
+
+export const MemberRunBindingSchema = Schema.Struct({
+  runNumber: PosIntSchema,
+  memberId: BoundedIdSchema,
+  attemptId: BoundedIdSchema,
+  updatedAtMs: FiniteNumberSchema,
+});
+export type MemberRunBinding = Schema.Schema.Type<typeof MemberRunBindingSchema>;
+
+export const RoomSummarySchema = Schema.Struct({
+  roomCode: BoundedIdSchema,
+  name: BoundedNameSchema,
+  hostMemberId: BoundedIdSchema,
+  rules: SoulLinkRulesSchema,
+  activeRunNumber: PosIntSchema,
+  createdAtMs: FiniteNumberSchema,
+  updatedAtMs: FiniteNumberSchema,
+});
+export type RoomSummary = Schema.Schema.Type<typeof RoomSummarySchema>;
+
+export const SoulLinkOverridePayloadSchema = Schema.Union([
+  Schema.Struct({
+    action: Schema.Literal("assign_group_member"),
+    groupId: BoundedIdSchema,
+    label: Schema.NullOr(BoundedNameSchema),
+    memberId: BoundedIdSchema,
+    attemptId: BoundedIdSchema,
+    pokemonId: BoundedIdSchema,
+  }),
+  Schema.Struct({
+    action: Schema.Literal("unlink_pokemon"),
+    memberId: BoundedIdSchema,
+    attemptId: BoundedIdSchema,
+    pokemonId: BoundedIdSchema,
+  }),
+  Schema.Struct({
+    action: Schema.Literal("clear_override"),
+    memberId: BoundedIdSchema,
+    attemptId: BoundedIdSchema,
+    pokemonId: BoundedIdSchema,
+  }),
+  Schema.Struct({
+    action: Schema.Literal("override_group_status"),
+    groupId: BoundedIdSchema,
+    status: Schema.Literals(["active", "broken", "ignored"]),
+    reason: Schema.NullOr(BoundedReasonSchema),
+  }),
+]);
+export type SoulLinkOverridePayload = Schema.Schema.Type<typeof SoulLinkOverridePayloadSchema>;
+
+export const RoomLogPayloadSchema = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("member_joined"),
+    memberId: BoundedIdSchema,
+    displayName: BoundedNameSchema,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("member_left"),
+    memberId: BoundedIdSchema,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("member_binding"),
+    runNumber: PosIntSchema,
+    memberId: BoundedIdSchema,
+    attemptId: BoundedIdSchema,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("run_started"),
+    runNumber: PosIntSchema,
+    startedByMemberId: BoundedIdSchema,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("room_rules_updated"),
+    rules: SoulLinkRulesSchema,
+    updatedByMemberId: BoundedIdSchema,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("attempt_event"),
+    runNumber: PosIntSchema,
+    memberId: BoundedIdSchema,
+    attemptId: BoundedIdSchema,
+    clientSeq: PosIntSchema,
+    source: AttemptEventSourceSchema,
+    epoch: Schema.NullOr(FiniteNumberSchema),
+    frame: Schema.NullOr(FiniteNumberSchema),
+    createdAtMs: FiniteNumberSchema,
+    observedServerSeq: NonNegIntSchema,
+    payload: AttemptEventPayloadSchema,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("link_override"),
+    runNumber: PosIntSchema,
+    byMemberId: BoundedIdSchema,
+    override: SoulLinkOverridePayloadSchema,
+  }),
+]);
+export type RoomLogPayload = Schema.Schema.Type<typeof RoomLogPayloadSchema>;
+
+export const RoomLogEntrySchema = Schema.Struct({
+  serverSeq: PosIntSchema,
+  entryId: BoundedIdSchema,
+  receivedAtMs: FiniteNumberSchema,
+  payload: RoomLogPayloadSchema,
+});
+export type RoomLogEntry = Schema.Schema.Type<typeof RoomLogEntrySchema>;
+
+export const PresencePartyMonSchema = Schema.Struct({
+  slot: NonNegIntSchema,
+  instanceKey: BoundedShortStringSchema,
+  speciesId: NonNegIntSchema,
+  speciesName: BoundedNameSchema,
+  displayName: BoundedNameSchema,
+  level: NonNegIntSchema,
+  hp: NonNegIntSchema,
+  maxHp: NonNegIntSchema,
+  isShiny: Schema.Boolean,
+  isEgg: Schema.Boolean,
+  primaryTypeId: Schema.NullOr(NonNegIntSchema),
+  primaryTypeName: Schema.NullOr(BoundedNameSchema),
+  statusConditions: Schema.Array(PokemonStatusConditionSchema).check(Schema.isMaxLength(6)),
+});
+export type PresencePartyMon = Schema.Schema.Type<typeof PresencePartyMonSchema>;
+
+export const PresenceEnemySummarySchema = Schema.Struct({
+  speciesId: NonNegIntSchema,
+  speciesName: BoundedNameSchema,
+  level: NonNegIntSchema,
+  isShiny: Schema.Boolean,
+});
+export type PresenceEnemySummary = Schema.Schema.Type<typeof PresenceEnemySummarySchema>;
+
+export const PresenceBattleSummarySchema = Schema.Struct({
+  battleId: BoundedIdSchema,
+  kind: BattleKindSchema,
+  outcome: BattleOutcomeSchema,
+  areaKey: Schema.NullOr(BoundedShortStringSchema),
+  areaName: BoundedShortStringSchema,
+  enemies: Schema.Array(PresenceEnemySummarySchema).check(Schema.isMaxLength(4)),
+});
+export type PresenceBattleSummary = Schema.Schema.Type<typeof PresenceBattleSummarySchema>;
+
+export const MemberTelemetrySchema = Schema.Struct({
+  runNumber: Schema.NullOr(PosIntSchema),
+  attemptId: Schema.NullOr(BoundedIdSchema),
+  scene: LiveGameSceneSchema,
+  areaKey: Schema.NullOr(BoundedShortStringSchema),
+  areaName: Schema.NullOr(BoundedShortStringSchema),
+  badgeCount: Schema.NullOr(NonNegIntSchema),
+  battle: Schema.NullOr(PresenceBattleSummarySchema),
+  party: Schema.Array(PresencePartyMonSchema).check(Schema.isMaxLength(6)),
+  updatedAtMs: FiniteNumberSchema,
+});
+export type MemberTelemetry = Schema.Schema.Type<typeof MemberTelemetrySchema>;
+
+export const MemberPresenceSchema = Schema.Struct({
+  memberId: BoundedIdSchema,
+  connected: Schema.Boolean,
+  telemetry: Schema.NullOr(MemberTelemetrySchema),
+});
+export type MemberPresence = Schema.Schema.Type<typeof MemberPresenceSchema>;
+
+export const CreateRoomRequestSchema = Schema.Struct({
+  requestId: BoundedIdSchema,
+  roomCode: Schema.optionalKey(BoundedIdSchema),
+  roomName: BoundedNameSchema,
+  displayName: BoundedNameSchema,
+  memberId: BoundedIdSchema,
+  memberToken: BoundedTokenSchema,
+  rules: Schema.optionalKey(SoulLinkRulesSchema),
+  boundAttemptId: Schema.optionalKey(Schema.NullOr(BoundedIdSchema)),
+});
+export type CreateRoomRequest = Schema.Schema.Type<typeof CreateRoomRequestSchema>;
+
+export const JoinRoomRequestSchema = Schema.Struct({
+  displayName: BoundedNameSchema,
+  memberId: BoundedIdSchema,
+  memberToken: BoundedTokenSchema,
+  boundAttemptId: Schema.optionalKey(Schema.NullOr(BoundedIdSchema)),
+});
+export type JoinRoomRequest = Schema.Schema.Type<typeof JoinRoomRequestSchema>;
+
+export const RoomJoinResponseSchema = Schema.Struct({
+  protocolVersion: Schema.Literal(1),
+  room: RoomSummarySchema,
+  members: Schema.Array(RoomMemberInfoSchema),
+  bindings: Schema.Array(MemberRunBindingSchema),
+  memberId: BoundedIdSchema,
+  headServerSeq: NonNegIntSchema,
+});
+export type RoomJoinResponse = Schema.Schema.Type<typeof RoomJoinResponseSchema>;
+
+export const PushAttemptEventItemSchema = Schema.Struct({
+  entryId: BoundedIdSchema,
+  clientSeq: PosIntSchema,
+  source: AttemptEventSourceSchema,
+  epoch: Schema.NullOr(FiniteNumberSchema),
+  frame: Schema.NullOr(FiniteNumberSchema),
+  createdAtMs: FiniteNumberSchema,
+  observedServerSeq: NonNegIntSchema,
+  payload: AttemptEventPayloadSchema,
+});
+export type PushAttemptEventItem = Schema.Schema.Type<typeof PushAttemptEventItemSchema>;
+
+export const SyncClientMessageSchema = Schema.Union([
+  Schema.Struct({
+    type: Schema.Literal("hello"),
+    protocolVersion: Schema.Literal(1),
+    memberId: BoundedIdSchema,
+    memberToken: BoundedTokenSchema,
+    sinceServerSeq: NonNegIntSchema,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("sync_pull"),
+    sinceServerSeq: NonNegIntSchema,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("push_events"),
+    runNumber: PosIntSchema,
+    attemptId: BoundedIdSchema,
+    events: Schema.Array(PushAttemptEventItemSchema).check(
+      Schema.isMaxLength(MAX_PUSH_EVENTS_PER_BATCH),
+    ),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("bind_attempt"),
+    entryId: BoundedIdSchema,
+    runNumber: PosIntSchema,
+    attemptId: BoundedIdSchema,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("start_run"),
+    entryId: BoundedIdSchema,
+    expectedActiveRunNumber: PosIntSchema,
+    boundAttemptId: Schema.NullOr(BoundedIdSchema),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("update_rules"),
+    entryId: BoundedIdSchema,
+    rules: SoulLinkRulesSchema,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("apply_link_override"),
+    entryId: BoundedIdSchema,
+    runNumber: PosIntSchema,
+    override: SoulLinkOverridePayloadSchema,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("leave_room"),
+    entryId: BoundedIdSchema,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("presence_update"),
+    telemetry: Schema.NullOr(MemberTelemetrySchema),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("ping"),
+    atMs: FiniteNumberSchema,
+  }),
+]);
+export type SyncClientMessage = Schema.Schema.Type<typeof SyncClientMessageSchema>;
+
+export const SyncErrorCodeSchema = Schema.Literals([
+  "unauthorized",
+  "room_not_found",
+  "room_full",
+  "invalid_message",
+  "invalid_binding",
+  "sequence_gap",
+  "conflict",
+  "stale_run",
+  "payload_too_large",
+  "internal_error",
+]);
+export type SyncErrorCode = Schema.Schema.Type<typeof SyncErrorCodeSchema>;
+
+export const PushEventAckItemSchema = Schema.Struct({
+  entryId: NonEmptyStringSchema,
+  clientSeq: Schema.Number,
+  serverSeq: Schema.Number,
+});
+export type PushEventAckItem = Schema.Schema.Type<typeof PushEventAckItemSchema>;
+
+export const SyncServerMessageSchema = Schema.Union([
+  Schema.Struct({
+    type: Schema.Literal("welcome"),
+    protocolVersion: Schema.Literal(1),
+    room: RoomSummarySchema,
+    members: Schema.Array(RoomMemberInfoSchema),
+    bindings: Schema.Array(MemberRunBindingSchema),
+    headServerSeq: Schema.Number,
+    entries: Schema.Array(RoomLogEntrySchema),
+    hasMore: Schema.Boolean,
+    nextSinceServerSeq: Schema.Number,
+    presences: Schema.Array(MemberPresenceSchema),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("sync_page"),
+    headServerSeq: Schema.Number,
+    entries: Schema.Array(RoomLogEntrySchema),
+    hasMore: Schema.Boolean,
+    nextSinceServerSeq: Schema.Number,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("log_entries"),
+    entries: Schema.Array(RoomLogEntrySchema),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("push_events_ack"),
+    runNumber: Schema.Number,
+    attemptId: NonEmptyStringSchema,
+    ackedClientSeq: Schema.Number,
+    results: Schema.Array(PushEventAckItemSchema),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("mutation_ack"),
+    entryId: NonEmptyStringSchema,
+    serverSeq: Schema.Number,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("presence_broadcast"),
+    presence: MemberPresenceSchema,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("presence_request"),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("error"),
+    code: SyncErrorCodeSchema,
+    message: Schema.String,
+    entryId: Schema.optionalKey(Schema.String),
+    expectedClientSeq: Schema.optionalKey(Schema.Number),
+    currentActiveRunNumber: Schema.optionalKey(Schema.Number),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("pong"),
+    atMs: Schema.Number,
+  }),
+]);
+export type SyncServerMessage = Schema.Schema.Type<typeof SyncServerMessageSchema>;
+
+export type SyncConnectionState =
+  | "disconnected"
+  | "connecting"
+  | "authenticating"
+  | "connected"
+  | "error";
+
+export type SoulLinkPokemonEffectiveStatus =
+  | "alive"
+  | "dead"
+  | "linked_dead"
+  | "linked_dead_grace"
+  | "ignored";
+
+export type SoulLinkGroupStatus =
+  | "linked"
+  | "waiting_partner"
+  | "linked_dead"
+  | "broken_failed"
+  | "ignored";
+
+export interface SoulLinkBattleGraceRecord {
+  readonly deathEventId: string;
+  readonly memberId: string;
+  readonly pokemonId: string;
+  readonly battleId: string;
+}
+
+export interface SoulLinkGroupMemberSlot {
+  readonly memberId: string;
+  readonly displayName: string;
+  readonly attemptId: string | null;
+  readonly pokemonId: string | null;
+  readonly displayNameMon: string | null;
+  readonly speciesName: string | null;
+  readonly isShiny: boolean;
+  readonly status: SoulLinkPokemonEffectiveStatus | "empty" | "failed";
+  readonly failedSpeciesName: string | null;
+  readonly isManualOverride: boolean;
+  readonly linkedDeathSourceMemberName: string | null;
+  readonly linkedDeathSourceMonName: string | null;
+  readonly linkedDeathEventId: string | null;
+}
+
+export interface SoulLinkGroupView {
+  readonly groupId: string;
+  readonly label: string;
+  readonly slotKey: string | null;
+  readonly areaKey: string | null;
+  readonly status: SoulLinkGroupStatus;
+  readonly overridden: boolean;
+  readonly overrideReason: string | null;
+  readonly members: readonly SoulLinkGroupMemberSlot[];
+  readonly brokenByMemberName: string | null;
+  readonly brokenReason: string | null;
+}
+
+export interface SoulLinkWarning {
+  readonly code:
+    | "linked_dead_in_party"
+    | "linked_dead_grace"
+    | "primary_type_conflict"
+    | "shared_dupe_capture"
+    | "broken_slot_conflict";
+  readonly message: string;
+  readonly pokemonId?: string;
+  readonly groupId?: string;
+  readonly primaryTypeName?: string;
+}
+
+export interface SoulLinkMemberProjection {
+  readonly memberId: string;
+  readonly displayName: string;
+  readonly isLocal: boolean;
+  readonly joinedAtMs: number;
+  readonly leftAtMs: number | null;
+  readonly boundAttemptId: string | null;
+  readonly connected: boolean;
+  readonly telemetry: MemberTelemetry | null;
+  readonly tracker: AttemptTrackerView | null;
+  readonly pokemonEffectiveStatus: Readonly<Record<string, SoulLinkPokemonEffectiveStatus>>;
+  readonly linkedDeathDetails: Readonly<
+    Record<
+      string,
+      {
+        readonly deathEventId: string;
+        readonly allDeathEventIds: readonly string[];
+        readonly sourceMemberId: string;
+        readonly sourceMemberName: string;
+        readonly sourcePokemonName: string;
+        readonly groupId: string;
+        readonly inBattleGrace: boolean;
+      }
+    >
+  >;
+}
+
+export interface SoulLinkProjectedState {
+  readonly roomCode: string;
+  readonly roomName: string;
+  readonly runNumber: number;
+  readonly rules: SoulLinkRules;
+  readonly appliedServerSeq: number;
+  readonly localMemberId: string;
+  readonly members: readonly SoulLinkMemberProjection[];
+  readonly groups: readonly SoulLinkGroupView[];
+  readonly sharedExcludedFamilyRootIds: readonly number[];
+  readonly sharedExcludedFamilyOwners: Readonly<Record<number, readonly string[]>>;
+  readonly warnings: readonly SoulLinkWarning[];
+  readonly primaryTypeCoveragePartial: boolean;
+}
+
+export interface SoulLinkRoomSnapshot {
+  readonly roomId: string;
+  readonly challengeId: string;
+  readonly serverUrl: string;
+  readonly roomCode: string;
+  readonly roomName: string;
+  readonly hostMemberId: string;
+  readonly localMemberId: string;
+  readonly localDisplayName: string;
+  readonly activeRunNumber: number;
+  readonly connectionState: SyncConnectionState;
+  readonly lastError: string | null;
+  readonly projected: SoulLinkProjectedState;
+}
+
+export const CreateSyncRoomInputSchema = Schema.Struct({
+  challengeId: BoundedIdSchema,
+  roomName: BoundedNameSchema,
+  displayName: BoundedNameSchema,
+  boundAttemptId: Schema.NullOr(BoundedIdSchema),
+  rules: Schema.optionalKey(SoulLinkRulesSchema),
+  serverUrl: Schema.optionalKey(Schema.String),
+});
+export type CreateSyncRoomInput = Schema.Schema.Type<typeof CreateSyncRoomInputSchema>;
+
+export const JoinSyncRoomInputSchema = Schema.Struct({
+  challengeId: BoundedIdSchema,
+  roomCode: BoundedIdSchema,
+  displayName: BoundedNameSchema,
+  boundAttemptId: Schema.NullOr(BoundedIdSchema),
+  serverUrl: Schema.optionalKey(Schema.String),
+});
+export type JoinSyncRoomInput = Schema.Schema.Type<typeof JoinSyncRoomInputSchema>;
+
+export const BindSyncAttemptInputSchema = Schema.Struct({
+  roomId: BoundedIdSchema,
+  runNumber: PosIntSchema,
+  attemptId: BoundedIdSchema,
+});
+export type BindSyncAttemptInput = Schema.Schema.Type<typeof BindSyncAttemptInputSchema>;
+
+export const StartSyncRunInputSchema = Schema.Struct({
+  roomId: BoundedIdSchema,
+  boundAttemptId: Schema.NullOr(BoundedIdSchema),
+});
+export type StartSyncRunInput = Schema.Schema.Type<typeof StartSyncRunInputSchema>;
+
+export const UpdateSyncRulesInputSchema = Schema.Struct({
+  roomId: BoundedIdSchema,
+  rules: SoulLinkRulesSchema,
+});
+export type UpdateSyncRulesInput = Schema.Schema.Type<typeof UpdateSyncRulesInputSchema>;
+
+export const ApplySoulLinkOverrideInputSchema = Schema.Struct({
+  roomId: BoundedIdSchema,
+  runNumber: PosIntSchema,
+  override: SoulLinkOverridePayloadSchema,
+});
+export type ApplySoulLinkOverrideInput = Schema.Schema.Type<
+  typeof ApplySoulLinkOverrideInputSchema
+>;
