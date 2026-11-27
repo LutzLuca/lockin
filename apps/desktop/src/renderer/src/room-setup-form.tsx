@@ -56,10 +56,11 @@ export function RoomSetupForm({
   };
 
   return (
-    <div className="mt-3 rounded-lg border border-indigo-500/30 bg-indigo-950/20 p-3 text-xs">
+    <div className="mt-2 rounded-lg border border-indigo-500/30 bg-indigo-950/20 p-2 text-xs">
       <div className="flex items-center gap-2">
         <button
           type="button"
+          aria-pressed={tab === "create"}
           onClick={() => setTab("create")}
           className={`rounded px-2.5 py-1 font-medium ${
             tab === "create" ? "bg-indigo-600 text-white" : "bg-slate-800 text-slate-300"
@@ -69,6 +70,7 @@ export function RoomSetupForm({
         </button>
         <button
           type="button"
+          aria-pressed={tab === "join"}
           onClick={() => setTab("join")}
           className={`rounded px-2.5 py-1 font-medium ${
             tab === "join" ? "bg-indigo-600 text-white" : "bg-slate-800 text-slate-300"
@@ -78,7 +80,7 @@ export function RoomSetupForm({
         </button>
       </div>
 
-      <div className="mt-2.5 flex flex-wrap items-center gap-2">
+      <div className="mt-2 flex flex-wrap items-center gap-2">
         <input
           type="text"
           value={displayName}

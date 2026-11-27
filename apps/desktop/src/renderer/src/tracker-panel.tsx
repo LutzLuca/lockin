@@ -647,8 +647,8 @@ export function TrackerPanel({
   const isTargetDisabled = (key: string) => busy || pendingTargets.has(key);
 
   return (
-    <section className="rounded-xl border border-slate-800 bg-slate-900/70 p-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <section className="rounded-xl border border-slate-800 bg-slate-900/70 p-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <div className="flex flex-wrap items-center gap-2">
             <h2 className="text-sm font-semibold uppercase tracking-wider text-slate-200">
@@ -700,7 +700,7 @@ export function TrackerPanel({
         </div>
       </div>
 
-      <div className="mt-3 flex flex-wrap gap-3 text-xs text-slate-300">
+      <div className="mt-2 flex flex-wrap gap-1.5 text-xs text-slate-300">
         <span className="rounded bg-slate-950/70 px-2.5 py-1">
           Alive: <strong className="text-emerald-300">{aliveMons.length}</strong>
         </span>
@@ -723,8 +723,32 @@ export function TrackerPanel({
         )}
       </div>
 
+      <div className="mt-2 flex flex-wrap items-center gap-1 border-b border-slate-800 pb-1">
+        {(
+          [
+            { id: "roster", label: `Roster (${resolvedAliveMons.length})` },
+            { id: "areas", label: `Area Encounters (${view.areaSlots.length})` },
+            { id: "graveyard", label: `Graveyard (${resolvedDeadMons.length})` },
+          ] as const
+        ).map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            aria-pressed={tab === item.id}
+            onClick={() => setTab(item.id)}
+            className={`rounded-md px-2.5 py-1 text-xs font-medium transition ${
+              tab === item.id
+                ? "bg-slate-800 text-white"
+                : "text-slate-400 hover:bg-slate-800/50 hover:text-slate-200"
+            }`}
+          >
+            {item.label}
+          </button>
+        ))}
+      </div>
+
       {view.warnings.length > 0 && (
-        <div className="mt-3 flex flex-col gap-1 rounded-lg border border-amber-500/35 bg-amber-950/25 px-3.5 py-2.5 text-xs text-amber-200">
+        <div className="mt-2 flex flex-col gap-1 rounded-lg border border-amber-500/35 bg-amber-950/25 px-3 py-1.5 text-xs text-amber-200">
           {view.warnings.map((w) => (
             <div key={`${w.code}-${w.pokemonId ?? w.slotKey ?? w.message}`}>⚠ {w.message}</div>
           ))}
@@ -732,7 +756,7 @@ export function TrackerPanel({
       )}
 
       {unresolvedMons.length > 0 && (
-        <div className="mt-3 rounded-lg border border-amber-500/35 bg-amber-950/20 p-3">
+        <div className="mt-2 rounded-lg border border-amber-500/35 bg-amber-950/20 p-2">
           <div className="mb-2 flex items-center justify-between">
             <h3 className="text-xs font-semibold uppercase tracking-wider text-amber-200">
               Needs Classification ({unresolvedMons.length})
@@ -756,31 +780,8 @@ export function TrackerPanel({
         </div>
       )}
 
-      <div className="mt-4 flex items-center gap-2 border-b border-slate-800 pb-2">
-        {(
-          [
-            { id: "roster", label: `Roster (${resolvedAliveMons.length})` },
-            { id: "areas", label: `Area Encounters (${view.areaSlots.length})` },
-            { id: "graveyard", label: `Graveyard (${resolvedDeadMons.length})` },
-          ] as const
-        ).map((item) => (
-          <button
-            key={item.id}
-            type="button"
-            onClick={() => setTab(item.id)}
-            className={`rounded-md px-3 py-1.5 text-xs font-medium transition ${
-              tab === item.id
-                ? "bg-slate-800 text-white"
-                : "text-slate-400 hover:bg-slate-800/50 hover:text-slate-200"
-            }`}
-          >
-            {item.label}
-          </button>
-        ))}
-      </div>
-
       {tab === "roster" && (
-        <div className="mt-3 flex flex-col gap-4">
+        <div className="mt-2 flex flex-col gap-3">
           {resolvedAliveMons.length === 0 && ignoredMons.length === 0 ? (
             <p className="text-xs text-slate-500">
               {unresolvedMons.length > 0

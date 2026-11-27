@@ -84,7 +84,7 @@ function PokemonCard({
 
   return (
     <div
-      className={`rounded-lg border px-3 py-2.5 ${
+      className={`rounded-lg border px-2.5 py-1.5 ${
         isHardDead
           ? "border-rose-500/60 bg-rose-950/30"
           : isGrace
@@ -178,7 +178,7 @@ function PokemonCard({
       </div>
 
       {!mon.isEgg && (
-        <div className="mt-2">
+        <div className="mt-1">
           <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
             <div
               className={`h-full transition-all ${
@@ -251,7 +251,7 @@ export function LiveStatePanel({
 
   return (
     <div
-      className={`mt-4 flex flex-col gap-4 border-t border-slate-800/80 pt-4 ${
+      className={`mt-2 flex flex-col gap-2 border-t border-slate-800/80 pt-2 ${
         isDisconnected ? "opacity-75" : ""
       }`}
     >
@@ -287,7 +287,7 @@ export function LiveStatePanel({
       )}
 
       {liveState.battle && (
-        <div className="rounded-lg border border-sky-500/35 bg-sky-950/20 p-3.5">
+        <div className="rounded-lg border border-sky-500/35 bg-sky-950/20 p-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-xs font-semibold uppercase tracking-wider text-sky-300">
@@ -362,7 +362,7 @@ export function LiveStatePanel({
           )}
 
           {liveState.battle.enemies.length > 0 && (
-            <div className="mt-2.5 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+            <div className="mt-1.5 grid gap-1.5 sm:grid-cols-2 lg:grid-cols-3">
               {liveState.battle.enemies.map((enemy) => {
                 const isActiveEnemy =
                   liveState.battle?.activeEnemyIndices.includes(enemy.slot) ?? false;
@@ -377,7 +377,7 @@ export function LiveStatePanel({
                   return (
                     <div
                       key={`hidden-enemy-${enemy.slot}`}
-                      className="flex flex-col justify-between rounded-lg border border-slate-800/90 bg-slate-950/60 px-3 py-2.5"
+                      className="flex flex-col justify-between rounded-lg border border-slate-800/90 bg-slate-950/60 px-2.5 py-1.5"
                     >
                       <div className="flex items-center justify-between gap-2">
                         <span className="font-mono text-sm font-semibold text-slate-400">?</span>
@@ -385,7 +385,7 @@ export function LiveStatePanel({
                           Unseen
                         </span>
                       </div>
-                      <div className="mt-2">
+                      <div className="mt-1">
                         <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-800/80" />
                         <div className="mt-1 text-[11px] text-slate-500">Not yet faced</div>
                       </div>
@@ -432,7 +432,7 @@ export function LiveStatePanel({
       )}
 
       <div>
-        <div className="mb-2 flex items-center justify-between">
+        <div className="mb-1 flex items-center justify-between">
           <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
             Party ({liveState.party.length}/6)
           </h3>
@@ -449,7 +449,7 @@ export function LiveStatePanel({
               : "No Pokémon in party yet."}
           </p>
         ) : (
-          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+          <div className="grid gap-1.5 sm:grid-cols-2 lg:grid-cols-3">
             {liveState.party.map((mon) => (
               <PokemonCard
                 key={`${mon.instanceKey}-${mon.slot}`}

@@ -19,6 +19,16 @@ import { RoomSetupForm } from "./room-setup-form.tsx";
 import { SoulLinkPanel } from "./soul-link-panel.tsx";
 import { TrackerPanel } from "./tracker-panel.tsx";
 
+type Workspace = "live" | "challenges" | "setup" | "room" | "inspection";
+type LivePane = "soul-link" | "tracker";
+
+const workspaceButtonClass = (selected: boolean) =>
+  `rounded-md px-2.5 py-1 text-xs font-medium ${
+    selected
+      ? "bg-slate-800 text-white"
+      : "text-slate-400 hover:bg-slate-800/50 hover:text-slate-100"
+  }`;
+
 function formatTime(ms: number | null): string {
   if (!ms) return "Never";
   return new Date(ms).toLocaleTimeString([], {
@@ -41,6 +51,8 @@ export function App() {
   const [toolStatus, setToolStatus] = useState<ToolStatus | null>(null);
   const [challenges, setChallenges] = useState<readonly ChallengeWithAttempts[]>([]);
   const [syncRooms, setSyncRooms] = useState<readonly SoulLinkRoomSnapshot[]>([]);
+  const [workspace, setWorkspace] = useState<Workspace | null>(null);
+  const [livePane, setLivePane] = useState<LivePane | null>(null);
   const [openRoomId, setOpenRoomId] = useState<string | null>(null);
   const [roomSetupChallengeId, setRoomSetupChallengeId] = useState<string | null>(null);
   const [session, setSession] = useState<LiveSessionStatus | null>(null);
@@ -291,11 +303,31 @@ export function App() {
     }
   };
 
+  const selectWorkspace = (next: Workspace) => {
+    setWorkspace(next);
+    window.scrollTo(0, 0);
+  };
+
+  const selectLivePane = (next: LivePane) => {
+    setLivePane(next);
+    selectWorkspace("live");
+  };
+
+  const openRoom = (room: SoulLinkRoomSnapshot) => {
+    setOpenRoomId(room.roomId);
+    if (activeRunning && room.challengeId === session?.challengeId) {
+      selectLivePane("soul-link");
+    } else {
+      selectWorkspace("room");
+    }
+  };
+
   const handleInspectAttempt = async (attemptId: string, label: string) => {
     setError(null);
     if (activeRunning && activeTracker?.attemptId === attemptId) {
       inspectReqSeq.current += 1;
       setInspectedTracker(null);
+      selectLivePane("tracker");
       return;
     }
     const reqSeq = ++inspectReqSeq.current;
@@ -303,6 +335,7 @@ export function App() {
       const view = await api.getAttemptTrackerView(attemptId);
       if (inspectReqSeq.current !== reqSeq) return;
       setInspectedTracker({ label, view });
+      selectWorkspace("inspection");
     } catch (err) {
       if (inspectReqSeq.current !== reqSeq) return;
       setError(err instanceof Error ? err.message : String(err));
@@ -343,10 +376,27 @@ export function App() {
   const explicitlySelectedRoom = openRoomId
     ? (syncRooms.find((r) => r.roomId === openRoomId) ?? null)
     : null;
-  const displayedRoom = explicitlySelectedRoom ?? activeSessionRoom;
-  const displayedRoomChallenge = displayedRoom
-    ? (challenges.find((c) => c.id === displayedRoom.challengeId) ?? null)
-    : null;
+  const otherRoom =
+    explicitlySelectedRoom?.roomId === activeSessionRoom?.roomId ? null : explicitlySelectedRoom;
+  const workspaces = [
+    { id: "live", label: "Live Run", available: activeRunning },
+    { id: "challenges", label: "Challenges", available: true },
+    { id: "room", label: "Open Room", available: Boolean(otherRoom) },
+    {
+      id: "inspection",
+      label: "Inspected Attempt",
+      available: Boolean(inspectedTracker && !inspectedIsActive),
+    },
+    { id: "setup", label: "Setup", available: true },
+  ] as const;
+  const currentWorkspace = workspaces.some((item) => item.id === workspace && item.available)
+    ? workspace
+    : activeRunning
+      ? "live"
+      : "challenges";
+  const currentLivePane =
+    activeSessionRoom && (!activeTracker || livePane !== "tracker") ? "soul-link" : "tracker";
+  const toolsMissing = toolStatus && (!toolStatus.bizhawkOk || !toolStatus.javaOk);
 
   const activeLocalLinkedStatus = activeSessionRoom?.projected.members.find(
     (m) => m.isLocal,
@@ -370,31 +420,66 @@ export function App() {
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100">
-      <header className="border-b border-slate-800 bg-slate-900/70 px-6 py-4">
-        <div className="mx-auto flex max-w-5xl items-center justify-between gap-4">
+      <header className="sticky top-0 z-10 border-b border-slate-800 bg-slate-900 px-4 py-2">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-3">
             <span className="inline-block h-2.5 w-2.5 rounded-full bg-emerald-400" />
             <h1 className="text-lg font-semibold tracking-tight">Lockin</h1>
-            <span className="rounded bg-slate-800 px-2 py-0.5 text-xs text-slate-400">
-              Nuzlocke &amp; Soul Link
-            </span>
           </div>
-          <div className="flex items-center gap-3">
+          <nav aria-label="Workspace" className="flex flex-wrap items-center gap-1">
+            {workspaces
+              .filter((item) => item.available)
+              .map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  aria-pressed={currentWorkspace === item.id}
+                  className={workspaceButtonClass(currentWorkspace === item.id)}
+                  onClick={() => selectWorkspace(item.id)}
+                >
+                  {item.label}
+                  {item.id === "setup" && toolsMissing && (
+                    <span className="ml-1.5 text-amber-300">· Tools missing</span>
+                  )}
+                </button>
+              ))}
+          </nav>
+          <button
+            type="button"
+            disabled={!hasTrace}
+            onClick={() => void handleExportTrace()}
+            title="Export the bounded in-memory session trace as a replayable JSON file (includes in-game names/IDs, omits host file paths)"
+            className="rounded border border-slate-700 bg-slate-800/80 px-2.5 py-1 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-40"
+          >
+            Export Debug Trace
+          </button>
+        </div>
+        {currentWorkspace === "live" && activeSessionRoom && activeTracker && (
+          <nav
+            aria-label="Live Run"
+            className="mx-auto mt-1 flex max-w-6xl gap-1 border-t border-slate-800 pt-1"
+          >
             <button
               type="button"
-              disabled={!hasTrace}
-              onClick={() => void handleExportTrace()}
-              title="Export the bounded in-memory session trace as a replayable JSON file (includes in-game names/IDs, omits host file paths)"
-              className="rounded border border-slate-700 bg-slate-800/80 px-2.5 py-1 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-40"
+              aria-pressed={currentLivePane === "soul-link"}
+              className={workspaceButtonClass(currentLivePane === "soul-link")}
+              onClick={() => selectLivePane("soul-link")}
             >
-              Export Debug Trace
+              Soul Link
             </button>
-            <span className="text-xs text-slate-500">platform: {api.platform}</span>
-          </div>
-        </div>
+            <button
+              type="button"
+              aria-pressed={currentLivePane === "tracker"}
+              className={workspaceButtonClass(currentLivePane === "tracker")}
+              onClick={() => selectLivePane("tracker")}
+            >
+              Attempt Tracker
+            </button>
+          </nav>
+        )}
       </header>
 
-      <main className="mx-auto flex max-w-5xl flex-col gap-6 px-6 py-6">
+      <main className="mx-auto flex max-w-6xl flex-col gap-3 px-4 py-3">
         {notice && (
           <div className="flex items-center justify-between gap-3 rounded-lg border border-emerald-500/40 bg-emerald-950/40 px-4 py-2.5 text-xs text-emerald-200">
             <span className="truncate">{notice}</span>
@@ -428,13 +513,13 @@ export function App() {
 
         {activeRunning && session && (
           <section
-            className={`rounded-xl border p-5 ${
+            className={`rounded-xl border px-3 py-2 ${
               session.restoreFailed || session.state === "disconnected"
                 ? "border-amber-500/50 bg-amber-950/25"
                 : "border-emerald-500/40 bg-emerald-950/25"
             }`}
           >
-            <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <div className="flex items-center gap-2">
                   <span
@@ -477,7 +562,7 @@ export function App() {
                       await api.saveCheckpoint();
                     })
                   }
-                  className="rounded-lg bg-slate-800 px-3.5 py-2 text-xs font-medium text-white hover:bg-slate-700 disabled:opacity-40"
+                  className="rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-700 disabled:opacity-40"
                 >
                   Save Checkpoint
                 </button>
@@ -489,7 +574,7 @@ export function App() {
                       await api.closeSession(true);
                     })
                   }
-                  className="rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-40"
+                  className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-40"
                 >
                   Save &amp; Close
                 </button>
@@ -501,7 +586,7 @@ export function App() {
                       await api.closeSession(false);
                     })
                   }
-                  className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs font-medium text-slate-300 hover:bg-slate-800 disabled:opacity-40"
+                  className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-300 hover:bg-slate-800 disabled:opacity-40"
                 >
                   Close Without Saving
                 </button>
@@ -528,84 +613,110 @@ export function App() {
           </section>
         )}
 
-        {displayedRoom && (
-          <SoulLinkPanel
-            key={`${displayedRoom.roomId}:${displayedRoom.activeRunNumber}`}
-            snapshot={displayedRoom}
-            localAttempts={displayedRoomChallenge?.attempts ?? []}
-            busy={Boolean(busy)}
-            onBindAttempt={(runNumber, attemptId) =>
-              runAction("Binding attempt to Soul Link run...", async () => {
-                await api.bindSyncAttempt({ roomId: displayedRoom.roomId, runNumber, attemptId });
-              })
-            }
-            onStartRun={(expectedActiveRunNumber, boundAttemptId) =>
-              runAction("Starting new Soul Link run...", async () => {
-                await api.startSyncRun({
-                  roomId: displayedRoom.roomId,
-                  expectedActiveRunNumber,
-                  boundAttemptId,
-                });
-              })
-            }
-            onUpdateRules={(rules) =>
-              runAction("Updating Soul Link rules...", async () => {
-                await api.updateSyncRules({ roomId: displayedRoom.roomId, rules });
-              })
-            }
-            onApplyOverride={(runNumber, override) =>
-              runAction("Updating Soul Link pair...", async () => {
-                await api.applySoulLinkOverride({
-                  roomId: displayedRoom.roomId,
-                  runNumber,
-                  override,
-                });
-              })
-            }
-            onLeaveRoom={(forceLocal) =>
-              runAction(
-                forceLocal ? "Removing Soul Link room locally..." : "Leaving Soul Link room...",
-                async () => {
-                  await api.leaveSyncRoom(displayedRoom.roomId, forceLocal);
-                  setOpenRoomId(null);
-                },
-              )
-            }
-            onClose={
-              activeSessionRoom && displayedRoom.roomId === activeSessionRoom.roomId
-                ? undefined
-                : () => setOpenRoomId(null)
-            }
-          />
-        )}
+        {[activeSessionRoom, otherRoom].map((room) => {
+          if (!room) return null;
+          const isActiveRoom = room.roomId === activeSessionRoom?.roomId;
+          return (
+            <div
+              key={room.roomId}
+              hidden={
+                isActiveRoom
+                  ? currentWorkspace !== "live" || currentLivePane !== "soul-link"
+                  : currentWorkspace !== "room"
+              }
+            >
+              <SoulLinkPanel
+                key={`${room.roomId}:${room.activeRunNumber}`}
+                snapshot={room}
+                localAttempts={challenges.find((c) => c.id === room.challengeId)?.attempts ?? []}
+                busy={Boolean(busy)}
+                onBindAttempt={(runNumber, attemptId) =>
+                  runAction("Binding attempt to Soul Link run...", async () => {
+                    await api.bindSyncAttempt({ roomId: room.roomId, runNumber, attemptId });
+                  })
+                }
+                onStartRun={(expectedActiveRunNumber, boundAttemptId) =>
+                  runAction("Starting new Soul Link run...", async () => {
+                    await api.startSyncRun({
+                      roomId: room.roomId,
+                      expectedActiveRunNumber,
+                      boundAttemptId,
+                    });
+                  })
+                }
+                onUpdateRules={(rules) =>
+                  runAction("Updating Soul Link rules...", async () => {
+                    await api.updateSyncRules({ roomId: room.roomId, rules });
+                  })
+                }
+                onApplyOverride={(runNumber, override) =>
+                  runAction("Updating Soul Link pair...", async () => {
+                    await api.applySoulLinkOverride({
+                      roomId: room.roomId,
+                      runNumber,
+                      override,
+                    });
+                  })
+                }
+                onLeaveRoom={(forceLocal) =>
+                  runAction(
+                    forceLocal ? "Removing Soul Link room locally..." : "Leaving Soul Link room...",
+                    async () => {
+                      await api.leaveSyncRoom(room.roomId, forceLocal);
+                      setOpenRoomId((id) => (id === room.roomId ? null : id));
+                    },
+                  )
+                }
+                onClose={
+                  isActiveRoom
+                    ? undefined
+                    : () => {
+                        setOpenRoomId(null);
+                        selectWorkspace("challenges");
+                      }
+                }
+              />
+            </div>
+          );
+        })}
 
         {activeRunning && activeTracker && (
-          <TrackerPanel
-            title="Live Attempt Tracker"
-            view={activeTracker}
-            linkedStatusByPokemonId={activeLocalLinkedStatus}
-            busy={Boolean(busy)}
-            onCorrect={(payload) => handleApplyCorrection(activeTracker.attemptId, payload)}
-          />
+          <div hidden={currentWorkspace !== "live" || currentLivePane !== "tracker"}>
+            <TrackerPanel
+              title="Live Attempt Tracker"
+              view={activeTracker}
+              linkedStatusByPokemonId={activeLocalLinkedStatus}
+              busy={Boolean(busy)}
+              onCorrect={(payload) => handleApplyCorrection(activeTracker.attemptId, payload)}
+            />
+          </div>
         )}
 
         {inspectedTracker && !inspectedIsActive && (
-          <TrackerPanel
-            title={`Attempt Tracker — ${inspectedTracker.label}`}
-            view={inspectedTracker.view}
-            linkedStatusByPokemonId={inspectedTracker.view.linkedStatusByPokemonId}
-            busy={Boolean(busy)}
-            onCorrect={(payload) => handleApplyCorrection(inspectedTracker.view.attemptId, payload)}
-            onClose={() => {
-              inspectReqSeq.current += 1;
-              setInspectedTracker(null);
-            }}
-          />
+          <div hidden={currentWorkspace !== "inspection"}>
+            <TrackerPanel
+              title={`Attempt Tracker — ${inspectedTracker.label}`}
+              view={inspectedTracker.view}
+              linkedStatusByPokemonId={inspectedTracker.view.linkedStatusByPokemonId}
+              busy={Boolean(busy)}
+              onCorrect={(payload) =>
+                handleApplyCorrection(inspectedTracker.view.attemptId, payload)
+              }
+              onClose={() => {
+                inspectReqSeq.current += 1;
+                setInspectedTracker(null);
+                selectWorkspace("challenges");
+              }}
+            />
+          </div>
         )}
 
-        <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
+        <section
+          hidden={currentWorkspace !== "setup"}
+          className="rounded-xl border border-slate-800 bg-slate-900/60 p-3"
+        >
           <h2 className="text-sm font-semibold uppercase tracking-wider text-slate-400">
-            1. Tool Setup
+            Tool Setup
           </h2>
           <div className="mt-3 grid gap-3 md:grid-cols-3">
             <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-3">
@@ -725,92 +836,96 @@ export function App() {
           </label>
         </section>
 
-        <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
+        <section
+          hidden={currentWorkspace !== "challenges"}
+          className="rounded-xl border border-slate-800 bg-slate-900/60 p-3"
+        >
           <h2 className="text-sm font-semibold uppercase tracking-wider text-slate-400">
-            2. New Challenge
+            Challenges &amp; Attempts
           </h2>
-          <div className="mt-3 grid gap-4 md:grid-cols-2">
-            <div className="flex flex-col gap-3">
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  onClick={() => void handlePickRom()}
-                  className="rounded-lg bg-sky-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-sky-500"
-                >
-                  Choose Clean ROM (.gba / .nds)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handlePickPreset()}
-                  className="rounded-lg bg-slate-800 px-3.5 py-2 text-xs font-medium text-slate-200 hover:bg-slate-700"
-                >
-                  Choose .rnqs Preset (Optional)
-                </button>
-              </div>
-              {newRomInfo && (
-                <div className="rounded-lg border border-emerald-500/30 bg-emerald-950/20 px-3 py-2 text-xs">
-                  <div className="font-semibold text-emerald-300">
-                    {formatGameDisplayName(newRomInfo.gameId, newRomInfo.language)}
-                  </div>
-                  <div className="mt-0.5 font-mono text-slate-400">
-                    Code: {newRomInfo.gameCode} • Rev {newRomInfo.revision} •{" "}
-                    {newRomInfo.system.toUpperCase()} • SHA256 {newRomInfo.sha256.slice(0, 12)}…
-                  </div>
+          <details className="mt-2 rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2">
+            <summary className="cursor-pointer text-xs font-semibold text-slate-200">
+              New Challenge
+            </summary>
+            <div className="mt-3 grid gap-4 md:grid-cols-2">
+              <div className="flex flex-col gap-3">
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void handlePickRom()}
+                    className="rounded-lg bg-sky-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-sky-500"
+                  >
+                    Choose Clean ROM (.gba / .nds)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handlePickPreset()}
+                    className="rounded-lg bg-slate-800 px-3.5 py-2 text-xs font-medium text-slate-200 hover:bg-slate-700"
+                  >
+                    Choose .rnqs Preset (Optional)
+                  </button>
                 </div>
-              )}
-              {newPresetPath && (
-                <p className="truncate font-mono text-xs text-slate-400">Preset: {newPresetPath}</p>
-              )}
-            </div>
-
-            <div className="flex flex-col gap-3">
-              <div className="flex gap-2">
-                <input
-                  type="text"
-                  value={newName}
-                  onChange={(e) => setNewName(e.target.value)}
-                  placeholder="Challenge name (e.g. Jaullink)"
-                  className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white placeholder:text-slate-500"
-                />
-                <select
-                  value={newMode}
-                  onChange={(e) => setNewMode(e.target.value === "solo" ? "solo" : "soul_link")}
-                  className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
-                >
-                  <option value="soul_link">Soul Link</option>
-                  <option value="solo">Solo</option>
-                </select>
+                {newRomInfo && (
+                  <div className="rounded-lg border border-emerald-500/30 bg-emerald-950/20 px-3 py-2 text-xs">
+                    <div className="font-semibold text-emerald-300">
+                      {formatGameDisplayName(newRomInfo.gameId, newRomInfo.language)}
+                    </div>
+                    <div className="mt-0.5 font-mono text-slate-400">
+                      Code: {newRomInfo.gameCode} • Rev {newRomInfo.revision} •{" "}
+                      {newRomInfo.system.toUpperCase()} • SHA256 {newRomInfo.sha256.slice(0, 12)}…
+                    </div>
+                  </div>
+                )}
+                {newPresetPath && (
+                  <p className="truncate font-mono text-xs text-slate-400">
+                    Preset: {newPresetPath}
+                  </p>
+                )}
               </div>
-              <div className="flex items-center justify-between gap-3">
-                <label className="flex items-center gap-2 text-xs text-slate-300">
+
+              <div className="flex flex-col gap-3">
+                <div className="flex gap-2">
                   <input
-                    type="checkbox"
-                    checked={randomizeFirst && Boolean(newPresetPath)}
-                    disabled={!newPresetPath}
-                    onChange={(e) => setRandomizeFirst(e.target.checked)}
+                    type="text"
+                    value={newName}
+                    onChange={(e) => setNewName(e.target.value)}
+                    placeholder="Challenge name (e.g. Jaullink)"
+                    className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white placeholder:text-slate-500"
                   />
-                  Randomize Attempt #1 with .rnqs preset
-                </label>
-                <button
-                  type="button"
-                  disabled={!newRomInfo || !newName.trim() || Boolean(busy)}
-                  onClick={() => void handleCreateChallenge()}
-                  className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-40"
-                >
-                  Create Challenge
-                </button>
+                  <select
+                    value={newMode}
+                    onChange={(e) => setNewMode(e.target.value === "solo" ? "solo" : "soul_link")}
+                    className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                  >
+                    <option value="soul_link">Soul Link</option>
+                    <option value="solo">Solo</option>
+                  </select>
+                </div>
+                <div className="flex items-center justify-between gap-3">
+                  <label className="flex items-center gap-2 text-xs text-slate-300">
+                    <input
+                      type="checkbox"
+                      checked={randomizeFirst && Boolean(newPresetPath)}
+                      disabled={!newPresetPath}
+                      onChange={(e) => setRandomizeFirst(e.target.checked)}
+                    />
+                    Randomize Attempt #1 with .rnqs preset
+                  </label>
+                  <button
+                    type="button"
+                    disabled={!newRomInfo || !newName.trim() || Boolean(busy)}
+                    onClick={() => void handleCreateChallenge()}
+                    className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-40"
+                  >
+                    Create Challenge
+                  </button>
+                </div>
               </div>
             </div>
-          </div>
-        </section>
-
-        <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
-          <h2 className="text-sm font-semibold uppercase tracking-wider text-slate-400">
-            3. Challenges &amp; Attempts
-          </h2>
+          </details>
           {challenges.length === 0 ? (
             <p className="mt-3 text-sm text-slate-500">
-              No challenges yet. Pick a ROM above to create your first isolated challenge.
+              No challenges yet. Open New Challenge to choose a ROM.
             </p>
           ) : (
             <div className="mt-3 flex flex-col gap-4">
@@ -839,7 +954,7 @@ export function App() {
                         {ch.mode === "soul_link" && room && (
                           <button
                             type="button"
-                            onClick={() => setOpenRoomId(room.roomId)}
+                            onClick={() => openRoom(room)}
                             className="rounded-lg border border-indigo-500/40 bg-indigo-950/40 px-3 py-1.5 text-xs font-medium text-indigo-200 hover:bg-indigo-900/50"
                           >
                             Soul Link: {room.roomCode} ({room.connectionState})
@@ -879,14 +994,14 @@ export function App() {
                           runAction("Creating Soul Link room...", async () => {
                             const createdRoom = await api.createSyncRoom(input);
                             setRoomSetupChallengeId(null);
-                            setOpenRoomId(createdRoom.roomId);
+                            openRoom(createdRoom);
                           })
                         }
                         onJoin={(input) =>
                           runAction("Joining Soul Link room...", async () => {
                             const joinedRoom = await api.joinSyncRoom(input);
                             setRoomSetupChallengeId(null);
-                            setOpenRoomId(joinedRoom.roomId);
+                            openRoom(joinedRoom);
                           })
                         }
                       />
@@ -953,6 +1068,9 @@ export function App() {
                                 onClick={() =>
                                   void runAction("Launching BizHawk...", async () => {
                                     await api.launchAttempt(att.id);
+                                    setLivePane(null);
+                                    setWorkspace(null);
+                                    window.scrollTo(0, 0);
                                   })
                                 }
                                 className="rounded bg-emerald-600 px-3 py-1 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-40"

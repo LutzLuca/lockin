@@ -43,6 +43,12 @@ const GROUP_STATUS_STYLES: Readonly<Record<SoulLinkGroupStatus, { label: string;
     },
   };
 
+function memberGridColumns(count: number): string {
+  return count >= 3 ? "sm:grid-cols-2 lg:grid-cols-3" : "sm:grid-cols-2";
+}
+
+type PairFilter = "active" | "retired" | "all";
+
 function MemberPresenceCard({
   member,
   showPrimaryTypes,
@@ -64,7 +70,7 @@ function MemberPresenceCard({
           : "Booting";
 
   return (
-    <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-3 text-xs">
+    <div className="rounded-lg border border-slate-800 bg-slate-950/70 px-2.5 py-1.5 text-xs">
       <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">
           <span
@@ -79,7 +85,7 @@ function MemberPresenceCard({
             </span>
           )}
         </div>
-        <div className="flex shrink-0 items-center gap-2 font-mono text-[11px] text-slate-400">
+        <div className="flex flex-wrap justify-end gap-x-2 font-mono text-[11px] text-slate-400">
           {telemetry?.badgeCount !== null && telemetry?.badgeCount !== undefined && (
             <span>Badges {telemetry.badgeCount}/8</span>
           )}
@@ -102,7 +108,7 @@ function MemberPresenceCard({
       )}
 
       {telemetry && telemetry.party.length > 0 && (
-        <div className="mt-2 flex flex-wrap gap-1.5">
+        <div className="mt-1 flex flex-wrap gap-1">
           {telemetry.party.map((mon) => {
             const fainted = !mon.isEgg && mon.hp === 0;
             return (
@@ -170,7 +176,7 @@ function GroupRow({
 
   return (
     <div
-      className={`rounded-lg border px-3 py-2.5 text-xs ${
+      className={`rounded-lg border px-2.5 py-1 text-xs ${
         group.status === "linked_dead"
           ? "border-rose-500/35 bg-rose-950/15"
           : group.status === "broken_failed"
@@ -203,18 +209,20 @@ function GroupRow({
         </button>
       </div>
 
-      <div className="mt-2 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+      <div
+        className={`mt-1 grid gap-x-3 gap-y-1 border-t border-slate-800/80 pt-1 ${memberGridColumns(group.members.length)}`}
+      >
         {group.members.map((slot) => (
           <div
             key={slot.memberId}
-            className="flex items-center justify-between gap-2 rounded border border-slate-800/80 bg-slate-900/60 px-2.5 py-1.5"
+            className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5"
           >
-            <div className="min-w-0">
-              <div className="text-[10px] uppercase tracking-wider text-slate-500">
-                {slot.displayName}
-              </div>
+            <span className="max-w-full break-words text-[11px] text-slate-400">
+              {slot.displayName}
+            </span>
+            <div className="min-w-0 max-w-full break-words">
               {slot.pokemonId ? (
-                <div className="truncate font-medium text-slate-100">
+                <div className="font-medium text-slate-100">
                   <span
                     className={
                       slot.status === "dead" ||
@@ -246,7 +254,7 @@ function GroupRow({
               )}
             </div>
 
-            <div className="flex shrink-0 items-center gap-1">
+            <div className="flex flex-wrap items-center gap-1">
               {slot.status === "dead" && (
                 <span className="rounded bg-rose-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-rose-200">
                   DEAD
@@ -422,6 +430,8 @@ export function SoulLinkPanel({
 }) {
   const [copied, setCopied] = useState(false);
   const [confirmLeave, setConfirmLeave] = useState(false);
+  const [pairFilter, setPairFilter] = useState<PairFilter | null>(null);
+  const [showCustomLink, setShowCustomLink] = useState(false);
   const [customLabel, setCustomLabel] = useState("");
   const [customMonId, setCustomMonId] = useState("");
 
@@ -432,6 +442,21 @@ export function SoulLinkPanel({
   const localMember = projected.members.find((m) => m.isLocal);
   const localUnignoredMons =
     localMember?.tracker?.pokemon.filter((m) => m.status !== "ignored") ?? [];
+
+  const activePairs = projected.groups.filter(
+    (group) => group.status === "linked" || group.status === "waiting_partner",
+  );
+  const retiredPairs = projected.groups.filter(
+    (group) => group.status === "broken_failed" || group.status === "linked_dead",
+  );
+  const ignoredPairs = projected.groups.filter((group) => group.status === "ignored");
+  const selectedFilter = pairFilter ?? (activePairs.length > 0 ? "active" : "all");
+  const pairFilters = [
+    { id: "active", label: "Active", count: activePairs.length },
+    { id: "retired", label: "Broken & Dead", count: retiredPairs.length },
+    { id: "all", label: "All", count: projected.groups.length },
+  ] as const;
+  const canShowCustomLink = Boolean(localMember?.boundAttemptId && localUnignoredMons.length > 0);
 
   const handleCopyCode = () => {
     void navigator.clipboard.writeText(snapshot.roomCode).then(() => {
@@ -459,8 +484,8 @@ export function SoulLinkPanel({
   };
 
   return (
-    <section className="rounded-xl border border-indigo-500/35 bg-slate-900/75 p-5">
-      <div className="flex flex-wrap items-start justify-between gap-3">
+    <section className="rounded-xl border border-indigo-500/35 bg-slate-900/75 p-3">
+      <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
           <div className="flex flex-wrap items-center gap-2">
             <h2 className="text-sm font-semibold uppercase tracking-wider text-indigo-300">
@@ -564,7 +589,7 @@ export function SoulLinkPanel({
         </div>
       </div>
 
-      <div className="mt-3 flex flex-wrap items-center gap-4 text-xs text-slate-300">
+      <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-300">
         <label className="flex items-center gap-2">
           <input
             type="checkbox"
@@ -601,7 +626,7 @@ export function SoulLinkPanel({
       </div>
 
       {projected.warnings.length > 0 && (
-        <div className="mt-3 flex flex-col gap-1 rounded-lg border border-amber-500/35 bg-amber-950/25 px-3.5 py-2.5 text-xs text-amber-200">
+        <div className="mt-2 flex flex-col gap-1 rounded-lg border border-amber-500/35 bg-amber-950/25 px-3 py-1.5 text-xs text-amber-200">
           {projected.warnings.map((w) => (
             <div key={`${w.code}-${w.pokemonId ?? w.groupId ?? w.primaryTypeName ?? w.message}`}>
               {w.code === "linked_dead_grace" ? "ℹ" : "⚠"} {w.message}
@@ -610,7 +635,7 @@ export function SoulLinkPanel({
         </div>
       )}
 
-      <div className="mt-4 grid gap-2.5 md:grid-cols-2 lg:grid-cols-3">
+      <div className={`mt-2 grid gap-2 ${memberGridColumns(activeMembers.length)}`}>
         {activeMembers.map((member) => (
           <MemberPresenceCard
             key={member.memberId}
@@ -620,8 +645,8 @@ export function SoulLinkPanel({
         ))}
       </div>
 
-      <div className="mt-4">
-        <div className="mb-2 flex items-center justify-between">
+      <div className="mt-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
             Linked Pairs ({projected.groups.length})
           </h3>
@@ -630,27 +655,40 @@ export function SoulLinkPanel({
           </span>
         </div>
 
-        {projected.groups.length === 0 ? (
-          <p className="text-xs text-slate-500">
-            No linked encounters recorded in Run #{snapshot.activeRunNumber} yet. Bind your active
-            attempt and start playing to auto-link Starter &amp; Route encounters.
-          </p>
-        ) : (
-          <div className="flex flex-col gap-2">
-            {projected.groups.map((group) => (
-              <GroupRow
-                key={group.groupId}
-                group={group}
-                members={activeMembers}
-                disabled={busy || isOffline}
-                onOverride={(ov) => onApplyOverride(snapshot.activeRunNumber, ov)}
-              />
-            ))}
-          </div>
-        )}
+        <div className="my-1.5 flex flex-wrap items-center justify-between gap-2">
+          {projected.groups.length > 0 && (
+            <div role="group" aria-label="Filter linked pairs" className="flex flex-wrap gap-1">
+              {pairFilters.map((filter) => (
+                <button
+                  key={filter.id}
+                  type="button"
+                  aria-pressed={selectedFilter === filter.id}
+                  onClick={() => setPairFilter(filter.id)}
+                  className={`rounded-md px-2 py-1 text-xs font-medium ${
+                    selectedFilter === filter.id
+                      ? "bg-slate-800 text-white"
+                      : "text-slate-400 hover:bg-slate-800/50 hover:text-slate-200"
+                  }`}
+                >
+                  {filter.label} ({filter.count})
+                </button>
+              ))}
+            </div>
+          )}
+          {canShowCustomLink && (
+            <button
+              type="button"
+              aria-expanded={showCustomLink}
+              onClick={() => setShowCustomLink((prev) => !prev)}
+              className="ml-auto rounded border border-indigo-500/40 bg-indigo-950/40 px-2 py-1 text-xs font-medium text-indigo-200 hover:bg-indigo-900/50"
+            >
+              {showCustomLink ? "Hide Custom Link" : "+ Custom Link"}
+            </button>
+          )}
+        </div>
 
-        {localMember?.boundAttemptId && localUnignoredMons.length > 0 && (
-          <div className="mt-3 flex flex-wrap items-center gap-2 rounded-lg border border-slate-800/80 bg-slate-950/40 px-3 py-2 text-xs">
+        {canShowCustomLink && showCustomLink && (
+          <div className="mb-2 flex flex-wrap items-center gap-2 rounded-lg border border-slate-800/80 bg-slate-950/40 px-3 py-2 text-xs">
             <span className="text-[11px] text-slate-400">Create custom link group:</span>
             <input
               type="text"
@@ -681,6 +719,39 @@ export function SoulLinkPanel({
             >
               + Add Group
             </button>
+          </div>
+        )}
+        {projected.groups.length === 0 ? (
+          <p className="text-xs text-slate-500">
+            No linked encounters recorded in Run #{snapshot.activeRunNumber} yet. Bind your active
+            attempt and start playing to auto-link Starter &amp; Route encounters.
+          </p>
+        ) : (
+          <div className="flex flex-col gap-1">
+            {pairFilters.find((filter) => filter.id === selectedFilter)?.count === 0 && (
+              <p className="text-xs text-slate-500">No pairs match this filter.</p>
+            )}
+            {[...activePairs, ...retiredPairs, ...ignoredPairs].map((group) => {
+              const groupFilter =
+                group.status === "linked" || group.status === "waiting_partner"
+                  ? "active"
+                  : group.status === "ignored"
+                    ? "all"
+                    : "retired";
+              return (
+                <div
+                  key={group.groupId}
+                  hidden={selectedFilter !== "all" && selectedFilter !== groupFilter}
+                >
+                  <GroupRow
+                    group={group}
+                    members={activeMembers}
+                    disabled={busy || isOffline}
+                    onOverride={(ov) => onApplyOverride(snapshot.activeRunNumber, ov)}
+                  />
+                </div>
+              );
+            })}
           </div>
         )}
       </div>
