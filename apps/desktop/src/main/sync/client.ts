@@ -1,7 +1,9 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import {
   DEFAULT_SYNC_SERVER_URL,
+  formatRoomCodeFromRandomBytes,
   MAX_PUSH_EVENTS_PER_BATCH,
+  ROOM_CODE_LENGTH,
   RoomJoinResponseSchema,
   SYNC_PROTOCOL_VERSION,
   SyncServerMessageSchema,
@@ -22,7 +24,6 @@ import {
 } from "@lockin/domain";
 import { Schema } from "effect";
 
-const ROOM_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const PRESENCE_MIN_INTERVAL_MS = 350;
 const HEARTBEAT_INTERVAL_MS = 25_000;
 const MUTATION_TIMEOUT_MS = 10_000;
@@ -32,12 +33,7 @@ const decodeJoinResponse = Schema.decodeUnknownSync(RoomJoinResponseSchema);
 const decodeServerMessage = Schema.decodeUnknownSync(SyncServerMessageSchema);
 
 export function generateClientRoomCode(): string {
-  const bytes = randomBytes(10);
-  let out = "";
-  for (const byte of bytes) {
-    out += ROOM_CODE_ALPHABET[byte & 31] ?? "A";
-  }
-  return `${out.slice(0, 5)}-${out.slice(5)}`;
+  return formatRoomCodeFromRandomBytes(randomBytes(ROOM_CODE_LENGTH));
 }
 
 export function generateMemberToken(): string {
@@ -721,7 +717,8 @@ export class SoulLinkRoomConnection {
         attemptId: target.binding.attemptId,
       };
       const items: PushAttemptEventItem[] = target.events.map((ev) => ({
-        entryId: ev.id,
+        entryId: `${this.#memberId}:${ev.id}`,
+        eventId: ev.id,
         clientSeq: ev.seq,
         source: ev.source,
         epoch: ev.epoch,

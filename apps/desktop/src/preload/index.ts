@@ -74,7 +74,11 @@ const api: LockinDesktopApi = {
   createSyncRoom: (input: CreateSyncRoomInput) =>
     ipcRenderer.invoke("lockin:createSyncRoom", input),
   joinSyncRoom: (input: JoinSyncRoomInput) => ipcRenderer.invoke("lockin:joinSyncRoom", input),
-  leaveSyncRoom: (roomId: string) => ipcRenderer.invoke("lockin:leaveSyncRoom", roomId),
+  leaveSyncRoom: (roomId: string, forceLocal?: boolean) =>
+    ipcRenderer.invoke("lockin:leaveSyncRoom", {
+      roomId,
+      ...(forceLocal !== undefined ? { forceLocal } : {}),
+    }),
   bindSyncAttempt: (input: BindSyncAttemptInput) =>
     ipcRenderer.invoke("lockin:bindSyncAttempt", input),
   startSyncRun: (input: StartSyncRunInput) => ipcRenderer.invoke("lockin:startSyncRun", input),

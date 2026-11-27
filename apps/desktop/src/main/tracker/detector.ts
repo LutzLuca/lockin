@@ -1,18 +1,21 @@
 import { randomUUID } from "node:crypto";
-import type {
-  AttemptEventPayload,
-  AttemptEventRecord,
-  BattleKind,
-  BattleOutcome,
-  DecodedPokemonSummary,
-  EncounterTrackKind,
-  LiveBattleState,
-  LiveGameState,
-  PlayerCorrectionPayload,
-  PokemonOriginKind,
+import {
+  formatCanonicalAreaKey,
+  type AttemptEventPayload,
+  type AttemptEventRecord,
+  type BattleKind,
+  type BattleOutcome,
+  type DecodedPokemonSummary,
+  type EncounterTrackKind,
+  type LiveBattleState,
+  type LiveGameState,
+  type PlayerCorrectionPayload,
+  type PokemonOriginKind,
 } from "@lockin/domain";
 import { getGen4FamilyRoot } from "../gen4/families.ts";
 import { platinumMapLabels } from "../gen4/tables.ts";
+
+export { formatCanonicalAreaKey };
 
 const SHEDINJA_SPECIES_ID = 292;
 const RECENT_CAPTURE_WINDOW_FRAMES = 180;
@@ -71,15 +74,6 @@ interface RecentCapturedBattle {
   readonly epoch: number;
   readonly endedAtFrame: number;
   readonly enemyPids: ReadonlySet<number>;
-}
-
-export function formatCanonicalAreaKey(
-  locationId: number | null,
-  mapHeaderId: number | null,
-): string | null {
-  if (locationId !== null && locationId >= 0) return `loc:${locationId}`;
-  if (mapHeaderId !== null && mapHeaderId >= 0) return `map:${mapHeaderId}`;
-  return null;
 }
 
 /**

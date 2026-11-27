@@ -9,6 +9,7 @@ import {
   CreateSyncRoomInputSchema,
   FilePickerKindSchema,
   JoinSyncRoomInputSchema,
+  LeaveSyncRoomInputSchema,
   NonEmptyStringSchema,
   SetAttemptStatusInputSchema,
   StartSyncRunInputSchema,
@@ -100,6 +101,7 @@ const decodeSetAttemptStatus = Schema.decodeUnknownSync(SetAttemptStatusInputSch
 const decodeApplyPlayerCorrection = Schema.decodeUnknownSync(ApplyPlayerCorrectionInputSchema);
 const decodeCreateSyncRoom = Schema.decodeUnknownSync(CreateSyncRoomInputSchema);
 const decodeJoinSyncRoom = Schema.decodeUnknownSync(JoinSyncRoomInputSchema);
+const decodeLeaveSyncRoom = Schema.decodeUnknownSync(LeaveSyncRoomInputSchema);
 const decodeBindSyncAttempt = Schema.decodeUnknownSync(BindSyncAttemptInputSchema);
 const decodeStartSyncRun = Schema.decodeUnknownSync(StartSyncRunInputSchema);
 const decodeUpdateSyncRules = Schema.decodeUnknownSync(UpdateSyncRulesInputSchema);
@@ -181,9 +183,13 @@ function registerIpcHandlers(): void {
   handleIpc("lockin:joinSyncRoom", (_event, rawInput: unknown) =>
     getService().joinSyncRoom(decodeJoinSyncRoom(rawInput)),
   );
-  handleIpc("lockin:leaveSyncRoom", (_event, rawRoomId: unknown) =>
-    getService().leaveSyncRoom(decodeNonEmptyString(rawRoomId)),
-  );
+  handleIpc("lockin:leaveSyncRoom", (_event, rawInput: unknown) => {
+    const input =
+      typeof rawInput === "string"
+        ? { roomId: decodeNonEmptyString(rawInput) }
+        : decodeLeaveSyncRoom(rawInput);
+    return getService().leaveSyncRoom(input.roomId, input.forceLocal ?? false);
+  });
   handleIpc("lockin:bindSyncAttempt", (_event, rawInput: unknown) =>
     getService().bindSyncAttempt(decodeBindSyncAttempt(rawInput)),
   );

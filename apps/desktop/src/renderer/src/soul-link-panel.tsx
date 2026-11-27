@@ -387,7 +387,7 @@ export function SoulLinkPanel({
     runNumber: number,
     override: SoulLinkOverridePayload,
   ) => Promise<boolean>;
-  readonly onLeaveRoom: () => Promise<boolean>;
+  readonly onLeaveRoom: (forceLocal?: boolean) => Promise<boolean>;
   readonly onClose?: (() => void) | undefined;
 }) {
   const [copied, setCopied] = useState(false);
@@ -498,11 +498,11 @@ export function SoulLinkPanel({
                 disabled={busy}
                 onClick={() => {
                   setConfirmLeave(false);
-                  void onLeaveRoom();
+                  void onLeaveRoom(isOffline);
                 }}
                 className="rounded-lg bg-rose-600 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-rose-500"
               >
-                Confirm Leave
+                {isOffline ? "Remove Locally" : "Confirm Leave"}
               </button>
               <button
                 type="button"

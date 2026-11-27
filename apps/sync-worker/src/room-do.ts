@@ -8,7 +8,9 @@ import {
   type MemberPresence,
   type MemberTelemetry,
   type RoomJoinResponse,
+  type RoomLogEntry,
   type SyncClientMessage,
+  type SyncErrorCode,
   type SyncServerMessage,
 } from "@lockin/domain";
 import { Schema } from "effect";
@@ -312,6 +314,36 @@ export class SoulLinkRoom extends DurableObject<unknown> {
     return jsonResponse({ code: "room_not_found", message: "Not found." }, 404);
   }
 
+  #replySingleMutation(
+    ws: WebSocket,
+    entryId: string,
+    res:
+      | {
+          readonly ok: true;
+          readonly entry: RoomLogEntry;
+          readonly duplicate: boolean;
+        }
+      | { readonly ok: false; readonly code: SyncErrorCode; readonly message: string },
+  ): void {
+    if (!res.ok) {
+      this.#send(ws, {
+        type: "error",
+        code: res.code,
+        message: res.message,
+        entryId,
+      });
+      return;
+    }
+    if (!res.duplicate) {
+      this.#broadcastAuthenticated({ type: "log_entries", entries: [res.entry] });
+    }
+    this.#send(ws, {
+      type: "mutation_ack",
+      entryId,
+      serverSeq: res.entry.serverSeq,
+    });
+  }
+
   override async webSocketMessage(ws: WebSocket, rawMessage: string | ArrayBuffer): Promise<void> {
     const byteLength =
       typeof rawMessage === "string"
@@ -489,52 +521,28 @@ export class SoulLinkRoom extends DurableObject<unknown> {
       }
 
       case "bind_attempt": {
-        const res = this.#engine.bindAttempt({
-          entryId: message.entryId,
-          memberId: senderMemberId,
-          runNumber: message.runNumber,
-          attemptId: message.attemptId,
-          nowMs,
-        });
-        if (!res.ok) {
-          this.#send(ws, {
-            type: "error",
-            code: res.code,
-            message: res.message,
+        this.#replySingleMutation(
+          ws,
+          message.entryId,
+          this.#engine.bindAttempt({
             entryId: message.entryId,
-          });
-          return;
-        }
-        if (!res.duplicate) {
-          this.#broadcastAuthenticated({ type: "log_entries", entries: [res.entry] });
-        }
-        this.#send(ws, {
-          type: "mutation_ack",
-          entryId: message.entryId,
-          serverSeq: res.entry.serverSeq,
-        });
+            memberId: senderMemberId,
+            runNumber: message.runNumber,
+            attemptId: message.attemptId,
+            nowMs,
+          }),
+        );
         return;
       }
 
       case "start_run": {
-        let res: ReturnType<RoomEngine["startRun"]>;
-        try {
-          res = this.#engine.startRun({
-            entryId: message.entryId,
-            memberId: senderMemberId,
-            expectedActiveRunNumber: message.expectedActiveRunNumber,
-            boundAttemptId: message.boundAttemptId,
-            nowMs,
-          });
-        } catch (err) {
-          this.#send(ws, {
-            type: "error",
-            code: "conflict",
-            message: err instanceof Error ? err.message : "Failed to start new run.",
-            entryId: message.entryId,
-          });
-          return;
-        }
+        const res = this.#engine.startRun({
+          entryId: message.entryId,
+          memberId: senderMemberId,
+          expectedActiveRunNumber: message.expectedActiveRunNumber,
+          boundAttemptId: message.boundAttemptId,
+          nowMs,
+        });
         if (!res.ok) {
           this.#send(ws, {
             type: "error",
@@ -562,57 +570,31 @@ export class SoulLinkRoom extends DurableObject<unknown> {
       }
 
       case "update_rules": {
-        const res = this.#engine.updateRules({
-          entryId: message.entryId,
-          memberId: senderMemberId,
-          rules: message.rules,
-          nowMs,
-        });
-        if (!res.ok) {
-          this.#send(ws, {
-            type: "error",
-            code: res.code,
-            message: res.message,
+        this.#replySingleMutation(
+          ws,
+          message.entryId,
+          this.#engine.updateRules({
             entryId: message.entryId,
-          });
-          return;
-        }
-        if (!res.duplicate) {
-          this.#broadcastAuthenticated({ type: "log_entries", entries: [res.entry] });
-        }
-        this.#send(ws, {
-          type: "mutation_ack",
-          entryId: message.entryId,
-          serverSeq: res.entry.serverSeq,
-        });
+            memberId: senderMemberId,
+            rules: message.rules,
+            nowMs,
+          }),
+        );
         return;
       }
 
       case "apply_link_override": {
-        const res = this.#engine.applyLinkOverride({
-          entryId: message.entryId,
-          memberId: senderMemberId,
-          runNumber: message.runNumber,
-          override: message.override,
-          nowMs,
-        });
-        if (!res.ok) {
-          this.#send(ws, {
-            type: "error",
-            code: res.code,
-            message: res.message,
+        this.#replySingleMutation(
+          ws,
+          message.entryId,
+          this.#engine.applyLinkOverride({
             entryId: message.entryId,
-          });
-          return;
-        }
-        if (!res.duplicate) {
-          this.#broadcastAuthenticated({ type: "log_entries", entries: [res.entry] });
-        }
-        this.#send(ws, {
-          type: "mutation_ack",
-          entryId: message.entryId,
-          serverSeq: res.entry.serverSeq,
-        });
+            memberId: senderMemberId,
+            runNumber: message.runNumber,
+            override: message.override,
+            nowMs,
+          }),
+        );
         return;
       }
 

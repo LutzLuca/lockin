@@ -14,6 +14,7 @@ import {
   type SoulLinkGroupMemberSlot,
   type SoulLinkGroupStatus,
   type SoulLinkGroupView,
+  type SoulLinkLinkedDeathDetail,
   type SoulLinkMemberProjection,
   type SoulLinkOverridePayload,
   type SoulLinkPokemonEffectiveStatus,
@@ -332,6 +333,9 @@ export function projectSoulLinkState(input: ProjectSoulLinkInput): SoulLinkProje
     memberNameById.set(m.memberId, m.displayName);
   }
 
+  const activeMembers = memberOrder.filter((m) => m.leftAtMs === null);
+  const leftServerSeqByMember = new Map<string, number>();
+
   const boundAttemptByMember = getLatestAttemptByMember(input.bindings, sortedLog, input.runNumber);
 
   // Gather rules timeline, binding timeline, overrides, and per-(member, attempt) event logs.
@@ -343,11 +347,13 @@ export function projectSoulLinkState(input: ProjectSoulLinkInput): SoulLinkProje
   }[] = [];
   const overridesForRun: OverrideLogItem[] = [];
   const syncedEventsByMemberAttempt = new Map<string, IndexedAttemptEvent[]>();
-  const eventServerSeqById = new Map<string, number>();
+  const eventServerSeqByMemberEvent = new Map<string, number>();
 
   for (const entry of sortedLog) {
     const p = entry.payload;
-    if (p.kind === "room_rules_updated") {
+    if (p.kind === "member_left") {
+      leftServerSeqByMember.set(p.memberId, entry.serverSeq);
+    } else if (p.kind === "room_rules_updated") {
       rulesTimeline.push({ serverSeq: entry.serverSeq, rules: p.rules });
     } else if (p.kind === "member_binding" && p.runNumber === input.runNumber) {
       bindingTimeline.push({
@@ -363,7 +369,7 @@ export function projectSoulLinkState(input: ProjectSoulLinkInput): SoulLinkProje
       list.push({
         serverSeq: entry.serverSeq,
         record: {
-          id: entry.entryId,
+          id: p.eventId,
           attemptId: p.attemptId,
           seq: p.clientSeq,
           source: p.source,
@@ -375,7 +381,7 @@ export function projectSoulLinkState(input: ProjectSoulLinkInput): SoulLinkProje
         },
       });
       syncedEventsByMemberAttempt.set(key, list);
-      eventServerSeqById.set(entry.entryId, entry.serverSeq);
+      eventServerSeqByMemberEvent.set(`${p.memberId}::${p.eventId}`, entry.serverSeq);
     }
   }
 
@@ -474,6 +480,10 @@ export function projectSoulLinkState(input: ProjectSoulLinkInput): SoulLinkProje
       const union = new Set<number>();
       for (const other of memberOrder) {
         if (other.memberId === memberId) continue;
+        // Include a departed member only if they were still active at `effectiveCutoff`.
+        const leftSeq = leftServerSeqByMember.get(other.memberId);
+        if (leftSeq !== undefined && leftSeq <= effectiveCutoff) continue;
+        if (leftSeq === undefined && other.leftAtMs !== null) continue;
         const otherView = projectMemberPrefix(other.memberId, effectiveCutoff, false, null);
         if (!otherView) continue;
         for (const rootId of otherView.excludedFamilyRootIds) {
@@ -500,14 +510,14 @@ export function projectSoulLinkState(input: ProjectSoulLinkInput): SoulLinkProje
     return view;
   };
 
-  // First project every member's full historical state (without live hint) so we have the current union of excluded families.
+  // First project every active member's full historical state (without live hint) for shared exclusions.
   const baseTrackers = new Map<
     string,
     { readonly attemptId: string; readonly view: AttemptTrackerView }
   >();
   const sharedFamilyOwners = new Map<number, string[]>();
 
-  for (const member of memberOrder) {
+  for (const member of activeMembers) {
     const attemptId = boundAttemptByMember.get(member.memberId);
     if (!attemptId) continue;
     const view = projectMemberPrefix(member.memberId, Number.POSITIVE_INFINITY, false, null);
@@ -572,13 +582,15 @@ export function projectSoulLinkState(input: ProjectSoulLinkInput): SoulLinkProje
     }
   };
 
-  for (const member of memberOrder) {
+  for (const member of activeMembers) {
     const tracker = finalTrackers.get(member.memberId);
     if (!tracker) continue;
     for (const mon of tracker.view.pokemon) {
       if (mon.status !== "dead" || !mon.death) continue;
       const deathEventId = mon.death.eventId;
-      const deathServerSeq = eventServerSeqById.get(deathEventId) ?? Number.POSITIVE_INFINITY;
+      const deathServerSeq =
+        eventServerSeqByMemberEvent.get(`${member.memberId}::${deathEventId}`) ??
+        Number.POSITIVE_INFINITY;
       const overridesAtDeath = overridesForRun.filter((o) => o.serverSeq <= deathServerSeq);
 
       // Snapshot BOTH tracker state and overrides at `deathServerSeq` so later reclassifications or relinks
@@ -594,7 +606,7 @@ export function projectSoulLinkState(input: ProjectSoulLinkInput): SoulLinkProje
           string,
           { readonly attemptId: string; readonly view: AttemptTrackerView }
         >();
-        for (const m of memberOrder) {
+        for (const m of activeMembers) {
           const attAtDeath = getBoundAttemptAt(m.memberId, deathServerSeq);
           if (!attAtDeath) continue;
           const viewAtDeath = projectMemberPrefix(m.memberId, deathServerSeq, false, null);
@@ -682,18 +694,7 @@ export function projectSoulLinkState(input: ProjectSoulLinkInput): SoulLinkProje
     const trackerEntry = finalTrackers.get(member.memberId);
     const presence = input.presences?.get(member.memberId);
     const effectiveMap: Record<string, SoulLinkPokemonEffectiveStatus> = {};
-    const linkedDetailsMap: Record<
-      string,
-      {
-        readonly deathEventId: string;
-        readonly allDeathEventIds: readonly string[];
-        readonly sourceMemberId: string;
-        readonly sourceMemberName: string;
-        readonly sourcePokemonName: string;
-        readonly groupId: string;
-        readonly inBattleGrace: boolean;
-      }
-    > = {};
+    const linkedDetailsMap: Record<string, SoulLinkLinkedDeathDetail> = {};
 
     if (trackerEntry) {
       for (const mon of trackerEntry.view.pokemon) {
@@ -778,7 +779,6 @@ export function projectSoulLinkState(input: ProjectSoulLinkInput): SoulLinkProje
   }
 
   // Build final SoulLinkGroupView list.
-  const activeMembers = memberOrder.filter((m) => m.leftAtMs === null);
   const groupViews: SoulLinkGroupView[] = [];
 
   for (const group of finalGroupState.groups.values()) {

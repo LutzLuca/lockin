@@ -1,5 +1,4 @@
 import {
-  DEFAULT_SOUL_LINK_RULES,
   DEFAULT_SYNC_SERVER_URL,
   formatGameDisplayName,
   type AttemptStatus,
@@ -16,6 +15,7 @@ import {
 } from "@lockin/domain";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { LiveStatePanel } from "./live-state-panel.tsx";
+import { RoomSetupForm } from "./room-setup-form.tsx";
 import { SoulLinkPanel } from "./soul-link-panel.tsx";
 import { TrackerPanel } from "./tracker-panel.tsx";
 
@@ -42,12 +42,6 @@ export function App() {
   const [syncRooms, setSyncRooms] = useState<readonly SoulLinkRoomSnapshot[]>([]);
   const [openRoomId, setOpenRoomId] = useState<string | null>(null);
   const [roomSetupChallengeId, setRoomSetupChallengeId] = useState<string | null>(null);
-  const [roomSetupTab, setRoomSetupTab] = useState<"create" | "join">("create");
-  const [roomDisplayName, setRoomDisplayName] = useState("");
-  const [roomNameDraft, setRoomNameDraft] = useState("");
-  const [roomCodeDraft, setRoomCodeDraft] = useState("");
-  const [roomSharedDupes, setRoomSharedDupes] = useState(DEFAULT_SOUL_LINK_RULES.sharedDupesClause);
-  const [roomPrimaryType, setRoomPrimaryType] = useState(DEFAULT_SOUL_LINK_RULES.primaryTypeClause);
   const [session, setSession] = useState<LiveSessionStatus | null>(null);
   const [liveState, setLiveState] = useState<LiveGameState | null>(null);
   const [activeTracker, setActiveTracker] = useState<AttemptTrackerView | null>(null);
@@ -371,7 +365,7 @@ export function App() {
             <span className="inline-block h-2.5 w-2.5 rounded-full bg-emerald-400" />
             <h1 className="text-lg font-semibold tracking-tight">Lockin</h1>
             <span className="rounded bg-slate-800 px-2 py-0.5 text-xs text-slate-400">
-              Slice 4 • Soul Link &amp; Real-Time Sync
+              Nuzlocke &amp; Soul Link
             </span>
           </div>
           <div className="flex items-center gap-3">
@@ -552,11 +546,14 @@ export function App() {
                 });
               })
             }
-            onLeaveRoom={() =>
-              runAction("Leaving Soul Link room...", async () => {
-                await api.leaveSyncRoom(displayedRoom.roomId);
-                setOpenRoomId(null);
-              })
+            onLeaveRoom={(forceLocal) =>
+              runAction(
+                forceLocal ? "Removing Soul Link room locally..." : "Leaving Soul Link room...",
+                async () => {
+                  await api.leaveSyncRoom(displayedRoom.roomId, forceLocal);
+                  setOpenRoomId(null);
+                },
+              )
             }
             onClose={
               activeSessionRoom && displayedRoom.roomId === activeSessionRoom.roomId
@@ -817,15 +814,7 @@ export function App() {
                         {ch.mode === "soul_link" && !room && (
                           <button
                             type="button"
-                            onClick={() => {
-                              if (isRoomSetupOpen) {
-                                setRoomSetupChallengeId(null);
-                              } else {
-                                setRoomSetupChallengeId(ch.id);
-                                setRoomNameDraft(ch.name);
-                                setRoomCodeDraft("");
-                              }
-                            }}
+                            onClick={() => setRoomSetupChallengeId(isRoomSetupOpen ? null : ch.id)}
                             className="rounded-lg border border-indigo-500/40 bg-indigo-950/40 px-3 py-1.5 text-xs font-medium text-indigo-200 hover:bg-indigo-900/50"
                           >
                             {isRoomSetupOpen ? "Cancel Room" : "Create / Join Room"}
@@ -847,122 +836,26 @@ export function App() {
                     </div>
 
                     {ch.mode === "soul_link" && !room && isRoomSetupOpen && (
-                      <div className="mt-3 rounded-lg border border-indigo-500/30 bg-indigo-950/20 p-3 text-xs">
-                        <div className="flex items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => setRoomSetupTab("create")}
-                            className={`rounded px-2.5 py-1 font-medium ${
-                              roomSetupTab === "create"
-                                ? "bg-indigo-600 text-white"
-                                : "bg-slate-800 text-slate-300"
-                            }`}
-                          >
-                            Create Room
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setRoomSetupTab("join")}
-                            className={`rounded px-2.5 py-1 font-medium ${
-                              roomSetupTab === "join"
-                                ? "bg-indigo-600 text-white"
-                                : "bg-slate-800 text-slate-300"
-                            }`}
-                          >
-                            Join by Code
-                          </button>
-                        </div>
-
-                        <div className="mt-2.5 flex flex-wrap items-center gap-2">
-                          <input
-                            type="text"
-                            value={roomDisplayName}
-                            onChange={(e) => setRoomDisplayName(e.target.value)}
-                            placeholder="Your player name"
-                            className="rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white placeholder:text-slate-500"
-                          />
-                          {roomSetupTab === "create" ? (
-                            <input
-                              type="text"
-                              value={roomNameDraft}
-                              onChange={(e) => setRoomNameDraft(e.target.value)}
-                              placeholder="Room name"
-                              className="rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white placeholder:text-slate-500"
-                            />
-                          ) : (
-                            <input
-                              type="text"
-                              value={roomCodeDraft}
-                              onChange={(e) => setRoomCodeDraft(e.target.value)}
-                              placeholder="Invite code (e.g. K7P9M-2XQ4V)"
-                              className="rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-xs uppercase text-white placeholder:text-slate-500"
-                            />
-                          )}
-                          <button
-                            type="button"
-                            disabled={
-                              Boolean(busy) ||
-                              !roomDisplayName.trim() ||
-                              (roomSetupTab === "create"
-                                ? !roomNameDraft.trim()
-                                : !roomCodeDraft.trim())
-                            }
-                            onClick={() =>
-                              void runAction(
-                                roomSetupTab === "create"
-                                  ? "Creating Soul Link room..."
-                                  : "Joining Soul Link room...",
-                                async () => {
-                                  const createdRoom =
-                                    roomSetupTab === "create"
-                                      ? await api.createSyncRoom({
-                                          challengeId: ch.id,
-                                          roomName: roomNameDraft.trim(),
-                                          displayName: roomDisplayName.trim(),
-                                          boundAttemptId: latestAttempt?.id ?? null,
-                                          rules: {
-                                            sharedDupesClause: roomSharedDupes,
-                                            primaryTypeClause: roomPrimaryType,
-                                          },
-                                        })
-                                      : await api.joinSyncRoom({
-                                          challengeId: ch.id,
-                                          roomCode: roomCodeDraft.trim(),
-                                          displayName: roomDisplayName.trim(),
-                                          boundAttemptId: latestAttempt?.id ?? null,
-                                        });
-                                  setRoomSetupChallengeId(null);
-                                  setOpenRoomId(createdRoom.roomId);
-                                },
-                              )
-                            }
-                            className="rounded bg-indigo-600 px-3 py-1.5 font-semibold text-white hover:bg-indigo-500 disabled:opacity-40"
-                          >
-                            {roomSetupTab === "create" ? "Create & Connect" : "Join & Connect"}
-                          </button>
-                        </div>
-
-                        {roomSetupTab === "create" && (
-                          <div className="mt-2 flex flex-wrap items-center gap-4 text-[11px] text-slate-300">
-                            <label className="flex items-center gap-1.5">
-                              <input
-                                type="checkbox"
-                                checked={roomSharedDupes}
-                                onChange={(e) => setRoomSharedDupes(e.target.checked)}
-                              />
-                              Shared Dupes Clause
-                            </label>
-                            <label className="flex items-center gap-1.5">
-                              <input
-                                type="checkbox"
-                                checked={roomPrimaryType}
-                                onChange={(e) => setRoomPrimaryType(e.target.checked)}
-                              />
-                              Primary-Type Party Clause
-                            </label>
-                          </div>
-                        )}
-                      </div>
+                      <RoomSetupForm
+                        challengeId={ch.id}
+                        defaultRoomName={ch.name}
+                        latestAttemptId={latestAttempt?.id ?? null}
+                        busy={Boolean(busy)}
+                        onCreate={(input) =>
+                          runAction("Creating Soul Link room...", async () => {
+                            const createdRoom = await api.createSyncRoom(input);
+                            setRoomSetupChallengeId(null);
+                            setOpenRoomId(createdRoom.roomId);
+                          })
+                        }
+                        onJoin={(input) =>
+                          runAction("Joining Soul Link room...", async () => {
+                            const joinedRoom = await api.joinSyncRoom(input);
+                            setRoomSetupChallengeId(null);
+                            setOpenRoomId(joinedRoom.roomId);
+                          })
+                        }
+                      />
                     )}
 
                     <div className="mt-3 flex flex-col gap-2">

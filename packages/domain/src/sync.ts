@@ -124,6 +124,7 @@ export const RoomLogPayloadSchema = Schema.Union([
   }),
   Schema.Struct({
     kind: Schema.Literal("attempt_event"),
+    eventId: BoundedIdSchema,
     runNumber: PosIntSchema,
     memberId: BoundedIdSchema,
     attemptId: BoundedIdSchema,
@@ -228,7 +229,7 @@ export const JoinRoomRequestSchema = Schema.Struct({
 export type JoinRoomRequest = Schema.Schema.Type<typeof JoinRoomRequestSchema>;
 
 export const RoomJoinResponseSchema = Schema.Struct({
-  protocolVersion: Schema.Literal(1),
+  protocolVersion: Schema.Literal(SYNC_PROTOCOL_VERSION),
   room: RoomSummarySchema,
   members: Schema.Array(RoomMemberInfoSchema),
   bindings: Schema.Array(MemberRunBindingSchema),
@@ -239,6 +240,7 @@ export type RoomJoinResponse = Schema.Schema.Type<typeof RoomJoinResponseSchema>
 
 export const PushAttemptEventItemSchema = Schema.Struct({
   entryId: BoundedIdSchema,
+  eventId: BoundedIdSchema,
   clientSeq: PosIntSchema,
   source: AttemptEventSourceSchema,
   epoch: Schema.NullOr(FiniteNumberSchema),
@@ -252,7 +254,7 @@ export type PushAttemptEventItem = Schema.Schema.Type<typeof PushAttemptEventIte
 export const SyncClientMessageSchema = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("hello"),
-    protocolVersion: Schema.Literal(1),
+    protocolVersion: Schema.Literal(SYNC_PROTOCOL_VERSION),
     memberId: BoundedIdSchema,
     memberToken: BoundedTokenSchema,
     sinceServerSeq: NonNegIntSchema,
@@ -331,7 +333,7 @@ export type PushEventAckItem = Schema.Schema.Type<typeof PushEventAckItemSchema>
 export const SyncServerMessageSchema = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("welcome"),
-    protocolVersion: Schema.Literal(1),
+    protocolVersion: Schema.Literal(SYNC_PROTOCOL_VERSION),
     room: RoomSummarySchema,
     members: Schema.Array(RoomMemberInfoSchema),
     bindings: Schema.Array(MemberRunBindingSchema),
@@ -448,12 +450,21 @@ export interface SoulLinkWarning {
     | "linked_dead_in_party"
     | "linked_dead_grace"
     | "primary_type_conflict"
-    | "shared_dupe_capture"
     | "broken_slot_conflict";
   readonly message: string;
   readonly pokemonId?: string;
   readonly groupId?: string;
   readonly primaryTypeName?: string;
+}
+
+export interface SoulLinkLinkedDeathDetail {
+  readonly deathEventId: string;
+  readonly allDeathEventIds: readonly string[];
+  readonly sourceMemberId: string;
+  readonly sourceMemberName: string;
+  readonly sourcePokemonName: string;
+  readonly groupId: string;
+  readonly inBattleGrace: boolean;
 }
 
 export interface SoulLinkMemberProjection {
@@ -467,20 +478,7 @@ export interface SoulLinkMemberProjection {
   readonly telemetry: MemberTelemetry | null;
   readonly tracker: AttemptTrackerView | null;
   readonly pokemonEffectiveStatus: Readonly<Record<string, SoulLinkPokemonEffectiveStatus>>;
-  readonly linkedDeathDetails: Readonly<
-    Record<
-      string,
-      {
-        readonly deathEventId: string;
-        readonly allDeathEventIds: readonly string[];
-        readonly sourceMemberId: string;
-        readonly sourceMemberName: string;
-        readonly sourcePokemonName: string;
-        readonly groupId: string;
-        readonly inBattleGrace: boolean;
-      }
-    >
-  >;
+  readonly linkedDeathDetails: Readonly<Record<string, SoulLinkLinkedDeathDetail>>;
 }
 
 export interface SoulLinkProjectedState {
@@ -531,6 +529,12 @@ export const JoinSyncRoomInputSchema = Schema.Struct({
   serverUrl: Schema.optionalKey(Schema.String),
 });
 export type JoinSyncRoomInput = Schema.Schema.Type<typeof JoinSyncRoomInputSchema>;
+
+export const LeaveSyncRoomInputSchema = Schema.Struct({
+  roomId: BoundedIdSchema,
+  forceLocal: Schema.optionalKey(Schema.Boolean),
+});
+export type LeaveSyncRoomInput = Schema.Schema.Type<typeof LeaveSyncRoomInputSchema>;
 
 export const BindSyncAttemptInputSchema = Schema.Struct({
   roomId: BoundedIdSchema,

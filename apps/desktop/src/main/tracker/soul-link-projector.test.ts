@@ -60,6 +60,7 @@ function makeAttemptLogEntry(params: {
     receivedAtMs: 2000 + params.serverSeq * 10,
     payload: {
       kind: "attempt_event",
+      eventId: params.entryId,
       runNumber: 1,
       memberId: params.memberId,
       attemptId: params.attemptId,

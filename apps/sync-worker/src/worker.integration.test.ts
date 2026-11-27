@@ -301,7 +301,8 @@ describe("Cloudflare Worker + Durable Object local integration", () => {
         attemptId: "alice-att-1",
         events: [
           {
-            entryId: "alice-ev-1",
+            entryId: "alice:alice-ev-1",
+            eventId: "alice-ev-1",
             clientSeq: 1,
             source: "auto",
             epoch: 1,
@@ -325,7 +326,7 @@ describe("Cloudflare Worker + Durable Object local integration", () => {
       const bobLog = await bobWs.nextMessage();
       expect(bobLog.type).toBe("log_entries");
       if (bobLog.type === "log_entries") {
-        expect(bobLog.entries[0]?.entryId).toBe("alice-ev-1");
+        expect(bobLog.entries[0]?.entryId).toBe("alice:alice-ev-1");
       }
 
       // 6. Close sockets, stop wrangler dev, restart wrangler dev on the SAME persistDir!
@@ -349,7 +350,7 @@ describe("Cloudflare Worker + Durable Object local integration", () => {
       expect(replayWelcome.type).toBe("welcome");
       if (replayWelcome.type === "welcome") {
         expect(replayWelcome.room.name).toBe("Local Duo");
-        expect(replayWelcome.entries.some((e) => e.entryId === "alice-ev-1")).toBe(true);
+        expect(replayWelcome.entries.some((e) => e.entryId === "alice:alice-ev-1")).toBe(true);
       }
       bobReconnected.close();
     } finally {

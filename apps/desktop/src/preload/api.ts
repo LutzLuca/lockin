@@ -50,7 +50,7 @@ export interface LockinDesktopApi {
   readonly listSyncRooms: () => Promise<readonly SoulLinkRoomSnapshot[]>;
   readonly createSyncRoom: (input: CreateSyncRoomInput) => Promise<SoulLinkRoomSnapshot>;
   readonly joinSyncRoom: (input: JoinSyncRoomInput) => Promise<SoulLinkRoomSnapshot>;
-  readonly leaveSyncRoom: (roomId: string) => Promise<void>;
+  readonly leaveSyncRoom: (roomId: string, forceLocal?: boolean) => Promise<void>;
   readonly bindSyncAttempt: (input: BindSyncAttemptInput) => Promise<SoulLinkRoomSnapshot>;
   readonly startSyncRun: (input: StartSyncRunInput) => Promise<SoulLinkRoomSnapshot>;
   readonly updateSyncRules: (input: UpdateSyncRulesInput) => Promise<SoulLinkRoomSnapshot>;

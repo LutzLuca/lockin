@@ -541,6 +541,21 @@ const makeLockinDb = Effect.gen(function* () {
     `,
   });
 
+  const selectSyncRoomLogAfterSeq = SqlSchema.findAll({
+    Request: Schema.Struct({ roomId: Schema.String, afterSeq: Schema.Number }),
+    Result: SyncLogRowSchema,
+    execute: (req) => sql`
+      SELECT
+        server_seq AS serverSeq,
+        entry_id AS entryId,
+        payload_json AS payload,
+        received_at_ms AS receivedAtMs
+      FROM sync_room_log
+      WHERE room_id = ${req.roomId} AND server_seq > ${req.afterSeq}
+      ORDER BY server_seq ASC
+    `,
+  });
+
   const selectSyncBattleGrace = SqlSchema.findAll({
     Request: Schema.String,
     Result: SyncBattleGraceRowSchema,
@@ -856,6 +871,37 @@ const makeLockinDb = Effect.gen(function* () {
           }),
         );
 
+  const upsertSyncMemberRow = (roomId: string, member: RoomMemberInfo, preserveLeftAt = false) =>
+    preserveLeftAt
+      ? sql`
+          INSERT INTO sync_room_members (room_id, member_id, display_name, joined_at_ms, left_at_ms)
+          VALUES (${roomId}, ${member.memberId}, ${member.displayName}, ${member.joinedAtMs}, ${member.leftAtMs})
+          ON CONFLICT(room_id, member_id) DO UPDATE SET
+            display_name = excluded.display_name
+        `
+      : sql`
+          INSERT INTO sync_room_members (room_id, member_id, display_name, joined_at_ms, left_at_ms)
+          VALUES (${roomId}, ${member.memberId}, ${member.displayName}, ${member.joinedAtMs}, ${member.leftAtMs})
+          ON CONFLICT(room_id, member_id) DO UPDATE SET
+            display_name = excluded.display_name,
+            left_at_ms = excluded.left_at_ms
+        `;
+
+  const upsertSyncBindingRow = (roomId: string, binding: MemberRunBinding) => sql`
+    INSERT INTO sync_room_bindings (
+      room_id, run_number, member_id, attempt_id, acked_client_seq, updated_at_ms
+    ) VALUES (
+      ${roomId}, ${binding.runNumber}, ${binding.memberId}, ${binding.attemptId}, 0, ${binding.updatedAtMs}
+    )
+    ON CONFLICT(room_id, run_number, member_id) DO UPDATE SET
+      attempt_id = excluded.attempt_id,
+      acked_client_seq = CASE
+        WHEN sync_room_bindings.attempt_id = excluded.attempt_id THEN sync_room_bindings.acked_client_seq
+        ELSE 0
+      END,
+      updated_at_ms = excluded.updated_at_ms
+  `;
+
   const upsertSyncRoom = (params: {
     readonly room: SyncRoomRecord;
     readonly members: readonly RoomMemberInfo[];
@@ -884,29 +930,10 @@ const makeLockinDb = Effect.gen(function* () {
             updated_at_ms = excluded.updated_at_ms
         `;
         for (const m of params.members) {
-          yield* sql`
-            INSERT INTO sync_room_members (room_id, member_id, display_name, joined_at_ms, left_at_ms)
-            VALUES (${r.id}, ${m.memberId}, ${m.displayName}, ${m.joinedAtMs}, ${m.leftAtMs})
-            ON CONFLICT(room_id, member_id) DO UPDATE SET
-              display_name = excluded.display_name,
-              left_at_ms = excluded.left_at_ms
-          `;
+          yield* upsertSyncMemberRow(r.id, m);
         }
         for (const b of params.bindings) {
-          yield* sql`
-            INSERT INTO sync_room_bindings (
-              room_id, run_number, member_id, attempt_id, acked_client_seq, updated_at_ms
-            ) VALUES (
-              ${r.id}, ${b.runNumber}, ${b.memberId}, ${b.attemptId}, 0, ${b.updatedAtMs}
-            )
-            ON CONFLICT(room_id, run_number, member_id) DO UPDATE SET
-              attempt_id = excluded.attempt_id,
-              acked_client_seq = CASE
-                WHEN sync_room_bindings.attempt_id = excluded.attempt_id THEN sync_room_bindings.acked_client_seq
-                ELSE 0
-              END,
-              updated_at_ms = excluded.updated_at_ms
-          `;
+          yield* upsertSyncBindingRow(r.id, b);
         }
       }),
     );
@@ -939,13 +966,7 @@ const makeLockinDb = Effect.gen(function* () {
 
         if (params.members) {
           for (const m of params.members) {
-            yield* sql`
-              INSERT INTO sync_room_members (room_id, member_id, display_name, joined_at_ms, left_at_ms)
-              VALUES (${params.roomId}, ${m.memberId}, ${m.displayName}, ${m.joinedAtMs}, ${m.leftAtMs})
-              ON CONFLICT(room_id, member_id) DO UPDATE SET
-                display_name = excluded.display_name,
-                left_at_ms = excluded.left_at_ms
-            `;
+            yield* upsertSyncMemberRow(params.roomId, m);
           }
         }
         if (params.bindings) {
@@ -953,20 +974,7 @@ const makeLockinDb = Effect.gen(function* () {
             if (b.memberId === existingRoom.localMemberId) {
               localBindingUpdated = true;
             }
-            yield* sql`
-              INSERT INTO sync_room_bindings (
-                room_id, run_number, member_id, attempt_id, acked_client_seq, updated_at_ms
-              ) VALUES (
-                ${params.roomId}, ${b.runNumber}, ${b.memberId}, ${b.attemptId}, 0, ${b.updatedAtMs}
-              )
-              ON CONFLICT(room_id, run_number, member_id) DO UPDATE SET
-                attempt_id = excluded.attempt_id,
-                acked_client_seq = CASE
-                  WHEN sync_room_bindings.attempt_id = excluded.attempt_id THEN sync_room_bindings.acked_client_seq
-                  ELSE 0
-                END,
-                updated_at_ms = excluded.updated_at_ms
-            `;
+            yield* upsertSyncBindingRow(params.roomId, b);
           }
         }
 
@@ -982,9 +990,11 @@ const makeLockinDb = Effect.gen(function* () {
         // 2. Apply side effects strictly across the contiguous prefix above existingRoom.appliedServerSeq.
         let appliedSeq = existingRoom.appliedServerSeq;
         let hasGap = false;
-        const allLogRows = yield* selectSyncRoomLog(params.roomId);
-        for (const entry of allLogRows) {
-          if (entry.serverSeq <= appliedSeq) continue;
+        const pendingLogRows = yield* selectSyncRoomLogAfterSeq({
+          roomId: params.roomId,
+          afterSeq: appliedSeq,
+        });
+        for (const entry of pendingLogRows) {
           if (entry.serverSeq !== appliedSeq + 1) {
             hasGap = true;
             break;
@@ -994,12 +1004,16 @@ const makeLockinDb = Effect.gen(function* () {
 
           const p = entry.payload;
           if (p.kind === "member_joined") {
-            yield* sql`
-              INSERT INTO sync_room_members (room_id, member_id, display_name, joined_at_ms, left_at_ms)
-              VALUES (${params.roomId}, ${p.memberId}, ${p.displayName}, ${entry.receivedAtMs}, NULL)
-              ON CONFLICT(room_id, member_id) DO UPDATE SET
-                display_name = excluded.display_name
-            `;
+            yield* upsertSyncMemberRow(
+              params.roomId,
+              {
+                memberId: p.memberId,
+                displayName: p.displayName,
+                joinedAtMs: entry.receivedAtMs,
+                leftAtMs: null,
+              },
+              true,
+            );
           } else if (p.kind === "member_left") {
             yield* sql`
               UPDATE sync_room_members
@@ -1010,20 +1024,12 @@ const makeLockinDb = Effect.gen(function* () {
             if (p.memberId === existingRoom.localMemberId) {
               localBindingUpdated = true;
             }
-            yield* sql`
-              INSERT INTO sync_room_bindings (
-                room_id, run_number, member_id, attempt_id, acked_client_seq, updated_at_ms
-              ) VALUES (
-                ${params.roomId}, ${p.runNumber}, ${p.memberId}, ${p.attemptId}, 0, ${entry.receivedAtMs}
-              )
-              ON CONFLICT(room_id, run_number, member_id) DO UPDATE SET
-                attempt_id = excluded.attempt_id,
-                acked_client_seq = CASE
-                  WHEN sync_room_bindings.attempt_id = excluded.attempt_id THEN sync_room_bindings.acked_client_seq
-                  ELSE 0
-                END,
-                updated_at_ms = excluded.updated_at_ms
-            `;
+            yield* upsertSyncBindingRow(params.roomId, {
+              runNumber: p.runNumber,
+              memberId: p.memberId,
+              attemptId: p.attemptId,
+              updatedAtMs: entry.receivedAtMs,
+            });
           } else if (p.kind === "run_started") {
             activeRunNumber = Math.max(activeRunNumber, p.runNumber);
           } else if (p.kind === "room_rules_updated") {

@@ -1,26 +1,28 @@
 import { randomUUID } from "node:crypto";
-import type { Effect } from "effect";
 import {
   DEFAULT_SOUL_LINK_RULES,
+  formatCanonicalAreaKey,
   type ApplySoulLinkOverrideInput,
   type AreaChoice,
   type AttemptEventRecord,
+  type AttemptTrackerView,
   type BindSyncAttemptInput,
   type CreateSyncRoomInput,
   type JoinSyncRoomInput,
   type LiveGameState,
   type MemberPresence,
   type MemberTelemetry,
+  type RoomJoinResponse,
   type SoulLinkBattleGraceRecord,
   type SoulLinkRoomSnapshot,
   type StartSyncRunInput,
   type SyncConnectionState,
   type UpdateSyncRulesInput,
 } from "@lockin/domain";
+import type { Effect } from "effect";
 import type { LockinDbService, SyncRoomRecord } from "../db.ts";
 import type { PlatinumRomProfile } from "../gen4/platinum-profile.ts";
 import { resolveGen4PrimaryType } from "../gen4/types.ts";
-import { formatCanonicalAreaKey } from "../tracker/detector.ts";
 import { projectSoulLinkState } from "../tracker/soul-link-projector.ts";
 import {
   createRemoteRoom,
@@ -119,7 +121,8 @@ export class SoulLinkManager {
   readonly #pendingChallengeOps = new Set<string>();
   readonly #listeners = new Set<(rooms: readonly SoulLinkRoomSnapshot[]) => void>();
   #lastSnapshots: readonly SoulLinkRoomSnapshot[] = [];
-  #recomputeChain: Promise<void> = Promise.resolve();
+  #recomputeInFlight: Promise<void> | null = null;
+  #recomputeDirty = false;
 
   constructor(params: {
     readonly runDb: <A>(fn: (db: LockinDbService) => Effect.Effect<A, unknown>) => Promise<A>;
@@ -134,7 +137,7 @@ export class SoulLinkManager {
   async init(): Promise<void> {
     const rooms = await this.#runDb((db) => db.listSyncRooms());
     for (const room of rooms) {
-      this.#ensureRuntime(room);
+      this.#createRuntime(room);
     }
     await this.recomputeAllSnapshots();
   }
@@ -158,36 +161,82 @@ export class SoulLinkManager {
     return this.#lastSnapshots;
   }
 
-  getObservedServerSeqForAttempt(attemptId: string): number {
+  #findSnapshotBoundTo(attemptId: string): SoulLinkRoomSnapshot | null {
     for (const snap of this.#lastSnapshots) {
       const localMember = snap.projected.members.find((m) => m.isLocal);
       if (localMember?.boundAttemptId === attemptId) {
-        return snap.projected.appliedServerSeq;
+        return snap;
       }
     }
-    return 0;
+    return null;
+  }
+
+  getObservedServerSeqForAttempt(attemptId: string): number {
+    return this.#findSnapshotBoundTo(attemptId)?.projected.appliedServerSeq ?? 0;
+  }
+
+  getProjectedTrackerForAttempt(attemptId: string): AttemptTrackerView | null {
+    const snap = this.#findSnapshotBoundTo(attemptId);
+    return snap?.projected.members.find((m) => m.isLocal)?.tracker ?? null;
+  }
+
+  async projectOfflineAttemptTracker(
+    attemptId: string,
+    challengeId: string,
+    resolveAreaName: (areaKey: string) => string | null,
+    knownAreas: readonly AreaChoice[],
+  ): Promise<AttemptTrackerView | null> {
+    const room = await this.#runDb((db) => db.getSyncRoomByChallengeId(challengeId));
+    if (!room) return null;
+    const [members, bindings, logEntries, localPendingEvents] = await Promise.all([
+      this.#runDb((db) => db.listSyncRoomMembers(room.id)),
+      this.#runDb((db) => db.listSyncRoomBindings(room.id)),
+      this.#runDb((db) => db.listSyncRoomLog(room.id)),
+      this.#runDb((db) => db.listAttemptEvents(attemptId)),
+    ]);
+    const binding = bindings.find(
+      (b) => b.memberId === room.localMemberId && b.attemptId === attemptId,
+    );
+    if (!binding) return null;
+    const projected = projectSoulLinkState({
+      room: {
+        roomCode: room.roomCode,
+        name: room.roomName,
+        hostMemberId: room.hostMemberId,
+        rules: room.rules,
+        activeRunNumber: room.activeRunNumber,
+        createdAtMs: room.createdAtMs,
+        updatedAtMs: room.updatedAtMs,
+      },
+      runNumber: binding.runNumber,
+      localMemberId: room.localMemberId,
+      members,
+      bindings,
+      logEntries,
+      appliedServerSeq: room.appliedServerSeq,
+      localPendingEvents,
+      resolveAreaName,
+      knownAreas,
+    });
+    return projected.members.find((m) => m.isLocal)?.tracker ?? null;
   }
 
   getSharedDupesContextForAttempt(attemptId: string): {
     readonly boundToSharedDupesRoom: boolean;
     readonly externalExcludedFamilies: ReadonlySet<number>;
   } {
-    for (const snap of this.#lastSnapshots) {
-      const localMember = snap.projected.members.find((m) => m.isLocal);
-      if (localMember?.boundAttemptId !== attemptId) continue;
-      if (!snap.projected.rules.sharedDupesClause) {
-        return { boundToSharedDupesRoom: false, externalExcludedFamilies: new Set() };
-      }
-      const external = new Set<number>();
-      for (const member of snap.projected.members) {
-        if (member.isLocal || !member.tracker) continue;
-        for (const rootId of member.tracker.excludedFamilyRootIds) {
-          external.add(rootId);
-        }
-      }
-      return { boundToSharedDupesRoom: true, externalExcludedFamilies: external };
+    const snap = this.#findSnapshotBoundTo(attemptId);
+    if (!snap || !snap.projected.rules.sharedDupesClause) {
+      return { boundToSharedDupesRoom: false, externalExcludedFamilies: new Set() };
     }
-    return { boundToSharedDupesRoom: false, externalExcludedFamilies: new Set() };
+    const external = new Set<number>();
+    for (const member of snap.projected.members) {
+      if (member.isLocal || member.leftAtMs !== null || !member.tracker) continue;
+      for (const rootId of member.tracker.excludedFamilyRootIds) {
+        external.add(rootId);
+      }
+    }
+    return { boundToSharedDupesRoom: true, externalExcludedFamilies: external };
   }
 
   notifyLocalEventsAppended(attemptId: string): void {
@@ -223,149 +272,146 @@ export class SoulLinkManager {
     }
   }
 
-  async createRoom(input: CreateSyncRoomInput): Promise<SoulLinkRoomSnapshot> {
-    if (this.#pendingChallengeOps.has(input.challengeId)) {
+  async #withChallengeSetupLock<T>(
+    challengeId: string,
+    boundAttemptId: string | null,
+    fn: (serverUrl: string) => Promise<T>,
+  ): Promise<T> {
+    if (this.#pendingChallengeOps.has(challengeId)) {
       throw new Error("A room setup operation is already in progress for this challenge.");
     }
-    this.#pendingChallengeOps.add(input.challengeId);
+    this.#pendingChallengeOps.add(challengeId);
     try {
-      const challenge = await this.#runDb((db) => db.getChallengeById(input.challengeId));
+      const challenge = await this.#runDb((db) => db.getChallengeById(challengeId));
       if (!challenge) {
-        throw new Error(`Challenge not found: ${input.challengeId}`);
+        throw new Error(`Challenge not found: ${challengeId}`);
       }
-      await this.#assertAttemptOwnership(input.challengeId, input.boundAttemptId);
-      const existing = await this.#runDb((db) => db.getSyncRoomByChallengeId(input.challengeId));
+      await this.#assertAttemptOwnership(challengeId, boundAttemptId);
+      const existing = await this.#runDb((db) => db.getSyncRoomByChallengeId(challengeId));
       if (existing) {
         throw new Error("This challenge is already linked to a Soul Link room. Leave it first.");
       }
       const settings = await this.#runDb((db) => db.getToolSettings);
-      const serverUrl = normalizeSyncServerUrl(input.serverUrl ?? settings.syncServerUrl);
-      const roomCode = generateClientRoomCode();
-      const requestId = randomUUID();
-      const memberId = randomUUID();
-      const memberToken = generateMemberToken();
-      const rules = input.rules ?? DEFAULT_SOUL_LINK_RULES;
-
-      const joined = await createRemoteRoom({
-        serverUrl,
-        roomCode,
-        requestId,
-        roomName: input.roomName.trim(),
-        displayName: input.displayName.trim(),
-        memberId,
-        memberToken,
-        rules,
-        boundAttemptId: input.boundAttemptId,
-      });
-
-      const roomId = randomUUID();
-      const record: SyncRoomRecord = {
-        id: roomId,
-        challengeId: input.challengeId,
-        serverUrl,
-        roomCode: joined.room.roomCode,
-        roomName: joined.room.name,
-        hostMemberId: joined.room.hostMemberId,
-        rules: joined.room.rules,
-        activeRunNumber: joined.room.activeRunNumber,
-        localMemberId: memberId,
-        localMemberToken: memberToken,
-        localDisplayName: input.displayName.trim(),
-        createRequestId: requestId,
-        appliedServerSeq: 0,
-        createdAtMs: joined.room.createdAtMs,
-        updatedAtMs: joined.room.updatedAtMs,
-      };
-
-      await this.#runDb((db) =>
-        db.upsertSyncRoom({
-          room: record,
-          members: joined.members,
-          bindings: joined.bindings,
-        }),
-      );
-
-      this.#ensureRuntime(record);
-      await this.recomputeAllSnapshots();
-      const snap = this.#runtimes.get(roomId)?.lastSnapshot;
-      if (!snap) throw new Error("Failed to project newly created Soul Link room.");
-      return snap;
+      return await fn(normalizeSyncServerUrl(settings.syncServerUrl));
     } finally {
-      this.#pendingChallengeOps.delete(input.challengeId);
+      this.#pendingChallengeOps.delete(challengeId);
     }
   }
 
-  async joinRoom(input: JoinSyncRoomInput): Promise<SoulLinkRoomSnapshot> {
-    if (this.#pendingChallengeOps.has(input.challengeId)) {
-      throw new Error("A room setup operation is already in progress for this challenge.");
-    }
-    this.#pendingChallengeOps.add(input.challengeId);
-    try {
-      const challenge = await this.#runDb((db) => db.getChallengeById(input.challengeId));
-      if (!challenge) {
-        throw new Error(`Challenge not found: ${input.challengeId}`);
-      }
-      await this.#assertAttemptOwnership(input.challengeId, input.boundAttemptId);
-      const existing = await this.#runDb((db) => db.getSyncRoomByChallengeId(input.challengeId));
-      if (existing) {
-        throw new Error("This challenge is already linked to a Soul Link room. Leave it first.");
-      }
-      const settings = await this.#runDb((db) => db.getToolSettings);
-      const serverUrl = normalizeSyncServerUrl(input.serverUrl ?? settings.syncServerUrl);
-      const memberId = randomUUID();
-      const memberToken = generateMemberToken();
-
-      const joined = await joinRemoteRoom({
-        serverUrl,
-        roomCode: input.roomCode.trim(),
-        displayName: input.displayName.trim(),
-        memberId,
-        memberToken,
-        boundAttemptId: input.boundAttemptId,
-      });
-
-      const roomId = randomUUID();
-      const record: SyncRoomRecord = {
-        id: roomId,
-        challengeId: input.challengeId,
-        serverUrl,
-        roomCode: joined.room.roomCode,
-        roomName: joined.room.name,
-        hostMemberId: joined.room.hostMemberId,
-        rules: joined.room.rules,
-        activeRunNumber: joined.room.activeRunNumber,
-        localMemberId: memberId,
-        localMemberToken: memberToken,
-        localDisplayName: input.displayName.trim(),
-        createRequestId: null,
-        appliedServerSeq: 0,
-        createdAtMs: joined.room.createdAtMs,
-        updatedAtMs: joined.room.updatedAtMs,
-      };
-
-      await this.#runDb((db) =>
-        db.upsertSyncRoom({
-          room: record,
-          members: joined.members,
-          bindings: joined.bindings,
-        }),
-      );
-
-      this.#ensureRuntime(record);
-      await this.recomputeAllSnapshots();
-      const snap = this.#runtimes.get(roomId)?.lastSnapshot;
-      if (!snap) throw new Error("Failed to project joined Soul Link room.");
-      return snap;
-    } finally {
-      this.#pendingChallengeOps.delete(input.challengeId);
-    }
+  async #persistAndStartRoom(
+    record: SyncRoomRecord,
+    joined: RoomJoinResponse,
+  ): Promise<SoulLinkRoomSnapshot> {
+    await this.#runDb((db) =>
+      db.upsertSyncRoom({
+        room: record,
+        members: joined.members,
+        bindings: joined.bindings,
+      }),
+    );
+    this.#createRuntime(record);
+    await this.recomputeAllSnapshots();
+    const snap = this.#runtimes.get(record.id)?.lastSnapshot;
+    if (!snap) throw new Error("Failed to project Soul Link room.");
+    return snap;
   }
 
-  async leaveRoom(roomId: string): Promise<void> {
+  createRoom(input: CreateSyncRoomInput): Promise<SoulLinkRoomSnapshot> {
+    return this.#withChallengeSetupLock(
+      input.challengeId,
+      input.boundAttemptId,
+      async (defaultUrl) => {
+        const serverUrl = input.serverUrl ? normalizeSyncServerUrl(input.serverUrl) : defaultUrl;
+        const roomCode = generateClientRoomCode();
+        const requestId = randomUUID();
+        const memberId = randomUUID();
+        const memberToken = generateMemberToken();
+        const rules = input.rules ?? DEFAULT_SOUL_LINK_RULES;
+        const displayName = input.displayName.trim();
+
+        const joined = await createRemoteRoom({
+          serverUrl,
+          roomCode,
+          requestId,
+          roomName: input.roomName.trim(),
+          displayName,
+          memberId,
+          memberToken,
+          rules,
+          boundAttemptId: input.boundAttemptId,
+        });
+
+        return this.#persistAndStartRoom(
+          {
+            id: randomUUID(),
+            challengeId: input.challengeId,
+            serverUrl,
+            roomCode: joined.room.roomCode,
+            roomName: joined.room.name,
+            hostMemberId: joined.room.hostMemberId,
+            rules: joined.room.rules,
+            activeRunNumber: joined.room.activeRunNumber,
+            localMemberId: memberId,
+            localMemberToken: memberToken,
+            localDisplayName: displayName,
+            createRequestId: requestId,
+            appliedServerSeq: 0,
+            createdAtMs: joined.room.createdAtMs,
+            updatedAtMs: joined.room.updatedAtMs,
+          },
+          joined,
+        );
+      },
+    );
+  }
+
+  joinRoom(input: JoinSyncRoomInput): Promise<SoulLinkRoomSnapshot> {
+    return this.#withChallengeSetupLock(
+      input.challengeId,
+      input.boundAttemptId,
+      async (defaultUrl) => {
+        const serverUrl = input.serverUrl ? normalizeSyncServerUrl(input.serverUrl) : defaultUrl;
+        const memberId = randomUUID();
+        const memberToken = generateMemberToken();
+        const displayName = input.displayName.trim();
+
+        const joined = await joinRemoteRoom({
+          serverUrl,
+          roomCode: input.roomCode.trim(),
+          displayName,
+          memberId,
+          memberToken,
+          boundAttemptId: input.boundAttemptId,
+        });
+
+        return this.#persistAndStartRoom(
+          {
+            id: randomUUID(),
+            challengeId: input.challengeId,
+            serverUrl,
+            roomCode: joined.room.roomCode,
+            roomName: joined.room.name,
+            hostMemberId: joined.room.hostMemberId,
+            rules: joined.room.rules,
+            activeRunNumber: joined.room.activeRunNumber,
+            localMemberId: memberId,
+            localMemberToken: memberToken,
+            localDisplayName: displayName,
+            createRequestId: null,
+            appliedServerSeq: 0,
+            createdAtMs: joined.room.createdAtMs,
+            updatedAtMs: joined.room.updatedAtMs,
+          },
+          joined,
+        );
+      },
+    );
+  }
+
+  async leaveRoom(roomId: string, forceLocal = false): Promise<void> {
     const rt = this.#runtimes.get(roomId);
     if (rt) {
-      if (rt.connectionState === "error") {
-        // Room was already deleted or member already revoked on server; safe to remove locally.
+      if (forceLocal || rt.connectionState === "error") {
         rt.connection.dispose();
       } else {
         await rt.connection.leaveRoom();
@@ -376,29 +422,18 @@ export class SoulLinkManager {
     await this.recomputeAllSnapshots();
   }
 
-  async bindAttempt(input: BindSyncAttemptInput): Promise<SoulLinkRoomSnapshot> {
-    const rt = this.#runtimes.get(input.roomId);
-    const room = await this.#runDb((db) => db.getSyncRoomById(input.roomId));
-    if (!rt || !room) throw new Error(`Sync room not found: ${input.roomId}`);
-    await this.#assertAttemptOwnership(room.challengeId, input.attemptId);
-    await rt.connection.bindAttempt(input.runNumber, input.attemptId);
+  async #mutateRoom(
+    roomId: string,
+    fn: (rt: ManagedRoomRuntime, room: SyncRoomRecord) => Promise<void>,
+    notifyOutbox = false,
+  ): Promise<SoulLinkRoomSnapshot> {
+    const rt = this.#runtimes.get(roomId);
+    const room = await this.#runDb((db) => db.getSyncRoomById(roomId));
+    if (!rt || !room) throw new Error(`Sync room not found: ${roomId}`);
+    await fn(rt, room);
     await rt.connection.waitForApplied();
     await this.recomputeAllSnapshots();
-    rt.connection.notifyLocalEventsAppended();
-    const snap = rt.lastSnapshot;
-    if (!snap) throw new Error("Room snapshot unavailable.");
-    return snap;
-  }
-
-  async startRun(input: StartSyncRunInput): Promise<SoulLinkRoomSnapshot> {
-    const rt = this.#runtimes.get(input.roomId);
-    const room = await this.#runDb((db) => db.getSyncRoomById(input.roomId));
-    if (!rt || !room) throw new Error(`Sync room not found: ${input.roomId}`);
-    await this.#assertAttemptOwnership(room.challengeId, input.boundAttemptId);
-    await rt.connection.startRun(room.activeRunNumber, input.boundAttemptId);
-    await rt.connection.waitForApplied();
-    await this.recomputeAllSnapshots();
-    if (input.boundAttemptId) {
+    if (notifyOutbox) {
       rt.connection.notifyLocalEventsAppended();
     }
     const snap = rt.lastSnapshot;
@@ -406,29 +441,41 @@ export class SoulLinkManager {
     return snap;
   }
 
-  async updateRules(input: UpdateSyncRulesInput): Promise<SoulLinkRoomSnapshot> {
-    const rt = this.#runtimes.get(input.roomId);
-    if (!rt) throw new Error(`Sync room not found: ${input.roomId}`);
-    await rt.connection.updateRules(input.rules);
-    await rt.connection.waitForApplied();
-    await this.recomputeAllSnapshots();
-    const snap = rt.lastSnapshot;
-    if (!snap) throw new Error("Room snapshot unavailable.");
-    return snap;
+  bindAttempt(input: BindSyncAttemptInput): Promise<SoulLinkRoomSnapshot> {
+    return this.#mutateRoom(
+      input.roomId,
+      async (rt, room) => {
+        await this.#assertAttemptOwnership(room.challengeId, input.attemptId);
+        await rt.connection.bindAttempt(input.runNumber, input.attemptId);
+      },
+      true,
+    );
   }
 
-  async applyLinkOverride(input: ApplySoulLinkOverrideInput): Promise<SoulLinkRoomSnapshot> {
-    const rt = this.#runtimes.get(input.roomId);
-    if (!rt) throw new Error(`Sync room not found: ${input.roomId}`);
-    await rt.connection.applyLinkOverride(input.runNumber, input.override);
-    await rt.connection.waitForApplied();
-    await this.recomputeAllSnapshots();
-    const snap = rt.lastSnapshot;
-    if (!snap) throw new Error("Room snapshot unavailable.");
-    return snap;
+  startRun(input: StartSyncRunInput): Promise<SoulLinkRoomSnapshot> {
+    return this.#mutateRoom(
+      input.roomId,
+      async (rt, room) => {
+        await this.#assertAttemptOwnership(room.challengeId, input.boundAttemptId);
+        await rt.connection.startRun(room.activeRunNumber, input.boundAttemptId);
+      },
+      Boolean(input.boundAttemptId),
+    );
   }
 
-  #ensureRuntime(room: SyncRoomRecord): ManagedRoomRuntime {
+  updateRules(input: UpdateSyncRulesInput): Promise<SoulLinkRoomSnapshot> {
+    return this.#mutateRoom(input.roomId, async (rt) => {
+      await rt.connection.updateRules(input.rules);
+    });
+  }
+
+  applyLinkOverride(input: ApplySoulLinkOverrideInput): Promise<SoulLinkRoomSnapshot> {
+    return this.#mutateRoom(input.roomId, async (rt) => {
+      await rt.connection.applyLinkOverride(input.runNumber, input.override);
+    });
+  }
+
+  #createRuntime(room: SyncRoomRecord): ManagedRoomRuntime {
     const existing = this.#runtimes.get(room.id);
     if (existing) return existing;
 
@@ -541,24 +588,39 @@ export class SoulLinkManager {
     return runtime;
   }
 
+  #consumeRecomputeDirty(): boolean {
+    if (!this.#recomputeDirty) return false;
+    this.#recomputeDirty = false;
+    return true;
+  }
+
   #scheduleRecompute(): void {
-    this.#recomputeChain = this.#recomputeChain
-      .catch(() => undefined)
-      .then(() => this.recomputeAllSnapshots())
-      .catch(() => undefined);
+    if (this.#recomputeInFlight) {
+      this.#recomputeDirty = true;
+      return;
+    }
+    const run = async (): Promise<void> => {
+      try {
+        await this.recomputeAllSnapshots();
+      } catch {
+        // Ignore transient recompute errors; next trigger will retry.
+      } finally {
+        this.#recomputeInFlight = null;
+        if (this.#consumeRecomputeDirty()) {
+          this.#scheduleRecompute();
+        }
+      }
+    };
+    this.#recomputeInFlight = run();
   }
 
   async recomputeAllSnapshots(): Promise<void> {
     const rooms = await this.#runDb((db) => db.listSyncRooms());
     const liveCtx = this.#getActiveLiveContext();
-    const snapshots: SoulLinkRoomSnapshot[] = [];
-
     const computed = await Promise.all(
       rooms.map((room) => this.#computeRoomSnapshot(room, liveCtx)),
     );
-    for (const snap of computed) {
-      snapshots.push(snap);
-    }
+    const snapshots = computed.filter((snap): snap is SoulLinkRoomSnapshot => snap !== null);
 
     this.#lastSnapshots = snapshots;
     for (const listener of this.#listeners) {
@@ -570,8 +632,11 @@ export class SoulLinkManager {
   async #computeRoomSnapshot(
     room: SyncRoomRecord,
     liveCtx: ActiveLiveContext,
-  ): Promise<SoulLinkRoomSnapshot> {
-    const runtime = this.#ensureRuntime(room);
+  ): Promise<SoulLinkRoomSnapshot | null> {
+    // Only init/createRoom/joinRoom may create runtimes so a left room can never be reopened.
+    const runtime = this.#runtimes.get(room.id);
+    if (!runtime) return null;
+
     const [members, bindings, logEntries, existingGrace] = await Promise.all([
       this.#runDb((db) => db.listSyncRoomMembers(room.id)),
       this.#runDb((db) => db.listSyncRoomBindings(room.id)),

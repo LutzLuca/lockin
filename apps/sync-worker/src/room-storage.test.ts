@@ -208,7 +208,8 @@ describe("RoomEngine SQLite state machine", () => {
       nowMs: 1100,
       events: [
         {
-          entryId: "ev-2",
+          entryId: "mem-a:ev-2",
+          eventId: "ev-2",
           clientSeq: 2,
           source: "auto",
           epoch: 1,
@@ -231,7 +232,8 @@ describe("RoomEngine SQLite state machine", () => {
     }
 
     const ev1 = {
-      entryId: "ev-1",
+      entryId: "mem-a:ev-1",
+      eventId: "ev-1",
       clientSeq: 1,
       source: "auto" as const,
       epoch: 1,
@@ -352,5 +354,25 @@ describe("RoomEngine SQLite state machine", () => {
     const page2 = engine.readLogPage(page1.nextSinceServerSeq, 10, 64 * 1024);
     expect(page2.hasMore).toBe(false);
     expect(page2.nextSinceServerSeq).toBe(page2.headServerSeq);
+
+    // Leaving and rejoining with a fresh memberId + the same local attempt/eventId uploads cleanly when entryId is member-scoped!
+    const left = engine.leaveRoom({ entryId: "leave-a", memberId: "mem-a", nowMs: 1300 });
+    expect(left.ok).toBe(true);
+    const rejoin = engine.joinRoom({
+      displayName: "Alice",
+      memberId: "mem-a2",
+      tokenHash: await hashMemberToken("tok-a2"),
+      boundAttemptId: "att-a1",
+      nowMs: 1310,
+    });
+    expect(rejoin.ok).toBe(true);
+    const repush = engine.pushEvents({
+      memberId: "mem-a2",
+      runNumber: 2,
+      attemptId: "att-a1",
+      nowMs: 1320,
+      events: [{ ...ev1, entryId: "mem-a2:ev-1", eventId: "ev-1" }],
+    });
+    expect(repush.ok).toBe(true);
   });
 });

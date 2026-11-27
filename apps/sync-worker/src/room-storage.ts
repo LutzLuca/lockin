@@ -125,6 +125,7 @@ function computeEventFingerprint(
   return JSON.stringify([
     runNumber,
     attemptId,
+    item.eventId,
     item.clientSeq,
     item.source,
     item.epoch,
@@ -381,27 +382,25 @@ export class RoomEngine {
     };
   }
 
-  isMemberActive(memberId: string): boolean {
-    if (!this.isInitialized()) return false;
+  #readMemberRow(memberId: string): Schema.Schema.Type<typeof MemberRowSchema> | null {
     const rows = this.#sql.exec(
       "SELECT member_id, display_name, token_hash, joined_at_ms, left_at_ms FROM members WHERE member_id = ?",
       memberId,
     );
     const first = rows[0];
-    if (!first) return false;
-    return decodeMemberRow(first).left_at_ms === null;
+    return first ? decodeMemberRow(first) : null;
+  }
+
+  isMemberActive(memberId: string): boolean {
+    if (!this.isInitialized()) return false;
+    const row = this.#readMemberRow(memberId);
+    return row !== null && row.left_at_ms === null;
   }
 
   authenticateMember(memberId: string, tokenHash: string): RoomMemberInfo | null {
     if (!this.isInitialized()) return null;
-    const rows = this.#sql.exec(
-      "SELECT member_id, display_name, token_hash, joined_at_ms, left_at_ms FROM members WHERE member_id = ?",
-      memberId,
-    );
-    const first = rows[0];
-    if (!first) return null;
-    const row = decodeMemberRow(first);
-    if (row.left_at_ms !== null) return null;
+    const row = this.#readMemberRow(memberId);
+    if (!row || row.left_at_ms !== null) return null;
     if (!timingSafeEqualHex(row.token_hash, tokenHash)) return null;
     return {
       memberId: row.member_id,
@@ -436,18 +435,11 @@ export class RoomEngine {
           existing.host_member_id === params.memberId
         ) {
           const auth = this.authenticateMember(params.memberId, params.tokenHash);
-          if (auth) {
+          const room = auth ? this.#readSummary() : null;
+          if (room) {
             return {
               ok: true,
-              room: {
-                roomCode: existing.room_code,
-                name: existing.name,
-                hostMemberId: existing.host_member_id,
-                rules: existing.rules_json,
-                activeRunNumber: existing.active_run_number,
-                createdAtMs: existing.created_at_ms,
-                updatedAtMs: existing.updated_at_ms,
-              },
+              room,
               members: this.#readMembers(),
               bindings: this.#readBindings(),
               headServerSeq: this.#readHeadServerSeq(),
@@ -572,11 +564,7 @@ export class RoomEngine {
         };
       }
 
-      const existingRows = this.#sql.exec(
-        "SELECT member_id, display_name, token_hash, joined_at_ms, left_at_ms FROM members WHERE member_id = ?",
-        params.memberId,
-      );
-      const existingRow = existingRows[0] ? decodeMemberRow(existingRows[0]) : null;
+      const existingRow = this.#readMemberRow(params.memberId);
 
       if (existingRow) {
         if (!timingSafeEqualHex(existingRow.token_hash, params.tokenHash)) {
@@ -1175,6 +1163,7 @@ export class RoomEngine {
       for (const { item, fingerprint } of pendingInserts) {
         const logPayload: RoomLogPayload = {
           kind: "attempt_event",
+          eventId: item.eventId,
           runNumber: params.runNumber,
           memberId: params.memberId,
           attemptId: params.attemptId,

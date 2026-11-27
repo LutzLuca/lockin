@@ -1,31 +1,11 @@
-const ROOM_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-const ROOM_CODE_LENGTH = 10;
-const ALLOWED_CHARS = new Set(ROOM_CODE_ALPHABET);
+import { formatRoomCodeFromRandomBytes, ROOM_CODE_LENGTH } from "@lockin/domain";
 
-export function normalizeRoomCode(raw: string): string | null {
-  const cleaned = raw
-    .trim()
-    .toUpperCase()
-    .replaceAll(/[\s-]+/g, "");
-  if (cleaned.length !== ROOM_CODE_LENGTH) return null;
-  for (const ch of cleaned) {
-    if (!ALLOWED_CHARS.has(ch)) return null;
-  }
-  return cleaned;
-}
-
-export function formatRoomCode(normalized: string): string {
-  return `${normalized.slice(0, 5)}-${normalized.slice(5)}`;
-}
+export { formatRoomCode, normalizeRoomCode } from "@lockin/domain";
 
 export function generateRoomCode(): string {
   const bytes = new Uint8Array(ROOM_CODE_LENGTH);
   crypto.getRandomValues(bytes);
-  let out = "";
-  for (const byte of bytes) {
-    out += ROOM_CODE_ALPHABET[byte & 31] ?? "A";
-  }
-  return formatRoomCode(out);
+  return formatRoomCodeFromRandomBytes(bytes);
 }
 
 export async function hashMemberToken(token: string): Promise<string> {

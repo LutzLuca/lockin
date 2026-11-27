@@ -229,6 +229,41 @@ describe("Two-player desktop LockinService sync integration", () => {
         (s) => s.projected.rules.primaryTypeClause,
       );
       expect(bobSeesRule.projected.rules.primaryTypeClause).toBe(true);
+
+      // Bob writes a local event, leaves, and rejoins the same room with the SAME local attempt.
+      // Uploads must resume cleanly without member/entryId collision!
+      await bob.appendPlayerCorrection(bobCh.attempt.id, {
+        type: "player_correction",
+        action: "set_challenge_started",
+        started: true,
+      });
+      await waitForRoomCondition(
+        alice,
+        aliceRoom.roomId,
+        (s) =>
+          s.projected.members.find((m) => m.memberId === bobRoom.localMemberId)?.tracker
+            ?.challengeStarted === true,
+      );
+
+      await bob.leaveSyncRoom(bobRoom.roomId);
+      const bobRejoined = await bob.joinSyncRoom({
+        challengeId: bobCh.challenge.id,
+        roomCode: aliceRoom.roomCode,
+        displayName: "Bob",
+        boundAttemptId: bobCh.attempt.id,
+        serverUrl: worker.baseUrl,
+      });
+      const aliceSeesRejoined = await waitForRoomCondition(alice, aliceRoom.roomId, (s) =>
+        s.projected.members.some(
+          (m) =>
+            m.memberId === bobRejoined.localMemberId &&
+            m.leftAtMs === null &&
+            m.tracker?.challengeStarted === true,
+        ),
+      );
+      expect(aliceSeesRejoined.projected.appliedServerSeq).toBeGreaterThan(
+        bobSeesRule.projected.appliedServerSeq,
+      );
     } finally {
       await Promise.all([alice.dispose(), bob.dispose()]);
       await worker.stop();

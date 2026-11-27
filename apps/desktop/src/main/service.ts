@@ -192,6 +192,11 @@ export class LockinService {
       this.#publishTrackerView(null);
       return null;
     }
+    const soulLinkTracker = this.#soulLink.getProjectedTrackerForAttempt(this.#activeAttemptId);
+    if (soulLinkTracker) {
+      this.#publishTrackerView(soulLinkTracker);
+      return soulLinkTracker;
+    }
     const profile = this.#activeRomProfile;
     const sharedCtx = this.#soulLink.getSharedDupesContextForAttempt(this.#activeAttemptId);
     const view = projectAttemptState(this.#activeAttemptId, this.#activeEvents, {
@@ -222,8 +227,8 @@ export class LockinService {
     return this.#soulLink.joinRoom(input);
   }
 
-  leaveSyncRoom(roomId: string): Promise<void> {
-    return this.#soulLink.leaveRoom(roomId);
+  leaveSyncRoom(roomId: string, forceLocal = false): Promise<void> {
+    return this.#soulLink.leaveRoom(roomId, forceLocal);
   }
 
   bindSyncAttempt(input: BindSyncAttemptInput): Promise<SoulLinkRoomSnapshot> {
@@ -262,10 +267,21 @@ export class LockinService {
       this.#runDb((db) => db.listAttemptEvents(attemptId)),
       this.#runtime.runPromise(loadPlatinumRomProfile(attempt.romPath)).catch(() => null),
     ]);
+    const resolveAreaName = (areaKey: string) => resolveProfileAreaName(profile, areaKey);
+    const knownAreas = buildProfileKnownAreas(profile);
+    const roomTracker = await this.#soulLink.projectOfflineAttemptTracker(
+      attemptId,
+      attempt.challengeId,
+      resolveAreaName,
+      knownAreas,
+    );
+    if (roomTracker) {
+      return roomTracker;
+    }
     return projectAttemptState(attemptId, events, {
       liveState: null,
-      resolveAreaName: (areaKey) => resolveProfileAreaName(profile, areaKey),
-      knownAreas: buildProfileKnownAreas(profile),
+      resolveAreaName,
+      knownAreas,
     });
   }
 
