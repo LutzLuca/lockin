@@ -1284,6 +1284,8 @@ local function pollBprdFrame(frame, overrideReason)
   local cb2 = gr32(BPRD_MAIN_ADDR + 4) or 0
   local inBattleByte = gr8(BPRD_MAIN_ADDR + 0x439) or 0
   local inBattleBit = math.floor(inBattleByte / 2) % 2 == 1
+  local questLogState = gr8(BPRD_QUEST_LOG_STATE) or 0
+  local questLogPlayback = questLogState == 2 or questLogState == 3
   local isTitleOrMenu = cb2 == BPRD_CB2_INIT_TITLE
     or cb2 == BPRD_CB2_TITLE_RUN
     or cb2 == BPRD_CB2_INIT_MAIN_MENU
@@ -1297,7 +1299,7 @@ local function pollBprdFrame(frame, overrideReason)
     or cb2 == BPRD_CB2_HANDLE_START_BATTLE
     or cb2 == BPRD_CB2_BATTLE_MAIN
 
-  if not saveLayout or isTitleOrMenu then
+  if not saveLayout or isTitleOrMenu or questLogPlayback then
     bprdInGame = false
   elseif cb1 == BPRD_CB1_OVERWORLD or isBattleCb then
     bprdInGame = true
@@ -1570,6 +1572,10 @@ local function resolveBprdBagContext()
   then
     return saveLayout, false, "Finish the current battle before editing the Bag."
   end
+  local questLogState = gr8(BPRD_QUEST_LOG_STATE) or 0
+  if questLogState == 2 or questLogState == 3 then
+    return saveLayout, false, "Finish the Quest Log recap before editing the Bag."
+  end
   if
     cb2 == BPRD_CB2_INIT_TITLE
     or cb2 == BPRD_CB2_TITLE_RUN
@@ -1592,7 +1598,6 @@ local function resolveBprdBagContext()
   local startMenuWin = gr8(BPRD_START_MENU_WIN_ID) or 0
   local bagOpen = (gr8(BPRD_BAG_MENU_OPEN) or 0) ~= 0
   local bagDisplay = gr32(BPRD_BAG_MENU_DISPLAY_PTR) or 0
-  local questLogState = gr8(BPRD_QUEST_LOG_STATE) or 0
   if
     controlsLocked
     or globalCtxStatus ~= 2
@@ -1604,7 +1609,6 @@ local function resolveBprdBagContext()
     or startMenuWin ~= 0xFF
     or bagOpen
     or bagDisplay ~= 0
-    or questLogState == 2
     or hasActiveBprdTask(BPRD_BLOCKING_BAG_TASKS)
   then
     return saveLayout, false, "Close in-game menus, shops, or dialogues before editing the Bag."
