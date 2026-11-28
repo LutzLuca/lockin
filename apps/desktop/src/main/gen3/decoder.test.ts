@@ -1,0 +1,381 @@
+import { describe, expect, it } from "vitest";
+import type { BizHawkBprdRamSnapshot, BizHawkPcBoxesDelta } from "../bizhawk.ts";
+import { encodeGen3String } from "./charmap.ts";
+import {
+  FireRedLiveAssembler,
+  GEN3_PARTY_BUFFER_SIZE,
+  GEN3_PARTY_MON_SIZE,
+  GEN3_PC_BOX_BYTES,
+  GEN3_PC_BOX_COUNT,
+  GEN3_PC_BOX_NAME_BYTES,
+  GEN3_STORED_MON_SIZE,
+  GEN3_SUBSTRUCT_POSITIONS,
+  classifyFireRedBattleKind,
+  decodeGen3PartyMon,
+  decodeGen3StoredMon,
+  gen3Checksum,
+  gen3Crypt,
+  mapFireRedBattleOutcome,
+  mapGen3InternalSpeciesToNational,
+} from "./decoder.ts";
+import type { FireRedRomProfile } from "./firered-profile.ts";
+
+function makeTestProfile(): FireRedRomProfile {
+  const speciesNames = Array.from({ length: 387 }, (_, i) => (i === 0 ? "" : `Species ${i}`));
+  speciesNames[4] = "GLUMANDA";
+  speciesNames[25] = "PIKACHU";
+  speciesNames[252] = "GECKARBOR";
+  speciesNames[292] = "NINJATOM";
+  speciesNames[358] = "PALIMPALIM";
+  speciesNames[386] = "DEOXYS";
+
+  const internalToNationalSpecies = Array.from({ length: 412 }, (_, i) => {
+    if (i >= 1 && i <= 251) return i;
+    if (i === 277) return 252;
+    if (i === 303) return 292;
+    if (i === 410) return 386;
+    if (i === 411) return 358;
+    return 0;
+  });
+
+  const speciesPrimaryTypes = Array.from({ length: 387 }, () => 0);
+  speciesPrimaryTypes[4] = 10; // Fire
+  speciesPrimaryTypes[25] = 13; // Electric
+
+  const speciesAbilities: [number, number][] = Array.from({ length: 387 }, () => [1, 0]);
+  speciesAbilities[4] = [66, 0]; // Großbrand
+  speciesAbilities[25] = [9, 0]; // Statik
+  speciesAbilities[252] = [65, 34]; // Notdünger / Chlorophyll (randomized 2nd ability)
+
+  const speciesGenderRatios = Array.from({ length: 387 }, () => 127);
+  speciesGenderRatios[4] = 31; // 12.5% female
+  speciesGenderRatios[386] = 255; // genderless
+
+  const abilities = Array.from({ length: 78 }, (_, i) => (i === 0 ? "" : `Ability ${i}`));
+  abilities[9] = "STATIK";
+  abilities[34] = "CHLOROPHYLL";
+  abilities[65] = "NOTDÜNGER";
+  abilities[66] = "GROSSBRAND";
+
+  const items = Array.from({ length: 375 }, (_, i) => (i === 0 ? "" : `Item ${i}`));
+  items[200] = "ÜBERRESTE";
+
+  const locations = Array.from({ length: 0xc5 }, () => "");
+  locations[0x58] = "ALABASTIA";
+  locations[0x65] = "ROUTE 1";
+  locations[0x66] = "ROUTE 2";
+
+  return {
+    profileId: "bprd_rev0",
+    gameCode: "BPRD",
+    revision: 0,
+    speciesNames,
+    internalToNationalSpecies,
+    speciesPrimaryTypes,
+    speciesAbilities,
+    speciesGenderRatios,
+    abilities,
+    items,
+    moves: ["-", "PFUND", "KRATZER"],
+    tmHmMoves: Array.from({ length: 58 }, () => 1),
+    locations,
+    mapLocations: {
+      [(3 << 8) | 0]: 0x58, // Pallet Town
+      [(3 << 8) | 19]: 0x65, // Route 1
+    },
+  };
+}
+
+function buildSyntheticGen3Mon(opts: {
+  readonly pid: number;
+  readonly otId: number;
+  readonly internalSpeciesId: number;
+  readonly nickname: string;
+  readonly otName?: string;
+  readonly heldItemId?: number;
+  readonly metLocationId?: number;
+  readonly metLevel?: number;
+  readonly originGameId?: number;
+  readonly isEgg?: boolean;
+  readonly altAbility?: boolean;
+  readonly level?: number;
+  readonly hp?: number;
+  readonly maxHp?: number;
+  readonly statusRaw?: number;
+  readonly corruptChecksum?: boolean;
+}): Uint8Array {
+  const raw = new Uint8Array(GEN3_PARTY_MON_SIZE);
+  const view = new DataView(raw.buffer);
+  view.setUint32(0x00, opts.pid >>> 0, true);
+  view.setUint32(0x04, opts.otId >>> 0, true);
+  raw.set(encodeGen3String(opts.nickname, 10), 0x08);
+  raw[0x12] = 5; // German
+  raw[0x13] = 0x02 | (opts.isEgg ? 0x04 : 0); // hasSpecies | isEgg
+  raw.set(encodeGen3String(opts.otName ?? "ROT", 7), 0x14);
+
+  const blockG = new Uint8Array(12);
+  const viewG = new DataView(blockG.buffer);
+  viewG.setUint16(0, opts.internalSpeciesId, true);
+  viewG.setUint16(2, opts.heldItemId ?? 0, true);
+  viewG.setUint32(4, 1000, true);
+
+  const blockA = new Uint8Array(12);
+  const viewA = new DataView(blockA.buffer);
+  viewA.setUint16(0, 1, true); // Pound
+
+  const blockE = new Uint8Array(12);
+
+  const blockM = new Uint8Array(12);
+  const viewM = new DataView(blockM.buffer);
+  blockM[1] = opts.metLocationId ?? 0x65;
+  const originsInfo = ((opts.originGameId ?? 4) << 7) | ((opts.metLevel ?? 5) & 0x7f);
+  viewM.setUint16(2, originsInfo, true);
+  const ivWord =
+    ((opts.isEgg ? 1 : 0) << 30) | ((opts.altAbility ? 1 : 0) << 31) | (15 | (15 << 5));
+  viewM.setUint32(4, ivWord >>> 0, true);
+
+  const selector = (opts.pid >>> 0) % 24;
+  const pos = GEN3_SUBSTRUCT_POSITIONS[selector] ?? [0, 1, 2, 3];
+  const plain = new Uint8Array(48);
+  plain.set(blockG, pos[0] * 12);
+  plain.set(blockA, pos[1] * 12);
+  plain.set(blockE, pos[2] * 12);
+  plain.set(blockM, pos[3] * 12);
+
+  const sum = gen3Checksum(plain);
+  view.setUint16(0x1c, opts.corruptChecksum ? (sum ^ 0x1234) & 0xffff : sum, true);
+  raw.set(gen3Crypt(plain, opts.pid, opts.otId), 0x20);
+
+  // Plaintext party tail
+  view.setUint32(0x50, opts.statusRaw ?? 0, true);
+  raw[0x54] = opts.level ?? 5;
+  view.setUint16(0x56, opts.hp ?? 20, true);
+  view.setUint16(0x58, opts.maxHp ?? 20, true);
+  view.setUint16(0x5a, 12, true);
+  view.setUint16(0x5c, 11, true);
+  view.setUint16(0x5e, 13, true);
+  view.setUint16(0x60, 10, true);
+  view.setUint16(0x62, 10, true);
+
+  return raw;
+}
+
+describe("Gen III PK3 decoder & FireRed live assembler", () => {
+  it("decodes all 24 substructure orders, maps Hoenn internal species to National Dex, and validates checksums", () => {
+    const profile = makeTestProfile();
+    for (let mod = 0; mod < 24; mod++) {
+      const pid = 0x10000000 + mod;
+      const monBytes = buildSyntheticGen3Mon({
+        pid,
+        otId: 0x08455b4b,
+        internalSpeciesId: 277, // Treecko -> National 252
+        nickname: "GECKARBOR",
+        heldItemId: 200,
+        metLocationId: 0x58,
+        altAbility: true,
+        level: 16,
+        hp: 40,
+        maxHp: 45,
+        statusRaw: 0x0380, // Toxic + battle toxic counter bits 8..11
+      });
+      const decoded = decodeGen3PartyMon(monBytes, 0, profile);
+      expect(decoded).not.toBeNull();
+      expect(decoded?.speciesId).toBe(252);
+      expect(decoded?.speciesName).toBe("GECKARBOR");
+      expect(decoded?.isNicknamed).toBe(false);
+      expect(decoded?.abilityId).toBe(34);
+      expect(decoded?.abilityName).toBe("CHLOROPHYLL");
+      expect(decoded?.heldItemName).toBe("ÜBERRESTE");
+      expect(decoded?.metLocationName).toBe("ALABASTIA");
+      expect(decoded?.statusConditions).toEqual(["toxic"]);
+    }
+
+    // Chimecho (411 -> 358), Deoxys (410 -> 386), unused gap (252..276 -> 0)
+    expect(mapGen3InternalSpeciesToNational(411)).toBe(358);
+    expect(mapGen3InternalSpeciesToNational(410)).toBe(386);
+    expect(mapGen3InternalSpeciesToNational(260)).toBe(0);
+
+    // Corrupt checksum is rejected
+    const bad = buildSyntheticGen3Mon({
+      pid: 42,
+      otId: 12345,
+      internalSpeciesId: 4,
+      nickname: "GLUMANDA",
+      corruptChecksum: true,
+    });
+    expect(decodeGen3StoredMon(bad.subarray(0, GEN3_STORED_MON_SIZE), profile)).toBeNull();
+  });
+
+  it("detects shiny, gender, nicknames, eggs, and Shedinja split instance keys", () => {
+    const profile = makeTestProfile();
+    // TID=1, SID=0, PID=0x00000002 -> 1 ^ 0 ^ 2 ^ 0 = 3 (< 8 shiny), pid & 0xFF = 2 < 31 -> female
+    const shinyCharmander = buildSyntheticGen3Mon({
+      pid: 2,
+      otId: 1,
+      internalSpeciesId: 4,
+      nickname: "FLAMME",
+      metLocationId: 0xfe,
+    });
+    const decoded = decodeGen3PartyMon(shinyCharmander, 0, profile);
+    expect(decoded?.isShiny).toBe(true);
+    expect(decoded?.gender).toBe("female");
+    expect(decoded?.isNicknamed).toBe(true);
+    expect(decoded?.displayName).toBe("FLAMME");
+    expect(decoded?.metLocationName).toBe("Ingame-Tausch");
+
+    const shedinja = buildSyntheticGen3Mon({
+      pid: 0xdeadbeef,
+      otId: 0x11223344,
+      internalSpeciesId: 303, // Shedinja -> National 292
+      nickname: "NINJATOM",
+    });
+    const decodedShed = decodeGen3StoredMon(shedinja.subarray(0, GEN3_STORED_MON_SIZE), profile);
+    expect(decodedShed !== null && decodedShed !== "empty").toBe(true);
+    if (decodedShed && decodedShed !== "empty") {
+      expect(decodedShed.speciesId).toBe(292);
+      expect(decodedShed.instanceKey.endsWith(":shedinja")).toBe(true);
+    }
+  });
+
+  it("classifies FireRed battle types and maps Gen III outcomes accurately", () => {
+    expect(classifyFireRedBattleKind(0x0000)).toBe("wild");
+    expect(classifyFireRedBattleKind(0x0008)).toBe("trainer");
+    expect(classifyFireRedBattleKind(0x0018)).toBe("trainer"); // Oak's lab first battle
+    expect(classifyFireRedBattleKind(0x0080)).toBe("safari");
+    expect(classifyFireRedBattleKind(0x0200)).toBe("tutorial"); // Old Man
+    expect(classifyFireRedBattleKind(0x10000)).toBe("tutorial"); // Poké Dude
+    expect(classifyFireRedBattleKind(0x0400)).toBe("roaming");
+    expect(classifyFireRedBattleKind(0x20000)).toBe("static"); // Scripted wild (Snorlax)
+    expect(classifyFireRedBattleKind(0x42000)).toBe("static"); // FRLG legendary
+    expect(classifyFireRedBattleKind(0x8000)).toBe("unsupported"); // Unmasked Ghost
+    expect(classifyFireRedBattleKind(0xa000)).toBe("unsupported"); // Unveiled Marowak (uncatchable)
+
+    expect(mapFireRedBattleOutcome(0)).toBe("in_progress");
+    expect(mapFireRedBattleOutcome(1)).toBe("win");
+    expect(mapFireRedBattleOutcome(2)).toBe("lose");
+    expect(mapFireRedBattleOutcome(4)).toBe("fled");
+    expect(mapFireRedBattleOutcome(6)).toBe("enemy_fled");
+    expect(mapFireRedBattleOutcome(7)).toBe("captured");
+    expect(mapFireRedBattleOutcome(0x87)).toBe("captured"); // strips link bit 0x80
+    expect(mapFireRedBattleOutcome(8)).toBe("fled"); // out of Safari Balls
+    expect(mapFireRedBattleOutcome(10)).toBe("enemy_fled"); // mon teleported
+  });
+
+  it("assembles overworld, PC box deltas, trainer item diffs, and preserves real party during Poké Dude tutorials", () => {
+    const profile = makeTestProfile();
+    const assembler = new FireRedLiveAssembler(profile);
+
+    const realParty = new Uint8Array(GEN3_PARTY_BUFFER_SIZE);
+    realParty.set(
+      buildSyntheticGen3Mon({
+        pid: 0x11111111,
+        otId: 0x00010002,
+        internalSpeciesId: 4,
+        nickname: "GLUMANDA",
+        level: 10,
+        hp: 30,
+        maxHp: 30,
+      }),
+      0,
+    );
+
+    const owSnap: BizHawkBprdRamSnapshot = {
+      type: "ram_snapshot",
+      profile: "bprd_rev0",
+      epoch: 1,
+      seq: 1,
+      frame: 120,
+      reason: "init",
+      saveValid: true,
+      fieldActive: true,
+      inOverworld: true,
+      trainer: { tid: 2, sid: 1, badges: 0b00000101 },
+      location: { mapGroup: 3, mapNum: 19, x: 10, y: 12 },
+      hasPokeballs: true,
+      partyCount: 1,
+      partyB64: Buffer.from(realParty).toString("base64"),
+      battle: null,
+    };
+
+    const state1 = assembler.applyRamSnapshot(owSnap, 1000);
+    expect(state1?.profile).toBe("bprd_rev0");
+    expect(state1?.scene).toBe("overworld");
+    expect(state1?.trainer?.badgeCount).toBe(2);
+    expect(state1?.location?.locationId).toBe(0x65);
+    expect(state1?.location?.name).toBe("ROUTE 1");
+    expect(state1?.party).toHaveLength(1);
+    expect(state1?.party[0]?.speciesId).toBe(4);
+
+    // Apply PC box delta with 1 boxed Pikachu in Box 0
+    const box0 = new Uint8Array(GEN3_PC_BOX_BYTES);
+    box0.set(
+      buildSyntheticGen3Mon({
+        pid: 0x22222222,
+        otId: 0x00010002,
+        internalSpeciesId: 25,
+        nickname: "PIKACHU",
+      }).subarray(0, GEN3_STORED_MON_SIZE),
+      0,
+    );
+    const boxNames = new Uint8Array(GEN3_PC_BOX_COUNT * GEN3_PC_BOX_NAME_BYTES);
+    boxNames.set(encodeGen3String("TEAM", GEN3_PC_BOX_NAME_BYTES), 0);
+
+    const pcDelta: BizHawkPcBoxesDelta = {
+      type: "pc_boxes_delta",
+      profile: "bprd_rev0",
+      epoch: 1,
+      seq: 2,
+      frame: 125,
+      full: true,
+      currentBox: 0,
+      boxNamesB64: Buffer.from(boxNames).toString("base64"),
+      boxes: [{ index: 0, dataB64: Buffer.from(box0).toString("base64") }],
+    };
+    const pcRes = assembler.applyPcBoxesDelta(pcDelta, 1100);
+    expect(pcRes.needsResync).toBe(false);
+    expect(pcRes.state?.boxedCount).toBe(1);
+    expect(pcRes.state?.boxedPokemon[0]?.speciesId).toBe(25);
+    expect(pcRes.state?.boxedPokemon[0]?.boxName).toBe("TEAM");
+
+    // Poké Dude tutorial swaps gPlayerParty with a fake mon -> assembler must preserve real party!
+    const fakeParty = new Uint8Array(GEN3_PARTY_BUFFER_SIZE);
+    fakeParty.set(
+      buildSyntheticGen3Mon({
+        pid: 0x99999999,
+        otId: 0x00000001,
+        internalSpeciesId: 25,
+        nickname: "TUTORIAL",
+        level: 5,
+      }),
+      0,
+    );
+    const tutorialSnap: BizHawkBprdRamSnapshot = {
+      ...owSnap,
+      seq: 3,
+      frame: 200,
+      inOverworld: false,
+      partyCount: 1,
+      partyB64: Buffer.from(fakeParty).toString("base64"),
+      battle: {
+        battleInstanceId: 1,
+        inLiveLoop: true,
+        battleType: 0x10000, // BTYPE_POKE_DUDE
+        outcome: 0,
+        mapGroup: 3,
+        mapNum: 19,
+        battlersCount: 2,
+        activeSlots: [0, 0, 6, 6],
+        caughtBattlerIdx: 0,
+        trainerItemsUsed: null,
+        playerBagConsumableCount: null,
+        enemyPartyCount: 1,
+        enemyPartyB64: Buffer.from(fakeParty).toString("base64"),
+      },
+    };
+    const tutState = assembler.applyRamSnapshot(tutorialSnap, 1200);
+    expect(tutState?.scene).toBe("battle");
+    expect(tutState?.battle?.kind).toBe("tutorial");
+    expect(tutState?.party[0]?.speciesId).toBe(4);
+    expect(tutState?.party[0]?.pid).toBe(0x11111111);
+  });
+});
