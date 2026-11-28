@@ -8,6 +8,7 @@ export class PlatinumProfileError extends Data.TaggedError("PlatinumProfileError
 }> {}
 
 export interface PlatinumRomProfile {
+  readonly profileId?: "cpud_rev0";
   readonly gameCode: "CPUD";
   readonly revision: 0;
   readonly saveDataPointer: number;
@@ -399,6 +400,7 @@ export function derivePlatinumRomProfile(rom: Buffer): PlatinumRomProfile {
   }
 
   return {
+    profileId: "cpud_rev0",
     gameCode: "CPUD",
     revision: 0,
     saveDataPointer: savePtrs[0] ?? 0x021c0934,

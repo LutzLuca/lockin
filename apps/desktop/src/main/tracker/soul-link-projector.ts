@@ -25,7 +25,7 @@ import {
   type SoulLinkWarning,
   type TrackedPokemonView,
 } from "@lockin/domain";
-import { resolveGen4PrimaryType } from "../gen4/types.ts";
+import { resolvePrimaryType } from "../gen4/types.ts";
 import { projectAttemptState } from "./projector.ts";
 
 export interface ProjectSoulLinkHistoryInput {
@@ -39,6 +39,7 @@ export interface ProjectSoulLinkHistoryInput {
   readonly appliedServerSeq?: number;
   readonly localPendingEvents?: readonly AttemptEventRecord[];
   readonly resolveAreaName?: (areaKey: string) => string | null;
+  readonly isTrackableLocationId?: (locationId: number) => boolean;
   readonly knownAreas?: readonly AreaChoice[];
 }
 
@@ -587,6 +588,9 @@ export function prepareSoulLinkHistory(
     const view = projectAttemptState(attemptId, records, {
       liveState: null,
       ...(input.resolveAreaName ? { resolveAreaName: input.resolveAreaName } : {}),
+      ...(input.isTrackableLocationId
+        ? { isTrackableLocationId: input.isTrackableLocationId }
+        : {}),
       ...(input.knownAreas ? { knownAreas: input.knownAreas } : {}),
       getExternalExcludedFamilies: buildExternalExcludedLookup(
         memberId,
@@ -896,6 +900,9 @@ export function prepareSoulLinkHistory(
     return projectAttemptState(localAttemptId, localRecords, {
       liveState,
       ...(input.resolveAreaName ? { resolveAreaName: input.resolveAreaName } : {}),
+      ...(input.isTrackableLocationId
+        ? { isTrackableLocationId: input.isTrackableLocationId }
+        : {}),
       ...(input.knownAreas ? { knownAreas: input.knownAreas } : {}),
       getExternalExcludedFamilies: localExternalLookup,
       liveExternalExcludedFamilies: liveExternalOption,
@@ -1270,7 +1277,7 @@ export function projectSoulLinkWithLive(
         if (boundAtt && liveState && liveState.warning === null) {
           for (const mon of liveState.party) {
             if (mon.isEgg) continue;
-            const resolved = resolveGen4PrimaryType(
+            const resolved = resolvePrimaryType(
               mon.speciesId,
               mon.form,
               live.localSpeciesPrimaryTypes,

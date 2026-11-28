@@ -11,7 +11,11 @@ import type {
   PokemonStatusCondition,
 } from "@lockin/domain";
 import type { PcTraceDecision, RamTraceDecision } from "../debug-trace.ts";
-import type { BizHawkPcBoxesDelta, BizHawkRamSnapshot } from "../bizhawk.ts";
+import type {
+  BizHawkCpudRamSnapshot,
+  BizHawkPcBoxesDelta,
+  BizHawkRamSnapshot,
+} from "../bizhawk.ts";
 import type { PlatinumRomProfile } from "./platinum-profile.ts";
 import { gen4Characters, platinumMapLabels } from "./tables.ts";
 
@@ -545,7 +549,9 @@ export function decodeGen4BoxNames(raw: Uint8Array): readonly string[] | null {
   return names;
 }
 
-export function classifyBattleKind(battle: NonNullable<BizHawkRamSnapshot["battle"]>): BattleKind {
+export function classifyBattleKind(
+  battle: NonNullable<BizHawkCpudRamSnapshot["battle"]>,
+): BattleKind {
   const t = battle.battleType;
   if ((t & (0x004 | 0x080 | 0x200)) !== 0) return "unsupported";
   if ((t & 0x400) !== 0) return "tutorial";
@@ -678,6 +684,9 @@ export class PlatinumLiveAssembler {
     delta: BizHawkPcBoxesDelta,
     nowMs = Date.now(),
   ): { readonly state: LiveGameState | null; readonly needsResync: boolean } {
+    if (delta.profile !== "cpud_rev0") {
+      return { state: this.#lastState, needsResync: false };
+    }
     if (delta.epoch < this.#epoch) {
       this.#traceObserver?.onPcDecision?.(
         delta,
@@ -791,6 +800,9 @@ export class PlatinumLiveAssembler {
   }
 
   applyRamSnapshot(snap: BizHawkRamSnapshot, nowMs = Date.now()): LiveGameState | null {
+    if (snap.profile !== "cpud_rev0") {
+      return this.#lastState;
+    }
     if (snap.epoch < this.#epoch) {
       this.#traceObserver?.onRamDecision?.(
         snap,
@@ -1009,6 +1021,7 @@ export class PlatinumLiveAssembler {
         outcome: mapNativeBattleOutcome(effectiveRaw),
         rawOutcomeCode: effectiveRaw,
         mapHeaderId: b.mapHeaderId,
+        locationId: battleLoc.locationId,
         locationName: battleLoc.name,
         caughtBattlerIdx: b.caughtBattlerIdx,
         activeSlots: b.activeSlots,

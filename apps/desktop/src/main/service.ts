@@ -5,7 +5,6 @@ import { SqliteClient } from "@effect/sql-sqlite-node";
 import type {
   ApplyBagEditsInput,
   ApplySoulLinkOverrideInput,
-  AreaChoice,
   AttemptEventRecord,
   AttemptRecord,
   AttemptStatus,
@@ -28,48 +27,26 @@ import type {
   UpdateSyncRulesInput,
 } from "@lockin/domain";
 import { Effect, Layer, ManagedRuntime } from "effect";
-import { BizHawkSession, createIdleSessionStatus, type BizHawkMemoryProfile } from "./bizhawk.ts";
+import { BizHawkSession, createIdleSessionStatus } from "./bizhawk.ts";
 import { LockinDb, type LockinDbService } from "./db.ts";
 import { DebugTraceRecorder, type DebugTraceExport } from "./debug-trace.ts";
-import { PlatinumLiveAssembler } from "./gen4/decoder.ts";
 import {
-  PLATINUM_RARE_CANDY_ID,
-  PLATINUM_STARTER_RARE_CANDY_QTY,
-  buildPlatinumItemCatalog,
-  buildPlatinumQuickPresets,
-  computePlatinumBagPocketPatches,
-  decodePlatinumBagPockets,
-  readPlatinumItemQuantity,
-  serializeBagWriteCommand,
-} from "./gen4/items.ts";
-import { loadPlatinumRomProfile, type PlatinumRomProfile } from "./gen4/platinum-profile.ts";
+  SUPPORTED_LIVE_GAMES_LABEL,
+  buildProfileKnownAreas,
+  createLiveAssembler,
+  detectMemoryProfile,
+  getGameBagAdapter,
+  isTrackableLocationId,
+  loadGameRomProfile,
+  resolveProfileAreaName,
+  type GameBagAdapter,
+  type GameRomProfile,
+} from "./game-profile.ts";
 import { detectJavaVersion, runRandomizer } from "./randomizer.ts";
 import { inspectRomFile, inspectRomHeader } from "./rom.ts";
 import { SoulLinkManager } from "./sync/manager.ts";
 import { LiveObservationDetector, type DetectedEvent } from "./tracker/detector.ts";
 import { projectAttemptState } from "./tracker/projector.ts";
-
-function resolveProfileAreaName(
-  profile: PlatinumRomProfile | null,
-  areaKey: string,
-): string | null {
-  if (!profile || !areaKey.startsWith("loc:")) return null;
-  const locId = Number.parseInt(areaKey.slice(4), 10);
-  if (!Number.isInteger(locId) || locId < 0) return null;
-  const label = profile.locations[locId];
-  return label && label.length > 0 ? label : null;
-}
-
-function buildProfileKnownAreas(profile: PlatinumRomProfile | null): readonly AreaChoice[] {
-  if (!profile) return [];
-  const areas: AreaChoice[] = [];
-  for (let locId = 1; locId < profile.locations.length; locId++) {
-    const label = profile.locations[locId]?.trim();
-    if (!label || label === "-") continue;
-    areas.push({ areaKey: `loc:${locId}`, areaName: label });
-  }
-  return areas;
-}
 
 function liveGameStateFingerprint(state: LiveGameState | null): string {
   if (!state) return "null";
@@ -99,7 +76,7 @@ export class LockinService {
   #activeSession: BizHawkSession | null = null;
   #activeAttemptId: string | null = null;
   #activeDetector: LiveObservationDetector | null = null;
-  #activeRomProfile: PlatinumRomProfile | null = null;
+  #activeRomProfile: GameRomProfile | null = null;
   #activeEvents: AttemptEventRecord[] = [];
   #sessionReserved = false;
   #lastStatus: LiveSessionStatus = createIdleSessionStatus();
@@ -239,6 +216,7 @@ export class LockinService {
     const view = projectAttemptState(this.#activeAttemptId, this.#activeEvents, {
       liveState: this.#lastGameState,
       resolveAreaName: (areaKey) => resolveProfileAreaName(profile, areaKey),
+      isTrackableLocationId: (locId) => isTrackableLocationId(locId, profile?.profileId ?? null),
       knownAreas: buildProfileKnownAreas(profile),
       liveExternalExcludedFamilies: sharedCtx.boundToSharedDupesRoom
         ? sharedCtx.externalExcludedFamilies
@@ -302,15 +280,18 @@ export class LockinService {
     }
     const [events, profile] = await Promise.all([
       this.#runDb((db) => db.listAttemptEvents(attemptId)),
-      this.#runtime.runPromise(loadPlatinumRomProfile(attempt.romPath)).catch(() => null),
+      this.#runtime.runPromise(loadGameRomProfile(attempt.romPath)).catch(() => null),
     ]);
     const resolveAreaName = (areaKey: string) => resolveProfileAreaName(profile, areaKey);
+    const checkTrackableLocationId = (locId: number) =>
+      isTrackableLocationId(locId, profile?.profileId ?? null);
     const knownAreas = buildProfileKnownAreas(profile);
     const roomTracker = await this.#soulLink.projectOfflineAttemptTracker(
       attemptId,
       attempt.challengeId,
       resolveAreaName,
       knownAreas,
+      checkTrackableLocationId,
     );
     if (roomTracker) {
       return roomTracker;
@@ -318,6 +299,7 @@ export class LockinService {
     return projectAttemptState(attemptId, events, {
       liveState: null,
       resolveAreaName,
+      isTrackableLocationId: checkTrackableLocationId,
       knownAreas,
     });
   }
@@ -696,35 +678,29 @@ export class LockinService {
       const romHeader = await this.#runtime
         .runPromise(inspectRomHeader(attempt.romPath))
         .catch(() => null);
-      const memoryProfile: BizHawkMemoryProfile | null =
-        romHeader &&
-        romHeader.system === "nds" &&
-        romHeader.gameCode === "CPUD" &&
-        romHeader.revision === 0
-          ? "cpud_rev0"
-          : null;
+      const memoryProfile = detectMemoryProfile(romHeader);
 
       const traceRecorder = new DebugTraceRecorder(memoryProfile);
       traceRecorder.recordLifecycle("session_start", {
         detail: memoryProfile ?? "unsupported_profile",
       });
 
-      let assembler: PlatinumLiveAssembler | null = null;
+      const loadedProfile = memoryProfile
+        ? await this.#runtime
+            .runPromise(loadGameRomProfile(attempt.romPath, memoryProfile))
+            .catch(() => null)
+        : null;
+      const assembler = memoryProfile
+        ? createLiveAssembler(memoryProfile, loadedProfile, {
+            onRamDecision: (snapshot, decision, atMs) => {
+              traceRecorder.recordRamSnapshot(snapshot, decision, atMs);
+            },
+            onPcDecision: (delta, decision, atMs) => {
+              traceRecorder.recordPcBoxesDelta(delta, decision, atMs);
+            },
+          })
+        : null;
       let detector: LiveObservationDetector | null = null;
-      let loadedProfile: PlatinumRomProfile | null = null;
-      if (memoryProfile === "cpud_rev0") {
-        loadedProfile = await this.#runtime
-          .runPromise(loadPlatinumRomProfile(attempt.romPath))
-          .catch(() => null);
-        assembler = new PlatinumLiveAssembler(loadedProfile, {
-          onRamDecision: (snapshot, decision, atMs) => {
-            traceRecorder.recordRamSnapshot(snapshot, decision, atMs);
-          },
-          onPcDecision: (delta, decision, atMs) => {
-            traceRecorder.recordPcBoxesDelta(delta, decision, atMs);
-          },
-        });
-      }
       let lastResyncAtMs = 0;
       let resyncRetryTimer: NodeJS.Timeout | null = null;
       const clearResyncTimer = () => {
@@ -856,7 +832,7 @@ export class LockinService {
         .catch(() => undefined)
         .then(async () => {
           const existingEvents = [...(await this.#runDb((db) => db.listAttemptEvents(attempt.id)))];
-          if (memoryProfile === "cpud_rev0") {
+          if (assembler !== null) {
             const sharedCtx = this.#soulLink.getSharedDupesContextForAttempt(attempt.id);
             const projectedForAttempt =
               this.#soulLink.getProjectedTrackerForAttempt(attempt.id) ??
@@ -865,6 +841,7 @@ export class LockinService {
                 attempt.challengeId,
                 (areaKey) => resolveProfileAreaName(loadedProfile, areaKey),
                 buildProfileKnownAreas(loadedProfile),
+                (locId) => isTrackableLocationId(locId, loadedProfile?.profileId ?? memoryProfile),
               ));
             const initialSuppressedSlots = projectedForAttempt
               ? projectedForAttempt.areaSlots
@@ -919,20 +896,26 @@ export class LockinService {
     return this.#activeSession.saveCheckpoint();
   }
 
-  #buildLiveBagState(read: {
-    readonly canEdit: boolean;
-    readonly reason: string | null;
-    readonly bagBytes: Buffer | null;
-  }): LiveBagState {
+  #buildLiveBagState(
+    bagAdapter: GameBagAdapter,
+    read: {
+      readonly canEdit: boolean;
+      readonly reason: string | null;
+      readonly bagBytes: Buffer | null;
+      readonly bagKey: number | null;
+    },
+  ): LiveBagState {
     const profile = this.#activeRomProfile;
-    const pockets = read.bagBytes ? decodePlatinumBagPockets(read.bagBytes, profile) : [];
+    const pockets = read.bagBytes
+      ? bagAdapter.decodePockets(read.bagBytes, profile, read.bagKey)
+      : [];
     return {
       supported: true,
       canEdit: read.canEdit,
       disabledReason: read.reason,
       pockets,
-      catalog: buildPlatinumItemCatalog(profile),
-      quickPresets: buildPlatinumQuickPresets(profile),
+      catalog: bagAdapter.buildCatalog(profile),
+      quickPresets: bagAdapter.buildQuickPresets(profile),
     };
   }
 
@@ -958,18 +941,19 @@ export class LockinService {
           quickPresets: [],
         };
       }
-      if (session.status.memoryProfile !== "cpud_rev0") {
+      const bagAdapter = getGameBagAdapter(session.status.memoryProfile);
+      if (!bagAdapter) {
         return {
           supported: false,
           canEdit: false,
-          disabledReason: "Bag editing currently supports German Platinum (CPUD rev 0).",
+          disabledReason: `Bag editing currently supports ${SUPPORTED_LIVE_GAMES_LABEL}.`,
           pockets: [],
           catalog: [],
           quickPresets: [],
         };
       }
       const read = await session.readBag();
-      return this.#buildLiveBagState(read);
+      return this.#buildLiveBagState(bagAdapter, read);
     });
   }
 
@@ -979,26 +963,27 @@ export class LockinService {
       if (!session || session.status.state !== "connected") {
         throw new Error("BizHawk session is not connected.");
       }
-      if (session.status.memoryProfile !== "cpud_rev0") {
-        throw new Error("Bag editing currently supports German Platinum (CPUD rev 0).");
+      const bagAdapter = getGameBagAdapter(session.status.memoryProfile);
+      if (!bagAdapter) {
+        throw new Error(`Bag editing currently supports ${SUPPORTED_LIVE_GAMES_LABEL}.`);
       }
       const current = await session.readBag();
       if (!current.canEdit || !current.bagBytes || !current.bagHash) {
         throw new Error(current.reason ?? "Cannot edit the Bag right now.");
       }
-      const patches = computePlatinumBagPocketPatches(current.bagBytes, input.edits);
+      const patches = bagAdapter.computePatches(current.bagBytes, input.edits, current.bagKey);
       if (patches.length === 0) {
-        return this.#buildLiveBagState(current);
+        return this.#buildLiveBagState(bagAdapter, current);
       }
       const expectedEpoch = current.epoch;
       const expectedBagHash = current.bagHash;
       const updated = await session.writeBagCommand((reqId) =>
-        serializeBagWriteCommand(reqId, expectedEpoch, expectedBagHash, patches),
+        bagAdapter.serializeWriteCommand(reqId, expectedEpoch, expectedBagHash, patches),
       );
       if (this.#activeAttemptId) {
         this.#starterCandyFailedAttempts.delete(this.#activeAttemptId);
       }
-      return this.#buildLiveBagState(updated);
+      return this.#buildLiveBagState(bagAdapter, updated);
     });
   }
 
@@ -1016,11 +1001,12 @@ export class LockinService {
       return;
     }
     const session = this.#activeSession;
+    const bagAdapter = session ? getGameBagAdapter(session.status.memoryProfile) : null;
     if (
       !session ||
+      !bagAdapter ||
       session.status.state !== "connected" ||
-      session.status.restoreFailed ||
-      session.status.memoryProfile !== "cpud_rev0"
+      session.status.restoreFailed
     ) {
       return;
     }
@@ -1051,22 +1037,28 @@ export class LockinService {
         return;
       }
       if (!stillAuthorized()) return;
-      const existingQty = readPlatinumItemQuantity(current.bagBytes, PLATINUM_RARE_CANDY_ID);
-      if (existingQty < PLATINUM_STARTER_RARE_CANDY_QTY) {
-        let patches: ReturnType<typeof computePlatinumBagPocketPatches>;
+      const existingQty = bagAdapter.readItemQuantity(
+        current.bagBytes,
+        bagAdapter.rareCandyItemId,
+        current.bagKey,
+      );
+      if (existingQty < bagAdapter.starterRareCandyQty) {
+        let patches: ReturnType<GameBagAdapter["computePatches"]>;
         try {
-          patches = computePlatinumBagPocketPatches(current.bagBytes, [
-            { itemId: PLATINUM_RARE_CANDY_ID, quantity: PLATINUM_STARTER_RARE_CANDY_QTY },
-          ]);
+          patches = bagAdapter.computePatches(
+            current.bagBytes,
+            [{ itemId: bagAdapter.rareCandyItemId, quantity: bagAdapter.starterRareCandyQty }],
+            current.bagKey,
+          );
         } catch {
-          // Non-transient pocket error (e.g. Medicine full or malformed RAM): stop retrying until bag changes.
+          // Non-transient pocket error (e.g. pocket full or malformed RAM): stop retrying until bag changes.
           this.#starterCandyFailedAttempts.add(attemptId);
           return;
         }
         const expectedEpoch = current.epoch;
         const expectedBagHash = current.bagHash;
         await session.writeBagCommand((reqId) =>
-          serializeBagWriteCommand(reqId, expectedEpoch, expectedBagHash, patches),
+          bagAdapter.serializeWriteCommand(reqId, expectedEpoch, expectedBagHash, patches),
         );
       }
       // Mark granted in-session now; persist to SQLite once a checkpoint is saved so Close Without Saving doesn't burn it.

@@ -226,8 +226,8 @@ export const LiveStatePanel = memo(function LiveStatePanel({
   if (!hasMemoryProfile) {
     return (
       <div className="mt-4 rounded-lg border border-slate-800/80 bg-slate-950/50 px-4 py-3 text-xs text-slate-400">
-        Live RAM decoding currently supports German Platinum (CPUD rev 0). Session heartbeat and
-        checkpoints remain active for this ROM.
+        Live RAM decoding currently supports German Platinum (CPUD rev 0) and German FireRed (BPRD
+        rev 0). Session heartbeat and checkpoints remain active for this ROM.
       </div>
     );
   }
@@ -236,7 +236,7 @@ export const LiveStatePanel = memo(function LiveStatePanel({
     return (
       <div className="mt-4 rounded-lg border border-slate-800/80 bg-slate-950/50 px-4 py-3 text-xs text-slate-400">
         {sessionState === "connected"
-          ? "Waiting for live German Platinum (CPUD rev 0) RAM telemetry…"
+          ? "Waiting for live RAM telemetry from BizHawk…"
           : "Connecting to BizHawk memory bridge…"}
       </div>
     );

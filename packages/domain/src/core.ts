@@ -188,7 +188,8 @@ export interface ChallengeWithAttempts extends ChallengeRecord {
 
 export type SessionState = "idle" | "launching" | "connected" | "disconnected" | "error";
 
-export type MemoryProfileId = "cpud_rev0";
+export const MemoryProfileIdSchema = Schema.Literals(["cpud_rev0", "bprd_rev0"]);
+export type MemoryProfileId = Schema.Schema.Type<typeof MemoryProfileIdSchema>;
 
 export interface LiveSessionStatus {
   readonly state: SessionState;
@@ -292,6 +293,7 @@ export interface LiveBattleState {
   readonly outcome: BattleOutcome;
   readonly rawOutcomeCode: number;
   readonly mapHeaderId: number;
+  readonly locationId?: number | null;
   readonly locationName: string;
   readonly caughtBattlerIdx: number;
   readonly activeSlots: readonly number[] | null;
@@ -317,7 +319,7 @@ export interface LiveLocationInfo {
 }
 
 export interface LiveGameState {
-  readonly profile: "cpud_rev0";
+  readonly profile: MemoryProfileId;
   readonly epoch: number;
   readonly seq: number;
   readonly frame: number;

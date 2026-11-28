@@ -40,7 +40,7 @@ const PLATINUM_ALT_FORM_PERSONAL_INDEX: Readonly<Record<string, number>> = {
   "479:5": 507, // Rotom Mow
 };
 
-export function resolveGen4PrimaryType(
+export function resolvePrimaryType(
   speciesId: number,
   form: number,
   speciesPrimaryTypes?: readonly number[] | null,
@@ -72,3 +72,5 @@ export function resolveGen4PrimaryType(
   }
   return { typeId, typeName: GEN4_TYPE_NAMES[typeId] ?? null };
 }
+
+export const resolveGen4PrimaryType = resolvePrimaryType;

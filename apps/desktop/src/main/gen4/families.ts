@@ -250,6 +250,8 @@ export const gen4FamilyRoots: Readonly<Record<number, number>> = {
   478: 361,
 };
 
-export function getGen4FamilyRoot(speciesId: number): number {
+export function getSpeciesFamilyRoot(speciesId: number): number {
   return gen4FamilyRoots[speciesId] ?? speciesId;
 }
+
+export const getGen4FamilyRoot = getSpeciesFamilyRoot;

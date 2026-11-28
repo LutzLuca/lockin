@@ -106,6 +106,7 @@ export const BagEditorDrawer = memo(function BagEditorDrawer({
     () => bag?.pockets.find((p) => p.id === activePocket) ?? bag?.pockets[0] ?? null,
     [bag, activePocket],
   );
+  const effectiveActivePocket = currentPocketState?.id ?? activePocket;
 
   const currentQtyByItemId = useMemo(() => {
     const map = new Map<number, number>();
@@ -121,13 +122,13 @@ export const BagEditorDrawer = memo(function BagEditorDrawer({
   const filteredCatalog = useMemo(() => {
     if (!bag) return [];
     const trimmed = search.trim().toLowerCase();
-    const inPocket = bag.catalog.filter((entry) => entry.pocket === activePocket);
+    const inPocket = bag.catalog.filter((entry) => entry.pocket === effectiveActivePocket);
     if (!trimmed) return inPocket;
     return inPocket.filter(
       (entry) =>
         entry.name.toLowerCase().includes(trimmed) || String(entry.itemId).includes(trimmed),
     );
-  }, [bag, activePocket, search]);
+  }, [bag, effectiveActivePocket, search]);
 
   const effectiveSelectedId = useMemo(() => {
     if (selectedItemId && filteredCatalog.some((e) => String(e.itemId) === selectedItemId)) {
@@ -286,7 +287,7 @@ export const BagEditorDrawer = memo(function BagEditorDrawer({
                   <button
                     key={pocket.id}
                     type="button"
-                    aria-pressed={activePocket === pocket.id}
+                    aria-pressed={effectiveActivePocket === pocket.id}
                     onClick={() => {
                       setActivePocket(pocket.id);
                       setSearch("");
@@ -294,7 +295,7 @@ export const BagEditorDrawer = memo(function BagEditorDrawer({
                       setAddQty(pocket.id === "tms" ? "10" : "99");
                     }}
                     className={`rounded px-2 py-1 text-[11px] font-medium ${
-                      activePocket === pocket.id
+                      effectiveActivePocket === pocket.id
                         ? "bg-slate-800 text-white"
                         : "text-slate-400 hover:bg-slate-800/50 hover:text-slate-200"
                     }`}
@@ -306,7 +307,7 @@ export const BagEditorDrawer = memo(function BagEditorDrawer({
                   </button>
                 ))}
               </div>
-              {!challengeStarted && activePocket === "pokeballs" && (
+              {!challengeStarted && effectiveActivePocket === "pokeballs" && (
                 <span className="text-[11px] text-amber-300">
                   Adding Poké Balls activates Nuzlocke rules
                 </span>

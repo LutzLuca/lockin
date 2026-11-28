@@ -102,12 +102,13 @@ interface StoredTraceEntry {
 function estimateRamBytes(snap: BizHawkRamSnapshot): number {
   let bytes = 512 + (snap.partyB64?.length ?? 0);
   if (snap.battle) {
-    bytes +=
-      (snap.battle.activeSlots?.length ?? 0) * 4 +
-      (snap.battle.playerPartyB64?.length ?? 0) +
-      (snap.battle.enemyPartyB64?.length ?? 0) +
-      (snap.battle.partnerPartyB64?.length ?? 0) +
-      (snap.battle.enemy2PartyB64?.length ?? 0);
+    bytes += (snap.battle.activeSlots?.length ?? 0) * 4 + (snap.battle.enemyPartyB64?.length ?? 0);
+    if (snap.profile === "cpud_rev0") {
+      bytes +=
+        (snap.battle.playerPartyB64?.length ?? 0) +
+        (snap.battle.partnerPartyB64?.length ?? 0) +
+        (snap.battle.enemy2PartyB64?.length ?? 0);
+    }
   }
   return bytes;
 }

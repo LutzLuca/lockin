@@ -22,7 +22,8 @@ import type {
   TrackerWarning,
   WipeEventView,
 } from "@lockin/domain";
-import { getGen4FamilyRoot } from "../gen4/families.ts";
+import { isTrackableLocationId } from "../game-profile.ts";
+import { getSpeciesFamilyRoot } from "../gen4/families.ts";
 import { platinumMapLabels } from "../gen4/tables.ts";
 import { formatCanonicalAreaKey } from "./detector.ts";
 
@@ -145,6 +146,7 @@ function removeFromList(list: string[], value: string): boolean {
 export interface ProjectAttemptOptions {
   readonly liveState?: LiveGameState | null;
   readonly resolveAreaName?: (areaKey: string) => string | null;
+  readonly isTrackableLocationId?: (locationId: number) => boolean;
   readonly knownAreas?: readonly AreaChoice[];
   readonly getExternalExcludedFamilies?: (event: AttemptEventRecord) => ReadonlySet<number> | null;
   readonly liveExternalExcludedFamilies?: ReadonlySet<number> | null;
@@ -158,6 +160,8 @@ export function projectAttemptState(
   const {
     liveState = null,
     resolveAreaName,
+    isTrackableLocationId: checkTrackableLocationId = (locId: number) =>
+      isTrackableLocationId(locId, liveState?.profile),
     knownAreas = [],
     getExternalExcludedFamilies,
     liveExternalExcludedFamilies = null,
@@ -198,10 +202,10 @@ export function projectAttemptState(
     for (const mon of pokemonOrder) {
       if (mon.status === "ignored") continue;
       for (const step of mon.speciesHistory) {
-        excludedFamilies.add(getGen4FamilyRoot(step.speciesId));
+        excludedFamilies.add(getSpeciesFamilyRoot(step.speciesId));
       }
       if (mon.currentSpeciesId > 0) {
-        excludedFamilies.add(getGen4FamilyRoot(mon.currentSpeciesId));
+        excludedFamilies.add(getSpeciesFamilyRoot(mon.currentSpeciesId));
       }
     }
     for (const slot of slotOrder) {
@@ -448,7 +452,7 @@ export function projectAttemptState(
       return;
     }
 
-    const familyRoot = getGen4FamilyRoot(mon.currentSpeciesId);
+    const familyRoot = getSpeciesFamilyRoot(mon.currentSpeciesId);
     const isDuplicate =
       !mon.isShiny &&
       familyRoot > 0 &&
@@ -472,10 +476,10 @@ export function projectAttemptState(
 
       case "pokemon_obtained": {
         rememberAreaName(payload.areaKey, payload.areaName);
-        if (payload.metLocationId > 0 && payload.metLocationId < 2000) {
+        if (checkTrackableLocationId(payload.metLocationId)) {
           rememberAreaName(`loc:${payload.metLocationId}`, payload.metLocationName);
         }
-        if (payload.eggLocationId > 0 && payload.eggLocationId < 2000) {
+        if (checkTrackableLocationId(payload.eggLocationId)) {
           rememberAreaName(`loc:${payload.eggLocationId}`, payload.eggLocationName);
         }
         if (pokemonById.has(payload.pokemonId)) {
@@ -490,10 +494,10 @@ export function projectAttemptState(
           ? lookupAreaName(payload.areaKey, payload.areaName)
           : null;
         if (payload.originKind === "unclassified") {
-          if (payload.isEgg && payload.eggLocationId > 0 && payload.eggLocationId < 2000) {
+          if (payload.isEgg && checkTrackableLocationId(payload.eggLocationId)) {
             initialAreaKey = `loc:${payload.eggLocationId}`;
             initialAreaName = lookupAreaName(initialAreaKey, payload.eggLocationName);
-          } else if (!payload.isEgg && payload.metLocationId > 0 && payload.metLocationId < 2000) {
+          } else if (!payload.isEgg && checkTrackableLocationId(payload.metLocationId)) {
             initialAreaKey = `loc:${payload.metLocationId}`;
             initialAreaName = lookupAreaName(initialAreaKey, payload.metLocationName);
           }
@@ -584,7 +588,7 @@ export function projectAttemptState(
         pokemonById.set(mon.pokemonId, mon);
         pokemonOrder.push(mon);
         if (mon.currentSpeciesId > 0) {
-          excludedFamilies.add(getGen4FamilyRoot(mon.currentSpeciesId));
+          excludedFamilies.add(getSpeciesFamilyRoot(mon.currentSpeciesId));
         }
         break;
       }
@@ -602,7 +606,7 @@ export function projectAttemptState(
         mon.displayName = payload.displayName;
         mon.metLocationId = payload.metLocationId;
         mon.metLocationName = payload.metLocationName;
-        if (payload.metLocationId > 0 && payload.metLocationId < 2000) {
+        if (checkTrackableLocationId(payload.metLocationId)) {
           rememberAreaName(`loc:${payload.metLocationId}`, payload.metLocationName);
         }
         if (payload.change === "hatched") {
@@ -610,14 +614,14 @@ export function projectAttemptState(
         }
         appendSpeciesHistory(mon.speciesHistory, payload.toSpeciesId, payload.toSpeciesName);
         if (mon.status !== "ignored" && payload.toSpeciesId > 0) {
-          excludedFamilies.add(getGen4FamilyRoot(payload.toSpeciesId));
+          excludedFamilies.add(getSpeciesFamilyRoot(payload.toSpeciesId));
         }
         break;
       }
 
       case "encounter_resolved": {
         rememberAreaName(payload.areaKey, payload.areaName);
-        const familyRootId = getGen4FamilyRoot(payload.speciesId);
+        const familyRootId = getSpeciesFamilyRoot(payload.speciesId);
 
         if (payload.outcome === "captured") {
           if (claimedEncounterEventIds.has(record.id)) {
@@ -1027,7 +1031,7 @@ export function projectAttemptState(
       obtainedSpeciesName: mon.obtainedSpeciesName,
       currentSpeciesId: mon.currentSpeciesId,
       currentSpeciesName: mon.currentSpeciesName,
-      familyRootId: getGen4FamilyRoot(mon.currentSpeciesId),
+      familyRootId: getSpeciesFamilyRoot(mon.currentSpeciesId),
       speciesHistory: [...mon.speciesHistory],
       nickname: mon.nickname,
       displayName: mon.displayName,
@@ -1117,9 +1121,16 @@ export function projectAttemptState(
   if (liveState?.battle && liveState.battle.outcome === "in_progress") {
     const encounterKind = BATTLE_KIND_TO_ENCOUNTER_KIND[liveState.battle.kind];
     if (encounterKind) {
-      const mappedLocId = platinumMapLabels[liveState.battle.mapHeaderId];
+      const mappedLocId =
+        liveState.battle.locationId !== undefined
+          ? liveState.battle.locationId
+          : liveState.profile === "cpud_rev0"
+            ? platinumMapLabels[liveState.battle.mapHeaderId]
+            : undefined;
       const battleLocId =
-        mappedLocId !== undefined ? mappedLocId : (liveState.location?.locationId ?? null);
+        mappedLocId !== undefined && mappedLocId !== null
+          ? mappedLocId
+          : (liveState.location?.locationId ?? null);
       const battleAreaKey =
         formatCanonicalAreaKey(battleLocId, liveState.battle.mapHeaderId) ??
         currentAreaKey ??
@@ -1136,7 +1147,7 @@ export function projectAttemptState(
         slotStatus: existingSlot?.status ?? "open",
         challengeStarted,
         enemies: liveState.battle.enemies.map((enemy) => {
-          const familyRootId = getGen4FamilyRoot(enemy.speciesId);
+          const familyRootId = getSpeciesFamilyRoot(enemy.speciesId);
           return {
             slot: enemy.slot,
             speciesId: enemy.speciesId,

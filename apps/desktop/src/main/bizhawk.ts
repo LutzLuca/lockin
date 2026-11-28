@@ -3,7 +3,11 @@ import { mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { createServer, type Server, type Socket } from "node:net";
 import { dirname, join } from "node:path";
 import { inflateRawSync } from "node:zlib";
-import type { LiveSessionStatus } from "@lockin/domain";
+import {
+  MemoryProfileIdSchema,
+  type LiveSessionStatus,
+  type MemoryProfileId,
+} from "@lockin/domain";
 import { Data, Effect, Option, Schema } from "effect";
 import bizhawkBridgeLua from "./lua/bizhawk-bridge.lua?raw";
 import { closeMainWindowGracefully, hideOwnedWindowByTitle } from "./win32-window.ts";
@@ -16,7 +20,7 @@ export class BizHawkError extends Data.TaggedError("BizHawkError")<{
 const MAX_MESSAGE_BYTES = 192 * 1024;
 const MAX_SOCKET_BUFFER_BYTES = 256 * 1024;
 
-export type BizHawkMemoryProfile = "cpud_rev0";
+export type BizHawkMemoryProfile = MemoryProfileId;
 
 const BridgeHello = Schema.Struct({
   type: Schema.Literal("hello"),
@@ -109,7 +113,7 @@ const BridgeBattleSchema = Schema.Struct({
   enemy2PartyB64: Schema.NullOr(Schema.String),
 });
 
-export const BridgeRamSnapshot = Schema.Struct({
+export const BridgeCpudRamSnapshot = Schema.Struct({
   type: Schema.Literal("ram_snapshot"),
   profile: Schema.Literal("cpud_rev0"),
   epoch: Schema.Number,
@@ -125,6 +129,51 @@ export const BridgeRamSnapshot = Schema.Struct({
   partyB64: Schema.NullOr(Schema.String),
   battle: Schema.NullOr(BridgeBattleSchema),
 });
+export type BizHawkCpudRamSnapshot = Schema.Schema.Type<typeof BridgeCpudRamSnapshot>;
+
+const BridgeBprdLocationSchema = Schema.Struct({
+  mapGroup: Schema.Number,
+  mapNum: Schema.Number,
+  x: Schema.Number,
+  y: Schema.Number,
+});
+
+const BridgeBprdBattleSchema = Schema.Struct({
+  battleInstanceId: Schema.Number,
+  inLiveLoop: Schema.Boolean,
+  battleType: Schema.Number,
+  outcome: Schema.Number,
+  mapGroup: Schema.Number,
+  mapNum: Schema.Number,
+  battlersCount: Schema.Number,
+  activeSlots: Schema.NullOr(Schema.Array(Schema.Number)),
+  caughtBattlerIdx: Schema.Number,
+  trainerItemsUsed: Schema.optional(Schema.NullOr(Schema.Number)),
+  playerBagConsumableCount: Schema.optional(Schema.NullOr(Schema.Number)),
+  enemyPartyCount: Schema.Number,
+  enemyPartyB64: Schema.NullOr(Schema.String),
+});
+
+export const BridgeBprdRamSnapshot = Schema.Struct({
+  type: Schema.Literal("ram_snapshot"),
+  profile: Schema.Literal("bprd_rev0"),
+  epoch: Schema.Number,
+  seq: Schema.Number,
+  frame: Schema.Number,
+  reason: Schema.Literals(["init", "edge", "heartbeat", "restore"]),
+  saveValid: Schema.Boolean,
+  fieldActive: Schema.Boolean,
+  inOverworld: Schema.Boolean,
+  trainer: Schema.NullOr(BridgeTrainerSchema),
+  location: Schema.NullOr(BridgeBprdLocationSchema),
+  hasPokeballs: Schema.optional(Schema.NullOr(Schema.Boolean)),
+  partyCount: Schema.Number,
+  partyB64: Schema.NullOr(Schema.String),
+  battle: Schema.NullOr(BridgeBprdBattleSchema),
+});
+export type BizHawkBprdRamSnapshot = Schema.Schema.Type<typeof BridgeBprdRamSnapshot>;
+
+export const BridgeRamSnapshot = Schema.Union([BridgeCpudRamSnapshot, BridgeBprdRamSnapshot]);
 export type BizHawkRamSnapshot = Schema.Schema.Type<typeof BridgeRamSnapshot>;
 
 const BridgePcBoxEntry = Schema.Struct({
@@ -134,7 +183,7 @@ const BridgePcBoxEntry = Schema.Struct({
 
 export const BridgePcBoxesDelta = Schema.Struct({
   type: Schema.Literal("pc_boxes_delta"),
-  profile: Schema.Literal("cpud_rev0"),
+  profile: MemoryProfileIdSchema,
   epoch: Schema.Number,
   seq: Schema.Number,
   frame: Schema.Number,
@@ -150,6 +199,7 @@ const BridgeBagData = Schema.Struct({
   reqId: Schema.String,
   epoch: Schema.Number,
   bagHash: Schema.NullOr(Schema.String),
+  bagKey: Schema.optional(Schema.NullOr(Schema.Number)),
   canEdit: Schema.Boolean,
   reason: Schema.NullOr(Schema.String),
   bagB64: Schema.NullOr(Schema.String),
@@ -242,6 +292,7 @@ function sanitizeSystemId(system: string): string {
 
 function classifyLuaErrorCode(message: string): string {
   if (message.startsWith("CPUD RAM probe error")) return "cpud_ram_probe_error";
+  if (message.startsWith("BPRD RAM probe error")) return "bprd_ram_probe_error";
   return "bridge_error";
 }
 
@@ -873,6 +924,7 @@ export function createIdleSessionStatus(): LiveSessionStatus {
 export interface BizHawkBagReadResult {
   readonly epoch: number;
   readonly bagHash: string | null;
+  readonly bagKey: number | null;
   readonly canEdit: boolean;
   readonly reason: string | null;
   readonly bagBytes: Buffer | null;
@@ -1428,6 +1480,7 @@ export class BizHawkSession {
         pending.resolve({
           epoch: msg.epoch,
           bagHash: msg.bagHash,
+          bagKey: msg.bagKey ?? null,
           canEdit: msg.canEdit,
           reason: msg.reason,
           bagBytes: msg.bagB64 ? Buffer.from(msg.bagB64, "base64") : null,

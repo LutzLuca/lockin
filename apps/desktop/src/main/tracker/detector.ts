@@ -12,7 +12,8 @@ import {
   type PlayerCorrectionPayload,
   type PokemonOriginKind,
 } from "@lockin/domain";
-import { getGen4FamilyRoot } from "../gen4/families.ts";
+import { isTrackableLocationId } from "../game-profile.ts";
+import { getSpeciesFamilyRoot } from "../gen4/families.ts";
 import { platinumMapLabels } from "../gen4/tables.ts";
 
 export { formatCanonicalAreaKey };
@@ -77,22 +78,23 @@ interface RecentCapturedBattle {
 }
 
 /**
- * Resolves a Pokémon's real in-game met/egg location from PK4 metadata (IDs 1..1999) when
- * no live capture battle was observed (e.g. pre-existing save Pokémon, gifts, fossils, eggs).
+ * Resolves a Pokémon's real in-game met/egg location from stored metadata when no live
+ * capture battle was observed (e.g. pre-existing save Pokémon, gifts, fossils, eggs).
  */
-function resolvePk4OriginArea(
+function resolveOriginArea(
   mon: DecodedPokemonSummary,
+  profile: LiveGameState["profile"],
   fallbackAreaKey: string | null,
   fallbackAreaName: string | null,
 ): { readonly areaKey: string | null; readonly areaName: string | null } {
-  if (mon.isEgg && mon.eggLocationId > 0 && mon.eggLocationId < 2000) {
+  if (mon.isEgg && isTrackableLocationId(mon.eggLocationId, profile)) {
     const eggName = mon.eggLocationName?.trim() ?? "";
     return {
       areaKey: formatCanonicalAreaKey(mon.eggLocationId, null),
       areaName: eggName.length > 0 ? eggName : fallbackAreaName,
     };
   }
-  if (!mon.isEgg && mon.metLocationId > 0 && mon.metLocationId < 2000) {
+  if (!mon.isEgg && isTrackableLocationId(mon.metLocationId, profile)) {
     const metName = mon.metLocationName.trim();
     return {
       areaKey: formatCanonicalAreaKey(mon.metLocationId, null),
@@ -147,8 +149,16 @@ function resolveBattleArea(
   readonly mapHeaderId: number;
   readonly locationId: number | null;
 } {
-  const mappedLocId = platinumMapLabels[battle.mapHeaderId];
-  const locationId = mappedLocId !== undefined ? mappedLocId : (state.location?.locationId ?? null);
+  const mappedLocId =
+    battle.locationId !== undefined
+      ? battle.locationId
+      : state.profile === "cpud_rev0"
+        ? platinumMapLabels[battle.mapHeaderId]
+        : undefined;
+  const locationId =
+    mappedLocId !== undefined && mappedLocId !== null
+      ? mappedLocId
+      : (state.location?.locationId ?? null);
   const areaKey =
     formatCanonicalAreaKey(locationId, battle.mapHeaderId) ??
     formatCanonicalAreaKey(
@@ -327,7 +337,7 @@ export class LiveObservationDetector {
       case "pokemon_obtained": {
         const pidPart = payload.identityKey.split(":")[0] ?? "0";
         const pid = Number.parseInt(pidPart, 16) >>> 0;
-        const familyRoot = getGen4FamilyRoot(payload.speciesId);
+        const familyRoot = getSpeciesFamilyRoot(payload.speciesId);
         const wasDuplicate =
           familyRoot > 0 &&
           (this.#ownedFamilies.has(familyRoot) || this.#externalExcludedFamilies.has(familyRoot));
@@ -367,7 +377,7 @@ export class LiveObservationDetector {
         if (payload.change === "hatched") {
           known.isEgg = false;
         }
-        const familyRoot = getGen4FamilyRoot(payload.toSpeciesId);
+        const familyRoot = getSpeciesFamilyRoot(payload.toSpeciesId);
         if (familyRoot > 0) {
           this.#ownedFamilies.add(familyRoot);
         }
@@ -598,7 +608,7 @@ export class LiveObservationDetector {
         existing.speciesName = mon.speciesName;
         existing.nickname = mon.nickname;
         existing.displayName = mon.displayName;
-        const familyRoot = getGen4FamilyRoot(mon.speciesId);
+        const familyRoot = getSpeciesFamilyRoot(mon.speciesId);
         if (familyRoot > 0) {
           this.#ownedFamilies.add(familyRoot);
         }
@@ -686,12 +696,12 @@ export class LiveObservationDetector {
     ) {
       originKind = "starter";
     } else {
-      const pk4Origin = resolvePk4OriginArea(mon, areaKey, areaName);
-      originAreaKey = pk4Origin.areaKey;
-      originAreaName = pk4Origin.areaName;
+      const origin = resolveOriginArea(mon, state.profile, areaKey, areaName);
+      originAreaKey = origin.areaKey;
+      originAreaName = origin.areaName;
     }
 
-    const familyRoot = getGen4FamilyRoot(mon.speciesId);
+    const familyRoot = getSpeciesFamilyRoot(mon.speciesId);
     const wasDuplicate =
       familyRoot > 0 &&
       (this.#ownedFamilies.has(familyRoot) || this.#externalExcludedFamilies.has(familyRoot));

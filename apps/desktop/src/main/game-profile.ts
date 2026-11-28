@@ -1,0 +1,200 @@
+import type {
+  AreaChoice,
+  BagItemEdit,
+  BagPocketId,
+  BagPocketState,
+  ItemCatalogEntry,
+  LiveGameState,
+  MemoryProfileId,
+  QuickItemPreset,
+} from "@lockin/domain";
+import { Effect } from "effect";
+import type { BizHawkPcBoxesDelta, BizHawkRamSnapshot } from "./bizhawk.ts";
+import type { PcTraceDecision, RamTraceDecision } from "./debug-trace.ts";
+import { PlatinumLiveAssembler } from "./gen4/decoder.ts";
+import {
+  PLATINUM_RARE_CANDY_ID,
+  PLATINUM_STARTER_RARE_CANDY_QTY,
+  buildPlatinumItemCatalog,
+  buildPlatinumQuickPresets,
+  computePlatinumBagPocketPatches,
+  decodePlatinumBagPockets,
+  readPlatinumItemQuantity,
+  serializeBagWriteCommand,
+} from "./gen4/items.ts";
+import { loadPlatinumRomProfile, type PlatinumRomProfile } from "./gen4/platinum-profile.ts";
+import { inspectRomHeader, type RomHeaderInfo } from "./rom.ts";
+
+export interface GameRomProfile {
+  readonly profileId?: MemoryProfileId;
+  readonly gameCode: string;
+  readonly revision: number;
+  readonly speciesNames: readonly string[];
+  readonly abilities: readonly string[];
+  readonly items: readonly string[];
+  readonly moves: readonly string[];
+  readonly tmHmMoves: readonly number[];
+  readonly locations: readonly string[];
+  readonly speciesPrimaryTypes: readonly number[];
+}
+
+export interface LiveAssemblerTraceObserver {
+  readonly onRamDecision?: (
+    snapshot: BizHawkRamSnapshot,
+    decision: RamTraceDecision,
+    atMs: number,
+  ) => void;
+  readonly onPcDecision?: (
+    delta: BizHawkPcBoxesDelta,
+    decision: PcTraceDecision,
+    atMs: number,
+  ) => void;
+}
+
+export interface LiveStateAssembler {
+  readonly state: LiveGameState | null;
+  applyRamSnapshot(snap: BizHawkRamSnapshot, nowMs?: number): LiveGameState | null;
+  applyPcBoxesDelta(
+    delta: BizHawkPcBoxesDelta,
+    nowMs?: number,
+  ): { readonly state: LiveGameState | null; readonly needsResync: boolean };
+}
+
+export interface BagPatchSlot {
+  readonly itemId: number;
+  readonly quantity: number;
+}
+
+export interface BagPocketPatch {
+  readonly pocketId: BagPocketId;
+  readonly offset: number;
+  readonly capacity: number;
+  readonly slots: readonly BagPatchSlot[];
+}
+
+export interface GameBagAdapter {
+  readonly rareCandyItemId: number;
+  readonly starterRareCandyQty: number;
+  decodePockets(
+    bagBytes: Uint8Array,
+    profile: GameRomProfile | null,
+    bagKey?: number | null,
+  ): readonly BagPocketState[];
+  buildCatalog(profile: GameRomProfile | null): readonly ItemCatalogEntry[];
+  buildQuickPresets(profile: GameRomProfile | null): readonly QuickItemPreset[];
+  readItemQuantity(bagBytes: Uint8Array, itemId: number, bagKey?: number | null): number;
+  computePatches(
+    bagBytes: Uint8Array,
+    edits: readonly BagItemEdit[],
+    bagKey?: number | null,
+  ): readonly BagPocketPatch[];
+  serializeWriteCommand(
+    reqId: string,
+    expectedEpoch: number,
+    expectedBagHash: string,
+    patches: readonly BagPocketPatch[],
+  ): string;
+}
+
+export const SUPPORTED_LIVE_GAMES_LABEL =
+  "German Platinum (CPUD rev 0) and German FireRed (BPRD rev 0)";
+
+export function detectMemoryProfile(header: RomHeaderInfo | null): MemoryProfileId | null {
+  if (!header) return null;
+  if (header.system === "nds" && header.gameCode === "CPUD" && header.revision === 0) {
+    return "cpud_rev0";
+  }
+  if (header.system === "gba" && header.gameCode === "BPRD" && header.revision === 0) {
+    return "bprd_rev0";
+  }
+  return null;
+}
+
+export function isTrackableLocationId(
+  locationId: number,
+  profileId?: MemoryProfileId | null,
+): boolean {
+  if (profileId === "bprd_rev0") {
+    return locationId >= 0x58 && locationId <= 0xc4;
+  }
+  return locationId > 0 && locationId < 2000;
+}
+
+export function resolveProfileAreaName(
+  profile: GameRomProfile | null,
+  areaKey: string,
+): string | null {
+  if (!profile || !areaKey.startsWith("loc:")) return null;
+  const locId = Number.parseInt(areaKey.slice(4), 10);
+  if (!Number.isInteger(locId) || locId < 0) return null;
+  const label = profile.locations[locId];
+  return label && label.length > 0 ? label : null;
+}
+
+export function buildProfileKnownAreas(profile: GameRomProfile | null): readonly AreaChoice[] {
+  if (!profile) return [];
+  const areas: AreaChoice[] = [];
+  for (let locId = 1; locId < profile.locations.length; locId++) {
+    const label = profile.locations[locId]?.trim();
+    if (!label || label === "-") continue;
+    areas.push({ areaKey: `loc:${locId}`, areaName: label });
+  }
+  return areas;
+}
+
+function isPlatinumProfile(profile: GameRomProfile | null): profile is PlatinumRomProfile {
+  return profile !== null && profile.gameCode === "CPUD";
+}
+
+const PLATINUM_BAG_ADAPTER: GameBagAdapter = {
+  rareCandyItemId: PLATINUM_RARE_CANDY_ID,
+  starterRareCandyQty: PLATINUM_STARTER_RARE_CANDY_QTY,
+  decodePockets: (bagBytes, profile) =>
+    decodePlatinumBagPockets(bagBytes, isPlatinumProfile(profile) ? profile : null),
+  buildCatalog: (profile) => buildPlatinumItemCatalog(isPlatinumProfile(profile) ? profile : null),
+  buildQuickPresets: (profile) =>
+    buildPlatinumQuickPresets(isPlatinumProfile(profile) ? profile : null),
+  readItemQuantity: (bagBytes, itemId) => readPlatinumItemQuantity(bagBytes, itemId),
+  computePatches: (bagBytes, edits) => computePlatinumBagPocketPatches(bagBytes, edits),
+  serializeWriteCommand: (reqId, expectedEpoch, expectedBagHash, patches) =>
+    serializeBagWriteCommand(reqId, expectedEpoch, expectedBagHash, patches),
+};
+
+export function loadGameRomProfile(
+  romPath: string,
+  profileId?: MemoryProfileId | null,
+): Effect.Effect<GameRomProfile | null> {
+  return Effect.gen(function* () {
+    const resolvedId =
+      profileId !== undefined
+        ? profileId
+        : detectMemoryProfile(
+            yield* inspectRomHeader(romPath).pipe(Effect.catch(() => Effect.succeed(null))),
+          );
+    if (resolvedId === "cpud_rev0") {
+      return yield* loadPlatinumRomProfile(romPath).pipe(Effect.catch(() => Effect.succeed(null)));
+    }
+    return null;
+  });
+}
+
+export function createLiveAssembler(
+  profileId: MemoryProfileId,
+  romProfile: GameRomProfile | null,
+  traceObserver: LiveAssemblerTraceObserver | null = null,
+): LiveStateAssembler | null {
+  if (profileId === "cpud_rev0") {
+    return new PlatinumLiveAssembler(
+      isPlatinumProfile(romProfile) ? romProfile : null,
+      traceObserver,
+    );
+  }
+  return null;
+}
+
+export function getGameBagAdapter(profileId: MemoryProfileId | null): GameBagAdapter | null {
+  if (profileId === "cpud_rev0") {
+    return PLATINUM_BAG_ADAPTER;
+  }
+  return null;
+}

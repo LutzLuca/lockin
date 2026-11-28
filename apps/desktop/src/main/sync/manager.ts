@@ -22,8 +22,8 @@ import {
 } from "@lockin/domain";
 import type { Effect } from "effect";
 import type { LockinDbService, SyncRoomRecord } from "../db.ts";
-import type { PlatinumRomProfile } from "../gen4/platinum-profile.ts";
-import { resolveGen4PrimaryType } from "../gen4/types.ts";
+import { isTrackableLocationId, type GameRomProfile } from "../game-profile.ts";
+import { resolvePrimaryType } from "../gen4/types.ts";
 import {
   prepareSoulLinkHistory,
   projectSoulLinkState,
@@ -44,7 +44,7 @@ import {
 export interface ActiveLiveContext {
   readonly attemptId: string | null;
   readonly liveState: LiveGameState | null;
-  readonly romProfile: PlatinumRomProfile | null;
+  readonly romProfile: GameRomProfile | null;
   readonly activeBattleId: string | null;
   readonly resolveAreaName: (areaKey: string) => string | null;
   readonly knownAreas: readonly AreaChoice[];
@@ -52,7 +52,7 @@ export interface ActiveLiveContext {
 
 interface CachedRoomHistory {
   readonly historyVersion: number;
-  readonly romProfile: PlatinumRomProfile | null;
+  readonly romProfile: GameRomProfile | null;
   readonly room: SyncRoomRecord;
   readonly localBindingAttemptId: string | null;
   existingGrace: readonly SoulLinkBattleGraceRecord[];
@@ -96,8 +96,10 @@ function buildTelemetryFromLive(
             kind: live.battle.kind,
             outcome: live.battle.outcome,
             areaKey:
-              formatCanonicalAreaKey(live.location?.locationId ?? null, live.battle.mapHeaderId) ??
-              areaKey,
+              formatCanonicalAreaKey(
+                live.battle.locationId ?? live.location?.locationId ?? null,
+                live.battle.mapHeaderId,
+              ) ?? areaKey,
             areaName: live.battle.locationName || live.location?.name || "Unknown",
             enemies: (live.battle.kind === "trainer"
               ? live.battle.enemies.filter((e) => live.battle?.activeEnemyIndices.includes(e.slot))
@@ -113,7 +115,7 @@ function buildTelemetryFromLive(
           }
         : null,
     party: live.party.slice(0, 6).map((mon) => {
-      const typeInfo = resolveGen4PrimaryType(
+      const typeInfo = resolvePrimaryType(
         mon.speciesId,
         mon.form,
         ctx.romProfile?.speciesPrimaryTypes,
@@ -231,6 +233,7 @@ export class SoulLinkManager {
     challengeId: string,
     resolveAreaName: (areaKey: string) => string | null,
     knownAreas: readonly AreaChoice[],
+    checkTrackableLocationId?: (locationId: number) => boolean,
   ): Promise<AttemptTrackerView | null> {
     const room = await this.#runDb((db) => db.getSyncRoomByChallengeId(challengeId));
     if (!room) return null;
@@ -263,6 +266,7 @@ export class SoulLinkManager {
       appliedServerSeq: room.appliedServerSeq,
       localPendingEvents,
       resolveAreaName,
+      ...(checkTrackableLocationId ? { isTrackableLocationId: checkTrackableLocationId } : {}),
       knownAreas,
     });
     const localMember = projected.members.find((m) => m.isLocal);
@@ -821,6 +825,8 @@ export class SoulLinkManager {
       appliedServerSeq: room.appliedServerSeq,
       localPendingEvents,
       resolveAreaName: liveCtx.resolveAreaName,
+      isTrackableLocationId: (locId) =>
+        isTrackableLocationId(locId, liveCtx.romProfile?.profileId ?? null),
       knownAreas: liveCtx.knownAreas,
     });
 
