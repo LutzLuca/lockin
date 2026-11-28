@@ -888,7 +888,6 @@ local BPRD_FIELD_CB2 = 0x03004F74
 local BPRD_PALETTE_FADE_ACTIVE = 0x02037ABF
 local BPRD_START_MENU_WIN_ID = 0x0203ABE0
 local BPRD_BAG_MENU_OPEN = 0x0203AD01
-local BPRD_BAG_MENU_DISPLAY_PTR = 0x0203AD10
 local BPRD_QUEST_LOG_STATE = 0x0203ADFA
 local BPRD_PLAYER_PARTY_COUNT = 0x02024029
 local BPRD_PLAYER_PARTY = 0x02024284
@@ -1681,7 +1680,6 @@ local function resolveBprdBagContext()
   local fieldCb2 = gr32(BPRD_FIELD_CB2) or 0
   local startMenuWin = gr8(BPRD_START_MENU_WIN_ID) or 0
   local bagOpen = (gr8(BPRD_BAG_MENU_OPEN) or 0) ~= 0
-  local bagDisplay = gr32(BPRD_BAG_MENU_DISPLAY_PTR) or 0
   if
     controlsLocked
     or globalCtxStatus ~= 2
@@ -1692,7 +1690,6 @@ local function resolveBprdBagContext()
     or fieldCb2 ~= 0
     or startMenuWin ~= 0xFF
     or bagOpen
-    or bagDisplay ~= 0
     or hasActiveBprdTask(BPRD_BLOCKING_BAG_TASKS)
   then
     return saveLayout, false, "Close in-game menus, shops, or dialogues before editing the Bag."
