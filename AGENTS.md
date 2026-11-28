@@ -40,6 +40,8 @@ Before calling a change done, check which boundaries apply:
   - `service.ts`: `LockinService` orchestrating DB, BizHawk sessions, RAM decoding, tracker detection/projection, Bag operations, and Soul Link sync.
   - `db.ts`: SQLite schema & queries via `@effect/sql-sqlite-node`.
   - `bizhawk.ts` & `lua/bizhawk-bridge.lua`: BizHawk process/config management and length-prefixed TCP Lua bridge.
+  - `game-profile.ts`: Game-profile dispatch across supported ROMs (`gen3`, `gen4`).
+  - `gen3/`: FireRed (`BPRD` rev 0) ROM profile extraction, charmap, `.pk3` RAM decoder, and encrypted Bag/item codec.
   - `gen4/`: Platinum (`CPUD` rev 0) ROM profile extraction, `.pk4` RAM decoder, evolution families, primary types, and Bag/item codec.
   - `tracker/`: Live observation detector (`detector.ts`), solo Nuzlocke projector (`projector.ts`), and Soul Link projector (`soul-link-projector.ts`).
   - `sync/`: Desktop WebSocket/HTTP sync client (`client.ts`) and multi-room manager (`manager.ts`).

@@ -12,6 +12,7 @@ Local-first desktop launcher and live tracker for Pokémon **Nuzlocke** and **So
 
 ## Supported Games
 
+- **Pokémon FireRed (German, `BPRD` rev 0)** via BizHawk (mGBA core)
 - **Pokémon Platinum (German, `CPUD` rev 0)** via BizHawk (melonDS core)
 
 ## Prerequisites
