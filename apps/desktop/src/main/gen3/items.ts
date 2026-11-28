@@ -14,6 +14,10 @@ export const FIRERED_BAG_BASE_OFFSET = 0x310;
 export const FIRERED_BAG_BYTE_SIZE = 0x2e8;
 export const FIRERED_RARE_CANDY_ID = 68;
 export const FIRERED_STARTER_RARE_CANDY_QTY = 999;
+export const FIRERED_KEY_ITEMS_OFFSET = 0x0a8; // SB1 + 0x3B8
+export const FIRERED_KEY_ITEMS_CAPACITY = 30;
+export const FIRERED_TM_CASE_ITEM_ID = 364;
+export const FIRERED_BERRY_POUCH_ITEM_ID = 365;
 
 export interface FireRedBagPocketSpec {
   readonly id: BagPocketId;
@@ -50,7 +54,7 @@ export const FIRERED_BAG_POCKETS: readonly FireRedBagPocketSpec[] = [
     label: "TMs",
     offset: 0x154, // SB1 + 0x464
     capacity: 58,
-    maxQuantity: 99,
+    maxQuantity: 999,
   },
 ];
 
@@ -242,6 +246,37 @@ function readRawFireRedPocketSlots(
   return items;
 }
 
+function hasFireRedKeyItem(bagBytes: Uint8Array, targetItemId: number, bagKey: number): boolean {
+  if (bagBytes.byteLength < FIRERED_KEY_ITEMS_OFFSET + FIRERED_KEY_ITEMS_CAPACITY * 4) {
+    return false;
+  }
+  const keyLo = bagKey & 0xffff;
+  const view = new DataView(bagBytes.buffer, bagBytes.byteOffset, bagBytes.byteLength);
+  for (let i = 0; i < FIRERED_KEY_ITEMS_CAPACITY; i++) {
+    const base = FIRERED_KEY_ITEMS_OFFSET + i * 4;
+    const itemId = view.getUint16(base, true);
+    if (itemId === targetItemId) {
+      const qty = (view.getUint16(base + 2, true) ^ keyLo) & 0xffff;
+      if (qty > 0) return true;
+    }
+  }
+  return false;
+}
+
+function getMissingContainerReason(
+  pocketId: BagPocketId,
+  bagBytes: Uint8Array,
+  bagKey: number,
+): string | null {
+  if (pocketId === "tms" && !hasFireRedKeyItem(bagBytes, FIRERED_TM_CASE_ITEM_ID, bagKey)) {
+    return "Obtain the TM Case in-game before editing TMs.";
+  }
+  if (pocketId === "berries" && !hasFireRedKeyItem(bagBytes, FIRERED_BERRY_POUCH_ITEM_ID, bagKey)) {
+    return "Obtain the Berry Pouch in-game before editing Berries.";
+  }
+  return null;
+}
+
 export function decodeFireRedBagPockets(
   bagBytes: Uint8Array,
   profile?: FireRedRomProfile | null,
@@ -254,13 +289,14 @@ export function decodeFireRedBagPockets(
   }
   return FIRERED_BAG_POCKETS.map((spec) => {
     const rawSlots = readRawFireRedPocketSlots(bagBytes, spec, bagKey);
+    const missingContainer = getMissingContainerReason(spec.id, bagBytes, bagKey) !== null;
     const items: BagSlotItem[] = rawSlots.map((slot) => ({
       slotIndex: slot.slotIndex,
       itemId: slot.itemId,
       quantity: slot.quantity,
       name: resolveFireRedItemName(slot.itemId, profile),
       maxQuantity: spec.maxQuantity,
-      editable: EDITABLE_POCKET_BY_ITEM_ID.get(slot.itemId) === spec.id,
+      editable: !missingContainer && EDITABLE_POCKET_BY_ITEM_ID.get(slot.itemId) === spec.id,
     }));
     return {
       id: spec.id,
@@ -321,6 +357,10 @@ export function computeFireRedBagPocketPatches(
   for (const [pocketId, itemEdits] of editsByPocket) {
     const spec = POCKET_SPEC_BY_ID.get(pocketId);
     if (!spec) continue;
+    const missingContainer = getMissingContainerReason(pocketId, bagBytes, bagKey);
+    if (missingContainer) {
+      throw new Error(missingContainer);
+    }
 
     // Preserves read-only slots (e.g. HMs in TM Case, Mail in Items, Enigma Berry in Berries).
     const existingSlots = readRawFireRedPocketSlots(bagBytes, spec, bagKey);

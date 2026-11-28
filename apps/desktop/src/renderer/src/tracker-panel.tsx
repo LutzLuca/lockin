@@ -106,7 +106,7 @@ function deriveDefaultAreaKey(mon: TrackedPokemonView): string {
   if (!mon.unresolved && mon.assignedSlot && mon.assignedSlot.slotKind !== "starter") {
     return mon.assignedSlot.areaKey;
   }
-  return getPk4MetArea(mon)?.areaKey ?? mon.areaKey ?? "";
+  return mon.areaKey ?? getPk4MetArea(mon)?.areaKey ?? "";
 }
 
 function PokemonRow({

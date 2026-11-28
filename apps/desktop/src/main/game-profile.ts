@@ -121,6 +121,10 @@ export function detectMemoryProfile(header: RomHeaderInfo | null): MemoryProfile
   return null;
 }
 
+export function getAreaKeyNamespace(profileId?: MemoryProfileId | null): string | null {
+  return profileId === "bprd_rev0" ? "frlg" : null;
+}
+
 export function isTrackableLocationId(
   locationId: number,
   profileId?: MemoryProfileId | null,
@@ -135,8 +139,11 @@ export function resolveProfileAreaName(
   profile: GameRomProfile | null,
   areaKey: string,
 ): string | null {
-  if (!profile || !areaKey.startsWith("loc:")) return null;
-  const locId = Number.parseInt(areaKey.slice(4), 10);
+  if (!profile) return null;
+  const ns = getAreaKeyNamespace(profile.profileId);
+  const expectedPrefix = ns ? `${ns}:loc:` : "loc:";
+  if (!areaKey.startsWith(expectedPrefix)) return null;
+  const locId = Number.parseInt(areaKey.slice(expectedPrefix.length), 10);
   if (!Number.isInteger(locId) || locId < 0) return null;
   const label = profile.locations[locId];
   return label && label.length > 0 ? label : null;
@@ -144,11 +151,13 @@ export function resolveProfileAreaName(
 
 export function buildProfileKnownAreas(profile: GameRomProfile | null): readonly AreaChoice[] {
   if (!profile) return [];
+  const ns = getAreaKeyNamespace(profile.profileId);
+  const prefix = ns ? `${ns}:loc:` : "loc:";
   const areas: AreaChoice[] = [];
   for (let locId = 1; locId < profile.locations.length; locId++) {
     const label = profile.locations[locId]?.trim();
     if (!label || label === "-") continue;
-    areas.push({ areaKey: `loc:${locId}`, areaName: label });
+    areas.push({ areaKey: `${prefix}${locId}`, areaName: label });
   }
   return areas;
 }

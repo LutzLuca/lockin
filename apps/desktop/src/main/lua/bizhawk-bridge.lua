@@ -168,6 +168,16 @@ local function resetTrackingState()
   lastCurrentBox = nil
 end
 
+local function resyncTrackingState()
+  -- Preserve active battle identity and outcome latches across PC/parser resyncs.
+  lastSentinel = nil
+  pendingEdgePayloads = {}
+  forcePcBaseline = true
+  lastBoxHashes = {}
+  lastBoxNamesHash = nil
+  lastCurrentBox = nil
+end
+
 pcall(function()
   event.onloadstate(function()
     epoch = epoch + 1
@@ -906,6 +916,8 @@ local BPRD_TASK_BATTLE_START = 0x0807F585
 local BPRD_TASK_START_MENU = 0x0806F155
 local BPRD_TASK_FISHING = 0x0805D305
 local BPRD_TASK_POKE_STORAGE = 0x0808D3D5
+local BPRD_TEACHY_TV_CODE_START = 0x0815A840
+local BPRD_TEACHY_TV_CODE_END = 0x0815C000
 local BPRD_BAG_BASE_OFFSET = 0x310
 local BPRD_BAG_BYTE_SIZE = 0x2E8
 local BPRD_BOX_SIZE = 2400
@@ -1123,6 +1135,26 @@ local BPRD_BLOCKING_BAG_TASKS = {
   [BPRD_TASK_POKE_STORAGE] = true,
 }
 
+local function isBprdTeachyTvAddr(addr)
+  return addr ~= nil and addr >= BPRD_TEACHY_TV_CODE_START and addr < BPRD_TEACHY_TV_CODE_END
+end
+
+local function isBprdTeachyTvActive(cb2, savedCb, isBattleCb)
+  if isBprdTeachyTvAddr(cb2) then
+    return true
+  end
+  if isBattleCb then
+    if isBprdTeachyTvAddr(savedCb) then
+      return true
+    end
+    local bType = gr32(BPRD_BATTLE_TYPE_FLAGS) or 0
+    if math.floor(bType / 0x10000) % 2 == 1 then
+      return true
+    end
+  end
+  return false
+end
+
 local function inspectBprdBattle(saveLayout, cb1, cb2, inBattleBit, mapGroup, mapNum)
   local battleStruct = gr32(BPRD_BATTLE_STRUCT_PTR)
   local battleActive = inBattleBit and isEwramPtr(battleStruct, 0x100)
@@ -1158,21 +1190,24 @@ local function inspectBprdBattle(saveLayout, cb1, cb2, inBattleBit, mapGroup, ma
     }
   end
 
+  local isTrainerBattle = math.floor(battleType / 8) % 2 == 1
   local trainerItemsUsed = nil
-  local resPtr = gr32(BPRD_BATTLE_RESOURCES_PTR)
-  if isEwramPtr(resPtr, 0x20) then
-    local histPtr = gr32(resPtr + 0x18)
-    if isEwramPtr(histPtr, 0x30) then
-      local itemsNo = gr8(histPtr + 0x2C)
-      if itemsNo ~= nil and itemsNo <= 4 then
-        local rem = 0
-        for i = 0, 3 do
-          if (gr16(histPtr + 0x24 + i * 2) or 0) ~= 0 then
-            rem = rem + 1
+  if isTrainerBattle then
+    local resPtr = gr32(BPRD_BATTLE_RESOURCES_PTR)
+    if isEwramPtr(resPtr, 0x20) then
+      local histPtr = gr32(resPtr + 0x18)
+      if isEwramPtr(histPtr, 0x30) then
+        local itemsNo = gr8(histPtr + 0x2C)
+        if itemsNo ~= nil and itemsNo <= 4 then
+          local rem = 0
+          for i = 0, 3 do
+            if (gr16(histPtr + 0x24 + i * 2) or 0) ~= 0 then
+              rem = rem + 1
+            end
           end
-        end
-        if rem <= itemsNo then
-          trainerItemsUsed = itemsNo - rem
+          if rem <= itemsNo then
+            trainerItemsUsed = itemsNo - rem
+          end
         end
       end
     end
@@ -1195,7 +1230,7 @@ local function inspectBprdBattle(saveLayout, cb1, cb2, inBattleBit, mapGroup, ma
     activeSlots = activeSlots,
     caughtBattlerIdx = caughtBattlerIdx,
     trainerItemsUsed = trainerItemsUsed,
-    playerBagConsumableCount = readBprdBattleConsumableCount(saveLayout),
+    playerBagConsumableCount = isTrainerBattle and readBprdBattleConsumableCount(saveLayout) or nil,
     enemyPartyCount = enemyPartyCount,
   }
 end
@@ -1282,6 +1317,7 @@ local function pollBprdFrame(frame, overrideReason)
   local saveLayout = validateBprdSaveData()
   local cb1 = gr32(BPRD_MAIN_ADDR) or 0
   local cb2 = gr32(BPRD_MAIN_ADDR + 4) or 0
+  local savedCb = gr32(BPRD_MAIN_ADDR + 8) or 0
   local inBattleByte = gr8(BPRD_MAIN_ADDR + 0x439) or 0
   local inBattleBit = math.floor(inBattleByte / 2) % 2 == 1
   local questLogState = gr8(BPRD_QUEST_LOG_STATE) or 0
@@ -1298,6 +1334,7 @@ local function pollBprdFrame(frame, overrideReason)
     or cb2 == BPRD_CB2_INIT_BATTLE_INT
     or cb2 == BPRD_CB2_HANDLE_START_BATTLE
     or cb2 == BPRD_CB2_BATTLE_MAIN
+  local teachyTvActive = isBprdTeachyTvActive(cb2, savedCb, isBattleCb)
 
   if not saveLayout or isTitleOrMenu or questLogPlayback then
     bprdInGame = false
@@ -1305,33 +1342,38 @@ local function pollBprdFrame(frame, overrideReason)
     bprdInGame = true
   end
 
-  local fieldActive = saveLayout ~= nil and bprdInGame
-  local inOverworld = fieldActive and isOverworldCb and not isBattleCb
+  local liveSave = (saveLayout ~= nil and not questLogPlayback) and saveLayout or nil
+  local fieldActive = liveSave ~= nil and bprdInGame
+  local inOverworld = fieldActive and isOverworldCb and not isBattleCb and not teachyTvActive
   local tid, sid, badges = 0, 0, 0
-  local hasPokeballs = false
+  local hasPokeballs = nil
   local mapGroup, mapNum, posX, posY = 0, 0, 0, 0
   local partyCount = 0
   local partyHash = ""
   local battle = nil
   local battleKey = "none"
 
-  if saveLayout then
-    tid = gr16(saveLayout.sb2 + 0x0A) or 0
-    sid = gr16(saveLayout.sb2 + 0x0C) or 0
-    badges = gr8(saveLayout.sb1 + 0xFE4) or 0
-    hasPokeballs = readBprdHasPokeballs(saveLayout)
-    posX = grs16(saveLayout.sb1 + 0x00) or 0
-    posY = grs16(saveLayout.sb1 + 0x02) or 0
-    mapGroup = gr8(saveLayout.sb1 + 0x04) or 0
-    mapNum = gr8(saveLayout.sb1 + 0x05) or 0
+  if liveSave then
+    tid = gr16(liveSave.sb2 + 0x0A) or 0
+    sid = gr16(liveSave.sb2 + 0x0C) or 0
+    badges = gr8(liveSave.sb1 + 0xFE4) or 0
+    if not teachyTvActive then
+      hasPokeballs = readBprdHasPokeballs(liveSave)
+    end
+    posX = grs16(liveSave.sb1 + 0x00) or 0
+    posY = grs16(liveSave.sb1 + 0x02) or 0
+    mapGroup = gr8(liveSave.sb1 + 0x04) or 0
+    mapNum = gr8(liveSave.sb1 + 0x05) or 0
 
     if fieldActive then
-      partyCount = gr8(BPRD_PLAYER_PARTY_COUNT) or 0
-      if partyCount > 6 then
-        partyCount = 0
+      if not teachyTvActive then
+        partyCount = gr8(BPRD_PLAYER_PARTY_COUNT) or 0
+        if partyCount > 6 then
+          partyCount = 0
+        end
+        partyHash = gHashRegion(BPRD_PLAYER_PARTY, BPRD_PARTY_BUFFER_SIZE)
       end
-      partyHash = gHashRegion(BPRD_PLAYER_PARTY, BPRD_PARTY_BUFFER_SIZE)
-      battle = inspectBprdBattle(saveLayout, cb1, cb2, inBattleBit, mapGroup, mapNum)
+      battle = inspectBprdBattle(liveSave, cb1, cb2, inBattleBit, mapGroup, mapNum)
       if battle then
         local activeKey = battle.activeSlots and table.concat(battle.activeSlots, ",") or ""
         local eHash = gHashRegion(BPRD_ENEMY_PARTY, BPRD_PARTY_BUFFER_SIZE)
@@ -1358,15 +1400,16 @@ local function pollBprdFrame(frame, overrideReason)
   flushPendingEdgePayloads()
 
   local sentinel = table.concat({
-    saveLayout and "1" or "0",
+    liveSave and "1" or "0",
     fieldActive and "1" or "0",
     inOverworld and "1" or "0",
+    teachyTvActive and "1" or "0",
     tostring(mapGroup),
     tostring(mapNum),
     tostring(tid),
     tostring(sid),
     tostring(badges),
-    hasPokeballs and "1" or "0",
+    hasPokeballs == nil and "n" or (hasPokeballs and "1" or "0"),
     tostring(partyCount),
     partyHash,
     battleKey,
@@ -1389,7 +1432,9 @@ local function pollBprdFrame(frame, overrideReason)
   local battleJustEnded = lastInBattle and not nowInBattle
 
   if reason then
-    local partyBin = (saveLayout and fieldActive) and gReadBytes(BPRD_PLAYER_PARTY, BPRD_PARTY_BUFFER_SIZE) or nil
+    local partyBin = (liveSave and fieldActive and not teachyTvActive)
+        and gReadBytes(BPRD_PLAYER_PARTY, BPRD_PARTY_BUFFER_SIZE)
+      or nil
     local battleJson = "null"
     if battle then
       local enemyBin = gReadBytes(BPRD_ENEMY_PARTY, BPRD_PARTY_BUFFER_SIZE)
@@ -1423,10 +1468,10 @@ local function pollBprdFrame(frame, overrideReason)
         .. "}"
     end
 
-    local trainerJson = saveLayout
+    local trainerJson = liveSave
       and ('{"tid":' .. tostring(tid) .. ',"sid":' .. tostring(sid) .. ',"badges":' .. tostring(badges) .. "}")
       or "null"
-    local locJson = saveLayout
+    local locJson = liveSave
       and (
         '{"mapGroup":'
         .. tostring(mapGroup)
@@ -1439,6 +1484,7 @@ local function pollBprdFrame(frame, overrideReason)
         .. "}"
       )
       or "null"
+    local hasBallsJson = hasPokeballs == nil and "null" or (hasPokeballs and "true" or "false")
 
     seq = seq + 1
     local payload = '{"type":"ram_snapshot","profile":"bprd_rev0","epoch":'
@@ -1460,7 +1506,7 @@ local function pollBprdFrame(frame, overrideReason)
       .. ',"location":'
       .. locJson
       .. ',"hasPokeballs":'
-      .. (saveLayout and (hasPokeballs and "true" or "false") or "null")
+      .. hasBallsJson
       .. ',"partyCount":'
       .. tostring(partyCount)
       .. ',"partyB64":'
@@ -1477,8 +1523,11 @@ local function pollBprdFrame(frame, overrideReason)
     end
   end
 
-  if saveLayout and fieldActive then
-    sendBprdPcBoxesIfNeeded(saveLayout, frame, edgeChanged or battleJustEnded or overrideReason ~= nil)
+  if liveSave and fieldActive and not teachyTvActive then
+    local forcePc = battleJustEnded
+      or overrideReason ~= nil
+      or (battle ~= nil and (battle.outcome % 128) == 7)
+    sendBprdPcBoxesIfNeeded(liveSave, frame, forcePc)
   end
 end
 
@@ -1543,7 +1592,7 @@ local ALLOWED_BAG_POCKETS = {
 local ALLOWED_BPRD_BAG_POCKETS = {
   [0x000] = { capacity = 42, maxQty = 999 }, -- Items
   [0x120] = { capacity = 13, maxQty = 999 }, -- Poké Balls
-  [0x154] = { capacity = 58, maxQty = 99 }, -- TMs & HMs
+  [0x154] = { capacity = 58, maxQty = 999 }, -- TMs & HMs
   [0x23C] = { capacity = 43, maxQty = 999 }, -- Berries
 }
 
@@ -1560,21 +1609,25 @@ local function resolveBprdBagContext()
   end
   local cb1 = gr32(BPRD_MAIN_ADDR) or 0
   local cb2 = gr32(BPRD_MAIN_ADDR + 4) or 0
+  local savedCb = gr32(BPRD_MAIN_ADDR + 8) or 0
   local inBattleByte = gr8(BPRD_MAIN_ADDR + 0x439) or 0
   local inBattleBit = math.floor(inBattleByte / 2) % 2 == 1
-  if
-    inBattleBit
+  local questLogState = gr8(BPRD_QUEST_LOG_STATE) or 0
+  if questLogState == 2 or questLogState == 3 then
+    -- Suppress replay SaveBlock1 contents during Quest Log flashback.
+    return nil, false, "Finish the Quest Log recap before editing the Bag."
+  end
+  local isBattleCb = inBattleBit
     or cb1 == BPRD_CB1_BATTLE_MAIN
     or cb2 == BPRD_CB2_BATTLE_MAIN
     or cb2 == BPRD_CB2_INIT_BATTLE
     or cb2 == BPRD_CB2_INIT_BATTLE_INT
     or cb2 == BPRD_CB2_HANDLE_START_BATTLE
-  then
-    return saveLayout, false, "Finish the current battle before editing the Bag."
+  if isBprdTeachyTvActive(cb2, savedCb, isBattleCb) then
+    return nil, false, "Finish the Teachy TV tutorial before editing the Bag."
   end
-  local questLogState = gr8(BPRD_QUEST_LOG_STATE) or 0
-  if questLogState == 2 or questLogState == 3 then
-    return saveLayout, false, "Finish the Quest Log recap before editing the Bag."
+  if isBattleCb then
+    return saveLayout, false, "Finish the current battle before editing the Bag."
   end
   if
     cb2 == BPRD_CB2_INIT_TITLE
@@ -1838,7 +1891,7 @@ local function handleCommand(raw)
   elseif line:sub(1, 10) == "WRITE_BAG:" then
     handleWriteBag(line:sub(11))
   elseif line == "RESYNC" then
-    resetTrackingState()
+    resyncTrackingState()
   elseif line == "FLUSH" then
     pcall(function()
       client.saveram()

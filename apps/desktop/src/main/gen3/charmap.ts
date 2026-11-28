@@ -104,6 +104,16 @@ export const gen3Characters: Readonly<Record<number, string>> = {
   0xf6: "ü",
 };
 
+const JAPANESE_KANA =
+  "あいうえおかきくけこさしすせそたちつてとなにぬねのはひふへほまみむめもやゆよらりるれろわをんぁぃぅぇぉゃゅょがぎぐげござじずぜぞだぢづでどばびぶべぼぱぴぷぺぽっ" +
+  "アイウエオカキクケコサシスセソタチツテトナニヌネノハヒフヘホマミムメモヤユヨラリルレロワヲンァィゥェォャュョガギグゲゴザジズゼゾダヂヅデドバビブベボパピプペポッ";
+
+export const gen3JapaneseCharacters: Readonly<Record<number, string>> = {
+  ...gen3Characters,
+  0x00: " ",
+  ...Object.fromEntries(Array.from(JAPANESE_KANA, (character, index) => [0x01 + index, character])),
+};
+
 const characterBytes = new Map<string, number>([
   ...Object.entries(gen3Characters).map(([byte, character]) => [character, Number(byte)] as const),
   ['"', 0xb1],
@@ -115,15 +125,20 @@ const extendedControlParameters = [
   0, 1, 1, 1, 3, 1, 1, 0, 1, 0, 0, 2, 1, 1, 1, 0, 2, 1, 1, 1, 1, 0, 0, 0, 0,
 ];
 
-export function decodeGen3String(bytes: Uint8Array): {
+export function decodeGen3String(
+  bytes: Uint8Array,
+  languageId?: number,
+): {
   readonly text: string;
   readonly hasUnknown: boolean;
 } {
+  // Gen III eggs on every regional ROM store the Japanese nickname タマゴ (0x60 0x6F 0x8B) with languageId=1.
+  const table = languageId === 1 ? gen3JapaneseCharacters : gen3Characters;
   let text = "";
   let hasUnknown = false;
   for (const byte of bytes) {
     if (byte === GEN3_TERMINATOR) break;
-    const character = byte === 0xfe ? " " : gen3Characters[byte];
+    const character = byte === 0xfe ? " " : table[byte];
     if (character === undefined) hasUnknown = true;
     text += character ?? "?";
   }

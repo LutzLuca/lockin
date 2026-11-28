@@ -286,8 +286,8 @@ export function decodeGen3StoredMon(
   const isEgg = (flags & 0x04) !== 0 || (ivWord & 0x40000000) !== 0;
   const abilitySlot = (ivWord & 0x80000000) !== 0 ? 1 : 0;
 
-  const nickDecoded = decodeGen3String(raw.subarray(0x08, 0x12));
-  const otDecoded = decodeGen3String(raw.subarray(0x14, 0x1b));
+  const nickDecoded = decodeGen3String(raw.subarray(0x08, 0x12), languageId);
+  const otDecoded = decodeGen3String(raw.subarray(0x14, 0x1b), languageId);
   if (nickDecoded.hasUnknown || otDecoded.hasUnknown) {
     reportDiag(diagCtx, "bad_text");
     return null;
@@ -395,7 +395,7 @@ export function decodeGen3PartyBuffer(
   options?: {
     readonly diagSource?: DecodeDiagnosticSource;
     readonly onDiagnostic?: ((diag: DecodeDiagnostic) => void) | undefined;
-    readonly scanEmptySlots?: boolean;
+    readonly scanOccupiedSlots?: boolean;
   },
 ): readonly DecodedPartyPokemon[] | null {
   const source = options?.diagSource ?? "save_party";
@@ -403,16 +403,24 @@ export function decodeGen3PartyBuffer(
     reportDiag({ source, onDiagnostic: options?.onDiagnostic }, "bad_length");
     return null;
   }
-  if (!Number.isInteger(count) || count < 0 || count > 6) {
-    reportDiag({ source, onDiagnostic: options?.onDiagnostic }, "bad_header");
-    return null;
-  }
 
   const party: DecodedPartyPokemon[] = [];
-  if (options?.scanEmptySlots && count === 0) {
+  if (options?.scanOccupiedSlots) {
+    // FireRed can leave gEnemyPartyCount stale across battles/trades; scan all 6 slots by actual occupancy.
     for (let i = 0; i < 6; i++) {
       const slice = buf.subarray(i * GEN3_PARTY_MON_SIZE, (i + 1) * GEN3_PARTY_MON_SIZE);
-      if (slice.subarray(0, GEN3_STORED_MON_SIZE).every((b) => b === 0)) continue;
+      const boxPart = slice.subarray(0, GEN3_STORED_MON_SIZE);
+      if (boxPart.every((b) => b === 0)) continue;
+      const boxView = new DataView(boxPart.buffer, boxPart.byteOffset, boxPart.byteLength);
+      const flags = boxPart[0x13] ?? 0;
+      if (
+        (flags & 0x02) === 0 &&
+        boxView.getUint32(0, true) === 0 &&
+        boxView.getUint32(4, true) === 0 &&
+        boxView.getUint16(0x1c, true) === 0
+      ) {
+        continue;
+      }
       const mon = decodeGen3PartyMon(
         slice,
         i,
@@ -423,6 +431,11 @@ export function decodeGen3PartyBuffer(
       party.push(mon);
     }
     return party;
+  }
+
+  if (!Number.isInteger(count) || count < 0 || count > 6) {
+    reportDiag({ source, onDiagnostic: options?.onDiagnostic }, "bad_header");
+    return null;
   }
 
   for (let i = 0; i < count; i++) {
@@ -841,7 +854,7 @@ export class FireRedLiveAssembler implements LiveStateAssembler {
           {
             diagSource: "battle_enemy",
             onDiagnostic,
-            scanEmptySlots: true,
+            scanOccupiedSlots: true,
           },
         );
         if (decodedEnemies) {
@@ -849,16 +862,24 @@ export class FireRedLiveAssembler implements LiveStateAssembler {
         }
       }
 
+      const enemyIndexByPartySlot = new Map<number, number>();
+      for (let i = 0; i < enemies.length; i++) {
+        const mon = enemies[i];
+        if (mon) enemyIndexByPartySlot.set(mon.slot, i);
+      }
+
       const isDouble = (b.battleType & BTYPE_DOUBLE) !== 0;
       const isPartner = (b.battleType & BTYPE_MULTI) !== 0;
       let activeEnemyIndices: number[] = [];
       if (b.activeSlots && b.activeSlots.length >= 2) {
-        const e0 = b.activeSlots[1] ?? 6;
-        if (e0 < enemies.length) activeEnemyIndices.push(e0);
+        const e0Slot = b.activeSlots[1] ?? 6;
+        const e0Idx = enemyIndexByPartySlot.get(e0Slot);
+        if (e0Idx !== undefined) activeEnemyIndices.push(e0Idx);
         if (isDouble && b.activeSlots.length >= 4) {
-          const e1 = b.activeSlots[3] ?? 6;
-          if (e1 < enemies.length && !activeEnemyIndices.includes(e1)) {
-            activeEnemyIndices.push(e1);
+          const e1Slot = b.activeSlots[3] ?? 6;
+          const e1Idx = enemyIndexByPartySlot.get(e1Slot);
+          if (e1Idx !== undefined && !activeEnemyIndices.includes(e1Idx)) {
+            activeEnemyIndices.push(e1Idx);
           }
         }
         this.#lastActiveEnemyIndices = activeEnemyIndices;
@@ -871,9 +892,10 @@ export class FireRedLiveAssembler implements LiveStateAssembler {
           this.#seenEnemyIndices.add(idx);
         }
       }
-      for (const mon of enemies) {
-        if (mon.hp < mon.maxHp || mon.statusRaw !== 0) {
-          this.#seenEnemyIndices.add(mon.slot);
+      for (let i = 0; i < enemies.length; i++) {
+        const mon = enemies[i];
+        if (mon && (mon.hp < mon.maxHp || mon.statusRaw !== 0)) {
+          this.#seenEnemyIndices.add(i);
         }
       }
       const seenEnemyIndices = [...this.#seenEnemyIndices]

@@ -29,8 +29,10 @@ export function formatRoomCodeFromRandomBytes(bytes: Uint8Array): string {
 export function formatCanonicalAreaKey(
   locationId: number | null,
   mapHeaderId: number | null,
+  namespace?: string | null,
 ): string | null {
-  if (locationId !== null && locationId >= 0) return `loc:${locationId}`;
-  if (mapHeaderId !== null && mapHeaderId >= 0) return `map:${mapHeaderId}`;
+  const prefix = namespace ? `${namespace}:` : "";
+  if (locationId !== null && locationId >= 0) return `${prefix}loc:${locationId}`;
+  if (mapHeaderId !== null && mapHeaderId >= 0) return `${prefix}map:${mapHeaderId}`;
   return null;
 }

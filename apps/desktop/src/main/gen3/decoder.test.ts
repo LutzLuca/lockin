@@ -91,6 +91,8 @@ function buildSyntheticGen3Mon(opts: {
   readonly otId: number;
   readonly internalSpeciesId: number;
   readonly nickname: string;
+  readonly rawNicknameBytes?: Uint8Array;
+  readonly languageId?: number;
   readonly otName?: string;
   readonly heldItemId?: number;
   readonly metLocationId?: number;
@@ -108,8 +110,8 @@ function buildSyntheticGen3Mon(opts: {
   const view = new DataView(raw.buffer);
   view.setUint32(0x00, opts.pid >>> 0, true);
   view.setUint32(0x04, opts.otId >>> 0, true);
-  raw.set(encodeGen3String(opts.nickname, 10), 0x08);
-  raw[0x12] = 5; // German
+  raw.set(opts.rawNicknameBytes ?? encodeGen3String(opts.nickname, 10), 0x08);
+  raw[0x12] = opts.languageId ?? 5; // German default
   raw[0x13] = 0x02 | (opts.isEgg ? 0x04 : 0); // hasSpecies | isEgg
   raw.set(encodeGen3String(opts.otName ?? "ROT", 7), 0x14);
 
@@ -377,5 +379,84 @@ describe("Gen III PK3 decoder & FireRed live assembler", () => {
     expect(tutState?.battle?.kind).toBe("tutorial");
     expect(tutState?.party[0]?.speciesId).toBe(4);
     expect(tutState?.party[0]?.pid).toBe(0x11111111);
+
+    // Pre-battle / post-battle Teachy TV frames suppress partyB64 & hasPokeballs while preserving real party.
+    const teachyTransition = assembler.applyRamSnapshot(
+      {
+        ...owSnap,
+        seq: 4,
+        frame: 210,
+        inOverworld: false,
+        hasPokeballs: null,
+        partyCount: 0,
+        partyB64: null,
+        battle: null,
+      },
+      1250,
+    );
+    expect(teachyTransition?.party).toHaveLength(1);
+    expect(teachyTransition?.party[0]?.pid).toBe(0x11111111);
+    expect(teachyTransition?.hasPokeballs).toBeNull();
+
+    // Wild battle with stale gEnemyPartyCount=6 still decodes the single occupied enemy in slot 0.
+    const singleEnemyBuf = new Uint8Array(GEN3_PARTY_BUFFER_SIZE);
+    singleEnemyBuf.set(
+      buildSyntheticGen3Mon({
+        pid: 0x77777777,
+        otId: 0,
+        internalSpeciesId: 25,
+        nickname: "PIKACHU",
+        level: 4,
+      }),
+      0,
+    );
+    const wildStaleCount = assembler.applyRamSnapshot(
+      {
+        ...owSnap,
+        seq: 5,
+        frame: 260,
+        inOverworld: false,
+        battle: {
+          battleInstanceId: 2,
+          inLiveLoop: true,
+          battleType: 0,
+          outcome: 0,
+          mapGroup: 3,
+          mapNum: 19,
+          battlersCount: 2,
+          activeSlots: [0, 0, 6, 6],
+          caughtBattlerIdx: 0,
+          trainerItemsUsed: null,
+          playerBagConsumableCount: null,
+          enemyPartyCount: 6,
+          enemyPartyB64: Buffer.from(singleEnemyBuf).toString("base64"),
+        },
+      },
+      1300,
+    );
+    expect(wildStaleCount?.battle?.enemies).toHaveLength(1);
+    expect(wildStaleCount?.battle?.enemies[0]?.speciesId).toBe(25);
+    expect(wildStaleCount?.battle?.activeEnemyIndices).toEqual([0]);
+  });
+
+  it("decodes German FireRed eggs that store the Japanese タマゴ nickname with languageId=1", () => {
+    const profile = makeTestProfile();
+    const eggBytes = buildSyntheticGen3Mon({
+      pid: 0x12345678,
+      otId: 0x00010002,
+      internalSpeciesId: 4,
+      nickname: "",
+      rawNicknameBytes: Uint8Array.of(0x60, 0x6f, 0x8b, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff),
+      languageId: 1,
+      isEgg: true,
+      metLocationId: 0xfd,
+      level: 5,
+    });
+    const decoded = decodeGen3PartyMon(eggBytes, 0, profile);
+    expect(decoded).not.toBeNull();
+    expect(decoded?.isEgg).toBe(true);
+    expect(decoded?.nickname).toBe("タマゴ");
+    expect(decoded?.displayName).toBe("Ei");
+    expect(decoded?.metLocationName).toBe("Pokémon-Ei");
   });
 });

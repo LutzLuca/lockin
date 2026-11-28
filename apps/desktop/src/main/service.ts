@@ -35,6 +35,7 @@ import {
   buildProfileKnownAreas,
   createLiveAssembler,
   detectMemoryProfile,
+  getAreaKeyNamespace,
   getGameBagAdapter,
   isTrackableLocationId,
   loadGameRomProfile,
@@ -216,6 +217,7 @@ export class LockinService {
     const view = projectAttemptState(this.#activeAttemptId, this.#activeEvents, {
       liveState: this.#lastGameState,
       resolveAreaName: (areaKey) => resolveProfileAreaName(profile, areaKey),
+      areaKeyNamespace: getAreaKeyNamespace(profile?.profileId ?? null),
       isTrackableLocationId: (locId) => isTrackableLocationId(locId, profile?.profileId ?? null),
       knownAreas: buildProfileKnownAreas(profile),
       liveExternalExcludedFamilies: sharedCtx.boundToSharedDupesRoom
@@ -283,6 +285,7 @@ export class LockinService {
       this.#runtime.runPromise(loadGameRomProfile(attempt.romPath)).catch(() => null),
     ]);
     const resolveAreaName = (areaKey: string) => resolveProfileAreaName(profile, areaKey);
+    const areaKeyNamespace = getAreaKeyNamespace(profile?.profileId ?? null);
     const checkTrackableLocationId = (locId: number) =>
       isTrackableLocationId(locId, profile?.profileId ?? null);
     const knownAreas = buildProfileKnownAreas(profile);
@@ -292,6 +295,7 @@ export class LockinService {
       resolveAreaName,
       knownAreas,
       checkTrackableLocationId,
+      areaKeyNamespace,
     );
     if (roomTracker) {
       return roomTracker;
@@ -299,6 +303,7 @@ export class LockinService {
     return projectAttemptState(attemptId, events, {
       liveState: null,
       resolveAreaName,
+      areaKeyNamespace,
       isTrackableLocationId: checkTrackableLocationId,
       knownAreas,
     });
@@ -842,6 +847,7 @@ export class LockinService {
                 (areaKey) => resolveProfileAreaName(loadedProfile, areaKey),
                 buildProfileKnownAreas(loadedProfile),
                 (locId) => isTrackableLocationId(locId, loadedProfile?.profileId ?? memoryProfile),
+                getAreaKeyNamespace(loadedProfile?.profileId ?? memoryProfile),
               ));
             const initialSuppressedSlots = projectedForAttempt
               ? projectedForAttempt.areaSlots

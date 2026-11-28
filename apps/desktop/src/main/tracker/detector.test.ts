@@ -841,10 +841,10 @@ describe("LiveObservationDetector", () => {
       }),
     );
     const obtained = initial.map((e) => e.payload).filter((p) => p.type === "pokemon_obtained");
-    expect(obtained[0]?.areaKey).toBe("loc:88");
+    expect(obtained[0]?.areaKey).toBe("frlg:loc:88");
     expect(obtained[0]?.areaName).toBe("ALABASTIA");
-    // In-game trade metLocationId 0xFE falls back to current overworld area instead of loc:254.
-    expect(obtained[1]?.areaKey).toBe("loc:101");
+    // In-game trade metLocationId 0xFE falls back to current overworld area instead of frlg:loc:254.
+    expect(obtained[1]?.areaKey).toBe("frlg:loc:101");
     expect(obtained[1]?.areaName).toBe("ROUTE 1");
 
     // Wild encounter on Route 1 using FireRed battle.locationId (0x65) instead of Platinum map table.
@@ -883,7 +883,7 @@ describe("LiveObservationDetector", () => {
     expect(resolved).toHaveLength(1);
     expect(resolved[0]?.payload).toMatchObject({
       type: "encounter_resolved",
-      areaKey: "loc:101",
+      areaKey: "frlg:loc:101",
       areaName: "ROUTE 1",
       locationId: 0x65,
       speciesId: 16,

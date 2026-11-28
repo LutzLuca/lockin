@@ -22,7 +22,11 @@ import {
 } from "@lockin/domain";
 import type { Effect } from "effect";
 import type { LockinDbService, SyncRoomRecord } from "../db.ts";
-import { isTrackableLocationId, type GameRomProfile } from "../game-profile.ts";
+import {
+  getAreaKeyNamespace,
+  isTrackableLocationId,
+  type GameRomProfile,
+} from "../game-profile.ts";
 import { resolvePrimaryType } from "../gen4/types.ts";
 import {
   prepareSoulLinkHistory,
@@ -79,8 +83,9 @@ function buildTelemetryFromLive(
 ): MemberTelemetry | null {
   const live = ctx.liveState;
   if (!live || live.warning !== null || !ctx.attemptId) return null;
+  const areaNamespace = getAreaKeyNamespace(live.profile);
   const areaKey = live.location
-    ? formatCanonicalAreaKey(live.location.locationId, live.location.mapHeaderId)
+    ? formatCanonicalAreaKey(live.location.locationId, live.location.mapHeaderId, areaNamespace)
     : null;
   return {
     runNumber,
@@ -99,6 +104,7 @@ function buildTelemetryFromLive(
               formatCanonicalAreaKey(
                 live.battle.locationId ?? live.location?.locationId ?? null,
                 live.battle.mapHeaderId,
+                areaNamespace,
               ) ?? areaKey,
             areaName: live.battle.locationName || live.location?.name || "Unknown",
             enemies: (live.battle.kind === "trainer"
@@ -234,6 +240,7 @@ export class SoulLinkManager {
     resolveAreaName: (areaKey: string) => string | null,
     knownAreas: readonly AreaChoice[],
     checkTrackableLocationId?: (locationId: number) => boolean,
+    areaKeyNamespace?: string | null,
   ): Promise<AttemptTrackerView | null> {
     const room = await this.#runDb((db) => db.getSyncRoomByChallengeId(challengeId));
     if (!room) return null;
@@ -266,6 +273,7 @@ export class SoulLinkManager {
       appliedServerSeq: room.appliedServerSeq,
       localPendingEvents,
       resolveAreaName,
+      ...(areaKeyNamespace !== undefined ? { areaKeyNamespace } : {}),
       ...(checkTrackableLocationId ? { isTrackableLocationId: checkTrackableLocationId } : {}),
       knownAreas,
     });
@@ -825,6 +833,7 @@ export class SoulLinkManager {
       appliedServerSeq: room.appliedServerSeq,
       localPendingEvents,
       resolveAreaName: liveCtx.resolveAreaName,
+      areaKeyNamespace: getAreaKeyNamespace(liveCtx.romProfile?.profileId ?? null),
       isTrackableLocationId: (locId) =>
         isTrackableLocationId(locId, liveCtx.romProfile?.profileId ?? null),
       knownAreas: liveCtx.knownAreas,

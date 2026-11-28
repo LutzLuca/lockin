@@ -22,7 +22,7 @@ import type {
   TrackerWarning,
   WipeEventView,
 } from "@lockin/domain";
-import { isTrackableLocationId } from "../game-profile.ts";
+import { getAreaKeyNamespace, isTrackableLocationId } from "../game-profile.ts";
 import { getSpeciesFamilyRoot } from "../gen4/families.ts";
 import { platinumMapLabels } from "../gen4/tables.ts";
 import { formatCanonicalAreaKey } from "./detector.ts";
@@ -146,6 +146,7 @@ function removeFromList(list: string[], value: string): boolean {
 export interface ProjectAttemptOptions {
   readonly liveState?: LiveGameState | null;
   readonly resolveAreaName?: (areaKey: string) => string | null;
+  readonly areaKeyNamespace?: string | null;
   readonly isTrackableLocationId?: (locationId: number) => boolean;
   readonly knownAreas?: readonly AreaChoice[];
   readonly getExternalExcludedFamilies?: (event: AttemptEventRecord) => ReadonlySet<number> | null;
@@ -160,12 +161,14 @@ export function projectAttemptState(
   const {
     liveState = null,
     resolveAreaName,
+    areaKeyNamespace = getAreaKeyNamespace(liveState?.profile),
     isTrackableLocationId: checkTrackableLocationId = (locId: number) =>
       isTrackableLocationId(locId, liveState?.profile),
     knownAreas = [],
     getExternalExcludedFamilies,
     liveExternalExcludedFamilies = null,
   } = options;
+  const locKeyPrefix = areaKeyNamespace ? `${areaKeyNamespace}:loc:` : "loc:";
 
   let challengeStarted = false;
   let challengeStartManuallySet = false;
@@ -477,10 +480,10 @@ export function projectAttemptState(
       case "pokemon_obtained": {
         rememberAreaName(payload.areaKey, payload.areaName);
         if (checkTrackableLocationId(payload.metLocationId)) {
-          rememberAreaName(`loc:${payload.metLocationId}`, payload.metLocationName);
+          rememberAreaName(`${locKeyPrefix}${payload.metLocationId}`, payload.metLocationName);
         }
         if (checkTrackableLocationId(payload.eggLocationId)) {
-          rememberAreaName(`loc:${payload.eggLocationId}`, payload.eggLocationName);
+          rememberAreaName(`${locKeyPrefix}${payload.eggLocationId}`, payload.eggLocationName);
         }
         if (pokemonById.has(payload.pokemonId)) {
           break;
@@ -495,10 +498,10 @@ export function projectAttemptState(
           : null;
         if (payload.originKind === "unclassified") {
           if (payload.isEgg && checkTrackableLocationId(payload.eggLocationId)) {
-            initialAreaKey = `loc:${payload.eggLocationId}`;
+            initialAreaKey = `${locKeyPrefix}${payload.eggLocationId}`;
             initialAreaName = lookupAreaName(initialAreaKey, payload.eggLocationName);
           } else if (!payload.isEgg && checkTrackableLocationId(payload.metLocationId)) {
-            initialAreaKey = `loc:${payload.metLocationId}`;
+            initialAreaKey = `${locKeyPrefix}${payload.metLocationId}`;
             initialAreaName = lookupAreaName(initialAreaKey, payload.metLocationName);
           }
         }
@@ -607,7 +610,7 @@ export function projectAttemptState(
         mon.metLocationId = payload.metLocationId;
         mon.metLocationName = payload.metLocationName;
         if (checkTrackableLocationId(payload.metLocationId)) {
-          rememberAreaName(`loc:${payload.metLocationId}`, payload.metLocationName);
+          rememberAreaName(`${locKeyPrefix}${payload.metLocationId}`, payload.metLocationName);
         }
         if (payload.change === "hatched") {
           mon.isEgg = false;
@@ -1095,7 +1098,11 @@ export function projectAttemptState(
   }));
 
   const currentAreaKey = liveState?.location
-    ? formatCanonicalAreaKey(liveState.location.locationId, liveState.location.mapHeaderId)
+    ? formatCanonicalAreaKey(
+        liveState.location.locationId,
+        liveState.location.mapHeaderId,
+        getAreaKeyNamespace(liveState.profile),
+      )
     : null;
   const currentAreaName = liveState?.location?.name ?? null;
   rememberAreaName(currentAreaKey, currentAreaName);
@@ -1132,7 +1139,11 @@ export function projectAttemptState(
           ? mappedLocId
           : (liveState.location?.locationId ?? null);
       const battleAreaKey =
-        formatCanonicalAreaKey(battleLocId, liveState.battle.mapHeaderId) ??
+        formatCanonicalAreaKey(
+          battleLocId,
+          liveState.battle.mapHeaderId,
+          getAreaKeyNamespace(liveState.profile),
+        ) ??
         currentAreaKey ??
         "unknown";
       const battleAreaName =

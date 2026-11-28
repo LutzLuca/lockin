@@ -3,7 +3,10 @@ import { serializeBagWriteCommand } from "../gen4/items.ts";
 import type { FireRedRomProfile } from "./firered-profile.ts";
 import {
   FIRERED_BAG_BYTE_SIZE,
+  FIRERED_BERRY_POUCH_ITEM_ID,
+  FIRERED_KEY_ITEMS_OFFSET,
   FIRERED_RARE_CANDY_ID,
+  FIRERED_TM_CASE_ITEM_ID,
   buildFireRedItemCatalog,
   buildFireRedQuickPresets,
   computeFireRedBagPocketPatches,
@@ -18,6 +21,7 @@ function makeEncryptedBag(
     readonly itemId: number;
     readonly quantity: number;
   }[],
+  options?: { readonly includeContainers?: boolean },
 ): Buffer {
   const keyLo = bagKey & 0xffff;
   const buf = Buffer.alloc(FIRERED_BAG_BYTE_SIZE, 0);
@@ -25,6 +29,12 @@ function makeEncryptedBag(
   for (let off = 0; off < FIRERED_BAG_BYTE_SIZE; off += 4) {
     buf.writeUInt16LE(0, off);
     buf.writeUInt16LE(keyLo, off + 2);
+  }
+  if (options?.includeContainers !== false) {
+    buf.writeUInt16LE(FIRERED_TM_CASE_ITEM_ID, FIRERED_KEY_ITEMS_OFFSET);
+    buf.writeUInt16LE((1 ^ keyLo) & 0xffff, FIRERED_KEY_ITEMS_OFFSET + 2);
+    buf.writeUInt16LE(FIRERED_BERRY_POUCH_ITEM_ID, FIRERED_KEY_ITEMS_OFFSET + 4);
+    buf.writeUInt16LE((1 ^ keyLo) & 0xffff, FIRERED_KEY_ITEMS_OFFSET + 6);
   }
   for (const entry of entries) {
     buf.writeUInt16LE(entry.itemId, entry.offset);
@@ -108,7 +118,7 @@ describe("FireRed Gen III bag codec & catalog", () => {
         itemId: 339,
         quantity: 1,
         name: "VM01 — ZERSCHNEIDER",
-        maxQuantity: 99,
+        maxQuantity: 999,
         editable: false,
       },
       {
@@ -116,7 +126,7 @@ describe("FireRed Gen III bag codec & catalog", () => {
         itemId: 289,
         quantity: 3,
         name: "TM01 — ERDBEBEN",
-        maxQuantity: 99,
+        maxQuantity: 999,
         editable: true,
       },
     ]);
@@ -173,8 +183,26 @@ describe("FireRed Gen III bag codec & catalog", () => {
       computeFireRedBagPocketPatches(bag, [{ itemId: 260, quantity: 1 }], bagKey),
     ).toThrow(/not editable/i);
     expect(() =>
-      computeFireRedBagPocketPatches(bag, [{ itemId: 289, quantity: 100 }], bagKey),
+      computeFireRedBagPocketPatches(bag, [{ itemId: 289, quantity: 1000 }], bagKey),
     ).toThrow(/Invalid quantity/i);
+
+    // Existing TM stack above 99 (valid up to 999 in FireRed) does not block TM Case edits.
+    const bigTmBag = makeEncryptedBag(bagKey, [{ offset: 0x154, itemId: 289, quantity: 250 }]);
+    expect(
+      computeFireRedBagPocketPatches(bigTmBag, [{ itemId: 290, quantity: 5 }], bagKey)[0]?.slots,
+    ).toEqual([
+      { itemId: 289, quantity: 250 },
+      { itemId: 290, quantity: 5 },
+    ]);
+
+    // Missing TM Case or Berry Pouch blocks edits to those pockets until obtained in-game.
+    const earlyBag = makeEncryptedBag(bagKey, [], { includeContainers: false });
+    expect(() =>
+      computeFireRedBagPocketPatches(earlyBag, [{ itemId: 289, quantity: 1 }], bagKey),
+    ).toThrow(/TM Case/i);
+    expect(() =>
+      computeFireRedBagPocketPatches(earlyBag, [{ itemId: 133, quantity: 5 }], bagKey),
+    ).toThrow(/Berry Pouch/i);
   });
 
   it("builds localized quick presets and excludes HMs, Safari Ball, Key Items, and placeholders from catalog", () => {

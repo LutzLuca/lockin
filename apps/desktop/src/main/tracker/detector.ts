@@ -12,7 +12,7 @@ import {
   type PlayerCorrectionPayload,
   type PokemonOriginKind,
 } from "@lockin/domain";
-import { isTrackableLocationId } from "../game-profile.ts";
+import { getAreaKeyNamespace, isTrackableLocationId } from "../game-profile.ts";
 import { getSpeciesFamilyRoot } from "../gen4/families.ts";
 import { platinumMapLabels } from "../gen4/tables.ts";
 
@@ -87,17 +87,18 @@ function resolveOriginArea(
   fallbackAreaKey: string | null,
   fallbackAreaName: string | null,
 ): { readonly areaKey: string | null; readonly areaName: string | null } {
+  const areaNamespace = getAreaKeyNamespace(profile);
   if (mon.isEgg && isTrackableLocationId(mon.eggLocationId, profile)) {
     const eggName = mon.eggLocationName?.trim() ?? "";
     return {
-      areaKey: formatCanonicalAreaKey(mon.eggLocationId, null),
+      areaKey: formatCanonicalAreaKey(mon.eggLocationId, null, areaNamespace),
       areaName: eggName.length > 0 ? eggName : fallbackAreaName,
     };
   }
   if (!mon.isEgg && isTrackableLocationId(mon.metLocationId, profile)) {
     const metName = mon.metLocationName.trim();
     return {
-      areaKey: formatCanonicalAreaKey(mon.metLocationId, null),
+      areaKey: formatCanonicalAreaKey(mon.metLocationId, null, areaNamespace),
       areaName: metName.length > 0 ? metName : fallbackAreaName,
     };
   }
@@ -159,11 +160,13 @@ function resolveBattleArea(
     mappedLocId !== undefined && mappedLocId !== null
       ? mappedLocId
       : (state.location?.locationId ?? null);
+  const areaNamespace = getAreaKeyNamespace(state.profile);
   const areaKey =
-    formatCanonicalAreaKey(locationId, battle.mapHeaderId) ??
+    formatCanonicalAreaKey(locationId, battle.mapHeaderId, areaNamespace) ??
     formatCanonicalAreaKey(
       state.location?.locationId ?? null,
       state.location?.mapHeaderId ?? null,
+      areaNamespace,
     ) ??
     "unknown";
   return {
@@ -782,6 +785,7 @@ export class LiveObservationDetector {
     const areaKey = formatCanonicalAreaKey(
       state.location?.locationId ?? null,
       state.location?.mapHeaderId ?? null,
+      getAreaKeyNamespace(state.profile),
     );
     const areaName = state.location?.name ?? null;
 

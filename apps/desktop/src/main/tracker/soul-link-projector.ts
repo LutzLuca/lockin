@@ -39,6 +39,7 @@ export interface ProjectSoulLinkHistoryInput {
   readonly appliedServerSeq?: number;
   readonly localPendingEvents?: readonly AttemptEventRecord[];
   readonly resolveAreaName?: (areaKey: string) => string | null;
+  readonly areaKeyNamespace?: string | null;
   readonly isTrackableLocationId?: (locationId: number) => boolean;
   readonly knownAreas?: readonly AreaChoice[];
 }
@@ -588,6 +589,7 @@ export function prepareSoulLinkHistory(
     const view = projectAttemptState(attemptId, records, {
       liveState: null,
       ...(input.resolveAreaName ? { resolveAreaName: input.resolveAreaName } : {}),
+      ...(input.areaKeyNamespace !== undefined ? { areaKeyNamespace: input.areaKeyNamespace } : {}),
       ...(input.isTrackableLocationId
         ? { isTrackableLocationId: input.isTrackableLocationId }
         : {}),
@@ -900,6 +902,7 @@ export function prepareSoulLinkHistory(
     return projectAttemptState(localAttemptId, localRecords, {
       liveState,
       ...(input.resolveAreaName ? { resolveAreaName: input.resolveAreaName } : {}),
+      ...(input.areaKeyNamespace !== undefined ? { areaKeyNamespace: input.areaKeyNamespace } : {}),
       ...(input.isTrackableLocationId
         ? { isTrackableLocationId: input.isTrackableLocationId }
         : {}),
