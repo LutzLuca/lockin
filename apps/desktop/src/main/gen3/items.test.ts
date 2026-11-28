@@ -1,0 +1,201 @@
+import { describe, expect, it } from "vitest";
+import { serializeBagWriteCommand } from "../gen4/items.ts";
+import type { FireRedRomProfile } from "./firered-profile.ts";
+import {
+  FIRERED_BAG_BYTE_SIZE,
+  FIRERED_RARE_CANDY_ID,
+  buildFireRedItemCatalog,
+  buildFireRedQuickPresets,
+  computeFireRedBagPocketPatches,
+  decodeFireRedBagPockets,
+  readFireRedItemQuantity,
+} from "./items.ts";
+
+function makeEncryptedBag(
+  bagKey: number,
+  entries: readonly {
+    readonly offset: number;
+    readonly itemId: number;
+    readonly quantity: number;
+  }[],
+): Buffer {
+  const keyLo = bagKey & 0xffff;
+  const buf = Buffer.alloc(FIRERED_BAG_BYTE_SIZE, 0);
+  // Match real FireRed RAM: every empty slot quantity is 0 ^ keyLo.
+  for (let off = 0; off < FIRERED_BAG_BYTE_SIZE; off += 4) {
+    buf.writeUInt16LE(0, off);
+    buf.writeUInt16LE(keyLo, off + 2);
+  }
+  for (const entry of entries) {
+    buf.writeUInt16LE(entry.itemId, entry.offset);
+    buf.writeUInt16LE((entry.quantity ^ keyLo) & 0xffff, entry.offset + 2);
+  }
+  return buf;
+}
+
+function makeStubProfile(): FireRedRomProfile {
+  const items = Array.from({ length: 375 }, (_, i) => (i === 0 ? "" : `Item ${i}`));
+  items[2] = "HYPERBALL";
+  items[19] = "TOP-GENESUNG";
+  items[20] = "TOP-TRANK";
+  items[23] = "HYPERHEILER";
+  items[37] = "TOP-ELIXIER";
+  items[68] = "SONDERBONBON";
+  items[84] = "TOP-SCHUTZ";
+  items[289] = "TM01";
+  items[339] = "VM01";
+
+  const moves = Array.from({ length: 355 }, (_, i) => (i === 0 ? "-" : `Move ${i}`));
+  moves[15] = "ZERSCHNEIDER";
+  moves[89] = "ERDBEBEN";
+  const tmHmMoves = Array.from({ length: 58 }, (_, i) => (i === 0 ? 89 : i === 50 ? 15 : 1));
+
+  return {
+    profileId: "bprd_rev0",
+    gameCode: "BPRD",
+    revision: 0,
+    speciesNames: [],
+    internalToNationalSpecies: [],
+    speciesPrimaryTypes: [],
+    speciesAbilities: [],
+    speciesGenderRatios: [],
+    abilities: [],
+    items,
+    moves,
+    tmHmMoves,
+    locations: [],
+    mapLocations: {},
+  };
+}
+
+describe("FireRed Gen III bag codec & catalog", () => {
+  it("decrypts XOR-masked bag slots, ignores empty keyLo slots, and marks HMs read-only", () => {
+    const bagKey = 0x45c1;
+    const profile = makeStubProfile();
+    const bag = makeEncryptedBag(bagKey, [
+      { offset: 0x000, itemId: 68, quantity: 12 }, // Items: Sonderbonbon
+      { offset: 0x004, itemId: 121, quantity: 1 }, // Items: Mail (read-only)
+      { offset: 0x120, itemId: 2, quantity: 15 }, // Poké Balls: Hyperball
+      { offset: 0x154, itemId: 339, quantity: 1 }, // TM Case: VM01 (read-only)
+      { offset: 0x158, itemId: 289, quantity: 3 }, // TM Case: TM01 (editable)
+    ]);
+
+    const pockets = decodeFireRedBagPockets(bag, profile, bagKey);
+    const itemsPocket = pockets.find((p) => p.id === "items");
+    const tmPocket = pockets.find((p) => p.id === "tms");
+
+    expect(itemsPocket?.items).toEqual([
+      {
+        slotIndex: 0,
+        itemId: 68,
+        quantity: 12,
+        name: "SONDERBONBON",
+        maxQuantity: 999,
+        editable: true,
+      },
+      {
+        slotIndex: 1,
+        itemId: 121,
+        quantity: 1,
+        name: "Item 121",
+        maxQuantity: 999,
+        editable: false,
+      },
+    ]);
+    expect(tmPocket?.items).toEqual([
+      {
+        slotIndex: 0,
+        itemId: 339,
+        quantity: 1,
+        name: "VM01 — ZERSCHNEIDER",
+        maxQuantity: 99,
+        editable: false,
+      },
+      {
+        slotIndex: 1,
+        itemId: 289,
+        quantity: 3,
+        name: "TM01 — ERDBEBEN",
+        maxQuantity: 99,
+        editable: true,
+      },
+    ]);
+    expect(readFireRedItemQuantity(bag, FIRERED_RARE_CANDY_ID, bagKey)).toBe(12);
+    expect(readFireRedItemQuantity(bag, 19, bagKey)).toBe(0);
+  });
+
+  it("computes compacted pocket patches preserving HMs and Mail while rejecting non-editable items", () => {
+    const bagKey = 0xbeef;
+    const bag = makeEncryptedBag(bagKey, [
+      { offset: 0x000, itemId: 13, quantity: 3 }, // Potion
+      { offset: 0x004, itemId: 19, quantity: 2 }, // Full Restore
+      { offset: 0x008, itemId: 121, quantity: 1 }, // Mail (read-only)
+      { offset: 0x154, itemId: 339, quantity: 1 }, // HM01 (read-only)
+    ]);
+
+    const patches = computeFireRedBagPocketPatches(
+      bag,
+      [
+        { itemId: 19, quantity: 0 }, // Remove Full Restore
+        { itemId: 68, quantity: 999 }, // Add Rare Candy
+        { itemId: 289, quantity: 5 }, // Add TM01
+      ],
+      bagKey,
+    );
+
+    expect(patches).toHaveLength(2);
+    expect(patches.find((p) => p.pocketId === "items")?.slots).toEqual([
+      { itemId: 13, quantity: 3 },
+      { itemId: 121, quantity: 1 },
+      { itemId: 68, quantity: 999 },
+    ]);
+    expect(patches.find((p) => p.pocketId === "tms")?.slots).toEqual([
+      { itemId: 339, quantity: 1 },
+      { itemId: 289, quantity: 5 },
+    ]);
+
+    const cmd = serializeBagWriteCommand("req_2", 4, "hash_45c1", patches);
+    expect(cmd).toBe("WRITE_BAG:req_2|4|hash_45c1|0:42:13,3;121,1;68,999|340:58:339,1;289,5");
+
+    expect(() =>
+      computeFireRedBagPocketPatches(bag, [{ itemId: 339, quantity: 1 }], bagKey),
+    ).toThrow(/not editable/i);
+    expect(() => computeFireRedBagPocketPatches(bag, [{ itemId: 5, quantity: 1 }], bagKey)).toThrow(
+      /not editable/i,
+    );
+    expect(() =>
+      computeFireRedBagPocketPatches(bag, [{ itemId: 121, quantity: 1 }], bagKey),
+    ).toThrow(/not editable/i);
+    expect(() =>
+      computeFireRedBagPocketPatches(bag, [{ itemId: 175, quantity: 1 }], bagKey),
+    ).toThrow(/not editable/i);
+    expect(() =>
+      computeFireRedBagPocketPatches(bag, [{ itemId: 260, quantity: 1 }], bagKey),
+    ).toThrow(/not editable/i);
+    expect(() =>
+      computeFireRedBagPocketPatches(bag, [{ itemId: 289, quantity: 100 }], bagKey),
+    ).toThrow(/Invalid quantity/i);
+  });
+
+  it("builds localized quick presets and excludes HMs, Safari Ball, Key Items, and placeholders from catalog", () => {
+    const profile = makeStubProfile();
+    const presets = buildFireRedQuickPresets(profile);
+    expect(presets[0]).toMatchObject({
+      id: "rare_candy",
+      label: "SONDERBONBON",
+      itemId: 68,
+      pocket: "items",
+      quantity: 999,
+    });
+
+    const catalog = buildFireRedItemCatalog(profile);
+    expect(catalog.some((c) => c.itemId === 68 && c.pocket === "items")).toBe(true);
+    expect(catalog.some((c) => c.itemId === 289 && c.name === "TM01 — ERDBEBEN")).toBe(true);
+    expect(catalog.some((c) => c.itemId === 339)).toBe(false);
+    expect(catalog.some((c) => c.itemId === 5)).toBe(false);
+    expect(catalog.some((c) => c.itemId === 52)).toBe(false);
+    expect(catalog.some((c) => c.itemId === 121)).toBe(false);
+    expect(catalog.some((c) => c.itemId === 175)).toBe(false);
+    expect(catalog.some((c) => c.itemId === 260)).toBe(false);
+  });
+});

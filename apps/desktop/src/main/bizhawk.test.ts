@@ -177,6 +177,45 @@ describe("BizHawk bridge schema, wire framing & preference persistence", () => {
     // Corrupted length-prefixed payload must surface a protocol error so RESYNC is requested.
     const bad = parser.push(Buffer.from("12 {not-json!!}\n", "utf8"));
     expect(bad.protocolError).not.toBeNull();
+
+    // BPRD rev 0 GBA snapshot, PC delta, and encrypted Bag response decode cleanly.
+    const bprdSnap = JSON.stringify({
+      type: "ram_snapshot",
+      profile: "bprd_rev0",
+      epoch: 2,
+      seq: 1,
+      frame: 240,
+      reason: "init",
+      saveValid: true,
+      fieldActive: true,
+      inOverworld: true,
+      trainer: { tid: 23371, sid: 2117, badges: 255 },
+      location: { mapGroup: 3, mapNum: 0, x: 5, y: 4 },
+      hasPokeballs: true,
+      partyCount: 1,
+      partyB64: "AAAA",
+      battle: null,
+    });
+    const bprdBag = JSON.stringify({
+      type: "bag_data",
+      reqId: "bag_1",
+      epoch: 2,
+      bagHash: "abc_17857",
+      bagKey: 0x45c1,
+      canEdit: true,
+      reason: null,
+      bagB64: "AAAA",
+    });
+    const bprdCombined = Buffer.concat([
+      Buffer.from(`${Buffer.byteLength(bprdSnap, "utf8") + 1} ${bprdSnap}\n`, "utf8"),
+      Buffer.from(`${Buffer.byteLength(bprdBag, "utf8") + 1} ${bprdBag}\n`, "utf8"),
+    ]);
+    const bprdParsed = parser.push(bprdCombined);
+    expect(bprdParsed.overflow).toBe(false);
+    expect(bprdParsed.protocolError).toBeNull();
+    expect(bprdParsed.messages).toHaveLength(2);
+    expect(bprdParsed.messages[0]).toMatchObject({ type: "ram_snapshot", profile: "bprd_rev0" });
+    expect(bprdParsed.messages[1]).toMatchObject({ type: "bag_data", bagKey: 0x45c1 });
   });
 
   it.effect(

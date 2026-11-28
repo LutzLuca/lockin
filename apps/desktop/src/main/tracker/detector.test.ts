@@ -810,4 +810,84 @@ describe("LiveObservationDetector", () => {
     expect(fled).toHaveLength(1);
     expect(fled[0]?.payload.type).toBe("encounter_resolved");
   });
+
+  it("tracks FireRed (bprd_rev0) encounters using battle.locationId and skips special met locations (0xFD..0xFF)", () => {
+    let seqId = 0;
+    const detector = new LiveObservationDetector([], () => `ev-${++seqId}`);
+    const starter = makePartyMon({
+      pid: 0x33330001,
+      speciesId: 4,
+      speciesName: "GLUMANDA",
+      metLocationId: 0x58,
+      metLocationName: "ALABASTIA",
+    });
+    const inGameTrade = makePartyMon({
+      slot: 1,
+      pid: 0x33330002,
+      speciesId: 122,
+      speciesName: "PANTIMOS",
+      metLocationId: 0xfe,
+      metLocationName: "Ingame-Tausch",
+    });
+
+    const initial = detector.observe(
+      makeState({
+        profile: "bprd_rev0",
+        frame: 10,
+        scene: "overworld",
+        hasPokeballs: true,
+        location: { mapHeaderId: (3 << 8) | 19, locationId: 0x65, name: "ROUTE 1", settled: true },
+        party: [starter, inGameTrade],
+      }),
+    );
+    const obtained = initial.map((e) => e.payload).filter((p) => p.type === "pokemon_obtained");
+    expect(obtained[0]?.areaKey).toBe("loc:88");
+    expect(obtained[0]?.areaName).toBe("ALABASTIA");
+    // In-game trade metLocationId 0xFE falls back to current overworld area instead of loc:254.
+    expect(obtained[1]?.areaKey).toBe("loc:101");
+    expect(obtained[1]?.areaName).toBe("ROUTE 1");
+
+    // Wild encounter on Route 1 using FireRed battle.locationId (0x65) instead of Platinum map table.
+    const wildPidgey = makePartyMon({ pid: 0x44440001, speciesId: 16, speciesName: "TAUBSI" });
+    const frBattle = makeWildBattle({
+      dtoAddr: 1,
+      mapHeaderId: (3 << 8) | 19,
+      locationId: 0x65,
+      locationName: "ROUTE 1",
+      outcome: "fled",
+      rawOutcomeCode: 4,
+      enemies: [wildPidgey],
+    });
+    detector.observe(
+      makeState({
+        profile: "bprd_rev0",
+        frame: 30,
+        scene: "battle",
+        hasPokeballs: true,
+        location: { mapHeaderId: (3 << 8) | 19, locationId: 0x65, name: "ROUTE 1", settled: false },
+        party: [starter, inGameTrade],
+        battle: frBattle,
+      }),
+    );
+    const resolved = detector.observe(
+      makeState({
+        profile: "bprd_rev0",
+        frame: 50,
+        scene: "overworld",
+        hasPokeballs: true,
+        location: { mapHeaderId: (3 << 8) | 19, locationId: 0x65, name: "ROUTE 1", settled: true },
+        party: [starter, inGameTrade],
+        battle: null,
+      }),
+    );
+    expect(resolved).toHaveLength(1);
+    expect(resolved[0]?.payload).toMatchObject({
+      type: "encounter_resolved",
+      areaKey: "loc:101",
+      areaName: "ROUTE 1",
+      locationId: 0x65,
+      speciesId: 16,
+      outcome: "fled",
+    });
+  });
 });

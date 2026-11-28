@@ -11,6 +11,17 @@ import type {
 import { Effect } from "effect";
 import type { BizHawkPcBoxesDelta, BizHawkRamSnapshot } from "./bizhawk.ts";
 import type { PcTraceDecision, RamTraceDecision } from "./debug-trace.ts";
+import { FireRedLiveAssembler } from "./gen3/decoder.ts";
+import { loadFireRedRomProfile, type FireRedRomProfile } from "./gen3/firered-profile.ts";
+import {
+  FIRERED_RARE_CANDY_ID,
+  FIRERED_STARTER_RARE_CANDY_QTY,
+  buildFireRedItemCatalog,
+  buildFireRedQuickPresets,
+  computeFireRedBagPocketPatches,
+  decodeFireRedBagPockets,
+  readFireRedItemQuantity,
+} from "./gen3/items.ts";
 import { PlatinumLiveAssembler } from "./gen4/decoder.ts";
 import {
   PLATINUM_RARE_CANDY_ID,
@@ -146,6 +157,17 @@ function isPlatinumProfile(profile: GameRomProfile | null): profile is PlatinumR
   return profile !== null && profile.gameCode === "CPUD";
 }
 
+function isFireRedProfile(profile: GameRomProfile | null): profile is FireRedRomProfile {
+  return profile !== null && profile.gameCode === "BPRD";
+}
+
+function requireBagKey(bagKey: number | null | undefined): number {
+  if (typeof bagKey !== "number" || !Number.isInteger(bagKey) || bagKey < 0 || bagKey > 0xffff) {
+    throw new Error("Missing or invalid FireRed Bag encryption key from BizHawk.");
+  }
+  return bagKey;
+}
+
 const PLATINUM_BAG_ADAPTER: GameBagAdapter = {
   rareCandyItemId: PLATINUM_RARE_CANDY_ID,
   starterRareCandyQty: PLATINUM_STARTER_RARE_CANDY_QTY,
@@ -156,6 +178,26 @@ const PLATINUM_BAG_ADAPTER: GameBagAdapter = {
     buildPlatinumQuickPresets(isPlatinumProfile(profile) ? profile : null),
   readItemQuantity: (bagBytes, itemId) => readPlatinumItemQuantity(bagBytes, itemId),
   computePatches: (bagBytes, edits) => computePlatinumBagPocketPatches(bagBytes, edits),
+  serializeWriteCommand: (reqId, expectedEpoch, expectedBagHash, patches) =>
+    serializeBagWriteCommand(reqId, expectedEpoch, expectedBagHash, patches),
+};
+
+const FIRERED_BAG_ADAPTER: GameBagAdapter = {
+  rareCandyItemId: FIRERED_RARE_CANDY_ID,
+  starterRareCandyQty: FIRERED_STARTER_RARE_CANDY_QTY,
+  decodePockets: (bagBytes, profile, bagKey) =>
+    decodeFireRedBagPockets(
+      bagBytes,
+      isFireRedProfile(profile) ? profile : null,
+      requireBagKey(bagKey),
+    ),
+  buildCatalog: (profile) => buildFireRedItemCatalog(isFireRedProfile(profile) ? profile : null),
+  buildQuickPresets: (profile) =>
+    buildFireRedQuickPresets(isFireRedProfile(profile) ? profile : null),
+  readItemQuantity: (bagBytes, itemId, bagKey) =>
+    readFireRedItemQuantity(bagBytes, itemId, requireBagKey(bagKey)),
+  computePatches: (bagBytes, edits, bagKey) =>
+    computeFireRedBagPocketPatches(bagBytes, edits, requireBagKey(bagKey)),
   serializeWriteCommand: (reqId, expectedEpoch, expectedBagHash, patches) =>
     serializeBagWriteCommand(reqId, expectedEpoch, expectedBagHash, patches),
 };
@@ -174,6 +216,9 @@ export function loadGameRomProfile(
     if (resolvedId === "cpud_rev0") {
       return yield* loadPlatinumRomProfile(romPath).pipe(Effect.catch(() => Effect.succeed(null)));
     }
+    if (resolvedId === "bprd_rev0") {
+      return yield* loadFireRedRomProfile(romPath).pipe(Effect.catch(() => Effect.succeed(null)));
+    }
     return null;
   });
 }
@@ -182,19 +227,14 @@ export function createLiveAssembler(
   profileId: MemoryProfileId,
   romProfile: GameRomProfile | null,
   traceObserver: LiveAssemblerTraceObserver | null = null,
-): LiveStateAssembler | null {
-  if (profileId === "cpud_rev0") {
-    return new PlatinumLiveAssembler(
-      isPlatinumProfile(romProfile) ? romProfile : null,
-      traceObserver,
-    );
-  }
-  return null;
+): LiveStateAssembler {
+  return profileId === "cpud_rev0"
+    ? new PlatinumLiveAssembler(isPlatinumProfile(romProfile) ? romProfile : null, traceObserver)
+    : new FireRedLiveAssembler(isFireRedProfile(romProfile) ? romProfile : null, traceObserver);
 }
 
 export function getGameBagAdapter(profileId: MemoryProfileId | null): GameBagAdapter | null {
-  if (profileId === "cpud_rev0") {
-    return PLATINUM_BAG_ADAPTER;
-  }
+  if (profileId === "cpud_rev0") return PLATINUM_BAG_ADAPTER;
+  if (profileId === "bprd_rev0") return FIRERED_BAG_ADAPTER;
   return null;
 }

@@ -20,11 +20,15 @@ local epoch = 0
 local seq = 0
 local pendingClose = false
 local domainReady = false
+local gbaDomainsReady = false
 
 local lastSentinel = nil
 local lastInBattle = false
 local latchedBattleDto = nil
 local latchedBattleLiveResult = nil
+local bprdInGame = false
+local bprdBattleSeq = 0
+local bprdLatchedOutcome = 0
 local pendingEdgePayloads = {}
 local stateLoadPending = false
 local forcePcBaseline = true
@@ -154,6 +158,8 @@ local function resetTrackingState()
   lastInBattle = false
   latchedBattleDto = nil
   latchedBattleLiveResult = nil
+  bprdInGame = false
+  bprdLatchedOutcome = 0
   pendingEdgePayloads = {}
   lastFrame = nil
   forcePcBaseline = true
@@ -846,6 +852,634 @@ local function pollCpudFrame(frame, overrideReason)
   end
 end
 
+local BPRD_EWRAM_START = 0x02000000
+local BPRD_EWRAM_END = 0x02040000
+local BPRD_IWRAM_START = 0x03000000
+local BPRD_IWRAM_END = 0x03008000
+local BPRD_SB1_PTR = 0x03004F58
+local BPRD_SB2_PTR = 0x03004F5C
+local BPRD_PC_PTR = 0x03004F60
+local BPRD_SB1_BASE = 0x0202552C
+local BPRD_SB2_BASE = 0x02024588
+local BPRD_PC_BASE = 0x02029314
+local BPRD_SB1_SIZE = 0x3D68
+local BPRD_SB2_SIZE = 0x0F24
+local BPRD_PC_SIZE = 0x83D0
+local BPRD_MAIN_ADDR = 0x03003040
+local BPRD_TASKS_ADDR = 0x03004FE0
+local BPRD_LOCK_FIELD_CONTROLS = 0x03000F9C
+local BPRD_SCRIPT_CTX_STATUS = 0x03000EA8
+local BPRD_SCRIPT_CTX1_MODE = 0x03000EB1
+local BPRD_SCRIPT_CTX2_MODE = 0x03000F29
+local BPRD_FIELD_CB = 0x03004F70
+local BPRD_FIELD_CB2 = 0x03004F74
+local BPRD_PALETTE_FADE_ACTIVE = 0x02037ABF
+local BPRD_START_MENU_WIN_ID = 0x0203ABE0
+local BPRD_BAG_MENU_OPEN = 0x0203AD01
+local BPRD_BAG_MENU_DISPLAY_PTR = 0x0203AD10
+local BPRD_QUEST_LOG_STATE = 0x0203ADFA
+local BPRD_PLAYER_PARTY_COUNT = 0x02024029
+local BPRD_PLAYER_PARTY = 0x02024284
+local BPRD_ENEMY_PARTY_COUNT = 0x0202402A
+local BPRD_ENEMY_PARTY = 0x0202402C
+local BPRD_PARTY_BUFFER_SIZE = 600
+local BPRD_BATTLE_TYPE_FLAGS = 0x02022B4C
+local BPRD_BATTLE_OUTCOME = 0x02023E8A
+local BPRD_BATTLERS_COUNT = 0x02023BCC
+local BPRD_BATTLER_PARTY_INDEXES = 0x02023BCE
+local BPRD_BATTLE_STRUCT_PTR = 0x02023FE8
+local BPRD_BATTLE_RESOURCES_PTR = 0x02023FF4
+local BPRD_BATTLER_TARGET = 0x02023D6C
+local BPRD_CB1_OVERWORLD = 0x08056555
+local BPRD_CB2_OVERWORLD_BASIC = 0x080565C9
+local BPRD_CB2_OVERWORLD = 0x080565D5
+local BPRD_CB2_INIT_TITLE = 0x08078879
+local BPRD_CB2_TITLE_RUN = 0x08078B01
+local BPRD_CB2_INIT_MAIN_MENU = 0x0800C281
+local BPRD_CB2_MAIN_MENU = 0x0800C255
+local BPRD_CB2_INIT_BATTLE = 0x0800FD21
+local BPRD_CB2_INIT_BATTLE_INT = 0x0800FDA9
+local BPRD_CB2_HANDLE_START_BATTLE = 0x0801048D
+local BPRD_CB2_BATTLE_MAIN = 0x08011085
+local BPRD_CB1_BATTLE_MAIN = 0x08012369
+local BPRD_TASK_BATTLE_START = 0x0807F585
+local BPRD_TASK_START_MENU = 0x0806F155
+local BPRD_TASK_FISHING = 0x0805D305
+local BPRD_TASK_POKE_STORAGE = 0x0808D3D5
+local BPRD_BAG_BASE_OFFSET = 0x310
+local BPRD_BAG_BYTE_SIZE = 0x2E8
+local BPRD_BOX_SIZE = 2400
+local BPRD_BOX_COUNT = 14
+local BPRD_BOX_NAMES_OFFSET = 0x8344
+local BPRD_BOX_NAMES_SIZE = 14 * 9
+
+local function bxor16(a, b)
+  if bit and bit.bxor then
+    return bit.bxor(a % 65536, b % 65536) % 65536
+  end
+  local x = a % 65536
+  local y = b % 65536
+  local res = 0
+  local p = 1
+  for _ = 1, 16 do
+    local xb = x % 2
+    local yb = y % 2
+    if xb ~= yb then
+      res = res + p
+    end
+    x = math.floor(x / 2)
+    y = math.floor(y / 2)
+    p = p * 2
+  end
+  return res
+end
+
+local function ensureGbaDomains()
+  if gbaDomainsReady then
+    return true
+  end
+  local ok1, ewSize = pcall(memory.getmemorydomainsize, "EWRAM")
+  local ok2, iwSize = pcall(memory.getmemorydomainsize, "IWRAM")
+  if ok1 and ok2 and ewSize == 0x40000 and iwSize == 0x8000 then
+    gbaDomainsReady = true
+    return true
+  end
+  return false
+end
+
+local function gbaResolve(busAddr, len)
+  if busAddr == nil then
+    return nil, nil
+  end
+  local extent = len or 1
+  if busAddr >= BPRD_EWRAM_START and (busAddr + extent) <= BPRD_EWRAM_END then
+    return "EWRAM", busAddr - BPRD_EWRAM_START
+  end
+  if busAddr >= BPRD_IWRAM_START and (busAddr + extent) <= BPRD_IWRAM_END then
+    return "IWRAM", busAddr - BPRD_IWRAM_START
+  end
+  return nil, nil
+end
+
+local function isEwramPtr(addr, size)
+  local extent = size or 4
+  return addr ~= nil and addr >= BPRD_EWRAM_START and (addr % 4) == 0 and (addr + extent) <= BPRD_EWRAM_END
+end
+
+local function gr32(busAddr)
+  if busAddr == nil or (busAddr % 4) ~= 0 then
+    return nil
+  end
+  local dom, off = gbaResolve(busAddr, 4)
+  if not dom then
+    return nil
+  end
+  return memory.read_u32_le(off, dom)
+end
+
+local function gr16(busAddr)
+  local dom, off = gbaResolve(busAddr, 2)
+  if not dom then
+    return nil
+  end
+  return memory.read_u16_le(off, dom)
+end
+
+local function grs16(busAddr)
+  local v = gr16(busAddr)
+  if v == nil then
+    return nil
+  end
+  return v >= 32768 and (v - 65536) or v
+end
+
+local function gw16(busAddr, value)
+  local dom, off = gbaResolve(busAddr, 2)
+  if not dom then
+    return false
+  end
+  memory.write_u16_le(off, value, dom)
+  return true
+end
+
+local function gr8(busAddr)
+  local dom, off = gbaResolve(busAddr, 1)
+  if not dom then
+    return nil
+  end
+  return memory.read_u8(off, dom)
+end
+
+local function gReadBytes(busAddr, len)
+  local dom, off = gbaResolve(busAddr, len)
+  if not dom then
+    return nil
+  end
+  local ok, bin = pcall(memory.read_bytes_as_binary_string, off, len, dom)
+  if ok and type(bin) == "string" and #bin == len then
+    return bin
+  end
+  return nil
+end
+
+local function gHashRegion(busAddr, len)
+  local dom, off = gbaResolve(busAddr, len)
+  if not dom then
+    return ""
+  end
+  local ok, h = pcall(memory.hash_region, off, len, dom)
+  if ok and type(h) == "string" then
+    return h
+  end
+  return ""
+end
+
+local function validateBprdSaveData()
+  local sb1 = gr32(BPRD_SB1_PTR)
+  local sb2 = gr32(BPRD_SB2_PTR)
+  local pc = gr32(BPRD_PC_PTR)
+  if not isEwramPtr(sb1, BPRD_SB1_SIZE) or not isEwramPtr(sb2, BPRD_SB2_SIZE) or not isEwramPtr(pc, BPRD_PC_SIZE) then
+    return nil
+  end
+  -- SetSaveBlocksPointers shifts SB1, SB2, and PokemonStorage by the same (Random() & 0x7C) offset.
+  local shift = sb1 - BPRD_SB1_BASE
+  if shift < 0 or shift > 0x7C or (shift % 4) ~= 0 then
+    return nil
+  end
+  if sb2 ~= (BPRD_SB2_BASE + shift) or pc ~= (BPRD_PC_BASE + shift) then
+    return nil
+  end
+  local encKey = gr32(sb2 + 0xF20) or 0
+  return {
+    sb1 = sb1,
+    sb2 = sb2,
+    pc = pc,
+    bag = sb1 + BPRD_BAG_BASE_OFFSET,
+    keyLo = encKey % 65536,
+  }
+end
+
+local function readBprdHasPokeballs(saveLayout)
+  local pocket = saveLayout.sb1 + 0x430
+  local keyLo = saveLayout.keyLo
+  for i = 0, 12 do
+    local itemId = gr16(pocket + i * 4) or 0
+    if itemId >= 1 and itemId <= 12 then
+      local qty = bxor16(gr16(pocket + i * 4 + 2) or 0, keyLo)
+      if qty >= 1 and qty <= 999 then
+        return true
+      end
+    end
+  end
+  return false
+end
+
+local function readBprdBattleConsumableCount(saveLayout)
+  local keyLo = saveLayout.keyLo
+  local total = 0
+  -- Medicine (13..45) and X-stat/battle items (73..79) live in bagPocket_Items (+0x310, 42 slots).
+  local itemsPocket = saveLayout.sb1 + 0x310
+  for i = 0, 41 do
+    local itemId = gr16(itemsPocket + i * 4) or 0
+    if (itemId >= 13 and itemId <= 45) or (itemId >= 73 and itemId <= 79) then
+      local qty = bxor16(gr16(itemsPocket + i * 4 + 2) or 0, keyLo)
+      if qty >= 1 and qty <= 999 then
+        total = total + qty
+      end
+    end
+  end
+  -- Berries (133..175) live in bagPocket_Berries (+0x54C, 43 slots).
+  local berriesPocket = saveLayout.sb1 + 0x54C
+  for i = 0, 42 do
+    local itemId = gr16(berriesPocket + i * 4) or 0
+    if itemId >= 133 and itemId <= 175 then
+      local qty = bxor16(gr16(berriesPocket + i * 4 + 2) or 0, keyLo)
+      if qty >= 1 and qty <= 999 then
+        total = total + qty
+      end
+    end
+  end
+  return total
+end
+
+local function hasActiveBprdTask(targetFuncs)
+  for i = 0, 15 do
+    local base = BPRD_TASKS_ADDR + i * 0x28
+    local isActive = gr8(base + 4) or 0
+    if isActive ~= 0 then
+      local fn = gr32(base) or 0
+      if targetFuncs[fn] then
+        return true
+      end
+    end
+  end
+  return false
+end
+
+local BPRD_BLOCKING_BAG_TASKS = {
+  [BPRD_TASK_START_MENU] = true,
+  [BPRD_TASK_FISHING] = true,
+  [BPRD_TASK_BATTLE_START] = true,
+  [BPRD_TASK_POKE_STORAGE] = true,
+}
+
+local function inspectBprdBattle(saveLayout, cb1, cb2, inBattleBit, mapGroup, mapNum)
+  local battleStruct = gr32(BPRD_BATTLE_STRUCT_PTR)
+  local battleActive = inBattleBit and isEwramPtr(battleStruct, 0x100)
+  if not battleActive then
+    return nil
+  end
+
+  local battleType = gr32(BPRD_BATTLE_TYPE_FLAGS) or 0
+  local outcome = gr8(BPRD_BATTLE_OUTCOME) or 0
+  local battlersCount = gr8(BPRD_BATTLERS_COUNT) or 0
+  local inLiveLoop = cb1 == BPRD_CB1_BATTLE_MAIN
+    and cb2 == BPRD_CB2_BATTLE_MAIN
+    and battlersCount >= 2
+    and battlersCount <= 4
+
+  if not lastInBattle or (bprdLatchedOutcome ~= 0 and outcome == 0 and inLiveLoop) then
+    bprdBattleSeq = bprdBattleSeq + 1
+    bprdLatchedOutcome = 0
+  end
+  if outcome ~= 0 then
+    bprdLatchedOutcome = outcome
+  elseif bprdLatchedOutcome ~= 0 then
+    outcome = bprdLatchedOutcome
+  end
+
+  local activeSlots = nil
+  if inLiveLoop then
+    activeSlots = {
+      gr16(BPRD_BATTLER_PARTY_INDEXES) or 6,
+      gr16(BPRD_BATTLER_PARTY_INDEXES + 2) or 6,
+      gr16(BPRD_BATTLER_PARTY_INDEXES + 4) or 6,
+      gr16(BPRD_BATTLER_PARTY_INDEXES + 6) or 6,
+    }
+  end
+
+  local trainerItemsUsed = nil
+  local resPtr = gr32(BPRD_BATTLE_RESOURCES_PTR)
+  if isEwramPtr(resPtr, 0x20) then
+    local histPtr = gr32(resPtr + 0x18)
+    if isEwramPtr(histPtr, 0x30) then
+      local itemsNo = gr8(histPtr + 0x2C)
+      if itemsNo ~= nil and itemsNo <= 4 then
+        local rem = 0
+        for i = 0, 3 do
+          if (gr16(histPtr + 0x24 + i * 2) or 0) ~= 0 then
+            rem = rem + 1
+          end
+        end
+        if rem <= itemsNo then
+          trainerItemsUsed = itemsNo - rem
+        end
+      end
+    end
+  end
+
+  local caughtBattlerIdx = ((outcome % 128) == 7) and (gr8(BPRD_BATTLER_TARGET) or 1) or 0
+  local enemyPartyCount = gr8(BPRD_ENEMY_PARTY_COUNT) or 0
+  if enemyPartyCount > 6 then
+    enemyPartyCount = 0
+  end
+
+  return {
+    battleInstanceId = bprdBattleSeq,
+    inLiveLoop = inLiveLoop,
+    battleType = battleType,
+    outcome = outcome,
+    mapGroup = mapGroup,
+    mapNum = mapNum,
+    battlersCount = battlersCount,
+    activeSlots = activeSlots,
+    caughtBattlerIdx = caughtBattlerIdx,
+    trainerItemsUsed = trainerItemsUsed,
+    playerBagConsumableCount = readBprdBattleConsumableCount(saveLayout),
+    enemyPartyCount = enemyPartyCount,
+  }
+end
+
+local function sendBprdPcBoxesIfNeeded(saveLayout, frame, forceCheck)
+  if not forceCheck and not forcePcBaseline and (frame - lastPcCheckFrame) < 60 and frame >= lastPcCheckFrame then
+    return
+  end
+  lastPcCheckFrame = frame
+
+  local pc = saveLayout.pc
+  local currentBox = gr8(pc) or 0
+  if currentBox >= BPRD_BOX_COUNT then
+    return
+  end
+  local namesHash = gHashRegion(pc + BPRD_BOX_NAMES_OFFSET, BPRD_BOX_NAMES_SIZE)
+  local newHashes = {}
+  local changedBoxes = {}
+
+  for box = 0, BPRD_BOX_COUNT - 1 do
+    local boxAddr = pc + 4 + box * BPRD_BOX_SIZE
+    local h = gHashRegion(boxAddr, BPRD_BOX_SIZE)
+    newHashes[box] = h
+    if forcePcBaseline or lastBoxHashes[box] ~= h then
+      changedBoxes[#changedBoxes + 1] = box
+    end
+  end
+
+  local namesChanged = forcePcBaseline or namesHash ~= lastBoxNamesHash
+  local curBoxChanged = forcePcBaseline or currentBox ~= lastCurrentBox
+  if not forcePcBaseline and #changedBoxes == 0 and not namesChanged and not curBoxChanged then
+    return
+  end
+
+  local boxItems = {}
+  for i = 1, #changedBoxes do
+    local box = changedBoxes[i]
+    local bin = gReadBytes(pc + 4 + box * BPRD_BOX_SIZE, BPRD_BOX_SIZE)
+    if not bin then
+      return
+    end
+    boxItems[#boxItems + 1] = '{"index":' .. tostring(box) .. ',"dataB64":"' .. base64Encode(bin) .. '"}'
+  end
+
+  local boxNamesJson = "null"
+  if namesChanged then
+    local namesBin = gReadBytes(pc + BPRD_BOX_NAMES_OFFSET, BPRD_BOX_NAMES_SIZE)
+    if not namesBin then
+      return
+    end
+    boxNamesJson = '"' .. base64Encode(namesBin) .. '"'
+  end
+
+  seq = seq + 1
+  local payload = '{"type":"pc_boxes_delta","profile":"bprd_rev0","epoch":'
+    .. tostring(epoch)
+    .. ',"seq":'
+    .. tostring(seq)
+    .. ',"frame":'
+    .. tostring(frame)
+    .. ',"full":'
+    .. (forcePcBaseline and "true" or "false")
+    .. ',"currentBox":'
+    .. tostring(currentBox)
+    .. ',"boxNamesB64":'
+    .. boxNamesJson
+    .. ',"boxes":['
+    .. table.concat(boxItems, ",")
+    .. "]}"
+
+  if sendJson(payload) then
+    forcePcBaseline = false
+    lastBoxHashes = newHashes
+    lastBoxNamesHash = namesHash
+    lastCurrentBox = currentBox
+  end
+end
+
+local function pollBprdFrame(frame, overrideReason)
+  if not ensureGbaDomains() then
+    return
+  end
+
+  local saveLayout = validateBprdSaveData()
+  local cb1 = gr32(BPRD_MAIN_ADDR) or 0
+  local cb2 = gr32(BPRD_MAIN_ADDR + 4) or 0
+  local inBattleByte = gr8(BPRD_MAIN_ADDR + 0x439) or 0
+  local inBattleBit = math.floor(inBattleByte / 2) % 2 == 1
+  local isTitleOrMenu = cb2 == BPRD_CB2_INIT_TITLE
+    or cb2 == BPRD_CB2_TITLE_RUN
+    or cb2 == BPRD_CB2_INIT_MAIN_MENU
+    or cb2 == BPRD_CB2_MAIN_MENU
+  local isOverworldCb = cb1 == BPRD_CB1_OVERWORLD
+    and (cb2 == BPRD_CB2_OVERWORLD or cb2 == BPRD_CB2_OVERWORLD_BASIC)
+  local isBattleCb = inBattleBit
+    or cb1 == BPRD_CB1_BATTLE_MAIN
+    or cb2 == BPRD_CB2_INIT_BATTLE
+    or cb2 == BPRD_CB2_INIT_BATTLE_INT
+    or cb2 == BPRD_CB2_HANDLE_START_BATTLE
+    or cb2 == BPRD_CB2_BATTLE_MAIN
+
+  if not saveLayout or isTitleOrMenu then
+    bprdInGame = false
+  elseif cb1 == BPRD_CB1_OVERWORLD or isBattleCb then
+    bprdInGame = true
+  end
+
+  local fieldActive = saveLayout ~= nil and bprdInGame
+  local inOverworld = fieldActive and isOverworldCb and not isBattleCb
+  local tid, sid, badges = 0, 0, 0
+  local hasPokeballs = false
+  local mapGroup, mapNum, posX, posY = 0, 0, 0, 0
+  local partyCount = 0
+  local partyHash = ""
+  local battle = nil
+  local battleKey = "none"
+
+  if saveLayout then
+    tid = gr16(saveLayout.sb2 + 0x0A) or 0
+    sid = gr16(saveLayout.sb2 + 0x0C) or 0
+    badges = gr8(saveLayout.sb1 + 0xFE4) or 0
+    hasPokeballs = readBprdHasPokeballs(saveLayout)
+    posX = grs16(saveLayout.sb1 + 0x00) or 0
+    posY = grs16(saveLayout.sb1 + 0x02) or 0
+    mapGroup = gr8(saveLayout.sb1 + 0x04) or 0
+    mapNum = gr8(saveLayout.sb1 + 0x05) or 0
+
+    if fieldActive then
+      partyCount = gr8(BPRD_PLAYER_PARTY_COUNT) or 0
+      if partyCount > 6 then
+        partyCount = 0
+      end
+      partyHash = gHashRegion(BPRD_PLAYER_PARTY, BPRD_PARTY_BUFFER_SIZE)
+      battle = inspectBprdBattle(saveLayout, cb1, cb2, inBattleBit, mapGroup, mapNum)
+      if battle then
+        local activeKey = battle.activeSlots and table.concat(battle.activeSlots, ",") or ""
+        local eHash = gHashRegion(BPRD_ENEMY_PARTY, BPRD_PARTY_BUFFER_SIZE)
+        battleKey = table.concat({
+          tostring(battle.battleInstanceId),
+          battle.inLiveLoop and "1" or "0",
+          tostring(battle.battleType),
+          tostring(battle.outcome),
+          tostring(battle.caughtBattlerIdx),
+          tostring(battle.trainerItemsUsed),
+          tostring(battle.playerBagConsumableCount),
+          tostring(battle.enemyPartyCount),
+          activeKey,
+          eHash,
+        }, ":")
+      else
+        bprdLatchedOutcome = 0
+      end
+    else
+      bprdLatchedOutcome = 0
+    end
+  end
+
+  flushPendingEdgePayloads()
+
+  local sentinel = table.concat({
+    saveLayout and "1" or "0",
+    fieldActive and "1" or "0",
+    inOverworld and "1" or "0",
+    tostring(mapGroup),
+    tostring(mapNum),
+    tostring(tid),
+    tostring(sid),
+    tostring(badges),
+    hasPokeballs and "1" or "0",
+    tostring(partyCount),
+    partyHash,
+    battleKey,
+  }, "|")
+
+  local edgeChanged = sentinel ~= lastSentinel
+  local heartbeatDue = (frame - lastSnapshotFrame) >= 180 or frame < lastSnapshotFrame
+  local reason = overrideReason
+  if not reason then
+    if lastSentinel == nil then
+      reason = "init"
+    elseif edgeChanged then
+      reason = "edge"
+    elseif heartbeatDue then
+      reason = "heartbeat"
+    end
+  end
+
+  local nowInBattle = battle ~= nil
+  local battleJustEnded = lastInBattle and not nowInBattle
+
+  if reason then
+    local partyBin = (saveLayout and fieldActive) and gReadBytes(BPRD_PLAYER_PARTY, BPRD_PARTY_BUFFER_SIZE) or nil
+    local battleJson = "null"
+    if battle then
+      local enemyBin = gReadBytes(BPRD_ENEMY_PARTY, BPRD_PARTY_BUFFER_SIZE)
+      local activeJson = battle.activeSlots and ("[" .. table.concat(battle.activeSlots, ",") .. "]") or "null"
+      battleJson = '{"battleInstanceId":'
+        .. tostring(battle.battleInstanceId)
+        .. ',"inLiveLoop":'
+        .. (battle.inLiveLoop and "true" or "false")
+        .. ',"battleType":'
+        .. tostring(battle.battleType)
+        .. ',"outcome":'
+        .. tostring(battle.outcome)
+        .. ',"mapGroup":'
+        .. tostring(battle.mapGroup)
+        .. ',"mapNum":'
+        .. tostring(battle.mapNum)
+        .. ',"battlersCount":'
+        .. tostring(battle.battlersCount)
+        .. ',"activeSlots":'
+        .. activeJson
+        .. ',"caughtBattlerIdx":'
+        .. tostring(battle.caughtBattlerIdx)
+        .. ',"trainerItemsUsed":'
+        .. (battle.trainerItemsUsed ~= nil and tostring(battle.trainerItemsUsed) or "null")
+        .. ',"playerBagConsumableCount":'
+        .. (battle.playerBagConsumableCount ~= nil and tostring(battle.playerBagConsumableCount) or "null")
+        .. ',"enemyPartyCount":'
+        .. tostring(battle.enemyPartyCount)
+        .. ',"enemyPartyB64":'
+        .. jsonStrOrNull(enemyBin)
+        .. "}"
+    end
+
+    local trainerJson = saveLayout
+      and ('{"tid":' .. tostring(tid) .. ',"sid":' .. tostring(sid) .. ',"badges":' .. tostring(badges) .. "}")
+      or "null"
+    local locJson = saveLayout
+      and (
+        '{"mapGroup":'
+        .. tostring(mapGroup)
+        .. ',"mapNum":'
+        .. tostring(mapNum)
+        .. ',"x":'
+        .. tostring(posX)
+        .. ',"y":'
+        .. tostring(posY)
+        .. "}"
+      )
+      or "null"
+
+    seq = seq + 1
+    local payload = '{"type":"ram_snapshot","profile":"bprd_rev0","epoch":'
+      .. tostring(epoch)
+      .. ',"seq":'
+      .. tostring(seq)
+      .. ',"frame":'
+      .. tostring(frame)
+      .. ',"reason":"'
+      .. reason
+      .. '","saveValid":'
+      .. (saveLayout and "true" or "false")
+      .. ',"fieldActive":'
+      .. (fieldActive and "true" or "false")
+      .. ',"inOverworld":'
+      .. (inOverworld and "true" or "false")
+      .. ',"trainer":'
+      .. trainerJson
+      .. ',"location":'
+      .. locJson
+      .. ',"hasPokeballs":'
+      .. (saveLayout and (hasPokeballs and "true" or "false") or "null")
+      .. ',"partyCount":'
+      .. tostring(partyCount)
+      .. ',"partyB64":'
+      .. jsonStrOrNull(partyBin)
+      .. ',"battle":'
+      .. battleJson
+      .. "}"
+
+    local delivered = reason == "heartbeat" and sendJson(payload) or enqueueEdgePayload(payload)
+    if delivered or reason ~= "heartbeat" then
+      lastSentinel = sentinel
+      lastSnapshotFrame = frame
+      lastInBattle = nowInBattle
+    end
+  end
+
+  if saveLayout and fieldActive then
+    sendBprdPcBoxesIfNeeded(saveLayout, frame, edgeChanged or battleJustEnded or overrideReason ~= nil)
+  end
+end
+
 local function resolveCpudBagContext()
   if memoryProfile ~= "cpud_rev0" then
     return nil, false, "Bag editing is only supported for German Platinum (CPUD rev 0)."
@@ -904,10 +1538,105 @@ local ALLOWED_BAG_POCKETS = {
   [0x6F8] = { capacity = 30, maxQty = 999 }, -- Battle Items
 }
 
-local function sendBagData(reqId, saveLayout, canEdit, reason)
-  local bagBin = saveLayout and readBytes(saveLayout.bag, 0x770) or nil
-  local bagHash = saveLayout and hashRegion(saveLayout.bag, 0x770) or ""
-  local bagHashJson = (saveLayout and bagHash ~= "") and ('"' .. escapeJson(bagHash) .. '"') or "null"
+local ALLOWED_BPRD_BAG_POCKETS = {
+  [0x000] = { capacity = 42, maxQty = 999 }, -- Items
+  [0x120] = { capacity = 13, maxQty = 999 }, -- Poké Balls
+  [0x154] = { capacity = 58, maxQty = 99 }, -- TMs & HMs
+  [0x23C] = { capacity = 43, maxQty = 999 }, -- Berries
+}
+
+local function resolveBprdBagContext()
+  if memoryProfile ~= "bprd_rev0" then
+    return nil, false, "Bag editing is only supported for German Platinum (CPUD rev 0) and German FireRed (BPRD rev 0)."
+  end
+  if not ensureGbaDomains() then
+    return nil, false, "GBA RAM domains are not ready yet."
+  end
+  local saveLayout = validateBprdSaveData()
+  if not saveLayout then
+    return nil, false, "Load your save in BizHawk before editing the Bag."
+  end
+  local cb1 = gr32(BPRD_MAIN_ADDR) or 0
+  local cb2 = gr32(BPRD_MAIN_ADDR + 4) or 0
+  local inBattleByte = gr8(BPRD_MAIN_ADDR + 0x439) or 0
+  local inBattleBit = math.floor(inBattleByte / 2) % 2 == 1
+  if
+    inBattleBit
+    or cb1 == BPRD_CB1_BATTLE_MAIN
+    or cb2 == BPRD_CB2_BATTLE_MAIN
+    or cb2 == BPRD_CB2_INIT_BATTLE
+    or cb2 == BPRD_CB2_INIT_BATTLE_INT
+    or cb2 == BPRD_CB2_HANDLE_START_BATTLE
+  then
+    return saveLayout, false, "Finish the current battle before editing the Bag."
+  end
+  if
+    cb2 == BPRD_CB2_INIT_TITLE
+    or cb2 == BPRD_CB2_TITLE_RUN
+    or cb2 == BPRD_CB2_INIT_MAIN_MENU
+    or cb2 == BPRD_CB2_MAIN_MENU
+    or not bprdInGame
+  then
+    return saveLayout, false, "Enter the overworld before editing the Bag."
+  end
+  if cb1 ~= BPRD_CB1_OVERWORLD or cb2 ~= BPRD_CB2_OVERWORLD then
+    return saveLayout, false, "Close in-game menus, shops, or dialogues before editing the Bag."
+  end
+  local controlsLocked = (gr8(BPRD_LOCK_FIELD_CONTROLS) or 1) ~= 0
+  local globalCtxStatus = gr8(BPRD_SCRIPT_CTX_STATUS) or 0
+  local globalCtxMode = gr8(BPRD_SCRIPT_CTX1_MODE) or 1
+  local immCtxMode = gr8(BPRD_SCRIPT_CTX2_MODE) or 1
+  local fadeActive = math.floor((gr8(BPRD_PALETTE_FADE_ACTIVE) or 0) / 128) % 2 == 1
+  local fieldCb = gr32(BPRD_FIELD_CB) or 0
+  local fieldCb2 = gr32(BPRD_FIELD_CB2) or 0
+  local startMenuWin = gr8(BPRD_START_MENU_WIN_ID) or 0
+  local bagOpen = (gr8(BPRD_BAG_MENU_OPEN) or 0) ~= 0
+  local bagDisplay = gr32(BPRD_BAG_MENU_DISPLAY_PTR) or 0
+  local questLogState = gr8(BPRD_QUEST_LOG_STATE) or 0
+  if
+    controlsLocked
+    or globalCtxStatus ~= 2
+    or globalCtxMode ~= 0
+    or immCtxMode ~= 0
+    or fadeActive
+    or fieldCb ~= 0
+    or fieldCb2 ~= 0
+    or startMenuWin ~= 0xFF
+    or bagOpen
+    or bagDisplay ~= 0
+    or questLogState == 2
+    or hasActiveBprdTask(BPRD_BLOCKING_BAG_TASKS)
+  then
+    return saveLayout, false, "Close in-game menus, shops, or dialogues before editing the Bag."
+  end
+  return saveLayout, true, nil
+end
+
+local function readBagContextForActiveProfile()
+  if memoryProfile == "cpud_rev0" then
+    local saveLayout, canEdit, reason = resolveCpudBagContext()
+    if not saveLayout then
+      return nil, nil, nil, false, reason
+    end
+    local bagBin = readBytes(saveLayout.bag, 0x770)
+    local bagHash = hashRegion(saveLayout.bag, 0x770)
+    return bagBin, (bagHash ~= "" and bagHash or nil), nil, canEdit, reason
+  elseif memoryProfile == "bprd_rev0" then
+    local saveLayout, canEdit, reason = resolveBprdBagContext()
+    if not saveLayout then
+      return nil, nil, nil, false, reason
+    end
+    local bagBin = gReadBytes(saveLayout.bag, BPRD_BAG_BYTE_SIZE)
+    local rawHash = gHashRegion(saveLayout.bag, BPRD_BAG_BYTE_SIZE)
+    local bagHash = rawHash ~= "" and (rawHash .. "_" .. tostring(saveLayout.keyLo)) or nil
+    return bagBin, bagHash, saveLayout.keyLo, canEdit, reason
+  end
+  return nil, nil, nil, false, "Bag editing is not supported for this ROM."
+end
+
+local function sendBagData(reqId, bagBin, bagHash, bagKey, canEdit, reason)
+  local bagHashJson = bagHash and ('"' .. escapeJson(bagHash) .. '"') or "null"
+  local bagKeyJson = bagKey ~= nil and tostring(bagKey) or "null"
   local reasonJson = reason and ('"' .. escapeJson(reason) .. '"') or "null"
   sendJson(
     '{"type":"bag_data","reqId":"'
@@ -916,6 +1645,8 @@ local function sendBagData(reqId, saveLayout, canEdit, reason)
       .. tostring(epoch)
       .. ',"bagHash":'
       .. bagHashJson
+      .. ',"bagKey":'
+      .. bagKeyJson
       .. ',"canEdit":'
       .. (canEdit and "true" or "false")
       .. ',"reason":'
@@ -952,7 +1683,13 @@ local function handleWriteBag(payload)
   local expectedBagHash = payload:sub(sep2 + 1, sep3 - 1)
   local rest = payload:sub(sep3 + 1)
 
-  local saveLayout, canEdit, reason = resolveCpudBagContext()
+  local isBprd = memoryProfile == "bprd_rev0"
+  local saveLayout, canEdit, reason
+  if isBprd then
+    saveLayout, canEdit, reason = resolveBprdBagContext()
+  else
+    saveLayout, canEdit, reason = resolveCpudBagContext()
+  end
   if not saveLayout or not canEdit then
     sendBagError(reqId, reason or "Cannot edit Bag right now.")
     return
@@ -962,11 +1699,21 @@ local function handleWriteBag(payload)
     sendBagError(reqId, "Savestate changed before Bag edit applied. Refresh and retry.")
     return
   end
-  local currentBagHash = hashRegion(saveLayout.bag, 0x770)
+
+  local currentBagHash
+  if isBprd then
+    local rawHash = gHashRegion(saveLayout.bag, BPRD_BAG_BYTE_SIZE)
+    currentBagHash = rawHash ~= "" and (rawHash .. "_" .. tostring(saveLayout.keyLo)) or ""
+  else
+    currentBagHash = hashRegion(saveLayout.bag, 0x770)
+  end
   if expectedBagHash == "" or currentBagHash == "" or currentBagHash ~= expectedBagHash then
     sendBagError(reqId, "Bag changed in-game before edit applied. Refresh and retry.")
     return
   end
+
+  local allowedPockets = isBprd and ALLOWED_BPRD_BAG_POCKETS or ALLOWED_BAG_POCKETS
+  local maxItemId = isBprd and 374 or 512
 
   local parsedPatches = {}
   for segment in (rest .. "|"):gmatch("([^|]*)|") do
@@ -974,7 +1721,7 @@ local function handleWriteBag(payload)
       local offStr, capStr, entriesStr = segment:match("^(%d+):(%d+):(.*)$")
       local offset = tonumber(offStr)
       local capacity = tonumber(capStr)
-      local pocketRule = offset and ALLOWED_BAG_POCKETS[offset] or nil
+      local pocketRule = offset and allowedPockets[offset] or nil
       if not offset or not capacity or not pocketRule or pocketRule.capacity ~= capacity then
         sendBagError(reqId, "Rejected unsupported Bag pocket offset or capacity.")
         return
@@ -986,7 +1733,7 @@ local function handleWriteBag(payload)
             local idStr, qtyStr = pair:match("^(%d+),(%d+)$")
             local itemId = tonumber(idStr)
             local qty = tonumber(qtyStr)
-            if not itemId or not qty or itemId < 1 or itemId > 512 or qty < 1 or qty > pocketRule.maxQty then
+            if not itemId or not qty or itemId < 1 or itemId > maxItemId or qty < 1 or qty > pocketRule.maxQty then
               sendBagError(reqId, "Rejected invalid item ID or quantity.")
               return
             end
@@ -1007,7 +1754,8 @@ local function handleWriteBag(payload)
   end
 
   if #parsedPatches == 0 then
-    sendBagData(reqId, saveLayout, true, nil)
+    local bagBin, bagHash, bagKey, okEdit, msg = readBagContextForActiveProfile()
+    sendBagData(reqId, bagBin, bagHash, bagKey, okEdit, msg)
     return
   end
 
@@ -1018,15 +1766,28 @@ local function handleWriteBag(payload)
       local entry = patch.slots[slotIdx + 1]
       local itemId = entry and entry.itemId or 0
       local qty = entry and entry.qty or 0
-      if not w16(pocketAddr + slotIdx * 4, itemId) or not w16(pocketAddr + slotIdx * 4 + 2, qty) then
-        sendBagError(reqId, "Failed writing Bag memory.")
-        return
+      if isBprd then
+        local encQty = bxor16(qty, saveLayout.keyLo)
+        if not gw16(pocketAddr + slotIdx * 4, itemId) or not gw16(pocketAddr + slotIdx * 4 + 2, encQty) then
+          sendBagError(reqId, "Failed writing Bag memory.")
+          return
+        end
+      else
+        if not w16(pocketAddr + slotIdx * 4, itemId) or not w16(pocketAddr + slotIdx * 4 + 2, qty) then
+          sendBagError(reqId, "Failed writing Bag memory.")
+          return
+        end
       end
     end
   end
 
-  pcall(pollCpudFrame, emu.framecount(), "edge")
-  sendBagData(reqId, saveLayout, true, nil)
+  if isBprd then
+    pcall(pollBprdFrame, emu.framecount(), "edge")
+  else
+    pcall(pollCpudFrame, emu.framecount(), "edge")
+  end
+  local bagBin, bagHash, bagKey, okEdit, msg = readBagContextForActiveProfile()
+  sendBagData(reqId, bagBin, bagHash, bagKey, okEdit, msg)
 end
 
 local function handleCommand(raw)
@@ -1068,8 +1829,8 @@ local function handleCommand(raw)
     end
   elseif line:sub(1, 9) == "READ_BAG:" then
     local reqId = line:sub(10)
-    local saveLayout, canEdit, reason = resolveCpudBagContext()
-    sendBagData(reqId, saveLayout, canEdit, reason)
+    local bagBin, bagHash, bagKey, canEdit, reason = readBagContextForActiveProfile()
+    sendBagData(reqId, bagBin, bagHash, bagKey, canEdit, reason)
   elseif line:sub(1, 10) == "WRITE_BAG:" then
     handleWriteBag(line:sub(11))
   elseif line == "RESYNC" then
@@ -1167,6 +1928,15 @@ event.onframeend(function()
     )
     if not ok then
       sendJson('{"type":"error","message":"CPUD RAM probe error: ' .. escapeJson(err) .. '"}')
+    end
+  elseif memoryProfile == "bprd_rev0" then
+    local ok, err = pcall(
+      pollBprdFrame,
+      frame,
+      (justRestored or wasStateLoad or jumpedBack) and "restore" or nil
+    )
+    if not ok then
+      sendJson('{"type":"error","message":"BPRD RAM probe error: ' .. escapeJson(err) .. '"}')
     end
   end
 
