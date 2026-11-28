@@ -29,6 +29,7 @@ local latchedBattleLiveResult = nil
 local bprdInGame = false
 local bprdBattleSeq = 0
 local bprdLatchedOutcome = 0
+local bprdBattleOutcomeArmed = false
 local pendingEdgePayloads = {}
 local stateLoadPending = false
 local forcePcBaseline = true
@@ -160,6 +161,7 @@ local function resetTrackingState()
   latchedBattleLiveResult = nil
   bprdInGame = false
   bprdLatchedOutcome = 0
+  bprdBattleOutcomeArmed = false
   pendingEdgePayloads = {}
   lastFrame = nil
   forcePcBaseline = true
@@ -925,9 +927,22 @@ local BPRD_BOX_COUNT = 14
 local BPRD_BOX_NAMES_OFFSET = 0x8344
 local BPRD_BOX_NAMES_SIZE = 14 * 9
 
+-- Avoid BizHawk's deprecated `bit` library: in BizHawk 2.9+/Lua 5.4 every `bit.bxor` call
+-- logs a deprecation warning to the Lua Console and progressively tanks FPS under turbo.
+local nativeBxor16 = nil
+do
+  local okLoad, chunk = pcall(load, "return function(a, b) return (a % 65536) ~ (b % 65536) end")
+  if okLoad and type(chunk) == "function" then
+    local okRun, fn = pcall(chunk)
+    if okRun and type(fn) == "function" then
+      nativeBxor16 = fn
+    end
+  end
+end
+
 local function bxor16(a, b)
-  if bit and bit.bxor then
-    return bit.bxor(a % 65536, b % 65536) % 65536
+  if nativeBxor16 then
+    return nativeBxor16(a, b)
   end
   local x = a % 65536
   local y = b % 65536
@@ -1170,14 +1185,28 @@ local function inspectBprdBattle(saveLayout, cb1, cb2, inBattleBit, mapGroup, ma
     and battlersCount >= 2
     and battlersCount <= 4
 
-  if not lastInBattle or (bprdLatchedOutcome ~= 0 and outcome == 0 and inLiveLoop) then
+  if not lastInBattle then
     bprdBattleSeq = bprdBattleSeq + 1
     bprdLatchedOutcome = 0
+    -- On normal battle entry (inLiveLoop == false), gBattleOutcome still retains the previous
+    -- battle's result until BattleMainCB2 clears it to 0.
+    bprdBattleOutcomeArmed = inLiveLoop
+  elseif bprdLatchedOutcome ~= 0 and outcome == 0 and inLiveLoop then
+    bprdBattleSeq = bprdBattleSeq + 1
+    bprdLatchedOutcome = 0
+    bprdBattleOutcomeArmed = true
   end
-  if outcome ~= 0 then
-    bprdLatchedOutcome = outcome
-  elseif bprdLatchedOutcome ~= 0 then
-    outcome = bprdLatchedOutcome
+  if outcome == 0 then
+    bprdBattleOutcomeArmed = true
+  end
+  if bprdBattleOutcomeArmed then
+    if outcome ~= 0 then
+      bprdLatchedOutcome = outcome
+    elseif bprdLatchedOutcome ~= 0 then
+      outcome = bprdLatchedOutcome
+    end
+  else
+    outcome = 0
   end
 
   local activeSlots = nil
@@ -1391,9 +1420,11 @@ local function pollBprdFrame(frame, overrideReason)
         }, ":")
       else
         bprdLatchedOutcome = 0
+        bprdBattleOutcomeArmed = false
       end
     else
       bprdLatchedOutcome = 0
+      bprdBattleOutcomeArmed = false
     end
   end
 
