@@ -88,25 +88,40 @@ function deriveDefaultSlotKind(mon: TrackedPokemonView): SlotKind {
   return "gift";
 }
 
-function getPk4MetArea(mon: TrackedPokemonView): AreaChoice | null {
+function extractLocKeyPrefix(
+  mon: TrackedPokemonView,
+  availableAreas: readonly AreaChoice[],
+): string {
+  const fromMon = mon.areaKey?.match(/^([a-z0-9_]+:)?loc:/)?.[0];
+  if (fromMon) return fromMon;
+  const fromAssigned = mon.assignedSlot?.areaKey.match(/^([a-z0-9_]+:)?loc:/)?.[0];
+  if (fromAssigned) return fromAssigned;
+  for (const area of availableAreas) {
+    const match = area.areaKey.match(/^([a-z0-9_]+:)?loc:/)?.[0];
+    if (match) return match;
+  }
+  return "loc:";
+}
+
+function getMetAreaChoice(mon: TrackedPokemonView, locPrefix: string): AreaChoice | null {
   if (mon.isEgg && mon.eggLocationId > 0 && mon.eggLocationId < 2000) {
-    const areaKey = `loc:${mon.eggLocationId}`;
+    const areaKey = `${locPrefix}${mon.eggLocationId}`;
     const name = mon.eggLocationName?.trim();
     return { areaKey, areaName: name && name.length > 0 ? name : areaKey };
   }
   if (!mon.isEgg && mon.metLocationId > 0 && mon.metLocationId < 2000) {
-    const areaKey = `loc:${mon.metLocationId}`;
+    const areaKey = `${locPrefix}${mon.metLocationId}`;
     const name = mon.metLocationName.trim();
     return { areaKey, areaName: name.length > 0 ? name : areaKey };
   }
   return null;
 }
 
-function deriveDefaultAreaKey(mon: TrackedPokemonView): string {
+function deriveDefaultAreaKey(mon: TrackedPokemonView, locPrefix: string): string {
   if (!mon.unresolved && mon.assignedSlot && mon.assignedSlot.slotKind !== "starter") {
     return mon.assignedSlot.areaKey;
   }
-  return mon.areaKey ?? getPk4MetArea(mon)?.areaKey ?? "";
+  return mon.areaKey ?? getMetAreaChoice(mon, locPrefix)?.areaKey ?? "";
 }
 
 function PokemonRow({
@@ -122,13 +137,16 @@ function PokemonRow({
   readonly disabled: boolean;
   readonly onCorrect: (payload: PlayerCorrectionPayload) => Promise<void>;
 }) {
+  const locPrefix = extractLocKeyPrefix(mon, availableAreas);
   const [editing, setEditing] = useState(false);
   const [selectedKind, setSelectedKind] = useState<SlotKind>(() => deriveDefaultSlotKind(mon));
-  const [selectedAreaKey, setSelectedAreaKey] = useState<string>(() => deriveDefaultAreaKey(mon));
+  const [selectedAreaKey, setSelectedAreaKey] = useState<string>(() =>
+    deriveDefaultAreaKey(mon, locPrefix),
+  );
 
   const locBadge = formatLocationBadge(mon);
   const lineage = formatLineage(mon);
-  const metArea = getPk4MetArea(mon);
+  const metArea = getMetAreaChoice(mon, locPrefix);
   const showLineage =
     !mon.isEgg &&
     (mon.speciesHistory.length > 1 ||
@@ -149,7 +167,7 @@ function PokemonRow({
     setEditing((prev) => {
       if (!prev) {
         setSelectedKind(deriveDefaultSlotKind(mon));
-        setSelectedAreaKey(deriveDefaultAreaKey(mon));
+        setSelectedAreaKey(deriveDefaultAreaKey(mon, locPrefix));
       }
       return !prev;
     });

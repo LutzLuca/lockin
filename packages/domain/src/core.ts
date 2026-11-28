@@ -106,6 +106,7 @@ export interface BagPocketState {
   readonly label: string;
   readonly capacity: number;
   readonly items: readonly BagSlotItem[];
+  readonly lockedReason?: string | null;
 }
 
 export interface ItemCatalogEntry {

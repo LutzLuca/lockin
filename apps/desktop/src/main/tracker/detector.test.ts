@@ -889,5 +889,30 @@ describe("LiveObservationDetector", () => {
       speciesId: 16,
       outcome: "fled",
     });
+
+    // Catching tutorial (e.g. Old Man demo) with temporary Poké Ball must NOT start the challenge.
+    const freshDetector = new LiveObservationDetector([], () => `ev-${++seqId}`);
+    const tutorialEvents = freshDetector.observe(
+      makeState({
+        profile: "bprd_rev0",
+        frame: 60,
+        scene: "battle",
+        hasPokeballs: true,
+        location: {
+          mapHeaderId: (3 << 8) | 1,
+          locationId: 0x59,
+          name: "VERTANIA CITY",
+          settled: false,
+        },
+        party: [starter],
+        battle: {
+          ...frBattle,
+          kind: "tutorial",
+          outcome: "in_progress",
+          rawOutcomeCode: 0,
+        },
+      }),
+    );
+    expect(tutorialEvents.some((e) => e.payload.type === "challenge_started")).toBe(false);
   });
 });

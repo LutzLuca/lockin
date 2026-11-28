@@ -315,6 +315,16 @@ export function decodeGen3StoredMon(
   const identityKey = `${pidHex}:${otIdHex}`;
   const instanceKey = `${identityKey}:${speciesId === SHEDINJA_SPECIES_ID ? "shedinja" : "std"}`;
 
+  const form =
+    speciesId === 201
+      ? ((((pid >>> 24) & 3) << 6) |
+          (((pid >>> 16) & 3) << 4) |
+          (((pid >>> 8) & 3) << 2) |
+          (pid & 3)) %
+        28
+      : 0;
+  const metLocationName = resolveFireRedLocationName(metLocationId, profile);
+
   return {
     identityKey,
     instanceKey,
@@ -328,15 +338,15 @@ export function decodeGen3StoredMon(
     isEgg,
     isShiny: isGen3Shiny(pid, otId),
     gender: resolveGen3Gender(pid, speciesId, profile),
-    form: 0,
+    form,
     abilityId,
     abilityName,
     heldItemId,
     heldItemName: heldItemId > 0 ? (profile?.items[heldItemId] ?? null) : null,
     metLocationId,
-    metLocationName: resolveFireRedLocationName(metLocationId, profile),
-    eggLocationId: 0,
-    eggLocationName: null,
+    metLocationName,
+    eggLocationId: isEgg ? metLocationId : 0,
+    eggLocationName: isEgg ? metLocationName : null,
     metLevel,
     originGameId,
   };

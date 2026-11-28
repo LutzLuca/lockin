@@ -747,6 +747,10 @@ local function pollCpudFrame(frame, overrideReason)
   local nowInBattle = battle ~= nil
   local battleJustEnded = lastInBattle and not nowInBattle
 
+  if saveLayout and fieldActive and forcePcBaseline then
+    sendPcBoxesIfNeeded(saveLayout, frame, true)
+  end
+
   if reason then
     local partyBin = saveLayout and readBytes(saveLayout.party, PARTY_STRUCT_SIZE) or nil
     local battleJson = "null"
@@ -889,6 +893,8 @@ local BPRD_PALETTE_FADE_ACTIVE = 0x02037ABF
 local BPRD_START_MENU_WIN_ID = 0x0203ABE0
 local BPRD_BAG_MENU_OPEN = 0x0203AD01
 local BPRD_QUEST_LOG_STATE = 0x0203ADFA
+local BPRD_HELP_SYSTEM_ACTIVE = 0x0203F177
+local BPRD_HELP_SYSTEM_STATE = 0x0203F18D
 local BPRD_PLAYER_PARTY_COUNT = 0x02024029
 local BPRD_PLAYER_PARTY = 0x02024284
 local BPRD_ENEMY_PARTY_COUNT = 0x0202402A
@@ -1337,6 +1343,18 @@ local function sendBprdPcBoxesIfNeeded(saveLayout, frame, forceCheck)
   end
 end
 
+local function isBprdHelpSystemActive()
+  return (gr8(BPRD_HELP_SYSTEM_ACTIVE) or 0) ~= 0 or (gr8(BPRD_HELP_SYSTEM_STATE) or 0) ~= 0
+end
+
+local function isBprdOldManTutorialActive(isBattleCb)
+  if not isBattleCb then
+    return false
+  end
+  local bType = gr32(BPRD_BATTLE_TYPE_FLAGS) or 0
+  return math.floor(bType / 0x4000) % 2 == 1
+end
+
 local function pollBprdFrame(frame, overrideReason)
   if not ensureGbaDomains() then
     return
@@ -1363,6 +1381,8 @@ local function pollBprdFrame(frame, overrideReason)
     or cb2 == BPRD_CB2_HANDLE_START_BATTLE
     or cb2 == BPRD_CB2_BATTLE_MAIN
   local teachyTvActive = isBprdTeachyTvActive(cb2, savedCb, isBattleCb)
+  local oldManTutorialActive = isBprdOldManTutorialActive(isBattleCb)
+  local helpActive = isBprdHelpSystemActive()
 
   if not saveLayout or isTitleOrMenu or questLogPlayback then
     bprdInGame = false
@@ -1372,7 +1392,7 @@ local function pollBprdFrame(frame, overrideReason)
 
   local liveSave = (saveLayout ~= nil and not questLogPlayback) and saveLayout or nil
   local fieldActive = liveSave ~= nil and bprdInGame
-  local inOverworld = fieldActive and isOverworldCb and not isBattleCb and not teachyTvActive
+  local inOverworld = fieldActive and isOverworldCb and not isBattleCb and not teachyTvActive and not helpActive
   local tid, sid, badges = 0, 0, 0
   local hasPokeballs = nil
   local mapGroup, mapNum, posX, posY = 0, 0, 0, 0
@@ -1385,7 +1405,7 @@ local function pollBprdFrame(frame, overrideReason)
     tid = gr16(liveSave.sb2 + 0x0A) or 0
     sid = gr16(liveSave.sb2 + 0x0C) or 0
     badges = gr8(liveSave.sb1 + 0xFE4) or 0
-    if not teachyTvActive then
+    if not teachyTvActive and not oldManTutorialActive then
       hasPokeballs = readBprdHasPokeballs(liveSave)
     end
     posX = grs16(liveSave.sb1 + 0x00) or 0
@@ -1460,6 +1480,10 @@ local function pollBprdFrame(frame, overrideReason)
 
   local nowInBattle = battle ~= nil
   local battleJustEnded = lastInBattle and not nowInBattle
+
+  if liveSave and fieldActive and not teachyTvActive and forcePcBaseline then
+    sendBprdPcBoxesIfNeeded(liveSave, frame, true)
+  end
 
   if reason then
     local partyBin = (liveSave and fieldActive and not teachyTvActive)
@@ -1556,7 +1580,7 @@ local function pollBprdFrame(frame, overrideReason)
   if liveSave and fieldActive and not teachyTvActive then
     local forcePc = battleJustEnded
       or overrideReason ~= nil
-      or (battle ~= nil and (battle.outcome % 128) == 7)
+      or (edgeChanged and battle ~= nil and (battle.outcome % 128) == 7)
     sendBprdPcBoxesIfNeeded(liveSave, frame, forcePc)
   end
 end
@@ -1655,6 +1679,12 @@ local function resolveBprdBagContext()
     or cb2 == BPRD_CB2_HANDLE_START_BATTLE
   if isBprdTeachyTvActive(cb2, savedCb, isBattleCb) then
     return nil, false, "Finish the Teachy TV tutorial before editing the Bag."
+  end
+  if isBprdOldManTutorialActive(isBattleCb) then
+    return nil, false, "Finish the catching tutorial before editing the Bag."
+  end
+  if isBprdHelpSystemActive() then
+    return saveLayout, false, "Close the Help screen before editing the Bag."
   end
   if isBattleCb then
     return saveLayout, false, "Finish the current battle before editing the Bag."

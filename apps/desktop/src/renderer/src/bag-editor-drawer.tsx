@@ -315,51 +315,59 @@ export const BagEditorDrawer = memo(function BagEditorDrawer({
             </div>
 
             <div className="mt-2 flex flex-wrap items-center gap-1.5">
-              <input
-                type="text"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder={`Filter ${currentPocketState?.label ?? "items"}…`}
-                className="w-40 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-white placeholder:text-slate-500"
-              />
-              <select
-                aria-label="Choose item to add"
-                value={effectiveSelectedId}
-                disabled={filteredCatalog.length === 0}
-                onChange={(e) => setSelectedItemId(e.target.value)}
-                className="min-w-48 flex-1 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-white"
-              >
-                {filteredCatalog.length === 0 ? (
-                  <option value="">No matching items</option>
-                ) : (
-                  filteredCatalog.map((entry) => {
-                    const owned = currentQtyByItemId.get(entry.itemId);
-                    return (
-                      <option key={entry.itemId} value={String(entry.itemId)}>
-                        {entry.name}
-                        {owned ? ` (in bag: ${owned})` : ""}
-                      </option>
-                    );
-                  })
-                )}
-              </select>
-              <input
-                type="number"
-                aria-label="Item quantity"
-                min={1}
-                max={selectedCatalogEntry?.maxQuantity ?? 999}
-                value={addQty}
-                onChange={(e) => setAddQty(e.target.value)}
-                className="w-20 rounded border border-slate-700 bg-slate-900 px-2 py-1 font-mono text-[11px] text-white"
-              />
-              <button
-                type="button"
-                disabled={!canWrite || !selectedCatalogEntry}
-                onClick={handleAddSelected}
-                className="rounded bg-indigo-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-indigo-500 disabled:opacity-40"
-              >
-                Set in Bag
-              </button>
+              {currentPocketState?.lockedReason ? (
+                <p className="w-full rounded border border-amber-500/35 bg-amber-950/20 px-2.5 py-1.5 text-[11px] text-amber-200">
+                  {currentPocketState.lockedReason}
+                </p>
+              ) : (
+                <>
+                  <input
+                    type="text"
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    placeholder={`Filter ${currentPocketState?.label ?? "items"}…`}
+                    className="w-40 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-white placeholder:text-slate-500"
+                  />
+                  <select
+                    aria-label="Choose item to add"
+                    value={effectiveSelectedId}
+                    disabled={filteredCatalog.length === 0}
+                    onChange={(e) => setSelectedItemId(e.target.value)}
+                    className="min-w-48 flex-1 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-white"
+                  >
+                    {filteredCatalog.length === 0 ? (
+                      <option value="">No matching items</option>
+                    ) : (
+                      filteredCatalog.map((entry) => {
+                        const owned = currentQtyByItemId.get(entry.itemId);
+                        return (
+                          <option key={entry.itemId} value={String(entry.itemId)}>
+                            {entry.name}
+                            {owned ? ` (in bag: ${owned})` : ""}
+                          </option>
+                        );
+                      })
+                    )}
+                  </select>
+                  <input
+                    type="number"
+                    aria-label="Item quantity"
+                    min={1}
+                    max={selectedCatalogEntry?.maxQuantity ?? 999}
+                    value={addQty}
+                    onChange={(e) => setAddQty(e.target.value)}
+                    className="w-20 rounded border border-slate-700 bg-slate-900 px-2 py-1 font-mono text-[11px] text-white"
+                  />
+                  <button
+                    type="button"
+                    disabled={!canWrite || !selectedCatalogEntry}
+                    onClick={handleAddSelected}
+                    className="rounded bg-indigo-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-indigo-500 disabled:opacity-40"
+                  >
+                    Set in Bag
+                  </button>
+                </>
+              )}
             </div>
 
             {currentPocketState && (

@@ -479,11 +479,18 @@ export function projectAttemptState(
 
       case "pokemon_obtained": {
         rememberAreaName(payload.areaKey, payload.areaName);
-        if (checkTrackableLocationId(payload.metLocationId)) {
-          rememberAreaName(`${locKeyPrefix}${payload.metLocationId}`, payload.metLocationName);
+        const eventLocPrefix = payload.areaKey?.match(/^([a-z0-9_]+:)?loc:/)?.[0] ?? locKeyPrefix;
+        const eventCheckTrackable =
+          eventLocPrefix === "frlg:loc:"
+            ? (locId: number) => locId >= 88 && locId <= 196
+            : eventLocPrefix === "loc:"
+              ? (locId: number) => locId > 0 && locId < 2000
+              : checkTrackableLocationId;
+        if (eventCheckTrackable(payload.metLocationId)) {
+          rememberAreaName(`${eventLocPrefix}${payload.metLocationId}`, payload.metLocationName);
         }
-        if (checkTrackableLocationId(payload.eggLocationId)) {
-          rememberAreaName(`${locKeyPrefix}${payload.eggLocationId}`, payload.eggLocationName);
+        if (eventCheckTrackable(payload.eggLocationId)) {
+          rememberAreaName(`${eventLocPrefix}${payload.eggLocationId}`, payload.eggLocationName);
         }
         if (pokemonById.has(payload.pokemonId)) {
           break;
@@ -497,11 +504,11 @@ export function projectAttemptState(
           ? lookupAreaName(payload.areaKey, payload.areaName)
           : null;
         if (payload.originKind === "unclassified") {
-          if (payload.isEgg && checkTrackableLocationId(payload.eggLocationId)) {
-            initialAreaKey = `${locKeyPrefix}${payload.eggLocationId}`;
+          if (payload.isEgg && eventCheckTrackable(payload.eggLocationId)) {
+            initialAreaKey = `${eventLocPrefix}${payload.eggLocationId}`;
             initialAreaName = lookupAreaName(initialAreaKey, payload.eggLocationName);
-          } else if (!payload.isEgg && checkTrackableLocationId(payload.metLocationId)) {
-            initialAreaKey = `${locKeyPrefix}${payload.metLocationId}`;
+          } else if (!payload.isEgg && eventCheckTrackable(payload.metLocationId)) {
+            initialAreaKey = `${eventLocPrefix}${payload.metLocationId}`;
             initialAreaName = lookupAreaName(initialAreaKey, payload.metLocationName);
           }
         }

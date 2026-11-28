@@ -458,5 +458,34 @@ describe("Gen III PK3 decoder & FireRed live assembler", () => {
     expect(decoded?.nickname).toBe("タマゴ");
     expect(decoded?.displayName).toBe("Ei");
     expect(decoded?.metLocationName).toBe("Pokémon-Ei");
+    expect(decoded?.eggLocationId).toBe(0xfd);
+    expect(decoded?.eggLocationName).toBe("Pokémon-Ei");
+  });
+
+  it("preserves bred egg collection location in eggLocationId and decodes Unown form from PID", () => {
+    const profile = makeTestProfile();
+    const bredEgg = buildSyntheticGen3Mon({
+      pid: 0x22223333,
+      otId: 0x00010002,
+      internalSpeciesId: 4,
+      nickname: "",
+      rawNicknameBytes: Uint8Array.of(0x60, 0x6f, 0x8b, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff),
+      languageId: 1,
+      isEgg: true,
+      metLocationId: 0x58,
+      level: 5,
+    });
+    const decodedEgg = decodeGen3PartyMon(bredEgg, 0, profile);
+    expect(decodedEgg?.eggLocationId).toBe(0x58);
+    expect(decodedEgg?.eggLocationName).toBe("ALABASTIA");
+
+    const unownB = buildSyntheticGen3Mon({
+      pid: 1,
+      otId: 0x00010002,
+      internalSpeciesId: 201,
+      nickname: "ICOGNITO",
+      level: 25,
+    });
+    expect(decodeGen3PartyMon(unownB, 0, profile)?.form).toBe(1);
   });
 });

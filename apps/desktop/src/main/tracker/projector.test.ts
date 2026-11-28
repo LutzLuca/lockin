@@ -1125,4 +1125,42 @@ describe("projectAttemptState", () => {
     expect(afterMove.areaSlots[0]?.primaryPokemonId).toBe("mon-gligar");
     expect(afterMove.pokemon[0]?.assignedSlot?.areaName).toBe("Route 202");
   });
+
+  it("preserves namespaced FireRed areaKey on unclassified acquisitions across Platinum/offline replay", () => {
+    nextSeq = 1;
+    const events: AttemptEventRecord[] = [
+      makeEvent({
+        type: "pokemon_obtained",
+        pokemonId: "mon-fr-gift",
+        identityKey: "bb000001:00001234",
+        instanceKey: "bb000001:00001234:std",
+        speciesId: 133,
+        speciesName: "EVOLI",
+        nickname: "EVOLI",
+        displayName: "EVOLI",
+        isShiny: false,
+        isEgg: false,
+        metLocationId: 88,
+        metLocationName: "ALABASTIA",
+        eggLocationId: 0,
+        eggLocationName: null,
+        originKind: "unclassified",
+        areaKey: "frlg:loc:88",
+        areaName: "ALABASTIA",
+        sourcePokemonId: null,
+        sourceSpeciesId: null,
+        linkedEncounterEventId: null,
+      }),
+    ];
+
+    const offlineView = projectAttemptState("attempt-fr", events);
+    const platinumViewerView = projectAttemptState("attempt-fr", events, {
+      areaKeyNamespace: null,
+      isTrackableLocationId: (id) => id > 0 && id < 2000,
+    });
+    expect(offlineView.pokemon[0]?.areaKey).toBe("frlg:loc:88");
+    expect(offlineView.pokemon[0]?.areaName).toBe("ALABASTIA");
+    expect(platinumViewerView.pokemon[0]?.areaKey).toBe("frlg:loc:88");
+    expect(platinumViewerView.pokemon[0]?.areaName).toBe("ALABASTIA");
+  });
 });

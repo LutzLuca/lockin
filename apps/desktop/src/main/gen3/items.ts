@@ -289,15 +289,24 @@ export function decodeFireRedBagPockets(
   }
   return FIRERED_BAG_POCKETS.map((spec) => {
     const rawSlots = readRawFireRedPocketSlots(bagBytes, spec, bagKey);
-    const missingContainer = getMissingContainerReason(spec.id, bagBytes, bagKey) !== null;
+    const lockedReason = getMissingContainerReason(spec.id, bagBytes, bagKey);
     const items: BagSlotItem[] = rawSlots.map((slot) => ({
       slotIndex: slot.slotIndex,
       itemId: slot.itemId,
       quantity: slot.quantity,
       name: resolveFireRedItemName(slot.itemId, profile),
       maxQuantity: spec.maxQuantity,
-      editable: !missingContainer && EDITABLE_POCKET_BY_ITEM_ID.get(slot.itemId) === spec.id,
+      editable: lockedReason === null && EDITABLE_POCKET_BY_ITEM_ID.get(slot.itemId) === spec.id,
     }));
+    if (lockedReason) {
+      return {
+        id: spec.id,
+        label: spec.label,
+        capacity: spec.capacity,
+        items,
+        lockedReason,
+      };
+    }
     return {
       id: spec.id,
       label: spec.label,
@@ -384,7 +393,11 @@ export function computeFireRedBagPocketPatches(
       quantity: slot.quantity,
     }));
 
-    for (const [itemId, quantity] of itemEdits) {
+    // Apply removals first so replacing an item in a full pocket works regardless of batch order.
+    const orderedEdits = [...itemEdits.entries()].toSorted(
+      ([, qtyA], [, qtyB]) => (qtyA === 0 ? 0 : 1) - (qtyB === 0 ? 0 : 1),
+    );
+    for (const [itemId, quantity] of orderedEdits) {
       const existingIdx = nextSlots.findIndex((slot) => slot.itemId === itemId);
       if (quantity === 0) {
         if (existingIdx >= 0) {

@@ -792,7 +792,8 @@ export class LiveObservationDetector {
     if (
       !this.#challengeStarted &&
       !this.#challengeStartManuallySet &&
-      state.hasPokeballs === true
+      state.hasPokeballs === true &&
+      state.battle?.kind !== "tutorial"
     ) {
       this.#challengeStarted = true;
       emitted.push({

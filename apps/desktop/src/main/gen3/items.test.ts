@@ -195,14 +195,37 @@ describe("FireRed Gen III bag codec & catalog", () => {
       { itemId: 290, quantity: 5 },
     ]);
 
-    // Missing TM Case or Berry Pouch blocks edits to those pockets until obtained in-game.
+    // Missing TM Case or Berry Pouch blocks edits and reports lockedReason on those pockets.
     const earlyBag = makeEncryptedBag(bagKey, [], { includeContainers: false });
+    const earlyPockets = decodeFireRedBagPockets(earlyBag, makeStubProfile(), bagKey);
+    expect(earlyPockets.find((p) => p.id === "tms")?.lockedReason).toMatch(/TM Case/i);
+    expect(earlyPockets.find((p) => p.id === "berries")?.lockedReason).toMatch(/Berry Pouch/i);
+    expect(earlyPockets.find((p) => p.id === "items")?.lockedReason).toBeUndefined();
     expect(() =>
       computeFireRedBagPocketPatches(earlyBag, [{ itemId: 289, quantity: 1 }], bagKey),
     ).toThrow(/TM Case/i);
     expect(() =>
       computeFireRedBagPocketPatches(earlyBag, [{ itemId: 133, quantity: 5 }], bagKey),
     ).toThrow(/Berry Pouch/i);
+
+    // Replacing an item in a full 42/42 Items pocket succeeds regardless of edit order.
+    const fullItemsSlots = Array.from({ length: 42 }, (_, idx) => ({
+      offset: idx * 4,
+      itemId: 13 + idx,
+      quantity: 1,
+    }));
+    const fullBag = makeEncryptedBag(bagKey, fullItemsSlots);
+    const swapPatches = computeFireRedBagPocketPatches(
+      fullBag,
+      [
+        { itemId: 68, quantity: 5 }, // Add new item first
+        { itemId: 13, quantity: 0 }, // Remove existing item second
+      ],
+      bagKey,
+    );
+    expect(swapPatches[0]?.slots).toHaveLength(42);
+    expect(swapPatches[0]?.slots.some((s) => s.itemId === 68 && s.quantity === 5)).toBe(true);
+    expect(swapPatches[0]?.slots.some((s) => s.itemId === 13)).toBe(false);
   });
 
   it("builds localized quick presets and excludes HMs, Safari Ball, Key Items, and placeholders from catalog", () => {
