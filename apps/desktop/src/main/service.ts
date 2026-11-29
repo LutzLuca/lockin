@@ -252,7 +252,7 @@ export class LockinService {
       battleTrainerIds.push(state.battle.trainerId2);
     }
 
-    return resolveLiveLevelCapView({
+    const view = resolveLiveLevelCapView({
       milestones,
       progress,
       override: this.#activeLevelCapOverride,
@@ -263,6 +263,24 @@ export class LockinService {
       battleTrainerIds,
       battleEntryLevels: this.#battleEntryLevels,
     });
+    if (this.#activeLevelCapOverride?.kind === "milestone" && view.override === null) {
+      this.#activeLevelCapOverride = null;
+      this.#enqueueClearDefeatedMilestoneOverride(attemptId);
+    }
+    return view;
+  }
+
+  #enqueueClearDefeatedMilestoneOverride(attemptId: string): void {
+    const clearPromise = this.#eventWriteChain
+      .catch(() => undefined)
+      .then(async () => {
+        if (this.#activeAttemptId === attemptId && this.#activeLevelCapOverride !== null) {
+          return;
+        }
+        await this.#runDb((db) => db.setAttemptLevelCapOverride(attemptId, null));
+      })
+      .catch(() => undefined);
+    this.#eventWriteChain = clearPromise;
   }
 
   #recomputeActiveTrackerView(): AttemptTrackerView | null {
@@ -554,13 +572,14 @@ export class LockinService {
       } else {
         const battleId =
           this.#activeDetector?.getActiveBattleId() ?? `${next.epoch}:${next.battle.dtoAddr}`;
-        const battleKey = `${next.epoch}:${battleId}`;
+        const battleKey = `${next.epoch}:${battleId}:${next.battle.trainerId ?? ""}:${next.battle.trainerId2 ?? ""}`;
         if (battleKey !== this.#battleEntryKey) {
           this.#battleEntryKey = battleKey;
-          // Only grant entry-level grace when pre-battle overworld was observed in this epoch.
+          // Only grant entry-level grace when pre-battle overworld was observed immediately prior in this epoch.
           this.#battleEntryLevels = this.#sawNonBattleInEpoch
             ? new Map(next.party.map((mon) => [mon.instanceKey, mon.level]))
             : null;
+          this.#sawNonBattleInEpoch = false;
         }
       }
     }
