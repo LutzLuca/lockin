@@ -335,4 +335,89 @@ describe("Level cap evaluator and progression resolver", () => {
     expect(allCleared.capLevel).toBeNull();
     expect(allCleared.violations).toEqual([]);
   });
+
+  it("skips optional milestones in Auto progression while allowing manual selection and battle grace", () => {
+    const milestones: readonly BossMilestoneDefinition[] = [
+      {
+        id: "fr_rival_route22_early",
+        label: "Rival (Route 22 #1)",
+        kind: "rival",
+        aceLevel: 9,
+        optional: true,
+        completion: { kind: "boss_flag", bit: 12 },
+        trainerIds: [329, 330, 331],
+      },
+      {
+        id: "fr_brock",
+        label: "Brock (Gym 1)",
+        kind: "gym",
+        aceLevel: 14,
+        completion: { kind: "badge", bit: 0 },
+        trainerIds: [414],
+      },
+    ];
+
+    // Auto starts on Brock (Lv 14), skipping the optional Route 22 Rival #1.
+    const auto = resolveLiveLevelCapView({
+      milestones,
+      progress: { badges: 0, bossProgressMask: 0 },
+      override: null,
+      rule: LEVEL_CAP_RULE_ADJUSTED_HARDCORE,
+      ruleSource: "local",
+      party: [makeMon(0, "Charmander", 12), makeMon(1, "Pidgey", 10)],
+      inBattle: false,
+    });
+    expect(auto.milestoneId).toBe("fr_brock");
+    expect(auto.capLevel).toBe(14);
+    expect(auto.violations).toEqual([]);
+    expect(auto.milestones[0]?.optional).toBe(true);
+
+    // Manually selecting the optional milestone applies its Lv 9 cap and grants boss battle grace.
+    const selected = resolveLiveLevelCapView({
+      milestones,
+      progress: { badges: 0, bossProgressMask: 0 },
+      override: { kind: "milestone", milestoneId: "fr_rival_route22_early" },
+      rule: LEVEL_CAP_RULE_ADJUSTED_HARDCORE,
+      ruleSource: "local",
+      party: [makeMon(0, "Charmander", 10), makeMon(1, "Pidgey", 7)],
+      inBattle: true,
+      battleTrainerIds: [329],
+      battleEntryLevels: new Map([
+        ["inst-0", 9],
+        ["inst-1", 7],
+      ]),
+    });
+    expect(selected.source).toBe("override");
+    expect(selected.milestoneId).toBe("fr_rival_route22_early");
+    expect(selected.capLevel).toBe(9);
+    expect(selected.violations).toEqual([]);
+    expect(selected.inBattleGraceActive).toBe(true);
+
+    // Defeating the selected optional boss clears the override and resumes Auto at Brock.
+    const afterDefeat = resolveLiveLevelCapView({
+      milestones,
+      progress: { badges: 0, bossProgressMask: 1 << 12 },
+      override: { kind: "milestone", milestoneId: "fr_rival_route22_early" },
+      rule: LEVEL_CAP_RULE_ADJUSTED_HARDCORE,
+      ruleSource: "local",
+      party: [makeMon(0, "Charmander", 10)],
+      inBattle: false,
+    });
+    expect(afterDefeat.source).toBe("auto");
+    expect(afterDefeat.override).toBeNull();
+    expect(afterDefeat.milestoneId).toBe("fr_brock");
+
+    // Completing all mandatory bosses clears the run even if optional bosses were skipped.
+    const clearedWithoutOptional = resolveLiveLevelCapView({
+      milestones,
+      progress: { badges: 1 << 0, bossProgressMask: 0 },
+      override: null,
+      rule: LEVEL_CAP_RULE_ADJUSTED_HARDCORE,
+      ruleSource: "local",
+      party: [makeMon(0, "Charmander", 20)],
+      inBattle: false,
+    });
+    expect(clearedWithoutOptional.allMilestonesCleared).toBe(true);
+    expect(clearedWithoutOptional.capLevel).toBeNull();
+  });
 });

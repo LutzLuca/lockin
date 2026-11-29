@@ -787,6 +787,7 @@ export interface LevelCapMilestoneChoice {
   readonly kind: BossMilestoneKind;
   readonly aceLevel: number;
   readonly defeated: boolean;
+  readonly optional?: boolean;
 }
 
 export interface LevelCapViolation {

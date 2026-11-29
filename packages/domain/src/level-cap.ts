@@ -13,6 +13,7 @@ export interface BossMilestoneDefinition {
   readonly label: string;
   readonly kind: BossMilestoneKind;
   readonly aceLevel: number;
+  readonly optional?: boolean;
   readonly trainerIds?: readonly number[];
   readonly completion:
     | { readonly kind: "badge"; readonly bit: number }
@@ -200,6 +201,7 @@ export function resolveLiveLevelCapView(params: {
     kind: m.kind,
     aceLevel: m.aceLevel,
     defeated: progress !== null ? isBossMilestoneDefeated(m, progress) : false,
+    ...(m.optional ? { optional: true } : {}),
   }));
 
   let highestDefeatedAceLevel = 0;
@@ -209,7 +211,7 @@ export function resolveLiveLevelCapView(params: {
       if (choice.aceLevel > highestDefeatedAceLevel) {
         highestDefeatedAceLevel = choice.aceLevel;
       }
-    } else if (firstUndefeated === null) {
+    } else if (firstUndefeated === null && !choice.optional) {
       firstUndefeated = choice;
     }
   }
@@ -256,7 +258,7 @@ export function resolveLiveLevelCapView(params: {
       } else {
         capLevel = firstUndefeated.aceLevel;
       }
-    } else if (choices.length > 0) {
+    } else if (choices.some((c) => !c.optional)) {
       allMilestonesCleared = true;
     }
   }

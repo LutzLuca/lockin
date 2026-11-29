@@ -4,10 +4,20 @@ export interface RomBossMilestoneSpec extends BossMilestoneDefinition {
   readonly trainerIds: readonly number[];
 }
 
-// Mandatory FireRed (BPRD rev 0) bosses verified against pret/pokefirered.
-// Excludes the opening Lv 5 Oak's Lab fight (unavoidable at Lv 5) and the optional Route 22 Lv 9 Rival fight.
+// FireRed (BPRD rev 0) bosses verified against pret/pokefirered.
+// Excludes the opening Lv 5 Oak's Lab fight (unavoidable at Lv 5).
+// Route 22 Rival #1 (Lv 9) is marked optional: skipped in Auto progression, selectable inline.
 // Badge bits match SaveBlock1 + 0xFE4 (FLAG_BADGE01_GET..08); boss_flag bits match bizhawk-bridge.lua.
 export const FIRERED_BOSS_MILESTONES: readonly RomBossMilestoneSpec[] = [
+  {
+    id: "fr_rival_route22_early",
+    label: "Rival (Route 22 #1)",
+    kind: "rival",
+    aceLevel: 9,
+    optional: true,
+    completion: { kind: "boss_flag", bit: 12 },
+    trainerIds: [329, 330, 331],
+  },
   {
     id: "fr_brock",
     label: "Brock (Gym 1)",
@@ -122,7 +132,7 @@ export const FIRERED_BOSS_MILESTONES: readonly RomBossMilestoneSpec[] = [
   },
   {
     id: "fr_rival_route22",
-    label: "Rival (Route 22)",
+    label: "Rival (Route 22 #2)",
     kind: "rival",
     aceLevel: 53,
     completion: { kind: "boss_flag", bit: 6 },

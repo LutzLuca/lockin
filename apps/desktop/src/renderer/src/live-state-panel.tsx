@@ -556,7 +556,7 @@ export const LiveStatePanel = memo(function LiveStatePanel({
                   {levelCap.milestones.map((m) => (
                     <option key={m.id} value={m.id}>
                       {m.defeated ? "✓ " : ""}
-                      {m.label} (Lv {m.aceLevel})
+                      {m.label} (Lv {m.aceLevel}){m.optional ? " · Optional" : ""}
                     </option>
                   ))}
                 </select>
@@ -566,7 +566,9 @@ export const LiveStatePanel = memo(function LiveStatePanel({
                     : -1;
                   const nextUndefeated =
                     currentIdx >= 0
-                      ? levelCap.milestones.slice(currentIdx + 1).find((m) => !m.defeated)
+                      ? levelCap.milestones
+                          .slice(currentIdx + 1)
+                          .find((m) => !m.defeated && !m.optional)
                       : null;
                   if (!nextUndefeated) return null;
                   return (

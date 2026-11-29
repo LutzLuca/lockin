@@ -1206,6 +1206,7 @@ local function readBprdBossProgressMask(saveLayout)
   if gameClear or flagSet(0x4BA) then mask = mask + 512 end            -- bit 9: Agatha (E4 #3)
   if gameClear or flagSet(0x4BB) then mask = mask + 1024 end           -- bit 10: Lance (E4 #4)
   if gameClear or flagSet(0x4BC) then mask = mask + 2048 end           -- bit 11: Champion
+  if anyTrainerDefeated(329, 330, 331) then mask = mask + 4096 end     -- bit 12: Rival Route 22 Early (optional)
   return mask
 end
 

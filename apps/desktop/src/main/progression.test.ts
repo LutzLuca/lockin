@@ -27,7 +27,10 @@ describe("Boss milestone tables & ROM trainer ace level extraction", () => {
         expect(item.trainerIds.length).toBeGreaterThan(0);
       }
     }
-    expect(FIRERED_BOSS_MILESTONES).toHaveLength(20);
+    expect(FIRERED_BOSS_MILESTONES).toHaveLength(21);
+    expect(FIRERED_BOSS_MILESTONES.find((m) => m.id === "fr_rival_route22_early")?.optional).toBe(
+      true,
+    );
     expect(PLATINUM_BOSS_MILESTONES).toHaveLength(27);
   });
 
