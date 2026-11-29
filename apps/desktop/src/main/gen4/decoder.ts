@@ -1028,6 +1028,7 @@ export class PlatinumLiveAssembler {
         enemies,
         activeEnemyIndices,
         seenEnemyIndices,
+        ...(b.trainerId !== undefined ? { trainerId: b.trainerId } : {}),
         ...(kind === "trainer"
           ? {
               trainerItemsUsed: this.#latchedTrainerItemsUsed,
@@ -1073,6 +1074,9 @@ export class PlatinumLiveAssembler {
             sid: snap.trainer.sid,
             badges: snap.trainer.badges,
             badgeCount: countSetBits8(snap.trainer.badges),
+            ...(snap.trainer.bossProgressMask !== undefined
+              ? { bossProgressMask: snap.trainer.bossProgressMask }
+              : {}),
           }
         : null;
 

@@ -77,6 +77,7 @@ const BridgeTrainerSchema = Schema.Struct({
   tid: Schema.Number,
   sid: Schema.Number,
   badges: Schema.Number,
+  bossProgressMask: Schema.optional(Schema.Number),
 });
 
 const BridgeLocationSchema = Schema.Struct({
@@ -105,6 +106,7 @@ const BridgeBattleSchema = Schema.Struct({
   caughtBattlerIdx: Schema.Number,
   battleStatusFlags: Schema.Number,
   activeSlots: Schema.NullOr(Schema.Array(Schema.Number)),
+  trainerId: Schema.optional(Schema.NullOr(Schema.Number)),
   trainerItemsUsed: Schema.optional(Schema.NullOr(Schema.Number)),
   playerBagConsumableCount: Schema.optional(Schema.NullOr(Schema.Number)),
   playerPartyB64: Schema.NullOr(Schema.String),
@@ -148,6 +150,7 @@ const BridgeBprdBattleSchema = Schema.Struct({
   battlersCount: Schema.Number,
   activeSlots: Schema.NullOr(Schema.Array(Schema.Number)),
   caughtBattlerIdx: Schema.Number,
+  trainerId: Schema.optional(Schema.NullOr(Schema.Number)),
   trainerItemsUsed: Schema.optional(Schema.NullOr(Schema.Number)),
   playerBagConsumableCount: Schema.optional(Schema.NullOr(Schema.Number)),
   enemyPartyCount: Schema.Number,

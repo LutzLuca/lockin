@@ -315,6 +315,8 @@ local function validateSaveData(saveAddr)
   local p2Off = r32(pages + 2 * 16 + 8)
   local p3Size = r32(pages + 3 * 16 + 4)
   local p3Off = r32(pages + 3 * 16 + 8)
+  local p4Size = r32(pages + 4 * 16 + 4)
+  local p4Off = r32(pages + 4 * 16 + 8)
   local p6Size = r32(pages + 6 * 16 + 4)
   local p6Off = r32(pages + 6 * 16 + 8)
   local p20Size = r32(pages + 20 * 16 + 4)
@@ -329,6 +331,8 @@ local function validateSaveData(saveAddr)
     or p2Size ~= PARTY_PAGE_SIZE
     or p3Size == nil
     or p3Size < 0x770
+    or p4Size == nil
+    or p4Size < 0x342
     or p6Size ~= 0xA8
     or p20Size ~= 0x1C4
     or p37Size ~= 0x121D0
@@ -340,12 +344,14 @@ local function validateSaveData(saveAddr)
     p1Off == nil
     or p2Off == nil
     or p3Off == nil
+    or p4Off == nil
     or p6Off == nil
     or p20Off == nil
     or p37Off == nil
     or (p1Off + p1Size) > SAVE_BODY_SIZE
     or (p2Off + p2Size) > SAVE_BODY_SIZE
     or (p3Off + p3Size) > SAVE_BODY_SIZE
+    or (p4Off + p4Size) > SAVE_BODY_SIZE
     or (p6Off + p6Size) > SAVE_BODY_SIZE
     or (p20Off + p20Size) > SAVE_BODY_SIZE
     or (p37Off + p37Size) > SAVE_BODY_SIZE
@@ -356,6 +362,7 @@ local function validateSaveData(saveAddr)
   local optionsAddr = saveAddr + 0x14 + p1Off
   local partyAddr = saveAddr + 0x14 + p2Off
   local bagAddr = saveAddr + 0x14 + p3Off
+  local varsFlagsAddr = saveAddr + 0x14 + p4Off
   local locAddr = saveAddr + 0x14 + p6Off
   local recordsAddr = saveAddr + 0x14 + p20Off
   local pcAddr = saveAddr + 0x14 + p37Off
@@ -363,6 +370,7 @@ local function validateSaveData(saveAddr)
     not isRamPtr(optionsAddr, 0x2C)
     or not isRamPtr(partyAddr, PARTY_STRUCT_SIZE)
     or not isRamPtr(bagAddr, 0x770)
+    or not isRamPtr(varsFlagsAddr, 0x342)
     or not isRamPtr(locAddr, 0xA8)
     or not isRamPtr(recordsAddr, 0x1C4)
     or not isRamPtr(pcAddr, 0x121D0)
@@ -375,10 +383,42 @@ local function validateSaveData(saveAddr)
     options = optionsAddr,
     party = partyAddr,
     bag = bagAddr,
+    varsFlags = varsFlagsAddr,
     loc = locAddr,
     records = recordsAddr,
     pc = pcAddr,
   }
+end
+
+local function readCpudBossProgressMask(vf)
+  local function varGe(byteOff, minVal)
+    return (r16(vf + byteOff) or 0) >= minVal
+  end
+  local function flagSet(byteOff, bit)
+    local b = r8(vf + byteOff) or 0
+    return (math.floor(b / (2 ^ bit)) % 2) == 1
+  end
+  local mask = 0
+  if varGe(0xC6, 1) then mask = mask + 1 end           -- bit 0: Rival Route 203
+  if varGe(0xC8, 2) then mask = mask + 2 end           -- bit 1: Mars Windworks
+  if flagSet(0x1DC, 4) then mask = mask + 4 end        -- bit 2: Jupiter Eterna
+  if varGe(0xAE, 2) then mask = mask + 8 end           -- bit 3: Rival Hearthome Gate
+  if varGe(0xB0, 2) then mask = mask + 16 end          -- bit 4: Rival Pastoria
+  if varGe(0xA0, 1) then mask = mask + 32 end          -- bit 5: Cyrus Celestic
+  if varGe(0xA8, 1) then mask = mask + 64 end          -- bit 6: Rival Canalave
+  if flagSet(0x1F2, 4) then mask = mask + 128 end      -- bit 7: Saturn Valor Cavern
+  if flagSet(0x1E2, 6) then mask = mask + 256 end      -- bit 8: Mars Lake Verity
+  if varGe(0x152, 1) then mask = mask + 512 end        -- bit 9: Cyrus Galactic HQ
+  if flagSet(0x1E1, 3) then mask = mask + 1024 end     -- bit 10: Saturn Galactic HQ
+  if varGe(0xE4, 2) then mask = mask + 2048 end        -- bit 11: Mars & Jupiter Spear Pillar
+  if varGe(0x6C, 10) then mask = mask + 4096 end       -- bit 12: Cyrus Distortion World
+  if varGe(0x17C, 1) then mask = mask + 8192 end       -- bit 13: Rival Pokemon League
+  if flagSet(0x1E1, 5) then mask = mask + 16384 end    -- bit 14: Aaron (E4 #1)
+  if flagSet(0x1E1, 6) then mask = mask + 32768 end    -- bit 15: Bertha (E4 #2)
+  if flagSet(0x1E1, 7) then mask = mask + 65536 end    -- bit 16: Flint (E4 #3)
+  if flagSet(0x1E2, 0) then mask = mask + 131072 end   -- bit 17: Lucian (E4 #4)
+  if flagSet(0x1E2, 1) then mask = mask + 262144 end   -- bit 18: Cynthia (Champion)
+  return mask
 end
 
 local function readHasPokeballs(bagAddr)
@@ -573,6 +613,8 @@ local function inspectBattle(saveLayout, fieldAddr)
   local battleBagPtr = inLiveLoop and r32(childData + 0x58) or nil
   local activeBagPtr = isRamPtr(battleBagPtr, 0x770) and battleBagPtr or saveLayout.bag
   local playerBagConsumableCount = readBagBattleConsumableCount(activeBagPtr)
+  local rawTrainerId = r32(dto + 0x1C) or 0
+  local trainerId = (rawTrainerId > 0 and rawTrainerId < 2000) and rawTrainerId or nil
 
   return {
     dtoAddr = dto,
@@ -592,6 +634,7 @@ local function inspectBattle(saveLayout, fieldAddr)
     caughtBattlerIdx = caughtBattlerIdx,
     battleStatusFlags = battleStatusFlags,
     activeSlots = activeSlots,
+    trainerId = trainerId,
     trainerItemsUsed = trainerItemsUsed,
     playerBagConsumableCount = playerBagConsumableCount,
     playerPartyPtr = isRamPtr(playerPartyPtr, PARTY_STRUCT_SIZE) and playerPartyPtr or nil,
@@ -699,7 +742,7 @@ local function pollCpudFrame(frame, overrideReason)
     and r32(fieldAddr + 0x0C) == saveAddr
 
   local runningFieldMap = fieldActive and (r32(fieldAddr + 0x68) or 0) or 0
-  local tid, sid, badges = 0, 0, 0
+  local tid, sid, badges, bossProgressMask = 0, 0, 0, 0
   local hasPokeballs = false
   local mapHeaderId, warpId, posX, posZ, facing = 0, 0, 0, 0, 0
   local partyHash = ""
@@ -710,6 +753,7 @@ local function pollCpudFrame(frame, overrideReason)
     tid = r16(saveLayout.save + 0x8C) or 0
     sid = r16(saveLayout.save + 0x8E) or 0
     badges = r8(saveLayout.save + 0x96) or 0
+    bossProgressMask = readCpudBossProgressMask(saveLayout.varsFlags)
     hasPokeballs = readHasPokeballs(saveLayout.bag)
     mapHeaderId = r32(saveLayout.loc) or 0
     warpId = rs32(saveLayout.loc + 4) or 0
@@ -771,6 +815,7 @@ local function pollCpudFrame(frame, overrideReason)
     tostring(tid),
     tostring(sid),
     tostring(badges),
+    tostring(bossProgressMask),
     hasPokeballs and "1" or "0",
     partyHash,
     battleKey,
@@ -839,6 +884,8 @@ local function pollCpudFrame(frame, overrideReason)
         .. tostring(battle.battleStatusFlags)
         .. ',"activeSlots":'
         .. activeJson
+        .. ',"trainerId":'
+        .. (battle.trainerId ~= nil and tostring(battle.trainerId) or "null")
         .. ',"trainerItemsUsed":'
         .. (battle.trainerItemsUsed ~= nil and tostring(battle.trainerItemsUsed) or "null")
         .. ',"playerBagConsumableCount":'
@@ -855,7 +902,17 @@ local function pollCpudFrame(frame, overrideReason)
     end
 
     local trainerJson = saveLayout
-      and ('{"tid":' .. tostring(tid) .. ',"sid":' .. tostring(sid) .. ',"badges":' .. tostring(badges) .. "}")
+      and (
+        '{"tid":'
+        .. tostring(tid)
+        .. ',"sid":'
+        .. tostring(sid)
+        .. ',"badges":'
+        .. tostring(badges)
+        .. ',"bossProgressMask":'
+        .. tostring(bossProgressMask)
+        .. "}"
+      )
       or "null"
     local locJson = saveLayout
       and (
@@ -952,6 +1009,9 @@ local BPRD_BATTLER_PARTY_INDEXES = 0x02023BCE
 local BPRD_BATTLE_STRUCT_PTR = 0x02023FE8
 local BPRD_BATTLE_RESOURCES_PTR = 0x02023FF4
 local BPRD_BATTLER_TARGET = 0x02023D6C
+local BPRD_TRAINER_OPPONENT_A = 0x020386AE
+local BPRD_SB1_FLAGS_OFFSET = 0xEE0
+local BPRD_TRAINER_FLAGS_START = 0x500
 local BPRD_CB1_OVERWORLD = 0x08056555
 local BPRD_CB2_OVERWORLD_BASIC = 0x080565C9
 local BPRD_CB2_OVERWORLD = 0x080565D5
@@ -1106,6 +1166,33 @@ local function validateBprdSaveData()
   }
 end
 
+local function readBprdBossProgressMask(saveLayout)
+  local flagsBase = saveLayout.sb1 + BPRD_SB1_FLAGS_OFFSET
+  local function flagSet(flagId)
+    local b = gr8(flagsBase + math.floor(flagId / 8)) or 0
+    return (math.floor(b / (2 ^ (flagId % 8))) % 2) == 1
+  end
+  local function anyTrainerDefeated(a, b, c)
+    return flagSet(BPRD_TRAINER_FLAGS_START + a)
+      or (b ~= nil and flagSet(BPRD_TRAINER_FLAGS_START + b))
+      or (c ~= nil and flagSet(BPRD_TRAINER_FLAGS_START + c))
+  end
+  local mask = 0
+  if anyTrainerDefeated(332, 333, 334) then mask = mask + 1 end   -- bit 0: Rival Cerulean
+  if anyTrainerDefeated(426, 427, 428) then mask = mask + 2 end   -- bit 1: Rival S.S. Anne
+  if anyTrainerDefeated(429, 430, 431) then mask = mask + 4 end   -- bit 2: Rival Pokemon Tower
+  if flagSet(BPRD_TRAINER_FLAGS_START + 348) then mask = mask + 8 end  -- bit 3: Giovanni Hideout
+  if anyTrainerDefeated(432, 433, 434) then mask = mask + 16 end  -- bit 4: Rival Silph Co.
+  if flagSet(BPRD_TRAINER_FLAGS_START + 349) then mask = mask + 32 end -- bit 5: Giovanni Silph Co.
+  if anyTrainerDefeated(435, 436, 437) then mask = mask + 64 end  -- bit 6: Rival Route 22 Late
+  if flagSet(0x4B8) then mask = mask + 128 end  -- bit 7: Lorelei (E4 #1)
+  if flagSet(0x4B9) then mask = mask + 256 end  -- bit 8: Bruno (E4 #2)
+  if flagSet(0x4BA) then mask = mask + 512 end  -- bit 9: Agatha (E4 #3)
+  if flagSet(0x4BB) then mask = mask + 1024 end -- bit 10: Lance (E4 #4)
+  if flagSet(0x4BC) then mask = mask + 2048 end -- bit 11: Champion
+  return mask
+end
+
 local function readBprdHasPokeballs(saveLayout)
   local pocket = saveLayout.sb1 + 0x430
   local keyLo = saveLayout.keyLo
@@ -1240,8 +1327,13 @@ local function inspectBprdBattle(saveLayout, cb1, cb2, inBattleBit, mapGroup, ma
   end
 
   local isTrainerBattle = math.floor(battleType / 8) % 2 == 1
+  local trainerId = nil
   local trainerItemsUsed = nil
   if isTrainerBattle then
+    local rawTid = gr16(BPRD_TRAINER_OPPONENT_A) or 0
+    if rawTid > 0 and rawTid < 1000 then
+      trainerId = rawTid
+    end
     local resPtr = gr32(BPRD_BATTLE_RESOURCES_PTR)
     if isEwramPtr(resPtr, 0x20) then
       local histPtr = gr32(resPtr + 0x18)
@@ -1278,6 +1370,7 @@ local function inspectBprdBattle(saveLayout, cb1, cb2, inBattleBit, mapGroup, ma
     battlersCount = battlersCount,
     activeSlots = activeSlots,
     caughtBattlerIdx = caughtBattlerIdx,
+    trainerId = trainerId,
     trainerItemsUsed = trainerItemsUsed,
     playerBagConsumableCount = isTrainerBattle and readBprdBattleConsumableCount(saveLayout) or nil,
     enemyPartyCount = enemyPartyCount,
@@ -1408,7 +1501,7 @@ local function pollBprdFrame(frame, overrideReason)
   local liveSave = (saveLayout ~= nil and not questLogPlayback) and saveLayout or nil
   local fieldActive = liveSave ~= nil and bprdInGame
   local inOverworld = fieldActive and isOverworldCb and not isBattleCb and not teachyTvActive and not helpActive
-  local tid, sid, badges = 0, 0, 0
+  local tid, sid, badges, bossProgressMask = 0, 0, 0, 0
   local hasPokeballs = nil
   local mapGroup, mapNum, posX, posY = 0, 0, 0, 0
   local partyCount = 0
@@ -1420,6 +1513,7 @@ local function pollBprdFrame(frame, overrideReason)
     tid = gr16(liveSave.sb2 + 0x0A) or 0
     sid = gr16(liveSave.sb2 + 0x0C) or 0
     badges = gr8(liveSave.sb1 + 0xFE4) or 0
+    bossProgressMask = readBprdBossProgressMask(liveSave)
     if not teachyTvActive and not oldManTutorialActive then
       hasPokeballs = readBprdHasPokeballs(liveSave)
     end
@@ -1474,6 +1568,7 @@ local function pollBprdFrame(frame, overrideReason)
     tostring(tid),
     tostring(sid),
     tostring(badges),
+    tostring(bossProgressMask),
     hasPokeballs == nil and "n" or (hasPokeballs and "1" or "0"),
     tostring(partyCount),
     partyHash,
@@ -1526,6 +1621,8 @@ local function pollBprdFrame(frame, overrideReason)
         .. activeJson
         .. ',"caughtBattlerIdx":'
         .. tostring(battle.caughtBattlerIdx)
+        .. ',"trainerId":'
+        .. (battle.trainerId ~= nil and tostring(battle.trainerId) or "null")
         .. ',"trainerItemsUsed":'
         .. (battle.trainerItemsUsed ~= nil and tostring(battle.trainerItemsUsed) or "null")
         .. ',"playerBagConsumableCount":'
@@ -1538,7 +1635,17 @@ local function pollBprdFrame(frame, overrideReason)
     end
 
     local trainerJson = liveSave
-      and ('{"tid":' .. tostring(tid) .. ',"sid":' .. tostring(sid) .. ',"badges":' .. tostring(badges) .. "}")
+      and (
+        '{"tid":'
+        .. tostring(tid)
+        .. ',"sid":'
+        .. tostring(sid)
+        .. ',"badges":'
+        .. tostring(badges)
+        .. ',"bossProgressMask":'
+        .. tostring(bossProgressMask)
+        .. "}"
+      )
       or "null"
     local locJson = liveSave
       and (

@@ -26,6 +26,9 @@ const ITEM_SIZE = 44;
 const ITEM_NAME_LENGTH = 14;
 const TM_HM_COUNT = 58;
 const MAP_SECTION_OFFSET = 0x14;
+const TRAINER_COUNT = 743;
+const TRAINER_STRUCT_SIZE = 40;
+const TRAINERS_PTR_OFFSET = 0x0fb84;
 
 const MAP_GROUP_COUNTS = [
   5, 123, 60, 66, 4, 6, 8, 10, 6, 8, 20, 10, 8, 2, 10, 4, 2, 2, 2, 1, 1, 2, 2, 3, 2, 3, 2, 1, 1, 1,
@@ -47,6 +50,7 @@ export interface FireRedRomProfile {
   readonly tmHmMoves: readonly number[];
   readonly locations: readonly string[];
   readonly mapLocations: Readonly<Record<number, number>>;
+  readonly trainerMaxLevels?: readonly number[];
 }
 
 function readRomOffset(rom: Buffer, pointerOffset: number, size: number, label: string): number {
@@ -172,6 +176,33 @@ export function deriveFireRedRomProfile(rom: Buffer): FireRedRomProfile {
     }
   }
 
+  const trainerMaxLevels: number[] = [];
+  if (TRAINERS_PTR_OFFSET + 4 <= rom.length) {
+    const trainersBase = rom.readUInt32LE(TRAINERS_PTR_OFFSET) - ROM_BASE_ADDRESS;
+    if (trainersBase >= 0 && trainersBase + TRAINER_COUNT * TRAINER_STRUCT_SIZE <= rom.length) {
+      for (let id = 0; id < TRAINER_COUNT; id++) {
+        const entry = trainersBase + id * TRAINER_STRUCT_SIZE;
+        const partyFlags = rom.readUInt8(entry);
+        const partySize = rom.readUInt8(entry + 32);
+        const partyOffset = rom.readUInt32LE(entry + 36) - ROM_BASE_ADDRESS;
+        const stride = (partyFlags & 1) !== 0 ? 16 : 8;
+        let maxLevel = 0;
+        if (
+          partySize >= 1 &&
+          partySize <= 6 &&
+          partyOffset >= 0 &&
+          partyOffset + partySize * stride <= rom.length
+        ) {
+          for (let i = 0; i < partySize; i++) {
+            const level = rom.readUInt16LE(partyOffset + i * stride + 2);
+            if (level <= 100 && level > maxLevel) maxLevel = level;
+          }
+        }
+        trainerMaxLevels.push(maxLevel);
+      }
+    }
+  }
+
   return {
     profileId: "bprd_rev0",
     gameCode: "BPRD",
@@ -187,6 +218,7 @@ export function deriveFireRedRomProfile(rom: Buffer): FireRedRomProfile {
     tmHmMoves,
     locations,
     mapLocations,
+    trainerMaxLevels,
   };
 }
 

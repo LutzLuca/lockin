@@ -3,6 +3,7 @@ import type {
   BagItemEdit,
   BagPocketId,
   BagPocketState,
+  BossMilestoneDefinition,
   ItemCatalogEntry,
   LiveGameState,
   MemoryProfileId,
@@ -23,6 +24,7 @@ import {
   readFireRedItemQuantity,
 } from "./gen3/items.ts";
 import { decodeFireRedBattleStyle, patchFireRedBattleStyle } from "./gen3/options.ts";
+import { FIRERED_BOSS_MILESTONES, type RomBossMilestoneSpec } from "./gen3/progression.ts";
 import { PlatinumLiveAssembler } from "./gen4/decoder.ts";
 import {
   PLATINUM_RARE_CANDY_ID,
@@ -36,6 +38,7 @@ import {
 } from "./gen4/items.ts";
 import { decodePlatinumBattleStyle, patchPlatinumBattleStyle } from "./gen4/options.ts";
 import { loadPlatinumRomProfile, type PlatinumRomProfile } from "./gen4/platinum-profile.ts";
+import { PLATINUM_BOSS_MILESTONES } from "./gen4/progression.ts";
 import { inspectRomHeader, type RomHeaderInfo } from "./rom.ts";
 
 export interface GameRomProfile {
@@ -49,6 +52,7 @@ export interface GameRomProfile {
   readonly tmHmMoves: readonly number[];
   readonly locations: readonly string[];
   readonly speciesPrimaryTypes: readonly number[];
+  readonly trainerMaxLevels?: readonly number[];
 }
 
 export interface LiveAssemblerTraceObserver {
@@ -300,4 +304,33 @@ export function getGameOptionsAdapter(
   if (profileId === "cpud_rev0") return PLATINUM_OPTIONS_ADAPTER;
   if (profileId === "bprd_rev0") return FIRERED_OPTIONS_ADAPTER;
   return null;
+}
+
+function resolveMilestonesFromRom(
+  specs: readonly RomBossMilestoneSpec[],
+  romProfile: GameRomProfile | null,
+): readonly BossMilestoneDefinition[] {
+  const levels = romProfile?.trainerMaxLevels;
+  if (!levels || levels.length === 0) return specs;
+  return specs.map((spec) => {
+    let romMax = 0;
+    for (const trainerId of spec.trainerIds) {
+      const lv = levels[trainerId] ?? 0;
+      if (lv > romMax) romMax = lv;
+    }
+    return romMax > 0 && romMax !== spec.aceLevel ? { ...spec, aceLevel: romMax } : spec;
+  });
+}
+
+export function getGameBossMilestones(
+  profileId: MemoryProfileId | null,
+  romProfile: GameRomProfile | null = null,
+): readonly BossMilestoneDefinition[] {
+  if (profileId === "cpud_rev0") {
+    return resolveMilestonesFromRom(PLATINUM_BOSS_MILESTONES, romProfile);
+  }
+  if (profileId === "bprd_rev0") {
+    return resolveMilestonesFromRom(FIRERED_BOSS_MILESTONES, romProfile);
+  }
+  return [];
 }

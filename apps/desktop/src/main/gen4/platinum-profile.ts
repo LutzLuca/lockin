@@ -22,6 +22,7 @@ export interface PlatinumRomProfile {
   readonly specialLocations: readonly string[];
   readonly eventLocations: readonly string[];
   readonly speciesPrimaryTypes: readonly number[];
+  readonly trainerMaxLevels?: readonly number[];
 }
 
 export function decodeGen4RomMessageText(bytes: Uint8Array): string {
@@ -399,6 +400,33 @@ export function derivePlatinumRomProfile(rom: Buffer): PlatinumRomProfile {
     }
   }
 
+  let trainerMaxLevels: number[] = [];
+  const trdataNarc = files.get("poketool/trainer/trdata.narc");
+  const trpokeNarc = files.get("poketool/trainer/trpoke.narc");
+  if (trdataNarc && trpokeNarc) {
+    try {
+      const trdataMembers = parseNarcMembers(trdataNarc);
+      const trpokeMembers = parseNarcMembers(trpokeNarc);
+      const count = Math.min(trdataMembers.length, trpokeMembers.length);
+      trainerMaxLevels = Array.from({ length: count }, (_, id) => {
+        const hdr = trdataMembers[id];
+        const poke = trpokeMembers[id];
+        if (!hdr || !poke || hdr.length < 4) return 0;
+        const dataType = hdr[0] ?? 0;
+        const partyCount = hdr[3] ?? 0;
+        const stride = dataType === 0 ? 8 : dataType === 2 ? 10 : dataType === 1 ? 16 : 18;
+        let maxLevel = 0;
+        for (let i = 0; i < partyCount && i * stride + 4 <= poke.length; i++) {
+          const level = poke.readUInt16LE(i * stride + 2);
+          if (level <= 100 && level > maxLevel) maxLevel = level;
+        }
+        return maxLevel;
+      });
+    } catch {
+      trainerMaxLevels = [];
+    }
+  }
+
   return {
     profileId: "cpud_rev0",
     gameCode: "CPUD",
@@ -414,6 +442,7 @@ export function derivePlatinumRomProfile(rom: Buffer): PlatinumRomProfile {
     specialLocations,
     eventLocations,
     speciesPrimaryTypes,
+    trainerMaxLevels,
   };
 }
 
