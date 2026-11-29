@@ -355,6 +355,19 @@ describe("RoomEngine SQLite state machine", () => {
       expect(disableCandies.entry.payload.rules.starterRareCandies).toBe(false);
       expect(disableCandies.entry.payload.rules.levelCapRule).toEqual({ kind: "none" });
     }
+    // Replaying an earlier legacy entryId after explicit Off stays idempotent and keeps Off.
+    const replayLegacy = engine.updateRules({
+      entryId: "rules-legacy-update",
+      memberId: "mem-a",
+      rules: { sharedDupesClause: true, primaryTypeClause: true },
+      nowMs: 1143,
+    });
+    expect(replayLegacy.ok).toBe(true);
+    if (replayLegacy.ok) {
+      expect(replayLegacy.duplicate).toBe(true);
+    }
+    const afterReplay = engine.getSnapshot();
+    expect(afterReplay?.room.rules.levelCapRule).toEqual({ kind: "none" });
 
     // Atomic startRun rejects stale expectedActiveRunNumber.
     const staleRun = engine.startRun({

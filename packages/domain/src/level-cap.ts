@@ -13,6 +13,7 @@ export interface BossMilestoneDefinition {
   readonly label: string;
   readonly kind: BossMilestoneKind;
   readonly aceLevel: number;
+  readonly trainerIds?: readonly number[];
   readonly completion:
     | { readonly kind: "badge"; readonly bit: number }
     | { readonly kind: "boss_flag"; readonly bit: number };
@@ -178,6 +179,7 @@ export function resolveLiveLevelCapView(params: {
   readonly ruleSource: "local" | "room";
   readonly party: readonly DecodedPartyPokemon[];
   readonly inBattle: boolean;
+  readonly battleTrainerIds?: readonly number[] | null;
   readonly battleEntryLevels?: ReadonlyMap<string, number> | null;
 }): LiveLevelCapView {
   const {
@@ -188,6 +190,7 @@ export function resolveLiveLevelCapView(params: {
     ruleSource,
     party,
     inBattle,
+    battleTrainerIds = null,
     battleEntryLevels = null,
   } = params;
 
@@ -212,6 +215,7 @@ export function resolveLiveLevelCapView(params: {
   }
 
   let source: "auto" | "override" = "auto";
+  let effectiveOverride: LevelCapOverride | null = override;
   let milestoneId: string | null = null;
   let milestoneLabel: string | null = null;
   let milestoneKind: BossMilestoneKind | null = null;
@@ -226,13 +230,16 @@ export function resolveLiveLevelCapView(params: {
     capLevel = override.capLevel;
   } else if (override?.kind === "milestone") {
     const matched = choices.find((c) => c.id === override.milestoneId) ?? null;
-    if (matched) {
+    // Once a selected boss is defeated, automatically resume progression instead of pinning the beaten cap.
+    if (matched && !matched.defeated) {
       source = "override";
       milestoneId = matched.id;
       milestoneLabel = matched.label;
       milestoneKind = matched.kind;
       rawMilestoneAceLevel = matched.aceLevel;
       capLevel = matched.aceLevel;
+    } else {
+      effectiveOverride = null;
     }
   }
 
@@ -256,11 +263,22 @@ export function resolveLiveLevelCapView(params: {
 
   const active = rule.kind !== "none" && capLevel !== null;
 
+  let isBossBattle = false;
+  if (inBattle && battleTrainerIds && battleTrainerIds.length > 0) {
+    const bossTrainerIds = new Set<number>();
+    for (const m of milestones) {
+      if (m.trainerIds) {
+        for (const id of m.trainerIds) bossTrainerIds.add(id);
+      }
+    }
+    isBossBattle = battleTrainerIds.some((id) => bossTrainerIds.has(id));
+  }
+
   let violations: readonly LevelCapViolation[] = [];
   let inBattleGraceActive = false;
 
   if (active && capLevel !== null) {
-    if (inBattle && battleEntryLevels) {
+    if (isBossBattle && battleEntryLevels) {
       const effectiveParty: PartyLevelSubject[] = party.map((mon) => {
         const entryLevel = battleEntryLevels.get(mon.instanceKey);
         return entryLevel !== undefined && entryLevel < mon.level
@@ -284,7 +302,7 @@ export function resolveLiveLevelCapView(params: {
     ruleSource,
     active,
     source,
-    override,
+    override: effectiveOverride,
     milestoneId,
     milestoneLabel,
     milestoneKind,

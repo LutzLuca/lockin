@@ -560,9 +560,35 @@ export const LiveStatePanel = memo(function LiveStatePanel({
                     </option>
                   ))}
                 </select>
+                {(() => {
+                  const currentIdx = levelCap.milestoneId
+                    ? levelCap.milestones.findIndex((m) => m.id === levelCap.milestoneId)
+                    : -1;
+                  const nextUndefeated =
+                    currentIdx >= 0
+                      ? levelCap.milestones.slice(currentIdx + 1).find((m) => !m.defeated)
+                      : null;
+                  if (!nextUndefeated) return null;
+                  return (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() =>
+                        void onSetLevelCapOverride({
+                          kind: "milestone",
+                          milestoneId: nextUndefeated.id,
+                        })
+                      }
+                      className="rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-300 hover:bg-slate-800 disabled:opacity-40"
+                    >
+                      Skip to {nextUndefeated.label}
+                    </button>
+                  );
+                })()}
                 <div className="flex items-center gap-1">
                   <input
                     type="number"
+                    aria-label="Custom level cap"
                     min={1}
                     max={100}
                     disabled={busy}
@@ -575,8 +601,10 @@ export const LiveStatePanel = memo(function LiveStatePanel({
                     type="button"
                     disabled={busy}
                     onClick={() => {
-                      const parsed = Number.parseInt(customCapDraft, 10);
-                      if (Number.isInteger(parsed) && parsed >= 1 && parsed <= 100) {
+                      const trimmed = customCapDraft.trim();
+                      if (!/^\d{1,3}$/.test(trimmed)) return;
+                      const parsed = Number(trimmed);
+                      if (parsed >= 1 && parsed <= 100) {
                         void onSetLevelCapOverride({ kind: "custom", capLevel: parsed });
                       }
                     }}

@@ -1029,6 +1029,7 @@ export class PlatinumLiveAssembler {
         activeEnemyIndices,
         seenEnemyIndices,
         ...(b.trainerId !== undefined ? { trainerId: b.trainerId } : {}),
+        ...(b.trainerId2 !== undefined ? { trainerId2: b.trainerId2 } : {}),
         ...(kind === "trainer"
           ? {
               trainerItemsUsed: this.#latchedTrainerItemsUsed,

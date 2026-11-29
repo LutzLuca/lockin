@@ -315,6 +315,7 @@ local function validateSaveData(saveAddr)
   local p2Off = r32(pages + 2 * 16 + 8)
   local p3Size = r32(pages + 3 * 16 + 4)
   local p3Off = r32(pages + 3 * 16 + 8)
+  local p4Id = r32(pages + 4 * 16)
   local p4Size = r32(pages + 4 * 16 + 4)
   local p4Off = r32(pages + 4 * 16 + 8)
   local p6Size = r32(pages + 6 * 16 + 4)
@@ -331,8 +332,9 @@ local function validateSaveData(saveAddr)
     or p2Size ~= PARTY_PAGE_SIZE
     or p3Size == nil
     or p3Size < 0x770
+    or p4Id ~= 4
     or p4Size == nil
-    or p4Size < 0x342
+    or p4Size < 0x3AC
     or p6Size ~= 0xA8
     or p20Size ~= 0x1C4
     or p37Size ~= 0x121D0
@@ -370,7 +372,7 @@ local function validateSaveData(saveAddr)
     not isRamPtr(optionsAddr, 0x2C)
     or not isRamPtr(partyAddr, PARTY_STRUCT_SIZE)
     or not isRamPtr(bagAddr, 0x770)
-    or not isRamPtr(varsFlagsAddr, 0x342)
+    or not isRamPtr(varsFlagsAddr, 0x3AC)
     or not isRamPtr(locAddr, 0xA8)
     or not isRamPtr(recordsAddr, 0x1C4)
     or not isRamPtr(pcAddr, 0x121D0)
@@ -390,6 +392,8 @@ local function validateSaveData(saveAddr)
   }
 end
 
+-- Verified against pret/pokeplatinum generated/vars_flags.txt & CPUD rev 0:
+-- VarsFlags = u16 vars[0x120] (0x000..0x23F) + u8 flags[0x16C] (0x240..0x3AB), total 0x3AC bytes.
 local function readCpudBossProgressMask(vf)
   local function varGe(byteOff, minVal)
     return (r16(vf + byteOff) or 0) >= minVal
@@ -398,26 +402,29 @@ local function readCpudBossProgressMask(vf)
     local b = r8(vf + byteOff) or 0
     return (math.floor(b / (2 ^ bit)) % 2) == 1
   end
+  -- FLAG_GAME_COMPLETED (0x964 -> 0x240 + 0x12C = 0x36C bit 4) persists after Hall of Fame;
+  -- per-member E4 flags clear on League lobby re-entry for pre-clear wipe resets.
+  local gameClear = flagSet(0x36C, 4)
   local mask = 0
-  if varGe(0xC6, 1) then mask = mask + 1 end           -- bit 0: Rival Route 203
-  if varGe(0xC8, 2) then mask = mask + 2 end           -- bit 1: Mars Windworks
-  if flagSet(0x1DC, 4) then mask = mask + 4 end        -- bit 2: Jupiter Eterna
-  if varGe(0xAE, 2) then mask = mask + 8 end           -- bit 3: Rival Hearthome Gate
-  if varGe(0xB0, 2) then mask = mask + 16 end          -- bit 4: Rival Pastoria
-  if varGe(0xA0, 1) then mask = mask + 32 end          -- bit 5: Cyrus Celestic
-  if varGe(0xA8, 1) then mask = mask + 64 end          -- bit 6: Rival Canalave
-  if flagSet(0x1F2, 4) then mask = mask + 128 end      -- bit 7: Saturn Valor Cavern
-  if flagSet(0x1E2, 6) then mask = mask + 256 end      -- bit 8: Mars Lake Verity
-  if varGe(0x152, 1) then mask = mask + 512 end        -- bit 9: Cyrus Galactic HQ
-  if flagSet(0x1E1, 3) then mask = mask + 1024 end     -- bit 10: Saturn Galactic HQ
-  if varGe(0xE4, 2) then mask = mask + 2048 end        -- bit 11: Mars & Jupiter Spear Pillar
-  if varGe(0x6C, 10) then mask = mask + 4096 end       -- bit 12: Cyrus Distortion World
-  if varGe(0x17C, 1) then mask = mask + 8192 end       -- bit 13: Rival Pokemon League
-  if flagSet(0x1E1, 5) then mask = mask + 16384 end    -- bit 14: Aaron (E4 #1)
-  if flagSet(0x1E1, 6) then mask = mask + 32768 end    -- bit 15: Bertha (E4 #2)
-  if flagSet(0x1E1, 7) then mask = mask + 65536 end    -- bit 16: Flint (E4 #3)
-  if flagSet(0x1E2, 0) then mask = mask + 131072 end   -- bit 17: Lucian (E4 #4)
-  if flagSet(0x1E2, 1) then mask = mask + 262144 end   -- bit 18: Cynthia (Champion)
+  if varGe(0x110, 1) then mask = mask + 1 end                   -- bit 0: Rival Route 203 (0x4088)
+  if varGe(0x112, 2) then mask = mask + 2 end                   -- bit 1: Mars Windworks (0x4089)
+  if flagSet(0x250, 1) then mask = mask + 4 end                 -- bit 2: Jupiter Eterna (0x081)
+  if varGe(0xF6, 2) then mask = mask + 8 end                    -- bit 3: Rival Hearthome Gate (0x407B)
+  if varGe(0xF8, 2) then mask = mask + 16 end                   -- bit 4: Rival Pastoria (0x407C)
+  if varGe(0xE8, 1) then mask = mask + 32 end                   -- bit 5: Cyrus Celestic (0x4074)
+  if varGe(0xF0, 1) then mask = mask + 64 end                   -- bit 6: Rival Canalave (0x4078)
+  if flagSet(0x267, 6) then mask = mask + 128 end               -- bit 7: Saturn Valor Cavern (0x13E)
+  if flagSet(0x257, 2) then mask = mask + 256 end               -- bit 8: Mars Lake Verity (0x0BA)
+  if varGe(0x1AC, 1) then mask = mask + 512 end                 -- bit 9: Cyrus Galactic HQ (0x40D6)
+  if flagSet(0x255, 5) then mask = mask + 1024 end              -- bit 10: Saturn Galactic HQ (0x0AD)
+  if varGe(0x130, 2) then mask = mask + 2048 end                -- bit 11: Mars & Jupiter Spear Pillar (0x4098)
+  if varGe(0xAA, 10) then mask = mask + 4096 end                -- bit 12: Cyrus Distortion World (0x4055)
+  if varGe(0x1DE, 1) then mask = mask + 8192 end                -- bit 13: Rival Pokemon League (0x40EF)
+  if gameClear or flagSet(0x256, 0) then mask = mask + 16384 end  -- bit 14: Aaron (0x0B0)
+  if gameClear or flagSet(0x256, 1) then mask = mask + 32768 end  -- bit 15: Bertha (0x0B1)
+  if gameClear or flagSet(0x256, 2) then mask = mask + 65536 end  -- bit 16: Flint (0x0B2)
+  if gameClear or flagSet(0x256, 3) then mask = mask + 131072 end -- bit 17: Lucian (0x0B3)
+  if gameClear or flagSet(0x256, 4) then mask = mask + 262144 end -- bit 18: Cynthia (0x0B4)
   return mask
 end
 
@@ -615,6 +622,8 @@ local function inspectBattle(saveLayout, fieldAddr)
   local playerBagConsumableCount = readBagBattleConsumableCount(activeBagPtr)
   local rawTrainerId = r32(dto + 0x1C) or 0
   local trainerId = (rawTrainerId > 0 and rawTrainerId < 2000) and rawTrainerId or nil
+  local rawTrainerId2 = r32(dto + 0x24) or 0
+  local trainerId2 = (rawTrainerId2 > 0 and rawTrainerId2 < 2000) and rawTrainerId2 or nil
 
   return {
     dtoAddr = dto,
@@ -635,6 +644,7 @@ local function inspectBattle(saveLayout, fieldAddr)
     battleStatusFlags = battleStatusFlags,
     activeSlots = activeSlots,
     trainerId = trainerId,
+    trainerId2 = trainerId2,
     trainerItemsUsed = trainerItemsUsed,
     playerBagConsumableCount = playerBagConsumableCount,
     playerPartyPtr = isRamPtr(playerPartyPtr, PARTY_STRUCT_SIZE) and playerPartyPtr or nil,
@@ -790,6 +800,8 @@ local function pollCpudFrame(frame, overrideReason)
           tostring(battle.liveResult),
           tostring(battle.dtoResult),
           tostring(battle.caughtBattlerIdx),
+          tostring(battle.trainerId),
+          tostring(battle.trainerId2),
           tostring(battle.trainerItemsUsed),
           tostring(battle.playerBagConsumableCount),
           activeKey,
@@ -886,6 +898,8 @@ local function pollCpudFrame(frame, overrideReason)
         .. activeJson
         .. ',"trainerId":'
         .. (battle.trainerId ~= nil and tostring(battle.trainerId) or "null")
+        .. ',"trainerId2":'
+        .. (battle.trainerId2 ~= nil and tostring(battle.trainerId2) or "null")
         .. ',"trainerItemsUsed":'
         .. (battle.trainerItemsUsed ~= nil and tostring(battle.trainerItemsUsed) or "null")
         .. ',"playerBagConsumableCount":'
@@ -1177,19 +1191,21 @@ local function readBprdBossProgressMask(saveLayout)
       or (b ~= nil and flagSet(BPRD_TRAINER_FLAGS_START + b))
       or (c ~= nil and flagSet(BPRD_TRAINER_FLAGS_START + c))
   end
+  -- FLAG_SYS_GAME_CLEAR (0x82C) persists after Hall of Fame, whereas FLAG_DEFEATED_LORELEI..CHAMP clear on HoF/wipe.
+  local gameClear = flagSet(0x82C)
   local mask = 0
-  if anyTrainerDefeated(332, 333, 334) then mask = mask + 1 end   -- bit 0: Rival Cerulean
-  if anyTrainerDefeated(426, 427, 428) then mask = mask + 2 end   -- bit 1: Rival S.S. Anne
-  if anyTrainerDefeated(429, 430, 431) then mask = mask + 4 end   -- bit 2: Rival Pokemon Tower
+  if anyTrainerDefeated(332, 333, 334) then mask = mask + 1 end        -- bit 0: Rival Cerulean
+  if anyTrainerDefeated(426, 427, 428) then mask = mask + 2 end        -- bit 1: Rival S.S. Anne
+  if anyTrainerDefeated(429, 430, 431) then mask = mask + 4 end        -- bit 2: Rival Pokemon Tower
   if flagSet(BPRD_TRAINER_FLAGS_START + 348) then mask = mask + 8 end  -- bit 3: Giovanni Hideout
-  if anyTrainerDefeated(432, 433, 434) then mask = mask + 16 end  -- bit 4: Rival Silph Co.
+  if anyTrainerDefeated(432, 433, 434) then mask = mask + 16 end       -- bit 4: Rival Silph Co.
   if flagSet(BPRD_TRAINER_FLAGS_START + 349) then mask = mask + 32 end -- bit 5: Giovanni Silph Co.
-  if anyTrainerDefeated(435, 436, 437) then mask = mask + 64 end  -- bit 6: Rival Route 22 Late
-  if flagSet(0x4B8) then mask = mask + 128 end  -- bit 7: Lorelei (E4 #1)
-  if flagSet(0x4B9) then mask = mask + 256 end  -- bit 8: Bruno (E4 #2)
-  if flagSet(0x4BA) then mask = mask + 512 end  -- bit 9: Agatha (E4 #3)
-  if flagSet(0x4BB) then mask = mask + 1024 end -- bit 10: Lance (E4 #4)
-  if flagSet(0x4BC) then mask = mask + 2048 end -- bit 11: Champion
+  if anyTrainerDefeated(435, 436, 437) then mask = mask + 64 end       -- bit 6: Rival Route 22 Late
+  if gameClear or flagSet(0x4B8) then mask = mask + 128 end            -- bit 7: Lorelei (E4 #1)
+  if gameClear or flagSet(0x4B9) then mask = mask + 256 end            -- bit 8: Bruno (E4 #2)
+  if gameClear or flagSet(0x4BA) then mask = mask + 512 end            -- bit 9: Agatha (E4 #3)
+  if gameClear or flagSet(0x4BB) then mask = mask + 1024 end           -- bit 10: Lance (E4 #4)
+  if gameClear or flagSet(0x4BC) then mask = mask + 2048 end           -- bit 11: Champion
   return mask
 end
 
@@ -1540,6 +1556,7 @@ local function pollBprdFrame(frame, overrideReason)
           tostring(battle.battleType),
           tostring(battle.outcome),
           tostring(battle.caughtBattlerIdx),
+          tostring(battle.trainerId),
           tostring(battle.trainerItemsUsed),
           tostring(battle.playerBagConsumableCount),
           tostring(battle.enemyPartyCount),

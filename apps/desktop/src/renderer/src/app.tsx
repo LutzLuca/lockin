@@ -105,8 +105,15 @@ export function App() {
   const handleSetLevelCapOverride = useCallback(
     async (override: LevelCapOverride | null) => {
       if (!api || !activeSessionAttemptId) return;
-      const updated = await api.setAttemptLevelCapOverride(activeSessionAttemptId, override);
-      setActiveTracker(updated);
+      setBusy("Updating level cap...");
+      setError(null);
+      try {
+        await api.setAttemptLevelCapOverride(activeSessionAttemptId, override);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setBusy(null);
+      }
     },
     [api, activeSessionAttemptId],
   );

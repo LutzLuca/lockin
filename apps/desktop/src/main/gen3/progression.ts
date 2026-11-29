@@ -5,6 +5,7 @@ export interface RomBossMilestoneSpec extends BossMilestoneDefinition {
 }
 
 // Mandatory FireRed (BPRD rev 0) bosses verified against pret/pokefirered.
+// Excludes the opening Lv 5 Oak's Lab fight (unavoidable at Lv 5) and the optional Route 22 Lv 9 Rival fight.
 // Badge bits match SaveBlock1 + 0xFE4 (FLAG_BADGE01_GET..08); boss_flag bits match bizhawk-bridge.lua.
 export const FIRERED_BOSS_MILESTONES: readonly RomBossMilestoneSpec[] = [
   {

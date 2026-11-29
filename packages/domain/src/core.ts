@@ -354,6 +354,7 @@ export interface LiveBattleState {
   readonly activeEnemyIndices: readonly number[];
   readonly seenEnemyIndices?: readonly number[];
   readonly trainerId?: number | null;
+  readonly trainerId2?: number | null;
   readonly trainerItemsUsed?: number;
   readonly playerItemsUsed?: number;
 }

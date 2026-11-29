@@ -107,6 +107,7 @@ const BridgeBattleSchema = Schema.Struct({
   battleStatusFlags: Schema.Number,
   activeSlots: Schema.NullOr(Schema.Array(Schema.Number)),
   trainerId: Schema.optional(Schema.NullOr(Schema.Number)),
+  trainerId2: Schema.optional(Schema.NullOr(Schema.Number)),
   trainerItemsUsed: Schema.optional(Schema.NullOr(Schema.Number)),
   playerBagConsumableCount: Schema.optional(Schema.NullOr(Schema.Number)),
   playerPartyB64: Schema.NullOr(Schema.String),

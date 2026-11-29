@@ -101,7 +101,10 @@ export class LockinService {
   readonly #autoBattleStyle: AutoBattleStyleController;
   readonly #soulLink: SoulLinkManager;
   #localLevelCapRule: LevelCapRule = LEVEL_CAP_RULE_ADJUSTED_HARDCORE;
+  #settingsSeq = 0;
   #activeLevelCapOverride: LevelCapOverride | null = null;
+  #battleEntryEpoch: number | null = null;
+  #sawNonBattleInEpoch = false;
   #battleEntryKey: string | null = null;
   #battleEntryLevels: ReadonlyMap<string, number> | null = null;
 
@@ -241,6 +244,14 @@ export class LockinService {
         }
       : null;
 
+    const battleTrainerIds: number[] = [];
+    if (typeof state?.battle?.trainerId === "number") {
+      battleTrainerIds.push(state.battle.trainerId);
+    }
+    if (typeof state?.battle?.trainerId2 === "number") {
+      battleTrainerIds.push(state.battle.trainerId2);
+    }
+
     return resolveLiveLevelCapView({
       milestones,
       progress,
@@ -249,6 +260,7 @@ export class LockinService {
       ruleSource,
       party: state?.party ?? [],
       inBattle: state?.battle !== null && state?.battle !== undefined,
+      battleTrainerIds,
       battleEntryLevels: this.#battleEntryLevels,
     });
   }
@@ -494,27 +506,62 @@ export class LockinService {
     attemptId: string,
     override: LevelCapOverride | null,
   ): Promise<AttemptTrackerView> {
-    await this.#runDb((db) => db.setAttemptLevelCapOverride(attemptId, override));
-    if (this.#activeAttemptId === attemptId) {
-      this.#activeLevelCapOverride = override;
-      const view = this.#recomputeActiveTrackerView();
-      if (view) return view;
-    }
-    return this.getAttemptTrackerView(attemptId);
+    const opPromise = this.#eventWriteChain
+      .catch(() => undefined)
+      .then(async () => {
+        await this.#runDb((db) => db.setAttemptLevelCapOverride(attemptId, override));
+        if (this.#activeAttemptId === attemptId) {
+          this.#activeLevelCapOverride = override;
+          const view = this.#recomputeActiveTrackerView();
+          if (view) return view;
+        }
+        return null;
+      });
+    this.#eventWriteChain = opPromise.then(
+      () => undefined,
+      () => undefined,
+    );
+    const activeView = await opPromise;
+    return activeView ?? this.getAttemptTrackerView(attemptId);
+  }
+
+  #resetBattleEntryTracking(): void {
+    this.#battleEntryEpoch = null;
+    this.#sawNonBattleInEpoch = false;
+    this.#battleEntryKey = null;
+    this.#battleEntryLevels = null;
   }
 
   #publishGameState(next: LiveGameState | null, nextFingerprint?: string): void {
     const prevScene = this.#lastGameState?.scene ?? null;
     this.#lastGameState = next;
     this.#lastGameStateFingerprint = nextFingerprint ?? liveGameStateFingerprint(next);
-    if (!next || !next.battle) {
-      this.#battleEntryKey = null;
-      this.#battleEntryLevels = null;
+    if (!next) {
+      this.#resetBattleEntryTracking();
     } else {
-      const battleKey = `${next.epoch}:${next.battle.dtoAddr}`;
-      if (battleKey !== this.#battleEntryKey) {
-        this.#battleEntryKey = battleKey;
-        this.#battleEntryLevels = new Map(next.party.map((mon) => [mon.instanceKey, mon.level]));
+      if (next.epoch !== this.#battleEntryEpoch) {
+        this.#battleEntryEpoch = next.epoch;
+        this.#sawNonBattleInEpoch = false;
+        this.#battleEntryKey = null;
+        this.#battleEntryLevels = null;
+      }
+      if (!next.battle) {
+        if (next.scene === "overworld") {
+          this.#sawNonBattleInEpoch = true;
+        }
+        this.#battleEntryKey = null;
+        this.#battleEntryLevels = null;
+      } else {
+        const battleId =
+          this.#activeDetector?.getActiveBattleId() ?? `${next.epoch}:${next.battle.dtoAddr}`;
+        const battleKey = `${next.epoch}:${battleId}`;
+        if (battleKey !== this.#battleEntryKey) {
+          this.#battleEntryKey = battleKey;
+          // Only grant entry-level grace when pre-battle overworld was observed in this epoch.
+          this.#battleEntryLevels = this.#sawNonBattleInEpoch
+            ? new Map(next.party.map((mon) => [mon.instanceKey, mon.level]))
+            : null;
+        }
       }
     }
     for (const listener of this.#gameStateListeners) {
@@ -532,6 +579,7 @@ export class LockinService {
   }
 
   async saveSettings(settings: ToolSettings): Promise<ToolSettings> {
+    this.#settingsSeq += 1;
     const saved = await this.#runDb((db) => db.saveToolSettings(settings));
     this.#autoBattleStyle.setDefaultEnabled(saved.defaultBattleStyleSet !== false);
     this.#localLevelCapRule = saved.levelCapRule ?? LEVEL_CAP_RULE_ADJUSTED_HARDCORE;
@@ -756,6 +804,7 @@ export class LockinService {
 
     let session: BizHawkSession | null = null;
     try {
+      const launchSettingsSeq = this.#settingsSeq;
       const settings = await this.getSettings();
       if (!settings.bizhawkPath) {
         throw new Error("BizHawk (EmuHawk.exe) path is not configured in Tool Setup.");
@@ -847,8 +896,7 @@ export class LockinService {
             this.#starterCandyFailedAttempts.clear();
             this.#autoBattleStyle.onSessionEnded();
             this.#activeLevelCapOverride = null;
-            this.#battleEntryKey = null;
-            this.#battleEntryLevels = null;
+            this.#resetBattleEntryTracking();
             this.#sessionReserved = false;
             this.#publishGameState(null);
             this.#publishTrackerView(null);
@@ -963,10 +1011,11 @@ export class LockinService {
               defaultEnabled: settings.defaultBattleStyleSet !== false,
             }),
           ]);
-          this.#localLevelCapRule = settings.levelCapRule ?? LEVEL_CAP_RULE_ADJUSTED_HARDCORE;
+          if (this.#settingsSeq === launchSettingsSeq) {
+            this.#localLevelCapRule = settings.levelCapRule ?? LEVEL_CAP_RULE_ADJUSTED_HARDCORE;
+          }
           this.#activeLevelCapOverride = savedLevelCapOverride;
-          this.#battleEntryKey = null;
-          this.#battleEntryLevels = null;
+          this.#resetBattleEntryTracking();
           this.#activeSession = session;
           this.#activeAttemptId = attempt.id;
           this.#activeDetector = detector;
@@ -993,8 +1042,7 @@ export class LockinService {
         this.#activeEvents = [];
         this.#autoBattleStyle.onSessionEnded();
         this.#activeLevelCapOverride = null;
-        this.#battleEntryKey = null;
-        this.#battleEntryLevels = null;
+        this.#resetBattleEntryTracking();
         this.#publishTrackerView(null);
       }
       this.#sessionReserved = false;
@@ -1221,8 +1269,7 @@ export class LockinService {
       this.#starterCandyFailedAttempts.clear();
       this.#autoBattleStyle.onSessionEnded();
       this.#activeLevelCapOverride = null;
-      this.#battleEntryKey = null;
-      this.#battleEntryLevels = null;
+      this.#resetBattleEntryTracking();
       this.#sessionReserved = false;
       this.#publishGameState(null);
       this.#publishTrackerView(null);

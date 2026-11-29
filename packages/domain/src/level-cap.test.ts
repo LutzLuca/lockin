@@ -50,6 +50,7 @@ const SAMPLE_MILESTONES: readonly BossMilestoneDefinition[] = [
     label: "Rival (Route 203)",
     kind: "rival",
     aceLevel: 9,
+    trainerIds: [247, 248, 249],
     completion: { kind: "boss_flag", bit: 0 },
   },
   {
@@ -57,6 +58,7 @@ const SAMPLE_MILESTONES: readonly BossMilestoneDefinition[] = [
     label: "Roark (Gym 1)",
     kind: "gym",
     aceLevel: 14,
+    trainerIds: [246],
     completion: { kind: "badge", bit: 0 },
   },
   {
@@ -64,6 +66,7 @@ const SAMPLE_MILESTONES: readonly BossMilestoneDefinition[] = [
     label: "Crasher Wake (Gym 5)",
     kind: "gym",
     aceLevel: 37,
+    trainerIds: [316],
     completion: { kind: "badge", bit: 3 },
   },
   {
@@ -71,13 +74,23 @@ const SAMPLE_MILESTONES: readonly BossMilestoneDefinition[] = [
     label: "Cyrus (Celestic Ruins)",
     kind: "boss",
     aceLevel: 36,
+    trainerIds: [913],
     completion: { kind: "boss_flag", bit: 5 },
+  },
+  {
+    id: "spear_pillar",
+    label: "Mars & Jupiter (Spear Pillar)",
+    kind: "boss",
+    aceLevel: 46,
+    trainerIds: [528, 407],
+    completion: { kind: "boss_flag", bit: 11 },
   },
   {
     id: "e4_1",
     label: "Aaron (Elite Four #1)",
     kind: "e4",
     aceLevel: 53,
+    trainerIds: [261],
     completion: { kind: "boss_flag", bit: 14 },
   },
   {
@@ -85,6 +98,7 @@ const SAMPLE_MILESTONES: readonly BossMilestoneDefinition[] = [
     label: "Cynthia (Champion)",
     kind: "champion",
     aceLevel: 62,
+    trainerIds: [267],
     completion: { kind: "boss_flag", bit: 18 },
   },
 ];
@@ -175,8 +189,8 @@ describe("Level cap evaluator and progression resolver", () => {
     expect(clamped.clampedFromPriorBoss).toBe(true);
     expect(clamped.violations).toEqual([]);
 
-    // Mid-battle level-up past cap is allowed when legal at battle entry.
-    const battleGrace = resolveLiveLevelCapView({
+    // Mid-battle level-up past cap is allowed ONLY in a boss battle with observed entry levels.
+    const bossGrace = resolveLiveLevelCapView({
       milestones: SAMPLE_MILESTONES,
       progress: { badges: 0, bossProgressMask: 1 << 0 },
       override: null,
@@ -184,16 +198,85 @@ describe("Level cap evaluator and progression resolver", () => {
       ruleSource: "local",
       party: [makeMon(0, "Grotle", 15), makeMon(1, "Starly", 12)],
       inBattle: true,
+      battleTrainerIds: [246],
       battleEntryLevels: new Map([
         ["inst-0", 14],
         ["inst-1", 12],
       ]),
     });
-    expect(battleGrace.capLevel).toBe(14);
-    expect(battleGrace.violations).toEqual([]);
-    expect(battleGrace.inBattleGraceActive).toBe(true);
+    expect(bossGrace.capLevel).toBe(14);
+    expect(bossGrace.violations).toEqual([]);
+    expect(bossGrace.inBattleGraceActive).toBe(true);
 
-    // Manual custom override and milestone override work cleanly.
+    // Wild and ordinary route trainer fights do NOT get boss level-up grace.
+    const wildOverCap = resolveLiveLevelCapView({
+      milestones: SAMPLE_MILESTONES,
+      progress: { badges: 0, bossProgressMask: 1 << 0 },
+      override: null,
+      rule: LEVEL_CAP_RULE_ADJUSTED_HARDCORE,
+      ruleSource: "local",
+      party: [makeMon(0, "Grotle", 15), makeMon(1, "Starly", 12)],
+      inBattle: true,
+      battleTrainerIds: [],
+      battleEntryLevels: new Map([
+        ["inst-0", 14],
+        ["inst-1", 12],
+      ]),
+    });
+    expect(wildOverCap.violations).toHaveLength(1);
+    expect(wildOverCap.inBattleGraceActive).toBe(false);
+
+    const routeTrainerOverCap = resolveLiveLevelCapView({
+      milestones: SAMPLE_MILESTONES,
+      progress: { badges: 0, bossProgressMask: 1 << 0 },
+      override: null,
+      rule: LEVEL_CAP_RULE_ADJUSTED_HARDCORE,
+      ruleSource: "local",
+      party: [makeMon(0, "Grotle", 15), makeMon(1, "Starly", 12)],
+      inBattle: true,
+      battleTrainerIds: [12],
+      battleEntryLevels: new Map([
+        ["inst-0", 14],
+        ["inst-1", 12],
+      ]),
+    });
+    expect(routeTrainerOverCap.violations).toHaveLength(1);
+    expect(routeTrainerOverCap.inBattleGraceActive).toBe(false);
+
+    // Tag boss battle matches second trainerId too.
+    const tagBossGrace = resolveLiveLevelCapView({
+      milestones: SAMPLE_MILESTONES,
+      progress: { badges: (1 << 0) | (1 << 3), bossProgressMask: (1 << 0) | (1 << 5) },
+      override: null,
+      rule: LEVEL_CAP_RULE_ADJUSTED_HARDCORE,
+      ruleSource: "local",
+      party: [makeMon(0, "Torterra", 47), makeMon(1, "Staraptor", 44)],
+      inBattle: true,
+      battleTrainerIds: [999, 407],
+      battleEntryLevels: new Map([
+        ["inst-0", 46],
+        ["inst-1", 44],
+      ]),
+    });
+    expect(tagBossGrace.violations).toEqual([]);
+    expect(tagBossGrace.inBattleGraceActive).toBe(true);
+
+    // Unobserved mid-battle savestate restore (battleEntryLevels = null) grants NO grace.
+    const unobservedRestore = resolveLiveLevelCapView({
+      milestones: SAMPLE_MILESTONES,
+      progress: { badges: 0, bossProgressMask: 1 << 0 },
+      override: null,
+      rule: LEVEL_CAP_RULE_ADJUSTED_HARDCORE,
+      ruleSource: "local",
+      party: [makeMon(0, "Grotle", 15), makeMon(1, "Starly", 12)],
+      inBattle: true,
+      battleTrainerIds: [246],
+      battleEntryLevels: null,
+    });
+    expect(unobservedRestore.violations).toHaveLength(1);
+    expect(unobservedRestore.inBattleGraceActive).toBe(false);
+
+    // Manual custom override stays persistent; milestone override auto-advances once defeated.
     const custom = resolveLiveLevelCapView({
       milestones: SAMPLE_MILESTONES,
       progress: { badges: 0, bossProgressMask: 0 },
@@ -220,5 +303,36 @@ describe("Level cap evaluator and progression resolver", () => {
     expect(picked.milestoneId).toBe("e4_1");
     expect(picked.capLevel).toBe(53);
     expect(picked.violations).toEqual([]);
+
+    // Once the selected milestone (e4_1) is defeated, auto-progression resumes cleanly.
+    const pickedAfterDefeat = resolveLiveLevelCapView({
+      milestones: SAMPLE_MILESTONES,
+      progress: { badges: 0, bossProgressMask: 1 << 14 },
+      override: { kind: "milestone", milestoneId: "e4_1" },
+      rule: LEVEL_CAP_RULE_ADJUSTED_HARDCORE,
+      ruleSource: "local",
+      party: [makeMon(0, "Turtwig", 9)],
+      inBattle: false,
+    });
+    expect(pickedAfterDefeat.source).toBe("auto");
+    expect(pickedAfterDefeat.override).toBeNull();
+    expect(pickedAfterDefeat.milestoneId).toBe("rival_1");
+
+    // Once all milestones (including Hall of Fame) are cleared, allMilestonesCleared is true.
+    const allCleared = resolveLiveLevelCapView({
+      milestones: SAMPLE_MILESTONES,
+      progress: {
+        badges: (1 << 0) | (1 << 3),
+        bossProgressMask: (1 << 0) | (1 << 5) | (1 << 11) | (1 << 14) | (1 << 18),
+      },
+      override: null,
+      rule: LEVEL_CAP_RULE_ADJUSTED_HARDCORE,
+      ruleSource: "local",
+      party: [makeMon(0, "Torterra", 70)],
+      inBattle: false,
+    });
+    expect(allCleared.allMilestonesCleared).toBe(true);
+    expect(allCleared.capLevel).toBeNull();
+    expect(allCleared.violations).toEqual([]);
   });
 });
