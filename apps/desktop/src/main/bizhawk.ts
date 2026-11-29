@@ -211,6 +211,22 @@ const BridgeBagError = Schema.Struct({
   message: Schema.String,
 });
 
+const BridgeOptionsData = Schema.Struct({
+  type: Schema.Literal("options_data"),
+  reqId: Schema.String,
+  epoch: Schema.Number,
+  optionsHash: Schema.NullOr(Schema.String),
+  canEdit: Schema.Boolean,
+  reason: Schema.NullOr(Schema.String),
+  optionsB64: Schema.NullOr(Schema.String),
+});
+
+const BridgeOptionsError = Schema.Struct({
+  type: Schema.Literal("options_error"),
+  reqId: Schema.String,
+  message: Schema.String,
+});
+
 export const BizHawkBridgeMessage = Schema.Union([
   BridgeHello,
   BridgeHeartbeat,
@@ -225,6 +241,8 @@ export const BizHawkBridgeMessage = Schema.Union([
   BridgePcBoxesDelta,
   BridgeBagData,
   BridgeBagError,
+  BridgeOptionsData,
+  BridgeOptionsError,
 ]);
 
 export type BizHawkBridgeMessage = Schema.Schema.Type<typeof BizHawkBridgeMessage>;
@@ -930,6 +948,14 @@ export interface BizHawkBagReadResult {
   readonly bagBytes: Buffer | null;
 }
 
+export interface BizHawkOptionsReadResult {
+  readonly epoch: number;
+  readonly optionsHash: string | null;
+  readonly canEdit: boolean;
+  readonly reason: string | null;
+  readonly optionsBytes: Buffer | null;
+}
+
 export class BizHawkSession {
   readonly #options: BizHawkLaunchOptions;
   #server: Server | null = null;
@@ -951,6 +977,15 @@ export class BizHawkSession {
     string,
     {
       readonly resolve: (result: BizHawkBagReadResult) => void;
+      readonly reject: (err: Error) => void;
+      readonly timer: NodeJS.Timeout;
+    }
+  >();
+  #optionsReqSeq = 0;
+  readonly #pendingOptionsReqs = new Map<
+    string,
+    {
+      readonly resolve: (result: BizHawkOptionsReadResult) => void;
       readonly reject: (err: Error) => void;
       readonly timer: NodeJS.Timeout;
     }
@@ -1021,6 +1056,46 @@ export class BizHawkSession {
 
   writeBagCommand(buildCommand: (reqId: string) => string): Promise<BizHawkBagReadResult> {
     return this.#sendBagRequest("write", buildCommand);
+  }
+
+  #sendOptionsRequest(
+    kind: "read" | "write",
+    buildCommand: (reqId: string) => string,
+  ): Promise<BizHawkOptionsReadResult> {
+    const socket = this.#socket;
+    if (!socket || socket.destroyed || this.#status.state !== "connected") {
+      return Promise.reject(new Error("BizHawk bridge is not connected."));
+    }
+    const reqId = `opt_${++this.#optionsReqSeq}`;
+    return new Promise<BizHawkOptionsReadResult>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (this.#pendingOptionsReqs.delete(reqId)) {
+          reject(
+            new Error(
+              kind === "write"
+                ? "Options write timed out waiting for BizHawk."
+                : "Options read timed out waiting for BizHawk.",
+            ),
+          );
+        }
+      }, 6_000);
+      this.#pendingOptionsReqs.set(reqId, { resolve, reject, timer });
+      try {
+        this.#sendCommand(buildCommand(reqId));
+      } catch (err) {
+        clearTimeout(timer);
+        this.#pendingOptionsReqs.delete(reqId);
+        reject(err instanceof Error ? err : new Error(String(err)));
+      }
+    });
+  }
+
+  readOptions(): Promise<BizHawkOptionsReadResult> {
+    return this.#sendOptionsRequest("read", (reqId) => `READ_OPTIONS:${reqId}`);
+  }
+
+  writeOptionsCommand(buildCommand: (reqId: string) => string): Promise<BizHawkOptionsReadResult> {
+    return this.#sendOptionsRequest("write", buildCommand);
   }
 
   #emit(patch: Partial<LiveSessionStatus>): void {
@@ -1495,6 +1570,28 @@ export class BizHawkSession {
         pending.reject(new Error(msg.message));
         return;
       }
+      case "options_data": {
+        const pending = this.#pendingOptionsReqs.get(msg.reqId);
+        if (!pending) return;
+        this.#pendingOptionsReqs.delete(msg.reqId);
+        clearTimeout(pending.timer);
+        pending.resolve({
+          epoch: msg.epoch,
+          optionsHash: msg.optionsHash,
+          canEdit: msg.canEdit,
+          reason: msg.reason,
+          optionsBytes: msg.optionsB64 ? Buffer.from(msg.optionsB64, "base64") : null,
+        });
+        return;
+      }
+      case "options_error": {
+        const pending = this.#pendingOptionsReqs.get(msg.reqId);
+        if (!pending) return;
+        this.#pendingOptionsReqs.delete(msg.reqId);
+        clearTimeout(pending.timer);
+        pending.reject(new Error(msg.message));
+        return;
+      }
       case "flushed":
       case "closing": {
         this.#emit({
@@ -1556,6 +1653,11 @@ export class BizHawkSession {
       clearTimeout(pendingBag.timer);
       this.#pendingBagReqs.delete(reqId);
       pendingBag.reject(error);
+    }
+    for (const [reqId, pendingOptions] of this.#pendingOptionsReqs) {
+      clearTimeout(pendingOptions.timer);
+      this.#pendingOptionsReqs.delete(reqId);
+      pendingOptions.reject(error);
     }
     if (!this.#pendingCheckpoint) return;
     clearTimeout(this.#pendingCheckpoint.timer);

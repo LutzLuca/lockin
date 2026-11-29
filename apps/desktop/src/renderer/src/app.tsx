@@ -47,6 +47,7 @@ export function App() {
     javaPath: "java",
     syncServerUrl: DEFAULT_SYNC_SERVER_URL,
     hideUnseenTrainerPokemon: true,
+    defaultBattleStyleSet: true,
   });
   const [syncUrlDraft, setSyncUrlDraft] = useState(DEFAULT_SYNC_SERVER_URL);
   const [toolStatus, setToolStatus] = useState<ToolStatus | null>(null);
@@ -882,6 +883,24 @@ export function App() {
               }
             />
             Hide unseen trainer Pokémon in battle overlay (show &ldquo;?&rdquo; until sent out)
+          </label>
+
+          <label className="mt-2 flex items-center gap-2 rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2 text-xs text-slate-300">
+            <input
+              type="checkbox"
+              disabled={Boolean(busy)}
+              checked={settings.defaultBattleStyleSet ?? true}
+              onChange={(e) =>
+                void runAction("Saving default battle style preference...", async () => {
+                  await api.saveSettings({
+                    ...settings,
+                    defaultBattleStyleSet: e.target.checked,
+                  });
+                })
+              }
+            />
+            Default new runs to Battle Style: Set (applied automatically once on entering the
+            overworld)
           </label>
         </section>
 

@@ -22,6 +22,7 @@ import {
   decodeFireRedBagPockets,
   readFireRedItemQuantity,
 } from "./gen3/items.ts";
+import { decodeFireRedBattleStyle, patchFireRedBattleStyle } from "./gen3/options.ts";
 import { PlatinumLiveAssembler } from "./gen4/decoder.ts";
 import {
   PLATINUM_RARE_CANDY_ID,
@@ -33,6 +34,7 @@ import {
   readPlatinumItemQuantity,
   serializeBagWriteCommand,
 } from "./gen4/items.ts";
+import { decodePlatinumBattleStyle, patchPlatinumBattleStyle } from "./gen4/options.ts";
 import { loadPlatinumRomProfile, type PlatinumRomProfile } from "./gen4/platinum-profile.ts";
 import { inspectRomHeader, type RomHeaderInfo } from "./rom.ts";
 
@@ -105,6 +107,38 @@ export interface GameBagAdapter {
     expectedBagHash: string,
     patches: readonly BagPocketPatch[],
   ): string;
+}
+
+export type GameBattleStyle = "shift" | "set";
+
+export interface OptionsPatchResult {
+  readonly rawU16: number;
+  readonly changed: boolean;
+}
+
+export interface GameOptionsAdapter {
+  decodeBattleStyle(optionsBytes: Uint8Array): GameBattleStyle;
+  patchBattleStyle(optionsBytes: Uint8Array, style: GameBattleStyle): OptionsPatchResult;
+  serializeWriteCommand(
+    reqId: string,
+    expectedEpoch: number,
+    expectedOptionsHash: string,
+    rawU16: number,
+  ): string;
+}
+
+export function serializeOptionsWriteCommand(
+  reqId: string,
+  expectedEpoch: number,
+  expectedOptionsHash: string,
+  rawU16: number,
+): string {
+  if (!Number.isInteger(rawU16) || rawU16 < 0 || rawU16 > 0xffff) {
+    throw new Error(`Invalid options u16 value: ${rawU16}`);
+  }
+  const safeReqId = reqId.replaceAll(/[^a-zA-Z0-9_-]/g, "");
+  const safeHash = expectedOptionsHash.replaceAll(/[^a-zA-Z0-9_-]/g, "");
+  return `WRITE_OPTIONS:${safeReqId}|${expectedEpoch}|${safeHash}|${rawU16}`;
 }
 
 export const SUPPORTED_LIVE_GAMES_LABEL =
@@ -242,8 +276,28 @@ export function createLiveAssembler(
     : new FireRedLiveAssembler(isFireRedProfile(romProfile) ? romProfile : null, traceObserver);
 }
 
+const PLATINUM_OPTIONS_ADAPTER: GameOptionsAdapter = {
+  decodeBattleStyle: decodePlatinumBattleStyle,
+  patchBattleStyle: patchPlatinumBattleStyle,
+  serializeWriteCommand: serializeOptionsWriteCommand,
+};
+
+const FIRERED_OPTIONS_ADAPTER: GameOptionsAdapter = {
+  decodeBattleStyle: decodeFireRedBattleStyle,
+  patchBattleStyle: patchFireRedBattleStyle,
+  serializeWriteCommand: serializeOptionsWriteCommand,
+};
+
 export function getGameBagAdapter(profileId: MemoryProfileId | null): GameBagAdapter | null {
   if (profileId === "cpud_rev0") return PLATINUM_BAG_ADAPTER;
   if (profileId === "bprd_rev0") return FIRERED_BAG_ADAPTER;
+  return null;
+}
+
+export function getGameOptionsAdapter(
+  profileId: MemoryProfileId | null,
+): GameOptionsAdapter | null {
+  if (profileId === "cpud_rev0") return PLATINUM_OPTIONS_ADAPTER;
+  if (profileId === "bprd_rev0") return FIRERED_OPTIONS_ADAPTER;
   return null;
 }

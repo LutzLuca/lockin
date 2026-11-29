@@ -27,6 +27,7 @@ import type {
   UpdateSyncRulesInput,
 } from "@lockin/domain";
 import { Effect, Layer, ManagedRuntime } from "effect";
+import { AutoBattleStyleController } from "./battle-style-auto.ts";
 import { BizHawkSession, createIdleSessionStatus } from "./bizhawk.ts";
 import { LockinDb, type LockinDbService } from "./db.ts";
 import { DebugTraceRecorder, type DebugTraceExport } from "./debug-trace.ts";
@@ -91,6 +92,7 @@ export class LockinService {
   readonly #starterCandyGrantedInSession = new Set<string>();
   readonly #starterCandyFailedAttempts = new Set<string>();
   readonly #starterCandyInFlight = new Set<string>();
+  readonly #autoBattleStyle: AutoBattleStyleController;
   readonly #soulLink: SoulLinkManager;
 
   constructor(dataDir: string) {
@@ -101,6 +103,12 @@ export class LockinService {
       Layer.orDie,
     );
     this.#runtime = ManagedRuntime.make(dbLayer);
+    this.#autoBattleStyle = new AutoBattleStyleController({
+      hasPersisted: (attemptId) => this.#runDb((db) => db.hasBattleStyleSetApplied(attemptId)),
+      markPersisted: (attemptId, atMs) =>
+        this.#runDb((db) => db.markBattleStyleSetApplied(attemptId, atMs)),
+      enqueueRamOp: (fn) => this.#serializeBagOp(fn),
+    });
     this.#soulLink = new SoulLinkManager({
       runDb: (fn) => this.#runDb(fn),
       getActiveLiveContext: () => ({
@@ -453,7 +461,9 @@ export class LockinService {
   }
 
   async saveSettings(settings: ToolSettings): Promise<ToolSettings> {
-    return this.#runDb((db) => db.saveToolSettings(settings));
+    const saved = await this.#runDb((db) => db.saveToolSettings(settings));
+    this.#autoBattleStyle.setDefaultEnabled(saved.defaultBattleStyleSet !== false);
+    return saved;
   }
 
   async checkToolStatus(): Promise<ToolStatus> {
@@ -760,6 +770,7 @@ export class LockinService {
             this.#activeEvents = [];
             this.#starterCandyGrantedInSession.clear();
             this.#starterCandyFailedAttempts.clear();
+            this.#autoBattleStyle.onSessionEnded();
             this.#sessionReserved = false;
             this.#publishGameState(null);
             this.#publishTrackerView(null);
@@ -774,6 +785,7 @@ export class LockinService {
             await this.#runDb((db) => db.markStarterRareCandiesGranted(attempt.id, atMs));
             this.#starterCandyPersistedAttempts.add(attempt.id);
           }
+          await this.#autoBattleStyle.onCheckpointSaved(attempt.id, atMs);
         },
         onRamSnapshot: (snapshot) => {
           if (!assembler || this.#activeSession !== session) return;
@@ -790,6 +802,7 @@ export class LockinService {
               fp === this.#lastGameStateFingerprint
             ) {
               this.#maybeAutoGrantStarterRareCandies(attempt.id, decoded);
+              this.#maybeAutoApplyDefaultBattleStyle(attempt.id, decoded);
               return;
             }
             if (detector) {
@@ -797,6 +810,7 @@ export class LockinService {
             }
             this.#publishGameState(decoded, fp);
             this.#maybeAutoGrantStarterRareCandies(attempt.id, decoded);
+            this.#maybeAutoApplyDefaultBattleStyle(attempt.id, decoded);
           }
         },
         onPcBoxesDelta: (delta) => {
@@ -863,6 +877,11 @@ export class LockinService {
               ...(initialSuppressedSlots !== undefined ? { initialSuppressedSlots } : {}),
             });
           }
+          await this.#autoBattleStyle.prepareAttemptSession({
+            attemptId: attempt.id,
+            isFreshAttempt: attempt.latestCheckpointPath === null && existingEvents.length === 0,
+            defaultEnabled: settings.defaultBattleStyleSet !== false,
+          });
           this.#activeSession = session;
           this.#activeAttemptId = attempt.id;
           this.#activeDetector = detector;
@@ -887,6 +906,7 @@ export class LockinService {
         this.#activeDetector = null;
         this.#activeRomProfile = null;
         this.#activeEvents = [];
+        this.#autoBattleStyle.onSessionEnded();
         this.#publishTrackerView(null);
       }
       this.#sessionReserved = false;
@@ -1076,6 +1096,25 @@ export class LockinService {
       });
   }
 
+  #maybeAutoApplyDefaultBattleStyle(attemptId: string, state: LiveGameState): void {
+    const session = this.#activeSession;
+    if (!session || this.#activeAttemptId !== attemptId) {
+      return;
+    }
+    void this.#autoBattleStyle.maybeApply({
+      attemptId,
+      state,
+      profileId: session.status.memoryProfile,
+      isSessionActive: () =>
+        this.#activeSession === session &&
+        this.#activeAttemptId === attemptId &&
+        session.status.state === "connected" &&
+        !session.status.restoreFailed,
+      readOptions: () => session.readOptions(),
+      writeOptionsCommand: (buildCommand) => session.writeOptionsCommand(buildCommand),
+    });
+  }
+
   async closeSession(saveBeforeClose = false): Promise<void> {
     if (saveBeforeClose) {
       await this.#bagOpChain.catch(() => undefined);
@@ -1092,6 +1131,7 @@ export class LockinService {
       this.#activeEvents = [];
       this.#starterCandyGrantedInSession.clear();
       this.#starterCandyFailedAttempts.clear();
+      this.#autoBattleStyle.onSessionEnded();
       this.#sessionReserved = false;
       this.#publishGameState(null);
       this.#publishTrackerView(null);

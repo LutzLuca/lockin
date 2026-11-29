@@ -213,7 +213,8 @@ const makeLockinDb = Effect.gen(function* () {
         'randomizerJarPath',
         'javaPath',
         'syncServerUrl',
-        'hideUnseenTrainerPokemon'
+        'hideUnseenTrainerPokemon',
+        'defaultBattleStyleSet'
       )
     `,
   });
@@ -767,6 +768,7 @@ const makeLockinDb = Effect.gen(function* () {
         javaPath: map.get("javaPath") ?? "java",
         syncServerUrl: map.get("syncServerUrl") ?? DEFAULT_SYNC_SERVER_URL,
         hideUnseenTrainerPokemon: map.get("hideUnseenTrainerPokemon") !== "false",
+        defaultBattleStyleSet: map.get("defaultBattleStyleSet") !== "false",
       };
     }),
   );
@@ -788,6 +790,7 @@ const makeLockinDb = Effect.gen(function* () {
             "hideUnseenTrainerPokemon",
             settings.hideUnseenTrainerPokemon === false ? "false" : "true",
           ],
+          ["defaultBattleStyleSet", settings.defaultBattleStyleSet === false ? "false" : "true"],
         ];
         for (const [key, value] of entries) {
           if (value === null || value.trim().length === 0) {
@@ -1192,6 +1195,16 @@ const makeLockinDb = Effect.gen(function* () {
     ON CONFLICT(key) DO UPDATE SET value = excluded.value
   `;
 
+  const hasBattleStyleSetApplied = (attemptId: string) =>
+    selectSettingByKey(`battleStyleSet:${attemptId}`).pipe(Effect.map(Option.isSome));
+
+  const markBattleStyleSetApplied = (attemptId: string, atMs: number) =>
+    sql`
+      INSERT INTO settings (key, value)
+      VALUES (${`battleStyleSet:${attemptId}`}, ${String(atMs)})
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value
+    `.pipe(Effect.asVoid);
+
   return {
     initSchema,
     getToolSettings,
@@ -1233,6 +1246,8 @@ const makeLockinDb = Effect.gen(function* () {
     deleteSyncRoom,
     hasStarterRareCandiesGranted,
     markStarterRareCandiesGranted,
+    hasBattleStyleSetApplied,
+    markBattleStyleSetApplied,
   } as const;
 });
 

@@ -100,6 +100,34 @@ describe("BizHawk bridge schema, wire framing & preference persistence", () => {
     if (Option.isSome(restoreFail)) {
       expect(restoreFail.value.type).toBe("checkpoint_restore_failed");
     }
+
+    const optionsDataPayload =
+      '{"type":"options_data","reqId":"opt_1","epoch":2,"optionsHash":"abcd","canEdit":true,"reason":null,"optionsB64":"AQA="}';
+    const optionsData = parseBizHawkBridgeLine(
+      `${Buffer.byteLength(optionsDataPayload, "utf8")} ${optionsDataPayload}`,
+    );
+    expect(Option.isSome(optionsData)).toBe(true);
+    if (Option.isSome(optionsData)) {
+      expect(optionsData.value).toEqual({
+        type: "options_data",
+        reqId: "opt_1",
+        epoch: 2,
+        optionsHash: "abcd",
+        canEdit: true,
+        reason: null,
+        optionsB64: "AQA=",
+      });
+    }
+
+    const optionsErrPayload =
+      '{"type":"options_error","reqId":"opt_2","message":"Rejected Options write outside Battle Style bit."}';
+    const optionsErr = parseBizHawkBridgeLine(
+      `${Buffer.byteLength(optionsErrPayload, "utf8")} ${optionsErrPayload}`,
+    );
+    expect(Option.isSome(optionsErr)).toBe(true);
+    if (Option.isSome(optionsErr)) {
+      expect(optionsErr.value.type).toBe("options_error");
+    }
   });
 
   it("incrementally decodes split, coalesced, UTF-8, and RAM snapshot length-prefixed frames", () => {

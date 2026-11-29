@@ -1,0 +1,263 @@
+import type { LiveGameState, MemoryProfileId } from "@lockin/domain";
+import { describe, expect, it } from "@effect/vitest";
+import { AutoBattleStyleController } from "./battle-style-auto.ts";
+import type { BizHawkOptionsReadResult } from "./bizhawk.ts";
+
+function u16Buf(value: number): Buffer {
+  const buf = Buffer.alloc(2);
+  buf.writeUInt16LE(value, 0);
+  return buf;
+}
+
+function makeLiveState(
+  profile: MemoryProfileId,
+  overrides: Partial<LiveGameState> = {},
+): LiveGameState {
+  return {
+    profile,
+    epoch: 1,
+    seq: 1,
+    frame: 600,
+    updatedAtMs: 1_700_000_000_000,
+    scene: "overworld",
+    trainer: { tid: 12345, sid: 54321, badges: 0, badgeCount: 0 },
+    location: { mapHeaderId: 1, locationId: 1, name: "Home", settled: true },
+    hasPokeballs: false,
+    party: [],
+    boxedCount: 0,
+    currentBox: 0,
+    boxedPokemon: [],
+    battle: null,
+    warning: null,
+    ...overrides,
+  };
+}
+
+function createHarness() {
+  const persisted = new Set<string>();
+  const controller = new AutoBattleStyleController({
+    hasPersisted: (id) => Promise.resolve(persisted.has(id)),
+    markPersisted: (id) => {
+      persisted.add(id);
+      return Promise.resolve();
+    },
+    enqueueRamOp: (fn) => fn(),
+  });
+  return { persisted, controller };
+}
+
+describe("AutoBattleStyleController", () => {
+  it.each([
+    { profile: "bprd_rev0" as const, initial: 0x0102, expected: 0x0302 },
+    { profile: "cpud_rev0" as const, initial: 0x0001, expected: 0x0041 },
+  ])(
+    "applies Set mode once on the first safe overworld frame for $profile without fighting later edits",
+    async ({ profile, initial, expected }) => {
+      const { persisted, controller } = createHarness();
+      const attemptId = `att-${profile}`;
+      let ramOptions = initial;
+      let readCount = 0;
+      const writes: string[] = [];
+
+      await controller.prepareAttemptSession({
+        attemptId,
+        isFreshAttempt: true,
+        defaultEnabled: true,
+      });
+
+      const runFrame = (state: LiveGameState, canEdit = true) =>
+        controller.maybeApply({
+          attemptId,
+          state,
+          profileId: profile,
+          isSessionActive: () => true,
+          readOptions: () => {
+            readCount += 1;
+            return Promise.resolve<BizHawkOptionsReadResult>({
+              epoch: 2,
+              optionsHash: `h_${ramOptions}`,
+              canEdit,
+              reason: canEdit ? null : "Close menus first.",
+              optionsBytes: u16Buf(ramOptions),
+            });
+          },
+          writeOptionsCommand: (buildCommand) => {
+            const cmd = buildCommand("opt_1");
+            writes.push(cmd);
+            const rawVal = Number(cmd.split("|")[3]);
+            ramOptions = rawVal;
+            return Promise.resolve<BizHawkOptionsReadResult>({
+              epoch: 2,
+              optionsHash: `h_${ramOptions}`,
+              canEdit: true,
+              reason: null,
+              optionsBytes: u16Buf(ramOptions),
+            });
+          },
+        });
+
+      // Title/boot frames do not trigger reads or writes.
+      await runFrame(makeLiveState(profile, { scene: "title", trainer: null }));
+      expect(readCount).toBe(0);
+      expect(writes).toEqual([]);
+
+      // First overworld frame while intro script/dialogue is still active -> defers cleanly.
+      await runFrame(makeLiveState(profile), false);
+      expect(readCount).toBe(1);
+      expect(writes).toEqual([]);
+
+      // Next safe overworld frame applies Set mode via CAS write.
+      await runFrame(makeLiveState(profile), true);
+      expect(readCount).toBe(2);
+      expect(writes).toEqual([`WRITE_OPTIONS:opt_1|2|h_${initial}|${expected}`]);
+      expect(ramOptions).toBe(expected);
+
+      // Player later switches back to Shift manually in-game; Lockin must NOT fight them.
+      ramOptions = initial;
+      await runFrame(makeLiveState(profile), true);
+      expect(readCount).toBe(2);
+      expect(writes).toHaveLength(1);
+      expect(ramOptions).toBe(initial);
+
+      // Checkpoint save persists the one-shot marker; relaunch never re-applies.
+      await controller.onCheckpointSaved(attemptId, 1_700_000_010_000);
+      expect(persisted.has(attemptId)).toBe(true);
+      controller.onSessionEnded();
+
+      await controller.prepareAttemptSession({
+        attemptId,
+        isFreshAttempt: true,
+        defaultEnabled: true,
+      });
+      await runFrame(makeLiveState(profile), true);
+      expect(readCount).toBe(2);
+      expect(writes).toHaveLength(1);
+    },
+  );
+
+  it("does not burn the one-shot marker on Close Without Saving and retries after transient write errors", async () => {
+    const { persisted, controller } = createHarness();
+    const attemptId = "att-fresh";
+    let failWriteOnce = true;
+    let writeCalls = 0;
+
+    await controller.prepareAttemptSession({
+      attemptId,
+      isFreshAttempt: true,
+      defaultEnabled: true,
+    });
+
+    const runFrame = () =>
+      controller.maybeApply({
+        attemptId,
+        state: makeLiveState("cpud_rev0"),
+        profileId: "cpud_rev0",
+        isSessionActive: () => true,
+        readOptions: () =>
+          Promise.resolve({
+            epoch: 1,
+            optionsHash: "abc",
+            canEdit: true,
+            reason: null,
+            optionsBytes: u16Buf(0x0001),
+          }),
+        writeOptionsCommand: () => {
+          writeCalls += 1;
+          if (failWriteOnce) {
+            failWriteOnce = false;
+            return Promise.reject(new Error("Options changed in-game before update applied."));
+          }
+          return Promise.resolve({
+            epoch: 1,
+            optionsHash: "def",
+            canEdit: true,
+            reason: null,
+            optionsBytes: u16Buf(0x0041),
+          });
+        },
+      });
+
+    // First attempt hits transient CAS mismatch -> retries on next frame.
+    await runFrame();
+    expect(writeCalls).toBe(1);
+    await runFrame();
+    expect(writeCalls).toBe(2);
+
+    // Close Without Saving: marker is NOT persisted, so fresh relaunch applies Set again.
+    controller.onSessionEnded();
+    expect(persisted.has(attemptId)).toBe(false);
+
+    await controller.prepareAttemptSession({
+      attemptId,
+      isFreshAttempt: true,
+      defaultEnabled: true,
+    });
+    await runFrame();
+    expect(writeCalls).toBe(3);
+  });
+
+  it("never touches existing runs, disabled settings, or runs already in Set mode", async () => {
+    const { controller } = createHarness();
+    let reads = 0;
+    let writes = 0;
+
+    const invoke = (attemptId: string, optionsValue: number) =>
+      controller.maybeApply({
+        attemptId,
+        state: makeLiveState("bprd_rev0"),
+        profileId: "bprd_rev0",
+        isSessionActive: () => true,
+        readOptions: () => {
+          reads += 1;
+          return Promise.resolve({
+            epoch: 1,
+            optionsHash: "h",
+            canEdit: true,
+            reason: null,
+            optionsBytes: u16Buf(optionsValue),
+          });
+        },
+        writeOptionsCommand: () => {
+          writes += 1;
+          return Promise.resolve({
+            epoch: 1,
+            optionsHash: "h2",
+            canEdit: true,
+            reason: null,
+            optionsBytes: u16Buf(optionsValue),
+          });
+        },
+      });
+
+    // Existing run (already has checkpoint or recorded events) -> untouched.
+    await controller.prepareAttemptSession({
+      attemptId: "att-existing",
+      isFreshAttempt: false,
+      defaultEnabled: true,
+    });
+    await invoke("att-existing", 0x0000);
+    expect(reads).toBe(0);
+    expect(writes).toBe(0);
+
+    // Setting disabled -> untouched.
+    await controller.prepareAttemptSession({
+      attemptId: "att-disabled",
+      isFreshAttempt: true,
+      defaultEnabled: false,
+    });
+    await invoke("att-disabled", 0x0000);
+    expect(reads).toBe(0);
+    expect(writes).toBe(0);
+
+    // Fresh run already in Set mode -> reads once, performs zero writes, stops polling.
+    await controller.prepareAttemptSession({
+      attemptId: "att-already-set",
+      isFreshAttempt: true,
+      defaultEnabled: true,
+    });
+    await invoke("att-already-set", 0x0200);
+    await invoke("att-already-set", 0x0200);
+    expect(reads).toBe(1);
+    expect(writes).toBe(0);
+  });
+});

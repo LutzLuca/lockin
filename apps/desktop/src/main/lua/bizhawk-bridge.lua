@@ -54,6 +54,8 @@ local CPUD_TASK_ENCOUNTER = 0x02050BD5
 local CPUD_TASK_BATTLE_RUN = 0x02050B19
 local PARTY_PAGE_SIZE = 0x598
 local PARTY_STRUCT_SIZE = 0x590
+local CPUD_OPTIONS_BYTE_SIZE = 2
+local CPUD_BATTLE_STYLE_MASK = 0x0040
 local BAG_MEDICINE_OFFSET = 0x51C
 local BAG_MEDICINE_SLOTS = 40
 local BAG_BERRIES_OFFSET = 0x5BC
@@ -104,6 +106,40 @@ local function base64Encode(data)
     i = i + 3
   end
   return table.concat(out)
+end
+
+-- Avoid BizHawk's deprecated `bit` library: in BizHawk 2.9+/Lua 5.4 every `bit.bxor` call
+-- logs a deprecation warning to the Lua Console and progressively tanks FPS under turbo.
+local nativeBxor16 = nil
+do
+  local okLoad, chunk = pcall(load, "return function(a, b) return (a % 65536) ~ (b % 65536) end")
+  if okLoad and type(chunk) == "function" then
+    local okRun, fn = pcall(chunk)
+    if okRun and type(fn) == "function" then
+      nativeBxor16 = fn
+    end
+  end
+end
+
+local function bxor16(a, b)
+  if nativeBxor16 then
+    return nativeBxor16(a, b)
+  end
+  local x = a % 65536
+  local y = b % 65536
+  local res = 0
+  local p = 1
+  for _ = 1, 16 do
+    local xb = x % 2
+    local yb = y % 2
+    if xb ~= yb then
+      res = res + p
+    end
+    x = math.floor(x / 2)
+    y = math.floor(y / 2)
+    p = p * 2
+  end
+  return res
 end
 
 local function escapeJson(str)
@@ -273,6 +309,8 @@ local function validateSaveData(saveAddr)
   if r32(pages) ~= 0 or r32(pages + 4) ~= 0x64 or r32(pages + 16) ~= 1 or r32(pages + 32) ~= 2 then
     return nil
   end
+  local p1Size = r32(pages + 1 * 16 + 4)
+  local p1Off = r32(pages + 1 * 16 + 8)
   local p2Size = r32(pages + 2 * 16 + 4)
   local p2Off = r32(pages + 2 * 16 + 8)
   local p3Size = r32(pages + 3 * 16 + 4)
@@ -286,7 +324,9 @@ local function validateSaveData(saveAddr)
   local p37Block = r16(pages + 37 * 16 + 14)
 
   if
-    p2Size ~= PARTY_PAGE_SIZE
+    p1Size == nil
+    or p1Size < 0x2C
+    or p2Size ~= PARTY_PAGE_SIZE
     or p3Size == nil
     or p3Size < 0x770
     or p6Size ~= 0xA8
@@ -297,11 +337,13 @@ local function validateSaveData(saveAddr)
     return nil
   end
   if
-    p2Off == nil
+    p1Off == nil
+    or p2Off == nil
     or p3Off == nil
     or p6Off == nil
     or p20Off == nil
     or p37Off == nil
+    or (p1Off + p1Size) > SAVE_BODY_SIZE
     or (p2Off + p2Size) > SAVE_BODY_SIZE
     or (p3Off + p3Size) > SAVE_BODY_SIZE
     or (p6Off + p6Size) > SAVE_BODY_SIZE
@@ -311,13 +353,15 @@ local function validateSaveData(saveAddr)
     return nil
   end
 
+  local optionsAddr = saveAddr + 0x14 + p1Off
   local partyAddr = saveAddr + 0x14 + p2Off
   local bagAddr = saveAddr + 0x14 + p3Off
   local locAddr = saveAddr + 0x14 + p6Off
   local recordsAddr = saveAddr + 0x14 + p20Off
   local pcAddr = saveAddr + 0x14 + p37Off
   if
-    not isRamPtr(partyAddr, PARTY_STRUCT_SIZE)
+    not isRamPtr(optionsAddr, 0x2C)
+    or not isRamPtr(partyAddr, PARTY_STRUCT_SIZE)
     or not isRamPtr(bagAddr, 0x770)
     or not isRamPtr(locAddr, 0xA8)
     or not isRamPtr(recordsAddr, 0x1C4)
@@ -328,6 +372,7 @@ local function validateSaveData(saveAddr)
 
   return {
     save = saveAddr,
+    options = optionsAddr,
     party = partyAddr,
     bag = bagAddr,
     loc = locAddr,
@@ -927,44 +972,13 @@ local BPRD_TEACHY_TV_CODE_START = 0x0815A840
 local BPRD_TEACHY_TV_CODE_END = 0x0815C000
 local BPRD_BAG_BASE_OFFSET = 0x310
 local BPRD_BAG_BYTE_SIZE = 0x2E8
+local BPRD_OPTIONS_SB2_OFFSET = 0x14
+local BPRD_OPTIONS_BYTE_SIZE = 2
+local BPRD_BATTLE_STYLE_MASK = 0x0200
 local BPRD_BOX_SIZE = 2400
 local BPRD_BOX_COUNT = 14
 local BPRD_BOX_NAMES_OFFSET = 0x8344
 local BPRD_BOX_NAMES_SIZE = 14 * 9
-
--- Avoid BizHawk's deprecated `bit` library: in BizHawk 2.9+/Lua 5.4 every `bit.bxor` call
--- logs a deprecation warning to the Lua Console and progressively tanks FPS under turbo.
-local nativeBxor16 = nil
-do
-  local okLoad, chunk = pcall(load, "return function(a, b) return (a % 65536) ~ (b % 65536) end")
-  if okLoad and type(chunk) == "function" then
-    local okRun, fn = pcall(chunk)
-    if okRun and type(fn) == "function" then
-      nativeBxor16 = fn
-    end
-  end
-end
-
-local function bxor16(a, b)
-  if nativeBxor16 then
-    return nativeBxor16(a, b)
-  end
-  local x = a % 65536
-  local y = b % 65536
-  local res = 0
-  local p = 1
-  for _ = 1, 16 do
-    local xb = x % 2
-    local yb = y % 2
-    if xb ~= yb then
-      res = res + p
-    end
-    x = math.floor(x / 2)
-    y = math.floor(y / 2)
-    p = p * 2
-  end
-  return res
-end
 
 local function ensureGbaDomains()
   if gbaDomainsReady then
@@ -1087,6 +1101,7 @@ local function validateBprdSaveData()
     sb2 = sb2,
     pc = pc,
     bag = sb1 + BPRD_BAG_BASE_OFFSET,
+    options = sb2 + BPRD_OPTIONS_SB2_OFFSET,
     keyLo = encKey % 65536,
   }
 end
@@ -1585,9 +1600,10 @@ local function pollBprdFrame(frame, overrideReason)
   end
 end
 
-local function resolveCpudBagContext()
+local function resolveCpudBagContext(actionLabel)
+  local action = actionLabel or "editing the Bag"
   if memoryProfile ~= "cpud_rev0" then
-    return nil, false, "Bag editing is only supported for German Platinum (CPUD rev 0)."
+    return nil, false, "Safe RAM writes are only supported for German Platinum (CPUD rev 0)."
   end
   if not ensureMainRam() then
     return nil, false, "Main RAM domain is not ready yet."
@@ -1597,7 +1613,7 @@ local function resolveCpudBagContext()
   local topApp = r32(CPUD_TOP_APP_PTR)
   local saveLayout = validateSaveData(saveAddr)
   if not saveLayout then
-    return nil, false, "Load your save in BizHawk before editing the Bag."
+    return nil, false, "Load your save in BizHawk before " .. action .. "."
   end
   local fieldActive = isRamPtr(topApp, 0x24)
     and isRamPtr(fieldAddr, 0xC4)
@@ -1605,17 +1621,17 @@ local function resolveCpudBagContext()
     and r32(topApp + 0x1C) == fieldAddr
     and r32(fieldAddr + 0x0C) == saveAddr
   if not fieldActive then
-    return saveLayout, false, "Enter the overworld before editing the Bag."
+    return saveLayout, false, "Enter the overworld before " .. action .. "."
   end
   local battle = inspectBattle(saveLayout, fieldAddr)
   if battle ~= nil then
-    return saveLayout, false, "Finish the current battle before editing the Bag."
+    return saveLayout, false, "Finish the current battle before " .. action .. "."
   end
   local runningFieldMap = r32(fieldAddr + 0x68) or 0
   local mgr = r32(fieldAddr)
   local task = r32(fieldAddr + 0x10) or 0
   if not isRamPtr(mgr, 0x10) then
-    return saveLayout, false, "Wait until the overworld finishes loading before editing the Bag."
+    return saveLayout, false, "Wait until the overworld finishes loading before " .. action .. "."
   end
   local parentApp = r32(mgr) or 0
   local childApp = r32(mgr + 4) or 0
@@ -1629,7 +1645,7 @@ local function resolveCpudBagContext()
     or killing ~= 0
     or task ~= 0
   then
-    return saveLayout, false, "Close in-game menus, shops, or dialogues before editing the Bag."
+    return saveLayout, false, "Close in-game menus, shops, or dialogues before " .. action .. "."
   end
   return saveLayout, true, nil
 end
@@ -1650,16 +1666,17 @@ local ALLOWED_BPRD_BAG_POCKETS = {
   [0x23C] = { capacity = 43, maxQty = 999 }, -- Berries
 }
 
-local function resolveBprdBagContext()
+local function resolveBprdBagContext(actionLabel)
+  local action = actionLabel or "editing the Bag"
   if memoryProfile ~= "bprd_rev0" then
-    return nil, false, "Bag editing is only supported for German Platinum (CPUD rev 0) and German FireRed (BPRD rev 0)."
+    return nil, false, "Safe RAM writes are only supported for German Platinum (CPUD rev 0) and German FireRed (BPRD rev 0)."
   end
   if not ensureGbaDomains() then
     return nil, false, "GBA RAM domains are not ready yet."
   end
   local saveLayout = validateBprdSaveData()
   if not saveLayout then
-    return nil, false, "Load your save in BizHawk before editing the Bag."
+    return nil, false, "Load your save in BizHawk before " .. action .. "."
   end
   local cb1 = gr32(BPRD_MAIN_ADDR) or 0
   local cb2 = gr32(BPRD_MAIN_ADDR + 4) or 0
@@ -1669,7 +1686,7 @@ local function resolveBprdBagContext()
   local questLogState = gr8(BPRD_QUEST_LOG_STATE) or 0
   if questLogState == 2 or questLogState == 3 then
     -- Suppress replay SaveBlock1 contents during Quest Log flashback.
-    return nil, false, "Finish the Quest Log recap before editing the Bag."
+    return nil, false, "Finish the Quest Log recap before " .. action .. "."
   end
   local isBattleCb = inBattleBit
     or cb1 == BPRD_CB1_BATTLE_MAIN
@@ -1678,16 +1695,16 @@ local function resolveBprdBagContext()
     or cb2 == BPRD_CB2_INIT_BATTLE_INT
     or cb2 == BPRD_CB2_HANDLE_START_BATTLE
   if isBprdTeachyTvActive(cb2, savedCb, isBattleCb) then
-    return nil, false, "Finish the Teachy TV tutorial before editing the Bag."
+    return nil, false, "Finish the Teachy TV tutorial before " .. action .. "."
   end
   if isBprdOldManTutorialActive(isBattleCb) then
-    return nil, false, "Finish the catching tutorial before editing the Bag."
+    return nil, false, "Finish the catching tutorial before " .. action .. "."
   end
   if isBprdHelpSystemActive() then
-    return saveLayout, false, "Close the Help screen before editing the Bag."
+    return saveLayout, false, "Close the Help screen before " .. action .. "."
   end
   if isBattleCb then
-    return saveLayout, false, "Finish the current battle before editing the Bag."
+    return saveLayout, false, "Finish the current battle before " .. action .. "."
   end
   if
     cb2 == BPRD_CB2_INIT_TITLE
@@ -1696,10 +1713,10 @@ local function resolveBprdBagContext()
     or cb2 == BPRD_CB2_MAIN_MENU
     or not bprdInGame
   then
-    return saveLayout, false, "Enter the overworld before editing the Bag."
+    return saveLayout, false, "Enter the overworld before " .. action .. "."
   end
   if cb1 ~= BPRD_CB1_OVERWORLD or cb2 ~= BPRD_CB2_OVERWORLD then
-    return saveLayout, false, "Close in-game menus, shops, or dialogues before editing the Bag."
+    return saveLayout, false, "Close in-game menus, shops, or dialogues before " .. action .. "."
   end
   local controlsLocked = (gr8(BPRD_LOCK_FIELD_CONTROLS) or 1) ~= 0
   local globalCtxStatus = gr8(BPRD_SCRIPT_CTX_STATUS) or 0
@@ -1722,7 +1739,7 @@ local function resolveBprdBagContext()
     or bagOpen
     or hasActiveBprdTask(BPRD_BLOCKING_BAG_TASKS)
   then
-    return saveLayout, false, "Close in-game menus, shops, or dialogues before editing the Bag."
+    return saveLayout, false, "Close in-game menus, shops, or dialogues before " .. action .. "."
   end
   return saveLayout, true, nil
 end
@@ -1905,6 +1922,128 @@ local function handleWriteBag(payload)
   sendBagData(reqId, bagBin, bagHash, bagKey, okEdit, msg)
 end
 
+local function readOptionsContextForActiveProfile()
+  if memoryProfile == "cpud_rev0" then
+    local saveLayout, canEdit, reason = resolveCpudBagContext("updating Options")
+    if not saveLayout then
+      return nil, nil, false, reason
+    end
+    local optionsBin = readBytes(saveLayout.options, CPUD_OPTIONS_BYTE_SIZE)
+    local optionsHash = hashRegion(saveLayout.options, CPUD_OPTIONS_BYTE_SIZE)
+    return optionsBin, (optionsHash ~= "" and optionsHash or nil), canEdit, reason
+  elseif memoryProfile == "bprd_rev0" then
+    local saveLayout, canEdit, reason = resolveBprdBagContext("updating Options")
+    if not saveLayout then
+      return nil, nil, false, reason
+    end
+    local optionsBin = gReadBytes(saveLayout.options, BPRD_OPTIONS_BYTE_SIZE)
+    local optionsHash = gHashRegion(saveLayout.options, BPRD_OPTIONS_BYTE_SIZE)
+    return optionsBin, (optionsHash ~= "" and optionsHash or nil), canEdit, reason
+  end
+  return nil, nil, false, "Options updates are not supported for this ROM."
+end
+
+local function sendOptionsData(reqId, optionsBin, optionsHash, canEdit, reason)
+  local optionsHashJson = optionsHash and ('"' .. escapeJson(optionsHash) .. '"') or "null"
+  local reasonJson = reason and ('"' .. escapeJson(reason) .. '"') or "null"
+  sendJson(
+    '{"type":"options_data","reqId":"'
+      .. escapeJson(reqId)
+      .. '","epoch":'
+      .. tostring(epoch)
+      .. ',"optionsHash":'
+      .. optionsHashJson
+      .. ',"canEdit":'
+      .. (canEdit and "true" or "false")
+      .. ',"reason":'
+      .. reasonJson
+      .. ',"optionsB64":'
+      .. jsonStrOrNull(optionsBin)
+      .. "}"
+  )
+end
+
+local function sendOptionsError(reqId, message)
+  sendJson(
+    '{"type":"options_error","reqId":"'
+      .. escapeJson(reqId)
+      .. '","message":"'
+      .. escapeJson(message)
+      .. '"}'
+  )
+end
+
+local function handleWriteOptions(payload)
+  local sep1 = payload:find("|", 1, true)
+  if not sep1 then
+    return
+  end
+  local reqId = payload:sub(1, sep1 - 1)
+  local sep2 = payload:find("|", sep1 + 1, true)
+  local sep3 = sep2 and payload:find("|", sep2 + 1, true) or nil
+  if not sep2 or not sep3 then
+    sendOptionsError(reqId, "Malformed Options write command.")
+    return
+  end
+  local expectedEpoch = tonumber(payload:sub(sep1 + 1, sep2 - 1))
+  local expectedOptionsHash = payload:sub(sep2 + 1, sep3 - 1)
+  local rawStr = payload:sub(sep3 + 1)
+  local newVal = rawStr:match("^%d+$") and tonumber(rawStr) or nil
+  if newVal == nil or newVal < 0 or newVal > 0xFFFF then
+    sendOptionsError(reqId, "Rejected invalid Options bitfield value.")
+    return
+  end
+
+  local isBprd = memoryProfile == "bprd_rev0"
+  local saveLayout, canEdit, reason
+  if isBprd then
+    saveLayout, canEdit, reason = resolveBprdBagContext("updating Options")
+  else
+    saveLayout, canEdit, reason = resolveCpudBagContext("updating Options")
+  end
+  if not saveLayout or not canEdit then
+    sendOptionsError(reqId, reason or "Cannot update Options right now.")
+    return
+  end
+
+  if expectedEpoch == nil or expectedEpoch ~= epoch then
+    sendOptionsError(reqId, "Savestate changed before Options update applied.")
+    return
+  end
+
+  local currentOptionsHash = isBprd
+      and gHashRegion(saveLayout.options, BPRD_OPTIONS_BYTE_SIZE)
+    or hashRegion(saveLayout.options, CPUD_OPTIONS_BYTE_SIZE)
+  if expectedOptionsHash == "" or currentOptionsHash == "" or currentOptionsHash ~= expectedOptionsHash then
+    sendOptionsError(reqId, "Options changed in-game before update applied.")
+    return
+  end
+
+  local currentVal = isBprd and gr16(saveLayout.options) or r16(saveLayout.options)
+  if currentVal == nil then
+    sendOptionsError(reqId, "Failed reading current Options memory.")
+    return
+  end
+
+  local allowedMask = isBprd and BPRD_BATTLE_STYLE_MASK or CPUD_BATTLE_STYLE_MASK
+  local diff = bxor16(currentVal, newVal)
+  if diff ~= 0 and diff ~= allowedMask then
+    sendOptionsError(reqId, "Rejected Options write outside Battle Style bit.")
+    return
+  end
+
+  if diff ~= 0 then
+    local okWrite = isBprd and gw16(saveLayout.options, newVal) or w16(saveLayout.options, newVal)
+    if not okWrite then
+      sendOptionsError(reqId, "Failed writing Options memory.")
+      return
+    end
+  end
+
+  local optionsBin, optionsHash, okEdit, msg = readOptionsContextForActiveProfile()
+  sendOptionsData(reqId, optionsBin, optionsHash, okEdit, msg)
+end
+
 local function handleCommand(raw)
   if not raw or raw == "" then
     return
@@ -1948,6 +2087,12 @@ local function handleCommand(raw)
     sendBagData(reqId, bagBin, bagHash, bagKey, canEdit, reason)
   elseif line:sub(1, 10) == "WRITE_BAG:" then
     handleWriteBag(line:sub(11))
+  elseif line:sub(1, 13) == "READ_OPTIONS:" then
+    local reqId = line:sub(14)
+    local optionsBin, optionsHash, canEdit, reason = readOptionsContextForActiveProfile()
+    sendOptionsData(reqId, optionsBin, optionsHash, canEdit, reason)
+  elseif line:sub(1, 14) == "WRITE_OPTIONS:" then
+    handleWriteOptions(line:sub(15))
   elseif line == "RESYNC" then
     resyncTrackingState()
   elseif line == "FLUSH" then
