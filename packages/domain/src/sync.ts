@@ -4,6 +4,7 @@ import {
   AttemptEventSourceSchema,
   BattleKindSchema,
   BattleOutcomeSchema,
+  LevelCapRuleSchema,
   LiveGameSceneSchema,
   NonEmptyStringSchema,
   PokemonStatusConditionSchema,
@@ -34,6 +35,7 @@ export const SoulLinkRulesSchema = Schema.Struct({
   sharedDupesClause: Schema.Boolean,
   primaryTypeClause: Schema.Boolean,
   starterRareCandies: Schema.optionalKey(Schema.Boolean),
+  levelCapRule: Schema.optionalKey(LevelCapRuleSchema),
 });
 export type SoulLinkRules = Schema.Schema.Type<typeof SoulLinkRulesSchema>;
 

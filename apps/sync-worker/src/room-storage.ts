@@ -6,6 +6,7 @@ import {
   MAX_SYNC_PAGE_ROWS,
   RoomLogPayloadSchema,
   SoulLinkRulesSchema,
+  levelCapRulesEqual,
   type MemberRunBinding,
   type PushAttemptEventItem,
   type PushEventAckItem,
@@ -881,6 +882,11 @@ export class RoomEngine {
           : currentRules.starterRareCandies !== undefined
             ? { starterRareCandies: currentRules.starterRareCandies }
             : {}),
+        ...(params.rules.levelCapRule !== undefined
+          ? { levelCapRule: params.rules.levelCapRule }
+          : currentRules.levelCapRule !== undefined
+            ? { levelCapRule: currentRules.levelCapRule }
+            : {}),
       };
 
       const existing = this.#findLogByEntryId(params.entryId);
@@ -891,7 +897,9 @@ export class RoomEngine {
             prevRules.sharedDupesClause === params.rules.sharedDupesClause &&
             prevRules.primaryTypeClause === params.rules.primaryTypeClause &&
             (params.rules.starterRareCandies === undefined ||
-              prevRules.starterRareCandies === params.rules.starterRareCandies);
+              prevRules.starterRareCandies === params.rules.starterRareCandies) &&
+            (params.rules.levelCapRule === undefined ||
+              levelCapRulesEqual(prevRules.levelCapRule, params.rules.levelCapRule));
           if (sameRequest) {
             return { ok: true, entry: existing.entry, duplicate: true };
           }

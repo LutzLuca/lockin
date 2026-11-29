@@ -309,12 +309,17 @@ describe("RoomEngine SQLite state machine", () => {
     expect(reserved.ok).toBe(false);
     if (!reserved.ok) expect(reserved.code).toBe("invalid_message");
 
-    // Enabling starterRareCandies is preserved when an older client omits the field,
-    // and can still be disabled explicitly with false.
+    // Enabling starterRareCandies and levelCapRule is preserved when an older client omits them,
+    // and can still be disabled explicitly.
     const enableCandies = engine.updateRules({
       entryId: "rules-candies-on",
       memberId: "mem-a",
-      rules: { sharedDupesClause: true, primaryTypeClause: false, starterRareCandies: true },
+      rules: {
+        sharedDupesClause: true,
+        primaryTypeClause: false,
+        starterRareCandies: true,
+        levelCapRule: { kind: "ace_plus_rest", aceCount: 1, aceOffset: 0, restOffset: -2 },
+      },
       nowMs: 1140,
     });
     expect(enableCandies.ok).toBe(true);
@@ -327,16 +332,28 @@ describe("RoomEngine SQLite state machine", () => {
     expect(legacyUpdate.ok).toBe(true);
     if (legacyUpdate.ok && legacyUpdate.entry.payload.kind === "room_rules_updated") {
       expect(legacyUpdate.entry.payload.rules.starterRareCandies).toBe(true);
+      expect(legacyUpdate.entry.payload.rules.levelCapRule).toEqual({
+        kind: "ace_plus_rest",
+        aceCount: 1,
+        aceOffset: 0,
+        restOffset: -2,
+      });
     }
     const disableCandies = engine.updateRules({
       entryId: "rules-candies-off",
       memberId: "mem-a",
-      rules: { sharedDupesClause: true, primaryTypeClause: false, starterRareCandies: false },
+      rules: {
+        sharedDupesClause: true,
+        primaryTypeClause: false,
+        starterRareCandies: false,
+        levelCapRule: { kind: "none" },
+      },
       nowMs: 1142,
     });
     expect(disableCandies.ok).toBe(true);
     if (disableCandies.ok && disableCandies.entry.payload.kind === "room_rules_updated") {
       expect(disableCandies.entry.payload.rules.starterRareCandies).toBe(false);
+      expect(disableCandies.entry.payload.rules.levelCapRule).toEqual({ kind: "none" });
     }
 
     // Atomic startRun rejects stale expectedActiveRunNumber.

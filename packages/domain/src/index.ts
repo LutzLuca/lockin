@@ -1,3 +1,4 @@
 export * from "./core.ts";
+export * from "./level-cap.ts";
 export * from "./room-code.ts";
 export * from "./sync.ts";

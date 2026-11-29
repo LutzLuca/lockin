@@ -43,6 +43,56 @@ export type AttemptStatus = Schema.Schema.Type<typeof AttemptStatusSchema>;
 export const FilePickerKindSchema = Schema.Literals(["bizhawk", "randomizer", "rom", "preset"]);
 export type FilePickerKind = Schema.Schema.Type<typeof FilePickerKindSchema>;
 
+export const LevelCapRuleSchema = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("none"),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("flat"),
+    offset: Schema.Int.check(Schema.isGreaterThanOrEqualTo(-20), Schema.isLessThanOrEqualTo(20)),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("ace_plus_rest"),
+    aceCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(6)),
+    aceOffset: Schema.Int.check(Schema.isGreaterThanOrEqualTo(-20), Schema.isLessThanOrEqualTo(20)),
+    restOffset: Schema.Int.check(
+      Schema.isGreaterThanOrEqualTo(-20),
+      Schema.isLessThanOrEqualTo(20),
+    ),
+  }),
+]);
+export type LevelCapRule = Schema.Schema.Type<typeof LevelCapRuleSchema>;
+
+export const LEVEL_CAP_RULE_OFF: LevelCapRule = { kind: "none" };
+export const LEVEL_CAP_RULE_ADJUSTED_HARDCORE: LevelCapRule = {
+  kind: "ace_plus_rest",
+  aceCount: 1,
+  aceOffset: 0,
+  restOffset: -2,
+};
+
+export const NonEmptyStringSchema = Schema.String.check(Schema.isMinLength(1));
+
+export const LevelCapOverrideSchema = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("milestone"),
+    milestoneId: NonEmptyStringSchema.check(Schema.isMaxLength(80)),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("custom"),
+    capLevel: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(100)),
+  }),
+]);
+export type LevelCapOverride = Schema.Schema.Type<typeof LevelCapOverrideSchema>;
+
+export const SetAttemptLevelCapOverrideInputSchema = Schema.Struct({
+  attemptId: NonEmptyStringSchema,
+  override: Schema.NullOr(LevelCapOverrideSchema),
+});
+export type SetAttemptLevelCapOverrideInput = Schema.Schema.Type<
+  typeof SetAttemptLevelCapOverrideInputSchema
+>;
+
 export const ToolSettingsSchema = Schema.Struct({
   bizhawkPath: Schema.NullOr(Schema.String),
   randomizerJarPath: Schema.NullOr(Schema.String),
@@ -50,6 +100,7 @@ export const ToolSettingsSchema = Schema.Struct({
   syncServerUrl: Schema.optionalKey(Schema.String),
   hideUnseenTrainerPokemon: Schema.optionalKey(Schema.Boolean),
   defaultBattleStyleSet: Schema.optionalKey(Schema.Boolean),
+  levelCapRule: Schema.optionalKey(LevelCapRuleSchema),
 });
 export type ToolSettings = Schema.Schema.Type<typeof ToolSettingsSchema>;
 
@@ -302,6 +353,7 @@ export interface LiveBattleState {
   readonly enemies: readonly DecodedPartyPokemon[];
   readonly activeEnemyIndices: readonly number[];
   readonly seenEnemyIndices?: readonly number[];
+  readonly trainerId?: number | null;
   readonly trainerItemsUsed?: number;
   readonly playerItemsUsed?: number;
 }
@@ -311,6 +363,7 @@ export interface LiveTrainerInfo {
   readonly sid: number;
   readonly badges: number;
   readonly badgeCount: number;
+  readonly bossProgressMask?: number;
 }
 
 export interface LiveLocationInfo {
@@ -507,8 +560,6 @@ export const PlayerCorrectionPayloadSchema = Schema.Union([
   }),
 ]);
 export type PlayerCorrectionPayload = Schema.Schema.Type<typeof PlayerCorrectionPayloadSchema>;
-
-export const NonEmptyStringSchema = Schema.String.check(Schema.isMinLength(1));
 
 export const ApplyPlayerCorrectionInputSchema = Schema.Struct({
   attemptId: NonEmptyStringSchema,
@@ -727,6 +778,44 @@ export interface AreaChoice {
   readonly areaName: string;
 }
 
+export type BossMilestoneKind = "gym" | "rival" | "boss" | "e4" | "champion";
+
+export interface LevelCapMilestoneChoice {
+  readonly id: string;
+  readonly label: string;
+  readonly kind: BossMilestoneKind;
+  readonly aceLevel: number;
+  readonly defeated: boolean;
+}
+
+export interface LevelCapViolation {
+  readonly instanceKey: string;
+  readonly displayName: string;
+  readonly level: number;
+  readonly maxAllowedLevel: number;
+  readonly reason: string;
+}
+
+export interface LiveLevelCapView {
+  readonly rule: LevelCapRule;
+  readonly ruleLabel: string;
+  readonly ruleSummary: string;
+  readonly ruleSource: "local" | "room";
+  readonly active: boolean;
+  readonly source: "auto" | "override";
+  readonly override: LevelCapOverride | null;
+  readonly milestoneId: string | null;
+  readonly milestoneLabel: string | null;
+  readonly milestoneKind: BossMilestoneKind | null;
+  readonly capLevel: number | null;
+  readonly rawMilestoneAceLevel: number | null;
+  readonly clampedFromPriorBoss: boolean;
+  readonly inBattleGraceActive: boolean;
+  readonly allMilestonesCleared: boolean;
+  readonly violations: readonly LevelCapViolation[];
+  readonly milestones: readonly LevelCapMilestoneChoice[];
+}
+
 export interface AttemptTrackerView {
   readonly attemptId: string;
   readonly eventCount: number;
@@ -744,6 +833,7 @@ export interface AttemptTrackerView {
   readonly currentAreaKey: string | null;
   readonly currentAreaName: string | null;
   readonly linkedStatusByPokemonId?: Readonly<Record<string, SoulLinkPokemonEffectiveStatus>>;
+  readonly levelCap?: LiveLevelCapView | null;
 }
 
 export function formatSlotKey(key: LinkSlotKey): string {
