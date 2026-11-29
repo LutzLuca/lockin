@@ -126,9 +126,12 @@ export class LockinService {
       runDb: (fn) => this.#runDb(fn),
       getActiveLiveContext: () => ({
         attemptId: this.#activeAttemptId,
-        liveState: this.#lastGameState,
+        liveState: this.#lastStatus.state === "connected" ? this.#lastGameState : null,
         romProfile: this.#activeRomProfile,
-        activeBattleId: this.#activeDetector?.getActiveBattleId() ?? null,
+        activeBattleId:
+          this.#lastStatus.state === "connected"
+            ? (this.#activeDetector?.getActiveBattleId() ?? null)
+            : null,
         resolveAreaName: (areaKey) => resolveProfileAreaName(this.#activeRomProfile, areaKey),
         knownAreas: buildProfileKnownAreas(this.#activeRomProfile),
       }),
@@ -902,6 +905,7 @@ export class LockinService {
         headlessMute,
         onStatusChange: (status) => {
           if (this.#activeSession !== session) return;
+          const prevStatusState = this.#lastStatus.state;
           this.#lastStatus = status;
           if (status.state === "idle" || status.state === "error") {
             clearResyncTimer();
@@ -919,6 +923,11 @@ export class LockinService {
             this.#sessionReserved = false;
             this.#publishGameState(null);
             this.#publishTrackerView(null);
+          } else if (
+            prevStatusState !== status.state &&
+            (prevStatusState === "connected" || status.state === "connected")
+          ) {
+            this.#soulLink.notifyLiveStateUpdated(true);
           }
           for (const listener of this.#listeners) {
             listener(status);

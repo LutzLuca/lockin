@@ -266,6 +266,7 @@ export function App() {
 
   const activeRunning = Boolean(session && session.state !== "idle" && session.state !== "error");
   const activeChallengeId = activeRunning ? (session?.challengeId ?? null) : null;
+  const activeAttemptId = activeRunning ? (session?.attemptId ?? null) : null;
   const activeSessionRoom = useMemo(
     () =>
       activeChallengeId
@@ -277,6 +278,25 @@ export function App() {
     () => activeSessionRoom?.projected.members.find((m) => m.isLocal)?.pokemonEffectiveStatus,
     [activeSessionRoom],
   );
+  const activeRoomBoundToAttempt = useMemo(() => {
+    if (!activeSessionRoom || !activeAttemptId) return null;
+    const localMember = activeSessionRoom.projected.members.find((m) => m.isLocal);
+    return localMember?.boundAttemptId === activeAttemptId ? activeSessionRoom : null;
+  }, [activeSessionRoom, activeAttemptId]);
+  const partyMismatchesByInstance = useMemo(() => {
+    const record = activeRoomBoundToAttempt?.projected.members.find(
+      (m) => m.isLocal,
+    )?.partyMismatchByInstanceKey;
+    if (!record) return undefined;
+    const map = new Map(Object.entries(record));
+    return map.size > 0 ? map : undefined;
+  }, [activeRoomBoundToAttempt]);
+  const partyLinkWarnings = useMemo(() => {
+    const warnings = activeRoomBoundToAttempt?.projected.warnings.filter(
+      (w) => w.code === "party_link_mismatch" || w.code === "party_location_conflict",
+    );
+    return warnings && warnings.length > 0 ? warnings : undefined;
+  }, [activeRoomBoundToAttempt]);
   const deadInstanceKeys = useMemo(() => {
     if (!activeTracker) return undefined;
     return new Set(
@@ -677,6 +697,8 @@ export function App() {
               busy={Boolean(busy)}
               deadInstanceKeys={deadInstanceKeys}
               linkedDeadLabelsByInstance={linkedDeadLabelsByInstance}
+              partyMismatchesByInstance={partyMismatchesByInstance}
+              partyLinkWarnings={partyLinkWarnings}
               hideUnseenTrainerPokemon={settings.hideUnseenTrainerPokemon ?? true}
             />
             {bagDrawerOpen && session.memoryProfile && (

@@ -409,6 +409,8 @@ export type SoulLinkGroupStatus =
   | "broken_failed"
   | "ignored";
 
+export type SoulLinkGroupPartyStatus = "none" | "in_party" | "matched" | "mismatch";
+
 export interface SoulLinkBattleGraceRecord {
   readonly deathEventId: string;
   readonly memberId: string;
@@ -425,6 +427,8 @@ export interface SoulLinkGroupMemberSlot {
   readonly speciesName: string | null;
   readonly isShiny: boolean;
   readonly status: SoulLinkPokemonEffectiveStatus | "empty" | "failed";
+  readonly inParty?: boolean;
+  readonly inPartyAltName?: string;
   readonly failedSpeciesName: string | null;
   readonly failedOutcome: BattleOutcome | null;
   readonly isManualOverride: boolean;
@@ -439,6 +443,7 @@ export interface SoulLinkGroupView {
   readonly slotKey: string | null;
   readonly areaKey: string | null;
   readonly status: SoulLinkGroupStatus;
+  readonly partyStatus?: SoulLinkGroupPartyStatus;
   readonly statusOverride: "active" | "broken" | "ignored" | null;
   readonly overridden: boolean;
   readonly overrideReason: string | null;
@@ -452,10 +457,13 @@ export interface SoulLinkWarning {
     | "linked_dead_in_party"
     | "linked_dead_grace"
     | "primary_type_conflict"
-    | "broken_slot_conflict";
+    | "broken_slot_conflict"
+    | "party_link_mismatch"
+    | "party_location_conflict";
   readonly message: string;
   readonly pokemonId?: string;
   readonly groupId?: string;
+  readonly areaKey?: string;
   readonly primaryTypeName?: string;
 }
 
@@ -481,6 +489,7 @@ export interface SoulLinkMemberProjection {
   readonly tracker: AttemptTrackerView | null;
   readonly pokemonEffectiveStatus: Readonly<Record<string, SoulLinkPokemonEffectiveStatus>>;
   readonly linkedDeathDetails: Readonly<Record<string, SoulLinkLinkedDeathDetail>>;
+  readonly partyMismatchByInstanceKey?: Readonly<Record<string, string>>;
 }
 
 export interface SoulLinkProjectedState {
@@ -497,6 +506,7 @@ export interface SoulLinkProjectedState {
   readonly activeDeathEventIds: readonly string[];
   readonly warnings: readonly SoulLinkWarning[];
   readonly primaryTypeCoveragePartial: boolean;
+  readonly partyLinkCoveragePartial?: boolean;
 }
 
 export interface SoulLinkRoomSnapshot {

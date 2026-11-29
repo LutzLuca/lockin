@@ -74,6 +74,7 @@ interface ManagedRoomRuntime {
   historyVersion: number;
   cachedHistory: CachedRoomHistory | null;
   catchUpCompleted: boolean;
+  hasPublishedTelemetry: boolean;
   connectionState: SyncConnectionState;
   lastError: string | null;
   lastSnapshot: SoulLinkRoomSnapshot | null;
@@ -345,10 +346,14 @@ export class SoulLinkManager {
         const telemetry = buildTelemetryFromLive(ctx, snap.activeRunNumber);
         rt.connection.publishTelemetry(telemetry, immediatePresence);
         if (telemetry) {
+          rt.hasPublishedTelemetry = true;
           const { updatedAtMs: _ignored, ...stableTelemetry } = telemetry;
           liveKey += `|${rt.roomId}:${JSON.stringify(stableTelemetry)}`;
+        } else {
+          rt.hasPublishedTelemetry = false;
         }
-      } else if (!ctx.attemptId) {
+      } else if (!ctx.attemptId || rt.hasPublishedTelemetry) {
+        rt.hasPublishedTelemetry = false;
         rt.connection.publishTelemetry(null, true);
       }
     }
@@ -406,6 +411,7 @@ export class SoulLinkManager {
     const rt = this.#createRuntime(record);
     rt.historyVersion += 1;
     await this.recomputeAllSnapshots();
+    this.notifyLiveStateUpdated(true);
     const snap = this.#runtimes.get(record.id)?.lastSnapshot;
     if (!snap) throw new Error("Failed to project Soul Link room.");
     return snap;
@@ -551,6 +557,7 @@ export class SoulLinkManager {
     roomId: string,
     fn: (rt: ManagedRoomRuntime, room: SyncRoomRecord) => Promise<void>,
     notifyOutbox = false,
+    refreshPresence = false,
   ): Promise<SoulLinkRoomSnapshot> {
     const rt = this.#runtimes.get(roomId);
     const room = await this.#runDb((db) => db.getSyncRoomById(roomId));
@@ -561,6 +568,9 @@ export class SoulLinkManager {
     await this.recomputeAllSnapshots();
     if (notifyOutbox) {
       rt.connection.notifyLocalEventsAppended();
+    }
+    if (refreshPresence) {
+      this.notifyLiveStateUpdated(true);
     }
     const snap = rt.lastSnapshot;
     if (!snap) throw new Error("Room snapshot unavailable.");
@@ -575,6 +585,7 @@ export class SoulLinkManager {
         await rt.connection.bindAttempt(input.runNumber, input.attemptId);
       },
       true,
+      true,
     );
   }
 
@@ -586,6 +597,7 @@ export class SoulLinkManager {
         await rt.connection.startRun(input.expectedActiveRunNumber, input.boundAttemptId);
       },
       Boolean(input.boundAttemptId),
+      true,
     );
   }
 
@@ -614,6 +626,7 @@ export class SoulLinkManager {
       historyVersion: 1,
       cachedHistory: null,
       catchUpCompleted: false,
+      hasPublishedTelemetry: false,
       connectionState: "disconnected",
       lastError: null,
       lastSnapshot: null,
@@ -701,6 +714,7 @@ export class SoulLinkManager {
             runtime.lastError = errorMessage;
             if (state !== "connected") {
               presences.clear();
+              runtime.hasPublishedTelemetry = false;
             }
             this.#scheduleRecompute();
           },
@@ -709,9 +723,12 @@ export class SoulLinkManager {
             const snap = runtime.lastSnapshot;
             const localMember = snap?.projected.members.find((m) => m.isLocal);
             if (!snap || !ctx.attemptId || localMember?.boundAttemptId !== ctx.attemptId) {
+              runtime.hasPublishedTelemetry = false;
               return null;
             }
-            return buildTelemetryFromLive(ctx, snap.activeRunNumber);
+            const telemetry = buildTelemetryFromLive(ctx, snap.activeRunNumber);
+            runtime.hasPublishedTelemetry = telemetry !== null;
+            return telemetry;
           },
         },
       }),

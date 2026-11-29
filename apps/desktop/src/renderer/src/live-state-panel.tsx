@@ -8,6 +8,7 @@ import type {
   LiveLevelCapView,
   LiveSessionStatus,
   PokemonStatusCondition,
+  SoulLinkWarning,
 } from "@lockin/domain";
 import { memo, useState } from "react";
 
@@ -62,6 +63,7 @@ function PokemonCard({
   compact = false,
   markedDead = false,
   linkedDeadLabel = null,
+  partyMismatchReason = null,
   badge,
 }: {
   readonly mon: DecodedPartyPokemon;
@@ -74,6 +76,7 @@ function PokemonCard({
     | "LINK BROKEN"
     | null
     | undefined;
+  readonly partyMismatchReason?: string | null | undefined;
   readonly badge?: { readonly label: string; readonly tone: string } | null | undefined;
 }) {
   const pct =
@@ -84,6 +87,7 @@ function PokemonCard({
   const isHardDead =
     markedDead || linkedDeadLabel === "LINKED DEAD" || linkedDeadLabel === "LINK BROKEN";
   const isGrace = !markedDead && linkedDeadLabel === "RETIRE AFTER BATTLE";
+  const hasPartyMismatch = !isHardDead && !isGrace && Boolean(partyMismatchReason);
 
   return (
     <div
@@ -94,9 +98,11 @@ function PokemonCard({
             ? "border-amber-500/55 bg-amber-950/25"
             : fainted
               ? "border-rose-500/40 bg-rose-950/20"
-              : highlight
-                ? "border-sky-500/50 bg-sky-950/25"
-                : "border-slate-800 bg-slate-950/70"
+              : hasPartyMismatch
+                ? "border-amber-500/45 bg-amber-950/15"
+                : highlight
+                  ? "border-sky-500/50 bg-sky-950/25"
+                  : "border-slate-800 bg-slate-950/70"
       }`}
     >
       <div className="flex items-start justify-between gap-2">
@@ -136,6 +142,14 @@ function PokemonCard({
                 className={`rounded border px-1.5 py-0.5 text-[10px] font-medium ${badge.tone}`}
               >
                 {badge.label}
+              </span>
+            )}
+            {hasPartyMismatch && partyMismatchReason && (
+              <span
+                title={partyMismatchReason}
+                className="rounded border border-amber-500/45 bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-200"
+              >
+                LINK MISMATCH
               </span>
             )}
           </div>
@@ -216,6 +230,8 @@ export const LiveStatePanel = memo(function LiveStatePanel({
   busy = false,
   deadInstanceKeys,
   linkedDeadLabelsByInstance,
+  partyMismatchesByInstance,
+  partyLinkWarnings,
   hideUnseenTrainerPokemon = true,
 }: {
   readonly sessionState: LiveSessionStatus["state"];
@@ -231,6 +247,8 @@ export const LiveStatePanel = memo(function LiveStatePanel({
   readonly linkedDeadLabelsByInstance?:
     | ReadonlyMap<string, "LINKED DEAD" | "RETIRE AFTER BATTLE" | "LINK BROKEN">
     | undefined;
+  readonly partyMismatchesByInstance?: ReadonlyMap<string, string> | undefined;
+  readonly partyLinkWarnings?: readonly SoulLinkWarning[] | undefined;
   readonly hideUnseenTrainerPokemon?: boolean | undefined;
 }) {
   const [overrideOpen, setOverrideOpen] = useState(false);
@@ -629,6 +647,18 @@ export const LiveStatePanel = memo(function LiveStatePanel({
             )}
           </div>
         )}
+        {partyLinkWarnings && partyLinkWarnings.length > 0 && (
+          <div className="mb-2 flex flex-col gap-0.5 rounded-lg border border-amber-500/45 bg-amber-950/25 px-2.5 py-1.5 text-[11px] text-amber-200">
+            <span className="text-[10px] font-semibold uppercase tracking-wider text-amber-300">
+              Party Link Mismatch
+            </span>
+            {partyLinkWarnings.map((w) => (
+              <div key={`${w.code}-${w.groupId ?? w.areaKey ?? ""}-${w.message}`}>
+                ⚠ {w.message}
+              </div>
+            ))}
+          </div>
+        )}
         <div className="mb-1 flex items-center justify-between">
           <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
             Party ({liveState.party.length}/6)
@@ -659,6 +689,7 @@ export const LiveStatePanel = memo(function LiveStatePanel({
                     mon={mon}
                     markedDead={deadInstanceKeys?.has(mon.instanceKey) ?? false}
                     linkedDeadLabel={linkedDeadLabelsByInstance?.get(mon.instanceKey) ?? null}
+                    partyMismatchReason={partyMismatchesByInstance?.get(mon.instanceKey) ?? null}
                     badge={
                       capViolation
                         ? {

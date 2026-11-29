@@ -14,6 +14,7 @@ import {
   type RoomSummary,
   type SoulLinkBattleGraceRecord,
   type SoulLinkGroupMemberSlot,
+  type SoulLinkGroupPartyStatus,
   type SoulLinkGroupStatus,
   type SoulLinkGroupView,
   type SoulLinkLinkedDeathDetail,
@@ -117,6 +118,7 @@ export interface PreparedSoulLinkHistory {
   readonly finalGroupState: {
     readonly groups: ReadonlyMap<string, MutableGroupState>;
     readonly groupByPokemonKey: ReadonlyMap<string, string>;
+    readonly explicitlyUnlinkedKeys: ReadonlySet<string>;
   };
   readonly linkedDeathCausesByPokemonKey: ReadonlyMap<string, readonly LinkedDeathCause[]>;
   readonly unsuppressedDeadPokemonKeys: ReadonlySet<string>;
@@ -150,6 +152,376 @@ function formatSlotLabel(slotKey: string, areaName: string, slotKind: string): s
   return `${areaName} (${kindLabel})`;
 }
 
+interface ActivePartyEntry {
+  readonly memberId: string;
+  readonly memberName: string;
+  readonly instanceKey: string;
+  readonly pokemonId: string;
+  readonly displayName: string;
+  readonly groupId: string;
+  readonly groupLabel: string;
+  readonly areaKey: string | null;
+  readonly areaName: string | null;
+  readonly kindLabel: string | null;
+}
+
+function isLiveGameplayScene(scene: LiveGameState["scene"]): boolean {
+  return scene === "overworld" || scene === "battle";
+}
+
+function deriveAreaDisplayName(groupLabel: string, monAreaName: string | null): string {
+  const fromGroup = groupLabel.replace(/\s+\([^)]+\)$/, "").trim();
+  if (fromGroup.length > 0) return fromGroup;
+  if (monAreaName && monAreaName.trim().length > 0) return monAreaName.trim();
+  return groupLabel;
+}
+
+function deriveGroupKindLabel(
+  groupLabel: string,
+  slotKind: string | null | undefined,
+): string | null {
+  const fromLabel = groupLabel.match(/\(([^)]+)\)$/)?.[1]?.trim();
+  if (fromLabel) return fromLabel;
+  if (!slotKind) return null;
+  if (slotKind === "shiny_standalone") return "Shiny";
+  return slotKind.charAt(0).toUpperCase() + slotKind.slice(1);
+}
+
+function appendMismatchReason(
+  target: Map<string, Map<string, string[]>>,
+  memberId: string,
+  instanceKey: string,
+  reason: string,
+): void {
+  let byInstance = target.get(memberId);
+  if (!byInstance) {
+    byInstance = new Map();
+    target.set(memberId, byInstance);
+  }
+  const existing = byInstance.get(instanceKey);
+  if (existing) {
+    if (!existing.includes(reason)) existing.push(reason);
+  } else {
+    byInstance.set(instanceKey, [reason]);
+  }
+}
+
+function evaluatePartyLinkMismatches(params: {
+  readonly history: PreparedSoulLinkHistory;
+  readonly live: ProjectSoulLinkLiveInput;
+  readonly finalTrackers: ReadonlyMap<
+    string,
+    { readonly attemptId: string; readonly view: AttemptTrackerView }
+  >;
+  readonly effectiveStatusByPokemonKey: ReadonlyMap<string, SoulLinkPokemonEffectiveStatus>;
+  readonly groupViews: readonly SoulLinkGroupView[];
+}): {
+  readonly groupViews: readonly SoulLinkGroupView[];
+  readonly warnings: readonly SoulLinkWarning[];
+  readonly mismatchByMemberInstance: ReadonlyMap<string, Readonly<Record<string, string>>>;
+  readonly partyLinkCoveragePartial: boolean;
+} {
+  const { history, live, finalTrackers, effectiveStatusByPokemonKey, groupViews } = params;
+  const livePartyByMember = new Map<
+    string,
+    readonly { readonly instanceKey: string; readonly displayName: string }[]
+  >();
+
+  for (const member of history.activeMembers) {
+    const boundAtt = history.boundAttemptByMember.get(member.memberId) ?? null;
+    if (!boundAtt) continue;
+    if (member.memberId === history.localMemberId) {
+      const liveState = live.localLiveState;
+      if (
+        liveState &&
+        liveState.warning === null &&
+        isLiveGameplayScene(liveState.scene) &&
+        liveState.party.length > 0
+      ) {
+        livePartyByMember.set(
+          member.memberId,
+          liveState.party.map((mon) => ({
+            instanceKey: mon.instanceKey,
+            displayName: mon.displayName,
+          })),
+        );
+      } else {
+        const tel = live.localTelemetry;
+        if (
+          tel &&
+          tel.runNumber === history.runNumber &&
+          tel.attemptId === boundAtt &&
+          isLiveGameplayScene(tel.scene) &&
+          tel.party.length > 0
+        ) {
+          livePartyByMember.set(
+            member.memberId,
+            tel.party.map((mon) => ({
+              instanceKey: mon.instanceKey,
+              displayName: mon.displayName,
+            })),
+          );
+        }
+      }
+      continue;
+    }
+
+    const presence = live.presences?.get(member.memberId);
+    if (
+      presence?.connected &&
+      presence.telemetry &&
+      presence.telemetry.runNumber === history.runNumber &&
+      presence.telemetry.attemptId === boundAtt &&
+      isLiveGameplayScene(presence.telemetry.scene) &&
+      presence.telemetry.party.length > 0
+    ) {
+      livePartyByMember.set(
+        member.memberId,
+        presence.telemetry.party.map((mon) => ({
+          instanceKey: mon.instanceKey,
+          displayName: mon.displayName,
+        })),
+      );
+    }
+  }
+
+  const partyLinkCoveragePartial = livePartyByMember.size < history.activeMembers.length;
+  const groupById = new Map(groupViews.map((g) => [g.groupId, g]));
+
+  // Map each live member's living, tracked party Pokémon to their active Soul Link group.
+  const entriesByMemberGroup = new Map<string, ActivePartyEntry[]>();
+  const entriesByArea = new Map<string, ActivePartyEntry[]>();
+
+  for (const member of history.activeMembers) {
+    const liveParty = livePartyByMember.get(member.memberId);
+    const trackerEntry = finalTrackers.get(member.memberId);
+    if (!liveParty || !trackerEntry) continue;
+
+    const trackedByInstance = new Map(trackerEntry.view.pokemon.map((m) => [m.instanceKey, m]));
+    const seenInstances = new Set<string>();
+
+    for (const pMon of liveParty) {
+      if (seenInstances.has(pMon.instanceKey)) continue;
+      seenInstances.add(pMon.instanceKey);
+
+      const tracked = trackedByInstance.get(pMon.instanceKey);
+      if (!tracked || tracked.status === "ignored") continue;
+
+      const refKey = pokemonRefKey(member.memberId, trackerEntry.attemptId, tracked.pokemonId);
+      const effectiveStatus = effectiveStatusByPokemonKey.get(refKey) ?? tracked.status;
+      if (effectiveStatus !== "alive") continue;
+
+      let groupId = history.finalGroupState.groupByPokemonKey.get(refKey) ?? null;
+      if (
+        !groupId &&
+        !history.finalGroupState.explicitlyUnlinkedKeys.has(refKey) &&
+        tracked.assignedSlot?.isAlternative &&
+        tracked.assignedSlot.slotKind !== "shiny_standalone"
+      ) {
+        const candidateId = `slot:${tracked.assignedSlot.slotKey}`;
+        const candidateGroup = groupById.get(candidateId);
+        if (
+          candidateGroup &&
+          candidateGroup.status !== "ignored" &&
+          candidateGroup.slotKey === tracked.assignedSlot.slotKey
+        ) {
+          groupId = candidateId;
+        }
+      }
+
+      if (!groupId) continue;
+      const group = groupById.get(groupId);
+      if (!group || (group.status !== "linked" && group.status !== "waiting_partner")) continue;
+
+      const entry: ActivePartyEntry = {
+        memberId: member.memberId,
+        memberName: member.displayName,
+        instanceKey: pMon.instanceKey,
+        pokemonId: tracked.pokemonId,
+        displayName: pMon.displayName || tracked.displayName,
+        groupId,
+        groupLabel: group.label,
+        areaKey: group.areaKey,
+        areaName: tracked.assignedSlot?.areaName ?? tracked.areaName,
+        kindLabel: deriveGroupKindLabel(group.label, tracked.assignedSlot?.slotKind),
+      };
+
+      const mgKey = `${member.memberId}::${groupId}`;
+      const existingMg = entriesByMemberGroup.get(mgKey);
+      if (existingMg) {
+        existingMg.push(entry);
+      } else {
+        entriesByMemberGroup.set(mgKey, [entry]);
+      }
+
+      if (group.areaKey && group.areaKey !== "starter") {
+        const existingArea = entriesByArea.get(group.areaKey);
+        if (existingArea) {
+          existingArea.push(entry);
+        } else {
+          entriesByArea.set(group.areaKey, [entry]);
+        }
+      }
+    }
+  }
+
+  const warnings: SoulLinkWarning[] = [];
+  const mismatchReasons = new Map<string, Map<string, string[]>>();
+
+  // 1. Annotate group party status and detect divergent linked pairs across live members.
+  const annotatedGroups: SoulLinkGroupView[] = [];
+  for (const group of groupViews) {
+    if (group.status !== "linked" && group.status !== "waiting_partner") {
+      annotatedGroups.push({ ...group, partyStatus: "none" });
+      continue;
+    }
+
+    const updatedMembers: SoulLinkGroupMemberSlot[] = [];
+    for (const slot of group.members) {
+      if (!livePartyByMember.has(slot.memberId) || slot.status !== "alive") {
+        updatedMembers.push(slot);
+        continue;
+      }
+      const inPartyEntries = entriesByMemberGroup.get(`${slot.memberId}::${group.groupId}`) ?? [];
+      const inParty = inPartyEntries.length > 0;
+      const primaryInParty = inPartyEntries.some((e) => e.pokemonId === slot.pokemonId);
+      const altNames =
+        inParty && !primaryInParty ? inPartyEntries.map((e) => e.displayName).join("/") : undefined;
+      updatedMembers.push({
+        ...slot,
+        inParty,
+        ...(altNames ? { inPartyAltName: altNames } : {}),
+      });
+    }
+
+    if (group.status !== "linked") {
+      const anyInParty = updatedMembers.some((s) => s.inParty === true);
+      annotatedGroups.push({
+        ...group,
+        partyStatus: anyInParty ? "in_party" : "none",
+        members: updatedMembers,
+      });
+      continue;
+    }
+
+    const aliveSlotsCount = updatedMembers.filter(
+      (s) => s.pokemonId !== null && s.status === "alive",
+    ).length;
+    const liveSlots = updatedMembers.filter(
+      (s) => s.pokemonId !== null && s.status === "alive" && s.inParty !== undefined,
+    );
+    const inPartySlots = liveSlots.filter((s) => s.inParty === true);
+    const missingSlots = liveSlots.filter((s) => s.inParty === false);
+
+    let partyStatus: SoulLinkGroupPartyStatus;
+    if (inPartySlots.length === 0) {
+      partyStatus = "none";
+    } else if (missingSlots.length > 0) {
+      partyStatus = "mismatch";
+      const inPartyText = inPartySlots
+        .map((s) => {
+          const activeNames = entriesByMemberGroup
+            .get(`${s.memberId}::${group.groupId}`)
+            ?.map((e) => e.displayName)
+            .join("/");
+          return `${activeNames ?? s.displayNameMon ?? "Pokémon"} (${s.displayName})`;
+        })
+        .join(", ");
+      const missingText = missingSlots
+        .map((s) => `${s.displayNameMon ?? "Pokémon"} (${s.displayName})`)
+        .join(", ");
+      warnings.push({
+        code: "party_link_mismatch",
+        groupId: group.groupId,
+        message: `${group.label}: ${inPartyText} in party — ${missingText} not in party.`,
+      });
+      const perMonReason = `${group.label}: ${missingText} not in party`;
+      for (const s of inPartySlots) {
+        const activeEntries = entriesByMemberGroup.get(`${s.memberId}::${group.groupId}`) ?? [];
+        for (const entry of activeEntries) {
+          appendMismatchReason(mismatchReasons, s.memberId, entry.instanceKey, perMonReason);
+        }
+      }
+    } else {
+      partyStatus =
+        !partyLinkCoveragePartial && liveSlots.length >= aliveSlotsCount && aliveSlotsCount >= 2
+          ? "matched"
+          : "in_party";
+    }
+
+    annotatedGroups.push({
+      ...group,
+      partyStatus,
+      members: updatedMembers,
+    });
+  }
+
+  // 2. Detect multiple Pokémon from the SAME link group in one player's party (e.g. primary + shiny/Shedinja alt).
+  for (const entries of entriesByMemberGroup.values()) {
+    if (entries.length < 2) continue;
+    const first = entries[0];
+    if (!first) continue;
+    const names = entries.map((e) => e.displayName).join(", ");
+    warnings.push({
+      code: "party_location_conflict",
+      groupId: first.groupId,
+      ...(first.areaKey ? { areaKey: first.areaKey } : {}),
+      message: `${first.groupLabel}: ${first.memberName} has multiple Pokémon from the same link in party (${names}).`,
+    });
+    const reason = `${first.groupLabel}: multiple Pokémon from the same link in party`;
+    for (const entry of entries) {
+      appendMismatchReason(mismatchReasons, entry.memberId, entry.instanceKey, reason);
+    }
+  }
+
+  // 3. Detect multiple distinct active links from the SAME location across combined live parties.
+  for (const [areaKey, entries] of entriesByArea.entries()) {
+    const distinctGroups = new Set(entries.map((e) => e.groupId));
+    if (distinctGroups.size < 2) continue;
+    const first = entries[0];
+    if (!first) continue;
+    const areaName = deriveAreaDisplayName(first.groupLabel, first.areaName);
+    const distinctMembers = new Set(entries.map((e) => e.memberId));
+    const entryList = entries
+      .map((e) => {
+        const detail = e.kindLabel ?? e.groupLabel;
+        return distinctMembers.size === 1
+          ? `${e.displayName} (${detail})`
+          : `${e.displayName} (${e.memberName} · ${detail})`;
+      })
+      .join(", ");
+    const message =
+      distinctMembers.size === 1
+        ? `${areaName}: ${first.memberName} has multiple links from this location in party (${entryList}).`
+        : `${areaName}: mismatched links from the same location in party (${entryList}).`;
+    warnings.push({
+      code: "party_location_conflict",
+      areaKey,
+      message,
+    });
+    const reason = `${areaName}: multiple links from the same location in party`;
+    for (const entry of entries) {
+      appendMismatchReason(mismatchReasons, entry.memberId, entry.instanceKey, reason);
+    }
+  }
+
+  const mismatchByMemberInstance = new Map<string, Readonly<Record<string, string>>>();
+  for (const [memberId, byInstance] of mismatchReasons.entries()) {
+    const record: Record<string, string> = {};
+    for (const [instanceKey, reasons] of byInstance.entries()) {
+      record[instanceKey] = reasons.join(" · ");
+    }
+    mismatchByMemberInstance.set(memberId, record);
+  }
+
+  return {
+    groupViews: annotatedGroups,
+    warnings,
+    mismatchByMemberInstance,
+    partyLinkCoveragePartial,
+  };
+}
+
 function applyOverridesToGroups(params: {
   readonly trackersByMember: ReadonlyMap<
     string,
@@ -159,6 +531,7 @@ function applyOverridesToGroups(params: {
 }): {
   readonly groups: Map<string, MutableGroupState>;
   readonly groupByPokemonKey: Map<string, string>;
+  readonly explicitlyUnlinkedKeys: Set<string>;
 } {
   const groups = new Map<string, MutableGroupState>();
   const explicitlyUnlinked = new Set<string>();
@@ -353,7 +726,7 @@ function applyOverridesToGroups(params: {
     }
   }
 
-  return { groups, groupByPokemonKey };
+  return { groups, groupByPokemonKey, explicitlyUnlinkedKeys: explicitlyUnlinked };
 }
 
 function getLatestAttemptByMember(
@@ -1339,6 +1712,21 @@ export function projectSoulLinkWithLive(
     }
   }
 
+  const partyLinkEval = evaluatePartyLinkMismatches({
+    history,
+    live,
+    finalTrackers,
+    effectiveStatusByPokemonKey,
+    groupViews,
+  });
+  warnings.push(...partyLinkEval.warnings);
+
+  const finalMembers: SoulLinkMemberProjection[] = [];
+  for (const member of memberProjections) {
+    const mismatches = partyLinkEval.mismatchByMemberInstance.get(member.memberId);
+    finalMembers.push(mismatches ? { ...member, partyMismatchByInstanceKey: mismatches } : member);
+  }
+
   const sharedExcludedFamilyOwners: Record<number, readonly string[]> = {};
   for (const [rootId, owners] of history.sharedFamilyOwners.entries()) {
     sharedExcludedFamilyOwners[rootId] = owners;
@@ -1351,13 +1739,14 @@ export function projectSoulLinkWithLive(
     rules: history.room.rules,
     appliedServerSeq: history.appliedServerSeq,
     localMemberId: history.localMemberId,
-    members: memberProjections,
-    groups: groupViews,
+    members: finalMembers,
+    groups: partyLinkEval.groupViews,
     sharedExcludedFamilyRootIds: [...history.sharedFamilyOwners.keys()].toSorted((a, b) => a - b),
     sharedExcludedFamilyOwners,
     activeDeathEventIds: history.activeDeathEventIds,
     warnings,
     primaryTypeCoveragePartial,
+    partyLinkCoveragePartial: partyLinkEval.partyLinkCoveragePartial,
   };
 }
 

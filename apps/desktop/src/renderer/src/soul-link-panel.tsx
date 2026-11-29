@@ -118,15 +118,20 @@ function MemberPresenceCard({
         <div className="mt-1 flex flex-wrap gap-1">
           {telemetry.party.map((mon) => {
             const fainted = !mon.isEgg && mon.hp === 0;
+            const mismatchReason = member.partyMismatchByInstanceKey?.[mon.instanceKey];
             return (
               <span
                 key={`${mon.instanceKey}-${mon.slot}`}
+                title={mismatchReason}
                 className={`rounded border px-2 py-0.5 text-[11px] ${
                   fainted
                     ? "border-rose-500/40 bg-rose-950/30 text-rose-200"
-                    : "border-slate-800 bg-slate-900 text-slate-200"
+                    : mismatchReason
+                      ? "border-amber-500/45 bg-amber-950/30 text-amber-200"
+                      : "border-slate-800 bg-slate-900 text-slate-200"
                 }`}
               >
+                {mismatchReason && !fainted ? "⚠ " : ""}
                 {mon.displayName}
                 {mon.isShiny ? " ★" : ""}
                 {!mon.isEgg ? ` Lv.${mon.level}` : " (Egg)"}
@@ -190,7 +195,9 @@ function GroupRow({
             ? "border-rose-500/25 bg-rose-950/10"
             : group.status === "ignored"
               ? "border-slate-800 bg-slate-950/30 opacity-65"
-              : "border-slate-800 bg-slate-950/60"
+              : group.partyStatus === "mismatch"
+                ? "border-amber-500/40 bg-amber-950/15"
+                : "border-slate-800 bg-slate-950/60"
       }`}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -201,6 +208,24 @@ function GroupRow({
           >
             {statusStyle.label}
           </span>
+          {group.partyStatus === "matched" && (
+            <span className="rounded border border-emerald-500/35 bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300">
+              In Party
+            </span>
+          )}
+          {group.partyStatus === "in_party" && (
+            <span
+              title="In party for connected player(s); waiting for partner telemetry to check parity"
+              className="rounded border border-sky-500/35 bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-medium text-sky-300"
+            >
+              In Party
+            </span>
+          )}
+          {group.partyStatus === "mismatch" && (
+            <span className="rounded border border-amber-500/45 bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-200">
+              Party Mismatch
+            </span>
+          )}
           {group.overridden && <span className="text-[10px] text-slate-500">(edited)</span>}
           {group.brokenReason && (
             <span className="text-[11px] text-rose-300/90">{group.brokenReason}</span>
@@ -262,6 +287,16 @@ function GroupRow({
             </div>
 
             <div className="flex flex-wrap items-center gap-1">
+              {group.partyStatus === "mismatch" && slot.inParty === true && (
+                <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-medium text-amber-200">
+                  {slot.inPartyAltName ? `In Party (${slot.inPartyAltName})` : "In Party"}
+                </span>
+              )}
+              {group.partyStatus === "mismatch" && slot.inParty === false && (
+                <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-400">
+                  Not in party
+                </span>
+              )}
               {slot.status === "dead" && (
                 <span className="rounded bg-rose-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-rose-200">
                   DEAD
@@ -676,12 +711,21 @@ export function SoulLinkPanel({
             (Partial type coverage — waiting for offline/unknown party telemetry)
           </span>
         )}
+        {projected.partyLinkCoveragePartial &&
+          activeMembers.length >= 2 &&
+          projected.groups.some((g) => g.status === "linked") && (
+            <span className="text-[11px] text-slate-400">
+              (Partial party link check — waiting for offline/unloaded partner)
+            </span>
+          )}
       </div>
 
       {projected.warnings.length > 0 && (
         <div className="mt-2 flex flex-col gap-1 rounded-lg border border-amber-500/35 bg-amber-950/25 px-3 py-1.5 text-xs text-amber-200">
           {projected.warnings.map((w) => (
-            <div key={`${w.code}-${w.pokemonId ?? w.groupId ?? w.primaryTypeName ?? w.message}`}>
+            <div
+              key={`${w.code}-${w.pokemonId ?? w.groupId ?? w.areaKey ?? w.primaryTypeName ?? ""}-${w.message}`}
+            >
               {w.code === "linked_dead_grace" ? "ℹ" : "⚠"} {w.message}
             </div>
           ))}

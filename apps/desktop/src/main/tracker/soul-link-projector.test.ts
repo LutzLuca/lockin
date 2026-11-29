@@ -129,7 +129,7 @@ function makeWildPayload(
   name: string,
   areaKey: string,
   areaName: string,
-): AttemptEventPayload {
+): Extract<AttemptEventPayload, { readonly type: "pokemon_obtained" }> {
   return {
     type: "pokemon_obtained",
     pokemonId,
@@ -228,6 +228,66 @@ function makeLiveStateWithParty(
         }
       : null,
     warning: null,
+  };
+}
+
+function makeMemberPresence(
+  memberId: string,
+  attemptId: string,
+  party: readonly {
+    readonly slot: number;
+    readonly instanceKey: string;
+    readonly speciesId: number;
+    readonly speciesName: string;
+    readonly displayName: string;
+  }[],
+  scene: "overworld" | "battle" | "title" = "overworld",
+  connected = true,
+): ReadonlyMap<string, MemberPresence> {
+  return new Map([
+    [
+      memberId,
+      {
+        memberId,
+        connected,
+        telemetry: connected
+          ? {
+              runNumber: 1,
+              attemptId,
+              scene,
+              areaKey: "loc:16",
+              areaName: "Route 201",
+              badgeCount: 0,
+              battle: null,
+              party: party.map((m) => ({
+                ...m,
+                level: 5,
+                hp: 20,
+                maxHp: 20,
+                isShiny: false,
+                isEgg: false,
+                primaryTypeId: 0,
+                primaryTypeName: "Normal",
+                statusConditions: [],
+              })),
+              updatedAtMs: 5000,
+            }
+          : null,
+      },
+    ],
+  ]);
+}
+
+function makeStaticPayload(
+  pokemonId: string,
+  speciesId: number,
+  name: string,
+  areaKey: string,
+  areaName: string,
+): AttemptEventPayload {
+  return {
+    ...makeWildPayload(pokemonId, speciesId, name, areaKey, areaName),
+    originKind: "static_capture",
   };
 }
 
@@ -1581,5 +1641,518 @@ describe("projectSoulLinkState", () => {
     });
     const p2Hint = p2Proj.members.find((m) => m.memberId === "p2")?.tracker?.liveEncounterHint;
     expect(p2Hint?.linkBrokenReason).toBe("Jaullink defeated MINUN");
+  });
+
+  it("detects party link mismatches across live players and pauses safely when a partner is offline or on title", () => {
+    const room = makeRoom({ sharedDupesClause: true, primaryTypeClause: false });
+    const members = makeMembers(["alice", "Alice"], ["bob", "Bob"]);
+    const bindings = makeBindings(["alice", "att-a"], ["bob", "att-b"]);
+
+    const logEntries: RoomLogEntry[] = [
+      makeAttemptLogEntry({
+        serverSeq: 1,
+        entryId: "e-a-starter",
+        memberId: "alice",
+        attemptId: "att-a",
+        clientSeq: 1,
+        observedServerSeq: 0,
+        payload: makeStarterPayload("a-chimchar", 390, "Chimchar"),
+      }),
+      makeAttemptLogEntry({
+        serverSeq: 2,
+        entryId: "e-b-starter",
+        memberId: "bob",
+        attemptId: "att-b",
+        clientSeq: 1,
+        observedServerSeq: 1,
+        payload: makeStarterPayload("b-piplup", 393, "Piplup"),
+      }),
+      makeAttemptLogEntry({
+        serverSeq: 3,
+        entryId: "e-a-r201",
+        memberId: "alice",
+        attemptId: "att-a",
+        clientSeq: 2,
+        observedServerSeq: 2,
+        payload: makeWildPayload("a-starly", 396, "Starly", "loc:16", "Route 201"),
+      }),
+      makeAttemptLogEntry({
+        serverSeq: 4,
+        entryId: "e-b-r201",
+        memberId: "bob",
+        attemptId: "att-b",
+        clientSeq: 2,
+        observedServerSeq: 3,
+        payload: makeWildPayload("b-bidoof", 399, "Bidoof", "loc:16", "Route 201"),
+      }),
+      makeAttemptLogEntry({
+        serverSeq: 5,
+        entryId: "e-a-r202-waiting",
+        memberId: "alice",
+        attemptId: "att-a",
+        clientSeq: 3,
+        observedServerSeq: 4,
+        payload: makeWildPayload("a-shinx", 403, "Shinx", "loc:17", "Route 202"),
+      }),
+    ];
+
+    const alicePartyAll = makeLiveStateWithParty([
+      {
+        slot: 0,
+        instanceKey: "a-chimchar:1:0",
+        speciesId: 390,
+        speciesName: "Chimchar",
+        displayName: "Chimchar",
+      },
+      {
+        slot: 1,
+        instanceKey: "a-starly:1:0",
+        speciesId: 396,
+        speciesName: "Starly",
+        displayName: "Starly",
+      },
+      {
+        slot: 2,
+        instanceKey: "a-shinx:1:0",
+        speciesId: 403,
+        speciesName: "Shinx",
+        displayName: "Shinx",
+      },
+    ]);
+
+    // 1. Both players have Starter + Route 201 in party (plus Alice has waiting_partner Shinx) -> zero mismatches.
+    const matched = projectSoulLinkState({
+      room,
+      runNumber: 1,
+      localMemberId: "alice",
+      members,
+      bindings,
+      logEntries,
+      localLiveState: alicePartyAll,
+      presences: makeMemberPresence("bob", "att-b", [
+        {
+          slot: 0,
+          instanceKey: "b-piplup:1:0",
+          speciesId: 393,
+          speciesName: "Piplup",
+          displayName: "Piplup",
+        },
+        {
+          slot: 1,
+          instanceKey: "b-bidoof:1:0",
+          speciesId: 399,
+          speciesName: "Bidoof",
+          displayName: "Bidoof",
+        },
+      ]),
+    });
+    expect(matched.partyLinkCoveragePartial).toBe(false);
+    expect(matched.warnings.filter((w) => w.code === "party_link_mismatch")).toEqual([]);
+    expect(matched.groups.find((g) => g.groupId === "slot:starter:starter:0")?.partyStatus).toBe(
+      "matched",
+    );
+    expect(matched.groups.find((g) => g.groupId === "slot:loc:16:wild:0")?.partyStatus).toBe(
+      "matched",
+    );
+    expect(matched.groups.find((g) => g.groupId === "slot:loc:17:wild:0")?.partyStatus).toBe(
+      "in_party",
+    );
+
+    // 2. Bob boxes Bidoof -> Route 201 flags party_link_mismatch and highlights Alice's Starly.
+    const diverged = projectSoulLinkState({
+      room,
+      runNumber: 1,
+      localMemberId: "alice",
+      members,
+      bindings,
+      logEntries,
+      localLiveState: alicePartyAll,
+      presences: makeMemberPresence("bob", "att-b", [
+        {
+          slot: 0,
+          instanceKey: "b-piplup:1:0",
+          speciesId: 393,
+          speciesName: "Piplup",
+          displayName: "Piplup",
+        },
+      ]),
+    });
+    const mismatchWarnings = diverged.warnings.filter((w) => w.code === "party_link_mismatch");
+    expect(mismatchWarnings).toHaveLength(1);
+    expect(mismatchWarnings[0]?.groupId).toBe("slot:loc:16:wild:0");
+    expect(mismatchWarnings[0]?.message).toContain("Starly (Alice)");
+    expect(mismatchWarnings[0]?.message).toContain("Bidoof (Bob)");
+
+    const r201Group = diverged.groups.find((g) => g.groupId === "slot:loc:16:wild:0");
+    expect(r201Group?.partyStatus).toBe("mismatch");
+    expect(r201Group?.members.find((m) => m.memberId === "alice")?.inParty).toBe(true);
+    expect(r201Group?.members.find((m) => m.memberId === "bob")?.inParty).toBe(false);
+
+    const aliceProj = diverged.members.find((m) => m.memberId === "alice");
+    expect(aliceProj?.partyMismatchByInstanceKey?.["a-starly:1:0"]).toContain("Bidoof (Bob)");
+    expect(aliceProj?.partyMismatchByInstanceKey?.["a-chimchar:1:0"]).toBeUndefined();
+
+    // 3. Partner on title screen or offline -> partial coverage, NO false mismatch warning.
+    const bobOnTitle = projectSoulLinkState({
+      room,
+      runNumber: 1,
+      localMemberId: "alice",
+      members,
+      bindings,
+      logEntries,
+      localLiveState: alicePartyAll,
+      presences: makeMemberPresence("bob", "att-b", [], "title", true),
+    });
+    expect(bobOnTitle.partyLinkCoveragePartial).toBe(true);
+    expect(bobOnTitle.warnings.filter((w) => w.code === "party_link_mismatch")).toEqual([]);
+    expect(bobOnTitle.groups.find((g) => g.groupId === "slot:loc:16:wild:0")?.partyStatus).toBe(
+      "in_party",
+    );
+  });
+
+  it("detects same-location link conflicts and handles shiny link alternatives accurately", () => {
+    const room = makeRoom({ sharedDupesClause: true, primaryTypeClause: false });
+    const members = makeMembers(["alice", "Alice"], ["bob", "Bob"]);
+    const bindings = makeBindings(["alice", "att-a"], ["bob", "att-b"]);
+
+    const shinyAltPayload: AttemptEventPayload = {
+      ...makeWildPayload("a-r201-shiny", 401, "Kricketot", "loc:16", "Route 201"),
+      isShiny: true,
+    };
+
+    const logEntries: RoomLogEntry[] = [
+      makeAttemptLogEntry({
+        serverSeq: 1,
+        entryId: "e-a-start",
+        memberId: "alice",
+        attemptId: "att-a",
+        clientSeq: 1,
+        observedServerSeq: 0,
+        payload: {
+          type: "challenge_started",
+          trigger: "pokeballs_obtained",
+          areaKey: "loc:16",
+          areaName: "Route 201",
+        },
+      }),
+      makeAttemptLogEntry({
+        serverSeq: 2,
+        entryId: "e-b-start",
+        memberId: "bob",
+        attemptId: "att-b",
+        clientSeq: 1,
+        observedServerSeq: 1,
+        payload: {
+          type: "challenge_started",
+          trigger: "pokeballs_obtained",
+          areaKey: "loc:16",
+          areaName: "Route 201",
+        },
+      }),
+      makeAttemptLogEntry({
+        serverSeq: 3,
+        entryId: "e-a-wild",
+        memberId: "alice",
+        attemptId: "att-a",
+        clientSeq: 2,
+        observedServerSeq: 2,
+        payload: makeWildPayload("a-starly", 396, "Starly", "loc:16", "Route 201"),
+      }),
+      makeAttemptLogEntry({
+        serverSeq: 4,
+        entryId: "e-b-wild",
+        memberId: "bob",
+        attemptId: "att-b",
+        clientSeq: 2,
+        observedServerSeq: 3,
+        payload: makeWildPayload("b-bidoof", 399, "Bidoof", "loc:16", "Route 201"),
+      }),
+      makeAttemptLogEntry({
+        serverSeq: 5,
+        entryId: "e-a-static",
+        memberId: "alice",
+        attemptId: "att-a",
+        clientSeq: 3,
+        observedServerSeq: 4,
+        payload: makeStaticPayload("a-rotom", 479, "Rotom", "loc:16", "Route 201"),
+      }),
+      makeAttemptLogEntry({
+        serverSeq: 6,
+        entryId: "e-b-static",
+        memberId: "bob",
+        attemptId: "att-b",
+        clientSeq: 3,
+        observedServerSeq: 5,
+        payload: makeStaticPayload("b-drifloon", 425, "Drifloon", "loc:16", "Route 201"),
+      }),
+      makeAttemptLogEntry({
+        serverSeq: 7,
+        entryId: "e-a-shiny-alt",
+        memberId: "alice",
+        attemptId: "att-a",
+        clientSeq: 4,
+        observedServerSeq: 6,
+        payload: shinyAltPayload,
+      }),
+    ];
+
+    const bobWithBidoof: ReadonlyMap<string, MemberPresence> = new Map([
+      [
+        "bob",
+        {
+          memberId: "bob",
+          connected: true,
+          telemetry: {
+            runNumber: 1,
+            attemptId: "att-b",
+            scene: "overworld",
+            areaKey: "loc:16",
+            areaName: "Route 201",
+            badgeCount: 0,
+            battle: null,
+            party: [
+              {
+                slot: 0,
+                instanceKey: "b-bidoof:1:0",
+                speciesId: 399,
+                speciesName: "Bidoof",
+                displayName: "Bidoof",
+                level: 5,
+                hp: 20,
+                maxHp: 20,
+                isShiny: false,
+                isEgg: false,
+                primaryTypeId: 0,
+                primaryTypeName: "Normal",
+                statusConditions: [],
+              },
+            ],
+            updatedAtMs: 5000,
+          },
+        },
+      ],
+    ]);
+
+    // A. Alice runs her shiny Route 201 alternative (Kricketot) paired with Bob's Route 201 Bidoof -> valid match!
+    const altMatched = projectSoulLinkState({
+      room,
+      runNumber: 1,
+      localMemberId: "alice",
+      members,
+      bindings,
+      logEntries,
+      localLiveState: makeLiveStateWithParty([
+        {
+          slot: 0,
+          instanceKey: "a-r201-shiny:1:0",
+          speciesId: 401,
+          speciesName: "Kricketot",
+          displayName: "Kricketot",
+        },
+      ]),
+      presences: bobWithBidoof,
+    });
+    expect(altMatched.warnings).toEqual([]);
+    expect(altMatched.groups.find((g) => g.groupId === "slot:loc:16:wild:0")?.partyStatus).toBe(
+      "matched",
+    );
+
+    // B. Alice puts BOTH Starly (primary) and Kricketot (shiny alt) from the same link in party -> conflict!
+    const dupSameGroup = projectSoulLinkState({
+      room,
+      runNumber: 1,
+      localMemberId: "alice",
+      members,
+      bindings,
+      logEntries,
+      localLiveState: makeLiveStateWithParty([
+        {
+          slot: 0,
+          instanceKey: "a-starly:1:0",
+          speciesId: 396,
+          speciesName: "Starly",
+          displayName: "Starly",
+        },
+        {
+          slot: 1,
+          instanceKey: "a-r201-shiny:1:0",
+          speciesId: 401,
+          speciesName: "Kricketot",
+          displayName: "Kricketot",
+        },
+      ]),
+      presences: bobWithBidoof,
+    });
+    const sameGroupConflicts = dupSameGroup.warnings.filter(
+      (w) => w.code === "party_location_conflict",
+    );
+    expect(sameGroupConflicts).toHaveLength(1);
+    expect(sameGroupConflicts[0]?.message).toContain("multiple Pokémon from the same link");
+
+    // C. Alice has Route 201 Static (Rotom) while Bob has Route 201 Wild (Bidoof) -> same-location conflict!
+    const crossLocationConflict = projectSoulLinkState({
+      room,
+      runNumber: 1,
+      localMemberId: "alice",
+      members,
+      bindings,
+      logEntries,
+      localLiveState: makeLiveStateWithParty([
+        {
+          slot: 0,
+          instanceKey: "a-rotom:1:0",
+          speciesId: 479,
+          speciesName: "Rotom",
+          displayName: "Rotom",
+        },
+      ]),
+      presences: bobWithBidoof,
+    });
+    const locConflict = crossLocationConflict.warnings.find(
+      (w) => w.code === "party_location_conflict" && w.areaKey === "loc:16",
+    );
+    expect(locConflict?.message).toContain("mismatched links from the same location");
+    expect(locConflict?.message).toContain("Rotom");
+    expect(locConflict?.message).toContain("Bidoof");
+    expect(
+      crossLocationConflict.members.find((m) => m.memberId === "alice")
+        ?.partyMismatchByInstanceKey?.["a-rotom:1:0"],
+    ).toBeDefined();
+    expect(
+      crossLocationConflict.members.find((m) => m.memberId === "bob")?.partyMismatchByInstanceKey?.[
+        "b-bidoof:1:0"
+      ],
+    ).toBeDefined();
+
+    // D. Alice fields shiny alt (Kricketot) while Bob boxes Bidoof -> slot records inPartyAltName = "Kricketot".
+    const altMismatch = projectSoulLinkState({
+      room,
+      runNumber: 1,
+      localMemberId: "alice",
+      members,
+      bindings,
+      logEntries,
+      localLiveState: makeLiveStateWithParty([
+        {
+          slot: 0,
+          instanceKey: "a-r201-shiny:1:0",
+          speciesId: 401,
+          speciesName: "Kricketot",
+          displayName: "Kricketot",
+        },
+      ]),
+      presences: makeMemberPresence("bob", "att-b", [
+        {
+          slot: 0,
+          instanceKey: "b-drifloon:1:0",
+          speciesId: 425,
+          speciesName: "Drifloon",
+          displayName: "Drifloon",
+        },
+      ]),
+    });
+    const r201AltGroup = altMismatch.groups.find((g) => g.groupId === "slot:loc:16:wild:0");
+    expect(r201AltGroup?.partyStatus).toBe("mismatch");
+    expect(r201AltGroup?.members.find((m) => m.memberId === "alice")?.inPartyAltName).toBe(
+      "Kricketot",
+    );
+
+    // E. Manual re-pair of a Route 202 mon into Route 201 Wild uses Route 201 as the conflict location name,
+    // and Mark Active over a dead partner slot does not flag the dead slot as "Not in party".
+    const rePairedLogs: RoomLogEntry[] = [
+      ...logEntries,
+      makeAttemptLogEntry({
+        serverSeq: 8,
+        entryId: "e-a-r202",
+        memberId: "alice",
+        attemptId: "att-a",
+        clientSeq: 5,
+        observedServerSeq: 7,
+        payload: makeWildPayload("a-shinx", 403, "Shinx", "loc:17", "Route 202"),
+      }),
+      makeOverrideLogEntry(9, "ov-repair", "alice", {
+        action: "assign_group_member",
+        groupId: "slot:loc:16:wild:0",
+        label: null,
+        memberId: "alice",
+        attemptId: "att-a",
+        pokemonId: "a-shinx",
+      }),
+      makeAttemptLogEntry({
+        serverSeq: 10,
+        entryId: "e-b-drifloon-dead",
+        memberId: "bob",
+        attemptId: "att-b",
+        clientSeq: 4,
+        observedServerSeq: 9,
+        payload: {
+          type: "pokemon_fainted",
+          pokemonId: "b-drifloon",
+          speciesId: 425,
+          speciesName: "Drifloon",
+          displayName: "Drifloon",
+          level: 8,
+          areaKey: "loc:16",
+          areaName: "Route 201",
+          inBattle: true,
+          battleKind: "wild",
+          opponentSpeciesId: 396,
+          opponentSpeciesName: "Starly",
+        },
+      }),
+      makeOverrideLogEntry(11, "ov-mark-active", "alice", {
+        action: "override_group_status",
+        groupId: "slot:loc:16:static:0",
+        status: "active",
+        reason: "Keep alive",
+      }),
+    ];
+
+    const rePairedProj = projectSoulLinkState({
+      room,
+      runNumber: 1,
+      localMemberId: "alice",
+      members,
+      bindings,
+      logEntries: rePairedLogs,
+      localLiveState: makeLiveStateWithParty([
+        {
+          slot: 0,
+          instanceKey: "a-shinx:1:0",
+          speciesId: 403,
+          speciesName: "Shinx",
+          displayName: "Shinx",
+        },
+        {
+          slot: 1,
+          instanceKey: "a-rotom:1:0",
+          speciesId: 479,
+          speciesName: "Rotom",
+          displayName: "Rotom",
+        },
+      ]),
+      presences: makeMemberPresence("bob", "att-b", [
+        {
+          slot: 0,
+          instanceKey: "b-bidoof:1:0",
+          speciesId: 399,
+          speciesName: "Bidoof",
+          displayName: "Bidoof",
+        },
+      ]),
+    });
+
+    const repairedLocConflict = rePairedProj.warnings.find(
+      (w) => w.code === "party_location_conflict" && w.areaKey === "loc:16",
+    );
+    expect(repairedLocConflict?.message.startsWith("Route 201:")).toBe(true);
+
+    const staticGroup = rePairedProj.groups.find((g) => g.groupId === "slot:loc:16:static:0");
+    expect(staticGroup?.members.find((m) => m.memberId === "bob")?.inParty).toBeUndefined();
+    expect(
+      rePairedProj.warnings.some(
+        (w) => w.code === "party_link_mismatch" && w.groupId === "slot:loc:16:static:0",
+      ),
+    ).toBe(false);
   });
 });
