@@ -10,6 +10,7 @@ import type {
   CreateSyncRoomInput,
   FilePickerKind,
   JoinSyncRoomInput,
+  LevelCapOverride,
   LiveBagState,
   LiveGameState,
   LiveSessionStatus,
@@ -50,6 +51,10 @@ export interface LockinDesktopApi {
   readonly applyPlayerCorrection: (
     attemptId: string,
     payload: PlayerCorrectionPayload,
+  ) => Promise<AttemptTrackerView>;
+  readonly setAttemptLevelCapOverride: (
+    attemptId: string,
+    override: LevelCapOverride | null,
   ) => Promise<AttemptTrackerView>;
   readonly listSyncRooms: () => Promise<readonly SoulLinkRoomSnapshot[]>;
   readonly createSyncRoom: (input: CreateSyncRoomInput) => Promise<SoulLinkRoomSnapshot>;

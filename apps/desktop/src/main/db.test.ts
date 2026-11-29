@@ -1,5 +1,6 @@
 import { SqliteClient } from "@effect/sql-sqlite-node";
 import { describe, expect, it } from "@effect/vitest";
+import { LEVEL_CAP_RULE_ADJUSTED_HARDCORE, LEVEL_CAP_RULE_OFF } from "@lockin/domain";
 import { Effect, Layer } from "effect";
 import { LockinDb } from "./db.ts";
 
@@ -23,6 +24,7 @@ describe("LockinDb (Effect SqlSchema)", () => {
           syncServerUrl: "http://127.0.0.1:8787",
           hideUnseenTrainerPokemon: true,
           defaultBattleStyleSet: true,
+          levelCapRule: LEVEL_CAP_RULE_ADJUSTED_HARDCORE,
         });
 
         const saved = yield* db.saveToolSettings({
@@ -31,14 +33,25 @@ describe("LockinDb (Effect SqlSchema)", () => {
           javaPath: "java",
           hideUnseenTrainerPokemon: false,
           defaultBattleStyleSet: false,
+          levelCapRule: LEVEL_CAP_RULE_OFF,
         });
         expect(saved.bizhawkPath).toBe("C:\\BizHawk\\EmuHawk.exe");
         expect(saved.hideUnseenTrainerPokemon).toBe(false);
         expect(saved.defaultBattleStyleSet).toBe(false);
+        expect(saved.levelCapRule).toEqual(LEVEL_CAP_RULE_OFF);
 
         expect(yield* db.hasBattleStyleSetApplied("att-1")).toBe(false);
         yield* db.markBattleStyleSetApplied("att-1", 1_700_000_000_000);
         expect(yield* db.hasBattleStyleSetApplied("att-1")).toBe(true);
+
+        expect(yield* db.getAttemptLevelCapOverride("att-1")).toBeNull();
+        yield* db.setAttemptLevelCapOverride("att-1", { kind: "custom", capLevel: 25 });
+        expect(yield* db.getAttemptLevelCapOverride("att-1")).toEqual({
+          kind: "custom",
+          capLevel: 25,
+        });
+        yield* db.setAttemptLevelCapOverride("att-1", null);
+        expect(yield* db.getAttemptLevelCapOverride("att-1")).toBeNull();
 
         const now = 1_700_000_000_000;
         const created = yield* db.createChallengeWithFirstAttempt(

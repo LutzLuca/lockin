@@ -8,6 +8,7 @@ import type {
   CreateSyncRoomInput,
   FilePickerKind,
   JoinSyncRoomInput,
+  LevelCapOverride,
   LiveGameState,
   LiveSessionStatus,
   PlayerCorrectionPayload,
@@ -73,6 +74,8 @@ const api: LockinDesktopApi = {
     ipcRenderer.invoke("lockin:getAttemptTrackerView", attemptId),
   applyPlayerCorrection: (attemptId: string, payload: PlayerCorrectionPayload) =>
     ipcRenderer.invoke("lockin:applyPlayerCorrection", { attemptId, payload }),
+  setAttemptLevelCapOverride: (attemptId: string, override: LevelCapOverride | null) =>
+    ipcRenderer.invoke("lockin:setAttemptLevelCapOverride", { attemptId, override }),
   listSyncRooms: () => ipcRenderer.invoke("lockin:listSyncRooms"),
   createSyncRoom: (input: CreateSyncRoomInput) =>
     ipcRenderer.invoke("lockin:createSyncRoom", input),

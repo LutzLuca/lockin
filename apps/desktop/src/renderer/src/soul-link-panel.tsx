@@ -1,4 +1,5 @@
 import {
+  LEVEL_CAP_RULE_OFF,
   formatFailedEncounterReason,
   type AttemptRecord,
   type SoulLinkGroupStatus,
@@ -10,6 +11,12 @@ import {
   type SyncConnectionState,
 } from "@lockin/domain";
 import { useState } from "react";
+import {
+  LEVEL_CAP_PRESETS,
+  formatCustomLevelCapOption,
+  matchLevelCapPresetId,
+  resolveLevelCapPresetRule,
+} from "./level-cap-presets.ts";
 
 const CONNECTION_STYLES: Readonly<Record<SyncConnectionState, { label: string; dot: string }>> = {
   connected: { label: "Connected", dot: "bg-emerald-400" },
@@ -634,6 +641,35 @@ export function SoulLinkPanel({
             }
           />
           Starter Rare Candies (999×)
+        </label>
+        <label className="flex items-center gap-1.5">
+          <span>Level Cap:</span>
+          <select
+            aria-label="Room level cap rule"
+            disabled={busy || isOffline}
+            value={matchLevelCapPresetId(projected.rules.levelCapRule ?? LEVEL_CAP_RULE_OFF)}
+            onChange={(e) => {
+              const nextRule = resolveLevelCapPresetRule(e.target.value);
+              if (!nextRule) return;
+              void onUpdateRules({
+                ...projected.rules,
+                levelCapRule: nextRule,
+              });
+            }}
+            className="rounded border border-slate-700 bg-slate-950 px-2 py-0.5 text-xs text-slate-200 disabled:opacity-50"
+          >
+            {matchLevelCapPresetId(projected.rules.levelCapRule ?? LEVEL_CAP_RULE_OFF) ===
+              "__custom__" && (
+              <option value="__custom__">
+                {formatCustomLevelCapOption(projected.rules.levelCapRule)}
+              </option>
+            )}
+            {LEVEL_CAP_PRESETS.map((preset) => (
+              <option key={preset.id} value={preset.id}>
+                {preset.label}
+              </option>
+            ))}
+          </select>
         </label>
         {projected.rules.primaryTypeClause && projected.primaryTypeCoveragePartial && (
           <span className="text-[11px] text-slate-400">

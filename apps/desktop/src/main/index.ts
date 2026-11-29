@@ -12,6 +12,7 @@ import {
   JoinSyncRoomInputSchema,
   LeaveSyncRoomInputSchema,
   NonEmptyStringSchema,
+  SetAttemptLevelCapOverrideInputSchema,
   SetAttemptStatusInputSchema,
   StartSyncRunInputSchema,
   ToolSettingsSchema,
@@ -99,6 +100,9 @@ const decodeBoolean = Schema.decodeUnknownSync(Schema.Boolean);
 const decodeCreateChallenge = Schema.decodeUnknownSync(CreateChallengeInputSchema);
 const decodeCreateAttempt = Schema.decodeUnknownSync(CreateAttemptInputSchema);
 const decodeSetAttemptStatus = Schema.decodeUnknownSync(SetAttemptStatusInputSchema);
+const decodeSetAttemptLevelCapOverride = Schema.decodeUnknownSync(
+  SetAttemptLevelCapOverrideInputSchema,
+);
 const decodeApplyPlayerCorrection = Schema.decodeUnknownSync(ApplyPlayerCorrectionInputSchema);
 const decodeApplyBagEdits = Schema.decodeUnknownSync(ApplyBagEditsInputSchema);
 const decodeCreateSyncRoom = Schema.decodeUnknownSync(CreateSyncRoomInputSchema);
@@ -181,6 +185,10 @@ function registerIpcHandlers(): void {
   handleIpc("lockin:applyPlayerCorrection", (_event, rawInput: unknown) => {
     const { attemptId, payload } = decodeApplyPlayerCorrection(rawInput);
     return getService().applyPlayerCorrectionAndProject(attemptId, payload);
+  });
+  handleIpc("lockin:setAttemptLevelCapOverride", (_event, rawInput: unknown) => {
+    const { attemptId, override } = decodeSetAttemptLevelCapOverride(rawInput);
+    return getService().setAttemptLevelCapOverride(attemptId, override);
   });
   handleIpc("lockin:listSyncRooms", () => getService().listSyncRooms());
   handleIpc("lockin:createSyncRoom", (_event, rawInput: unknown) =>

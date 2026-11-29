@@ -6,6 +6,9 @@ import {
   DEFAULT_SYNC_SERVER_URL,
   GameIdSchema,
   GameSystemSchema,
+  LEVEL_CAP_RULE_ADJUSTED_HARDCORE,
+  LevelCapOverrideSchema,
+  LevelCapRuleSchema,
   RomLanguageSchema,
   RoomLogPayloadSchema,
   SoulLinkRulesSchema,
@@ -16,6 +19,8 @@ import {
   type AttemptStatus,
   type ChallengeRecord,
   type ChallengeWithAttempts,
+  type LevelCapOverride,
+  type LevelCapRule,
   type MemberRunBinding,
   type RoomLogEntry,
   type RoomMemberInfo,
@@ -200,6 +205,13 @@ export interface NewAttemptPayload {
   readonly updatedAtMs: number;
 }
 
+const decodeLevelCapRuleJson = Schema.decodeUnknownOption(
+  Schema.fromJsonString(LevelCapRuleSchema),
+);
+const decodeLevelCapOverrideJson = Schema.decodeUnknownOption(
+  Schema.fromJsonString(LevelCapOverrideSchema),
+);
+
 const makeLockinDb = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
 
@@ -214,7 +226,8 @@ const makeLockinDb = Effect.gen(function* () {
         'javaPath',
         'syncServerUrl',
         'hideUnseenTrainerPokemon',
-        'defaultBattleStyleSet'
+        'defaultBattleStyleSet',
+        'levelCapRule'
       )
     `,
   });
@@ -762,6 +775,13 @@ const makeLockinDb = Effect.gen(function* () {
   const getToolSettings = selectToolSettings(undefined).pipe(
     Effect.map((rows): ToolSettings => {
       const map = new Map(rows.map((r) => [r.key, r.value]));
+      const rawLevelCapRule = map.get("levelCapRule");
+      const levelCapRule: LevelCapRule = rawLevelCapRule
+        ? Option.getOrElse(
+            decodeLevelCapRuleJson(rawLevelCapRule),
+            () => LEVEL_CAP_RULE_ADJUSTED_HARDCORE,
+          )
+        : LEVEL_CAP_RULE_ADJUSTED_HARDCORE;
       return {
         bizhawkPath: map.get("bizhawkPath") ?? null,
         randomizerJarPath: map.get("randomizerJarPath") ?? null,
@@ -769,6 +789,7 @@ const makeLockinDb = Effect.gen(function* () {
         syncServerUrl: map.get("syncServerUrl") ?? DEFAULT_SYNC_SERVER_URL,
         hideUnseenTrainerPokemon: map.get("hideUnseenTrainerPokemon") !== "false",
         defaultBattleStyleSet: map.get("defaultBattleStyleSet") !== "false",
+        levelCapRule,
       };
     }),
   );
@@ -791,6 +812,10 @@ const makeLockinDb = Effect.gen(function* () {
             settings.hideUnseenTrainerPokemon === false ? "false" : "true",
           ],
           ["defaultBattleStyleSet", settings.defaultBattleStyleSet === false ? "false" : "true"],
+          [
+            "levelCapRule",
+            JSON.stringify(settings.levelCapRule ?? LEVEL_CAP_RULE_ADJUSTED_HARDCORE),
+          ],
         ];
         for (const [key, value] of entries) {
           if (value === null || value.trim().length === 0) {
@@ -1205,6 +1230,25 @@ const makeLockinDb = Effect.gen(function* () {
       ON CONFLICT(key) DO UPDATE SET value = excluded.value
     `.pipe(Effect.asVoid);
 
+  const getAttemptLevelCapOverride = (attemptId: string) =>
+    selectSettingByKey(`levelCapOverride:${attemptId}`).pipe(
+      Effect.map((opt): LevelCapOverride | null =>
+        Option.match(opt, {
+          onNone: () => null,
+          onSome: (row) => Option.getOrNull(decodeLevelCapOverrideJson(row.value)),
+        }),
+      ),
+    );
+
+  const setAttemptLevelCapOverride = (attemptId: string, override: LevelCapOverride | null) =>
+    override === null
+      ? sql`DELETE FROM settings WHERE key = ${`levelCapOverride:${attemptId}`}`.pipe(Effect.asVoid)
+      : sql`
+          INSERT INTO settings (key, value)
+          VALUES (${`levelCapOverride:${attemptId}`}, ${JSON.stringify(override)})
+          ON CONFLICT(key) DO UPDATE SET value = excluded.value
+        `.pipe(Effect.asVoid);
+
   return {
     initSchema,
     getToolSettings,
@@ -1248,6 +1292,8 @@ const makeLockinDb = Effect.gen(function* () {
     markStarterRareCandiesGranted,
     hasBattleStyleSetApplied,
     markBattleStyleSetApplied,
+    getAttemptLevelCapOverride,
+    setAttemptLevelCapOverride,
   } as const;
 });
 

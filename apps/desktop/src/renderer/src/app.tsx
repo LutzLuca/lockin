@@ -1,10 +1,12 @@
 import {
   DEFAULT_SYNC_SERVER_URL,
+  LEVEL_CAP_RULE_ADJUSTED_HARDCORE,
   formatGameDisplayName,
   type AttemptStatus,
   type AttemptTrackerView,
   type ChallengeMode,
   type ChallengeWithAttempts,
+  type LevelCapOverride,
   type LiveGameState,
   type LiveSessionStatus,
   type PlayerCorrectionPayload,
@@ -15,6 +17,12 @@ import {
 } from "@lockin/domain";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BagEditorDrawer } from "./bag-editor-drawer.tsx";
+import {
+  LEVEL_CAP_PRESETS,
+  formatCustomLevelCapOption,
+  matchLevelCapPresetId,
+  resolveLevelCapPresetRule,
+} from "./level-cap-presets.ts";
 import { LiveStatePanel } from "./live-state-panel.tsx";
 import { RoomSetupForm } from "./room-setup-form.tsx";
 import { SoulLinkPanel } from "./soul-link-panel.tsx";
@@ -48,6 +56,7 @@ export function App() {
     syncServerUrl: DEFAULT_SYNC_SERVER_URL,
     hideUnseenTrainerPokemon: true,
     defaultBattleStyleSet: true,
+    levelCapRule: LEVEL_CAP_RULE_ADJUSTED_HARDCORE,
   });
   const [syncUrlDraft, setSyncUrlDraft] = useState(DEFAULT_SYNC_SERVER_URL);
   const [toolStatus, setToolStatus] = useState<ToolStatus | null>(null);
@@ -91,6 +100,16 @@ export function App() {
   useEffect(() => {
     inspectedAttemptIdRef.current = inspectedTracker?.view.attemptId ?? null;
   }, [inspectedTracker]);
+
+  const activeSessionAttemptId = session?.attemptId ?? null;
+  const handleSetLevelCapOverride = useCallback(
+    async (override: LevelCapOverride | null) => {
+      if (!api || !activeSessionAttemptId) return;
+      const updated = await api.setAttemptLevelCapOverride(activeSessionAttemptId, override);
+      setActiveTracker(updated);
+    },
+    [api, activeSessionAttemptId],
+  );
 
   const handleLoadBag = useCallback(() => {
     if (!api) {
@@ -646,6 +665,9 @@ export function App() {
               hasMemoryProfile={Boolean(session.memoryProfile)}
               liveState={liveState}
               encounterHint={activeTracker?.liveEncounterHint}
+              levelCap={activeTracker?.levelCap}
+              onSetLevelCapOverride={session.attemptId ? handleSetLevelCapOverride : undefined}
+              busy={Boolean(busy)}
               deadInstanceKeys={deadInstanceKeys}
               linkedDeadLabelsByInstance={linkedDeadLabelsByInstance}
               hideUnseenTrainerPokemon={settings.hideUnseenTrainerPokemon ?? true}
@@ -902,6 +924,43 @@ export function App() {
             Default new runs to Battle Style: Set (applied automatically once on entering the
             overworld)
           </label>
+
+          <div className="mt-2 flex flex-wrap items-center gap-2 rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2 text-xs text-slate-300">
+            <span className="font-semibold text-slate-300">Solo Level Cap Rule</span>
+            <select
+              aria-label="Solo level cap rule"
+              disabled={Boolean(busy)}
+              value={matchLevelCapPresetId(
+                settings.levelCapRule ?? LEVEL_CAP_RULE_ADJUSTED_HARDCORE,
+              )}
+              onChange={(e) => {
+                const nextRule = resolveLevelCapPresetRule(e.target.value);
+                if (!nextRule) return;
+                void runAction("Saving level cap rule...", async () => {
+                  await api.saveSettings({
+                    ...settings,
+                    levelCapRule: nextRule,
+                  });
+                });
+              }}
+              className="rounded border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs text-slate-100"
+            >
+              {matchLevelCapPresetId(settings.levelCapRule ?? LEVEL_CAP_RULE_ADJUSTED_HARDCORE) ===
+                "__custom__" && (
+                <option value="__custom__">
+                  {formatCustomLevelCapOption(settings.levelCapRule)}
+                </option>
+              )}
+              {LEVEL_CAP_PRESETS.map((preset) => (
+                <option key={preset.id} value={preset.id}>
+                  {preset.label}
+                </option>
+              ))}
+            </select>
+            <span className="text-[11px] text-slate-500">
+              Used for solo runs (Soul Link runs follow the room&apos;s rule).
+            </span>
+          </div>
         </section>
 
         <section

@@ -2,12 +2,14 @@ import type {
   BattleKind,
   BattleOutcome,
   DecodedPartyPokemon,
+  LevelCapOverride,
   LiveEncounterHint,
   LiveGameState,
+  LiveLevelCapView,
   LiveSessionStatus,
   PokemonStatusCondition,
 } from "@lockin/domain";
-import { memo } from "react";
+import { memo, useState } from "react";
 
 const STATUS_LABELS: Readonly<Record<PokemonStatusCondition, { label: string; tone: string }>> = {
   sleep: { label: "SLP", tone: "bg-slate-700 text-slate-200" },
@@ -209,6 +211,9 @@ export const LiveStatePanel = memo(function LiveStatePanel({
   hasMemoryProfile,
   liveState,
   encounterHint,
+  levelCap,
+  onSetLevelCapOverride,
+  busy = false,
   deadInstanceKeys,
   linkedDeadLabelsByInstance,
   hideUnseenTrainerPokemon = true,
@@ -217,12 +222,19 @@ export const LiveStatePanel = memo(function LiveStatePanel({
   readonly hasMemoryProfile: boolean;
   readonly liveState: LiveGameState | null;
   readonly encounterHint?: LiveEncounterHint | null | undefined;
+  readonly levelCap?: LiveLevelCapView | null | undefined;
+  readonly onSetLevelCapOverride?:
+    | ((override: LevelCapOverride | null) => Promise<void>)
+    | undefined;
+  readonly busy?: boolean | undefined;
   readonly deadInstanceKeys?: ReadonlySet<string> | undefined;
   readonly linkedDeadLabelsByInstance?:
     | ReadonlyMap<string, "LINKED DEAD" | "RETIRE AFTER BATTLE" | "LINK BROKEN">
     | undefined;
   readonly hideUnseenTrainerPokemon?: boolean | undefined;
 }) {
+  const [overrideOpen, setOverrideOpen] = useState(false);
+  const [customCapDraft, setCustomCapDraft] = useState("");
   if (!hasMemoryProfile) {
     return (
       <div className="mt-4 rounded-lg border border-slate-800/80 bg-slate-950/50 px-4 py-3 text-xs text-slate-400">
@@ -435,6 +447,158 @@ export const LiveStatePanel = memo(function LiveStatePanel({
       )}
 
       <div>
+        {levelCap && levelCap.rule.kind !== "none" && (
+          <div
+            className={`mb-2 rounded-lg border px-2.5 py-2 text-xs ${
+              levelCap.violations.length > 0
+                ? "border-amber-500/50 bg-amber-950/25"
+                : "border-slate-800 bg-slate-950/60"
+            }`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                  Level Cap
+                </span>
+                {levelCap.capLevel !== null ? (
+                  <span
+                    className={`rounded px-1.5 py-0.5 font-mono text-xs font-semibold ${
+                      levelCap.violations.length > 0
+                        ? "bg-amber-500/20 text-amber-200"
+                        : "bg-emerald-500/15 text-emerald-300"
+                    }`}
+                  >
+                    Lv {levelCap.capLevel}
+                  </span>
+                ) : levelCap.allMilestonesCleared ? (
+                  <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[11px] font-medium text-emerald-300">
+                    All Bosses Cleared
+                  </span>
+                ) : (
+                  <span className="text-slate-500">Waiting for save…</span>
+                )}
+                {levelCap.milestoneLabel && (
+                  <span className="font-medium text-white">{levelCap.milestoneLabel}</span>
+                )}
+                {levelCap.clampedFromPriorBoss && levelCap.rawMilestoneAceLevel !== null && (
+                  <span className="text-[11px] text-slate-400">
+                    (boss Lv {levelCap.rawMilestoneAceLevel}, held at prior cap)
+                  </span>
+                )}
+                {levelCap.source === "override" && (
+                  <span className="rounded bg-indigo-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-300">
+                    OVERRIDE
+                  </span>
+                )}
+                {levelCap.inBattleGraceActive && (
+                  <span className="rounded bg-sky-500/20 px-1.5 py-0.5 text-[10px] font-medium text-sky-200">
+                    Mid-battle level-up allowed
+                  </span>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
+                <span>
+                  {levelCap.ruleSummary}
+                  {levelCap.ruleSource === "room" ? " · Room" : ""}
+                </span>
+                {onSetLevelCapOverride && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => {
+                      setOverrideOpen((open) => !open);
+                      if (!overrideOpen && levelCap.capLevel !== null) {
+                        setCustomCapDraft(String(levelCap.capLevel));
+                      }
+                    }}
+                    className="rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-[11px] font-medium text-slate-300 hover:bg-slate-800 disabled:opacity-40"
+                  >
+                    {overrideOpen ? "Done" : "Adjust"}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {levelCap.violations.length > 0 && (
+              <div className="mt-1.5 flex flex-col gap-0.5 text-[11px] text-amber-200">
+                {levelCap.violations.map((v) => (
+                  <div key={v.instanceKey}>⚠ {v.reason}</div>
+                ))}
+              </div>
+            )}
+
+            {overrideOpen && onSetLevelCapOverride && (
+              <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-slate-800/80 pt-2 text-[11px]">
+                <select
+                  aria-label="Level cap boss milestone"
+                  disabled={busy}
+                  value={
+                    levelCap.override?.kind === "milestone"
+                      ? levelCap.override.milestoneId
+                      : levelCap.override?.kind === "custom"
+                        ? "__custom__"
+                        : "__auto__"
+                  }
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (val === "__auto__") {
+                      void onSetLevelCapOverride(null);
+                    } else if (val !== "__custom__") {
+                      void onSetLevelCapOverride({ kind: "milestone", milestoneId: val });
+                    }
+                  }}
+                  className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] text-slate-200"
+                >
+                  <option value="__auto__">Auto (next undefeated boss)</option>
+                  {levelCap.override?.kind === "custom" && (
+                    <option value="__custom__">Custom (Lv {levelCap.override.capLevel})</option>
+                  )}
+                  {levelCap.milestones.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.defeated ? "✓ " : ""}
+                      {m.label} (Lv {m.aceLevel})
+                    </option>
+                  ))}
+                </select>
+                <div className="flex items-center gap-1">
+                  <input
+                    type="number"
+                    min={1}
+                    max={100}
+                    disabled={busy}
+                    value={customCapDraft}
+                    onChange={(e) => setCustomCapDraft(e.target.value)}
+                    placeholder="Custom Lv"
+                    className="w-20 rounded border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-[11px] text-white"
+                  />
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => {
+                      const parsed = Number.parseInt(customCapDraft, 10);
+                      if (Number.isInteger(parsed) && parsed >= 1 && parsed <= 100) {
+                        void onSetLevelCapOverride({ kind: "custom", capLevel: parsed });
+                      }
+                    }}
+                    className="rounded bg-slate-800 px-2 py-1 text-[11px] font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-40"
+                  >
+                    Set Cap
+                  </button>
+                </div>
+                {levelCap.source === "override" && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void onSetLevelCapOverride(null)}
+                    className="rounded border border-slate-700 px-2 py-1 text-[11px] text-slate-300 hover:bg-slate-800 disabled:opacity-40"
+                  >
+                    Reset to Auto
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        )}
         <div className="mb-1 flex items-center justify-between">
           <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
             Party ({liveState.party.length}/6)
@@ -453,14 +617,30 @@ export const LiveStatePanel = memo(function LiveStatePanel({
           </p>
         ) : (
           <div className="grid gap-1.5 sm:grid-cols-2 lg:grid-cols-3">
-            {liveState.party.map((mon) => (
-              <PokemonCard
-                key={`${mon.instanceKey}-${mon.slot}`}
-                mon={mon}
-                markedDead={deadInstanceKeys?.has(mon.instanceKey) ?? false}
-                linkedDeadLabel={linkedDeadLabelsByInstance?.get(mon.instanceKey) ?? null}
-              />
-            ))}
+            {(() => {
+              const violationByInstance = new Map(
+                (levelCap?.violations ?? []).map((v) => [v.instanceKey, v]),
+              );
+              return liveState.party.map((mon) => {
+                const capViolation = violationByInstance.get(mon.instanceKey);
+                return (
+                  <PokemonCard
+                    key={`${mon.instanceKey}-${mon.slot}`}
+                    mon={mon}
+                    markedDead={deadInstanceKeys?.has(mon.instanceKey) ?? false}
+                    linkedDeadLabel={linkedDeadLabelsByInstance?.get(mon.instanceKey) ?? null}
+                    badge={
+                      capViolation
+                        ? {
+                            label: `OVER CAP (≤${capViolation.maxAllowedLevel})`,
+                            tone: "bg-amber-500/20 text-amber-200 border border-amber-500/40",
+                          }
+                        : null
+                    }
+                  />
+                );
+              });
+            })()}
           </div>
         )}
       </div>

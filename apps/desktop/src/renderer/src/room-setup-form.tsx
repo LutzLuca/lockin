@@ -1,9 +1,16 @@
 import {
   DEFAULT_SOUL_LINK_RULES,
+  LEVEL_CAP_RULE_ADJUSTED_HARDCORE,
   type CreateSyncRoomInput,
   type JoinSyncRoomInput,
+  type LevelCapRule,
 } from "@lockin/domain";
 import { useState } from "react";
+import {
+  LEVEL_CAP_PRESETS,
+  matchLevelCapPresetId,
+  resolveLevelCapPresetRule,
+} from "./level-cap-presets.ts";
 
 export function RoomSetupForm({
   challengeId,
@@ -27,6 +34,7 @@ export function RoomSetupForm({
   const [sharedDupes, setSharedDupes] = useState(DEFAULT_SOUL_LINK_RULES.sharedDupesClause);
   const [primaryType, setPrimaryType] = useState(DEFAULT_SOUL_LINK_RULES.primaryTypeClause);
   const [starterRareCandies, setStarterRareCandies] = useState(false);
+  const [levelCapRule, setLevelCapRule] = useState<LevelCapRule>(LEVEL_CAP_RULE_ADJUSTED_HARDCORE);
 
   const canSubmit =
     !busy &&
@@ -45,6 +53,7 @@ export function RoomSetupForm({
           sharedDupesClause: sharedDupes,
           primaryTypeClause: primaryType,
           ...(starterRareCandies ? { starterRareCandies: true } : {}),
+          levelCapRule,
         },
       });
     } else {
@@ -145,6 +154,24 @@ export function RoomSetupForm({
               onChange={(e) => setStarterRareCandies(e.target.checked)}
             />
             Starter Rare Candies (999×)
+          </label>
+          <label className="flex items-center gap-1.5">
+            <span>Level Cap:</span>
+            <select
+              aria-label="Room level cap rule"
+              value={matchLevelCapPresetId(levelCapRule)}
+              onChange={(e) => {
+                const next = resolveLevelCapPresetRule(e.target.value);
+                if (next) setLevelCapRule(next);
+              }}
+              className="rounded border border-slate-700 bg-slate-950 px-1.5 py-0.5 text-[11px] text-slate-200"
+            >
+              {LEVEL_CAP_PRESETS.map((preset) => (
+                <option key={preset.id} value={preset.id}>
+                  {preset.label}
+                </option>
+              ))}
+            </select>
           </label>
         </div>
       )}

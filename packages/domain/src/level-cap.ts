@@ -41,6 +41,8 @@ export function levelCapRulesEqual(
         a.aceOffset === b.aceOffset &&
         a.restOffset === b.restOffset
       );
+    default:
+      return false;
   }
 }
 
@@ -56,6 +58,8 @@ export function formatLevelCapRuleLabel(rule: LevelCapRule): string {
         return "Adjusted Hardcore";
       }
       return `Ace ×${rule.aceCount} (${rule.aceOffset >= 0 ? `+${rule.aceOffset}` : rule.aceOffset}) / Rest (${rule.restOffset >= 0 ? `+${rule.restOffset}` : rule.restOffset})`;
+    default:
+      return "Off";
   }
 }
 
@@ -72,6 +76,8 @@ export function formatLevelCapRuleSummary(rule: LevelCapRule, capLevel: number |
       const restLimit = Math.max(1, Math.min(aceLimit, capLevel + rule.restOffset));
       return `${rule.aceCount} ≤ Lv ${aceLimit}, rest ≤ Lv ${restLimit}`;
     }
+    default:
+      return formatLevelCapRuleLabel(rule);
   }
 }
 
@@ -159,6 +165,8 @@ export function evaluatePartyLevelCap(
       }
       return ordered;
     }
+    default:
+      return [];
   }
 }
 
