@@ -1,0 +1,606 @@
+-- Shared BizHawk bridge runtime. Reads runtime config from sibling bridge-config.lua
+-- and loads only the active game's Lua profile module (bridge-profile.lua) when configured.
+
+local config = {}
+local scriptSource = debug.getinfo(1, "S").source
+local scriptDir = scriptSource:match("^@(.+[\\/])") or ""
+local configOk, loaded = pcall(dofile, scriptDir .. "bridge-config.lua")
+if configOk and type(loaded) == "table" then
+  config = loaded
+end
+
+local restorePath = config.restorePath
+local profileFile = config.profileFile
+local restored = false
+local sentHello = false
+local lastHeartbeatFrame = -100
+local lastFrame = nil
+local epoch = 0
+local seq = 0
+local pendingClose = false
+local pendingEdgePayloads = {}
+local stateLoadPending = false
+local activeProfile = nil
+local profileLoadError = nil
+
+comm.socketServerSetTimeout(1)
+
+local B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+local b64Chars = {}
+local b64Values = {}
+for i = 1, 64 do
+  local ch = B64:sub(i, i)
+  b64Chars[i - 1] = ch
+  b64Values[string.byte(ch)] = i - 1
+end
+
+local function base64Encode(data)
+  if not data or #data == 0 then
+    return ""
+  end
+  local out = {}
+  local outIdx = 0
+  local len = #data
+  local i = 1
+  while i <= len do
+    local a = string.byte(data, i) or 0
+    local b = i + 1 <= len and string.byte(data, i + 1) or nil
+    local c = i + 2 <= len and string.byte(data, i + 2) or nil
+    local bv = b or 0
+    local cv = c or 0
+    local n = a * 65536 + bv * 256 + cv
+    local c1 = math.floor(n / 262144) % 64
+    local c2 = math.floor(n / 4096) % 64
+    local c3 = math.floor(n / 64) % 64
+    local c4 = n % 64
+    outIdx = outIdx + 1
+    out[outIdx] = b64Chars[c1]
+      .. b64Chars[c2]
+      .. (b and b64Chars[c3] or "=")
+      .. (c and b64Chars[c4] or "=")
+    i = i + 3
+  end
+  return table.concat(out)
+end
+
+local function base64Decode(b64)
+  if type(b64) ~= "string" then
+    return nil
+  end
+  local len = #b64
+  if len == 0 then
+    return ""
+  end
+  if (len % 4) ~= 0 then
+    return nil
+  end
+  local out = {}
+  local outIdx = 0
+  local i = 1
+  while i <= len do
+    local b1 = string.byte(b64, i)
+    local b2 = string.byte(b64, i + 1)
+    local b3 = string.byte(b64, i + 2)
+    local b4 = string.byte(b64, i + 3)
+    local v1 = b64Values[b1]
+    local v2 = b64Values[b2]
+    if v1 == nil or v2 == nil then
+      return nil
+    end
+    local pad3 = b3 == 61 -- '='
+    local pad4 = b4 == 61 -- '='
+    if (pad3 or pad4) and (i + 3) ~= len then
+      return nil
+    end
+    if pad3 and not pad4 then
+      return nil
+    end
+    local v3 = pad3 and 0 or b64Values[b3]
+    local v4 = pad4 and 0 or b64Values[b4]
+    if v3 == nil or v4 == nil then
+      return nil
+    end
+    local n = v1 * 262144 + v2 * 4096 + v3 * 64 + v4
+    local o1 = math.floor(n / 65536) % 256
+    local o2 = math.floor(n / 256) % 256
+    local o3 = n % 256
+    outIdx = outIdx + 1
+    if pad3 then
+      out[outIdx] = string.char(o1)
+    elseif pad4 then
+      out[outIdx] = string.char(o1, o2)
+    else
+      out[outIdx] = string.char(o1, o2, o3)
+    end
+    i = i + 4
+  end
+  return table.concat(out)
+end
+
+-- Avoid BizHawk's deprecated `bit` library: in BizHawk 2.9+/Lua 5.4 every `bit.bxor` call
+-- logs a deprecation warning to the Lua Console and progressively tanks FPS under turbo.
+local nativeBxor16 = nil
+do
+  local okLoad, chunk = pcall(load, "return function(a, b) return (a % 65536) ~ (b % 65536) end")
+  if okLoad and type(chunk) == "function" then
+    local okRun, fn = pcall(chunk)
+    if okRun and type(fn) == "function" then
+      nativeBxor16 = fn
+    end
+  end
+end
+
+local function bxor16(a, b)
+  if nativeBxor16 then
+    return nativeBxor16(a, b)
+  end
+  local x = a % 65536
+  local y = b % 65536
+  local res = 0
+  local p = 1
+  for _ = 1, 16 do
+    local xb = x % 2
+    local yb = y % 2
+    if xb ~= yb then
+      res = res + p
+    end
+    x = math.floor(x / 2)
+    y = math.floor(y / 2)
+    p = p * 2
+  end
+  return res
+end
+
+local function escapeJson(str)
+  if str == nil then
+    return ""
+  end
+  return tostring(str)
+    :gsub("\\", "\\\\")
+    :gsub('"', '\\"')
+    :gsub("\r", "")
+    :gsub("\n", " ")
+end
+
+local function jsonStrOrNull(bin)
+  if not bin then
+    return "null"
+  end
+  return '"' .. base64Encode(bin) .. '"'
+end
+
+local function sendJson(payload)
+  local wire = payload .. "\n"
+  -- BizHawk SocketServerSend prepends "<byteLen> " before transmitting wire bytes.
+  local expectedSent = #tostring(#wire) + 1 + #wire
+  local ok, sent = pcall(function()
+    return comm.socketServerSend(wire)
+  end)
+  if not ok then
+    return false
+  end
+  if type(sent) == "number" and sent < expectedSent then
+    return false
+  end
+  return true
+end
+
+local function flushPendingEdgePayloads()
+  while #pendingEdgePayloads > 0 do
+    if not sendJson(pendingEdgePayloads[1]) then
+      return false
+    end
+    table.remove(pendingEdgePayloads, 1)
+  end
+  return true
+end
+
+local function enqueueEdgePayload(payload)
+  if #pendingEdgePayloads == 0 and sendJson(payload) then
+    return true
+  end
+  if #pendingEdgePayloads >= 16 then
+    table.remove(pendingEdgePayloads, 1)
+  end
+  pendingEdgePayloads[#pendingEdgePayloads + 1] = payload
+  return false
+end
+
+local host = {
+  base64Encode = base64Encode,
+  base64Decode = base64Decode,
+  bxor16 = bxor16,
+  escapeJson = escapeJson,
+  jsonStrOrNull = jsonStrOrNull,
+  sendJson = sendJson,
+  flushPendingEdgePayloads = flushPendingEdgePayloads,
+  enqueueEdgePayload = enqueueEdgePayload,
+  getEpoch = function()
+    return epoch
+  end,
+  nextSeq = function()
+    seq = seq + 1
+    return seq
+  end,
+}
+
+if type(profileFile) == "string" and profileFile ~= "" then
+  local okLoad, factory = pcall(dofile, scriptDir .. profileFile)
+  if okLoad and type(factory) == "function" then
+    local okInit, profileObj = pcall(factory, host)
+    if okInit and type(profileObj) == "table" then
+      activeProfile = profileObj
+    else
+      profileLoadError = "Failed initializing bridge profile: " .. tostring(profileObj)
+    end
+  else
+    profileLoadError = "Failed loading bridge profile: " .. tostring(factory)
+  end
+end
+
+local function resetTrackingState()
+  pendingEdgePayloads = {}
+  lastFrame = nil
+  if activeProfile and activeProfile.resetState then
+    activeProfile.resetState()
+  end
+end
+
+local function resyncTrackingState()
+  pendingEdgePayloads = {}
+  if activeProfile and activeProfile.resyncState then
+    activeProfile.resyncState()
+  end
+end
+
+pcall(function()
+  event.onloadstate(function()
+    epoch = epoch + 1
+    stateLoadPending = true
+    resetTrackingState()
+  end)
+end)
+
+local function sendRegionData(reqId, regionName, dataBin, regionHash, auxKey, canEdit, reason)
+  local hashJson = regionHash and ('"' .. escapeJson(regionHash) .. '"') or "null"
+  local auxKeyJson = auxKey ~= nil and tostring(auxKey) or "null"
+  local reasonJson = reason and ('"' .. escapeJson(reason) .. '"') or "null"
+  sendJson(
+    '{"type":"region_data","reqId":"'
+      .. escapeJson(reqId)
+      .. '","region":"'
+      .. escapeJson(regionName)
+      .. '","epoch":'
+      .. tostring(epoch)
+      .. ',"regionHash":'
+      .. hashJson
+      .. ',"auxKey":'
+      .. auxKeyJson
+      .. ',"canEdit":'
+      .. (canEdit and "true" or "false")
+      .. ',"reason":'
+      .. reasonJson
+      .. ',"dataB64":'
+      .. jsonStrOrNull(dataBin)
+      .. "}"
+  )
+end
+
+local function sendRegionError(reqId, regionName, message)
+  sendJson(
+    '{"type":"region_error","reqId":"'
+      .. escapeJson(reqId)
+      .. '","region":"'
+      .. escapeJson(regionName or "")
+      .. '","message":"'
+      .. escapeJson(message)
+      .. '"}'
+  )
+end
+
+local function resolveProfileRegion(regionName)
+  if not activeProfile or not activeProfile.resolveRegion then
+    return nil
+  end
+  return activeProfile.resolveRegion(regionName)
+end
+
+local function handleReadRegion(payload)
+  local sep = payload:find("|", 1, true)
+  if not sep then
+    return
+  end
+  local reqId = payload:sub(1, sep - 1)
+  local regionName = payload:sub(sep + 1)
+  local region = resolveProfileRegion(regionName)
+  if not region then
+    sendRegionData(
+      reqId,
+      regionName,
+      nil,
+      nil,
+      nil,
+      false,
+      "RAM region '" .. regionName .. "' is not supported for this ROM."
+    )
+    return
+  end
+  local saveLayout, canEdit, reason = activeProfile.resolveSafeWriteContext(region.actionLabel)
+  if not saveLayout then
+    sendRegionData(reqId, regionName, nil, nil, nil, false, reason)
+    return
+  end
+  local dataBin, regionHash, auxKey = region.read(saveLayout)
+  sendRegionData(reqId, regionName, dataBin, regionHash, auxKey, canEdit, reason)
+end
+
+local function handleWriteRegion(payload)
+  local sep1 = payload:find("|", 1, true)
+  if not sep1 then
+    return
+  end
+  local reqId = payload:sub(1, sep1 - 1)
+  local sep2 = payload:find("|", sep1 + 1, true)
+  local sep3 = sep2 and payload:find("|", sep2 + 1, true) or nil
+  local sep4 = sep3 and payload:find("|", sep3 + 1, true) or nil
+  if not sep2 or not sep3 or not sep4 then
+    sendRegionError(reqId, "", "Malformed region write command.")
+    return
+  end
+  local regionName = payload:sub(sep1 + 1, sep2 - 1)
+  local expectedEpoch = tonumber(payload:sub(sep2 + 1, sep3 - 1))
+  local expectedHash = payload:sub(sep3 + 1, sep4 - 1)
+  local rest = payload:sub(sep4 + 1)
+
+  local region = resolveProfileRegion(regionName)
+  if not region then
+    sendRegionError(reqId, regionName, "RAM region '" .. regionName .. "' is not supported for this ROM.")
+    return
+  end
+
+  local saveLayout, canEdit, reason = activeProfile.resolveSafeWriteContext(region.actionLabel)
+  if not saveLayout or not canEdit then
+    sendRegionError(reqId, regionName, reason or ("Cannot edit " .. regionName .. " right now."))
+    return
+  end
+
+  if expectedEpoch == nil or expectedEpoch ~= epoch then
+    sendRegionError(reqId, regionName, "Savestate changed before edit applied. Refresh and retry.")
+    return
+  end
+
+  local currentBin, currentHash, currentAuxKey = region.read(saveLayout)
+  if
+    expectedHash == ""
+    or currentHash == nil
+    or currentHash == ""
+    or currentHash ~= expectedHash
+    or currentBin == nil
+    or #currentBin ~= region.size
+  then
+    sendRegionError(reqId, regionName, "Game memory changed before edit applied. Refresh and retry.")
+    return
+  end
+
+  local patches = {}
+  if rest ~= "" then
+    for segment in (rest .. "|"):gmatch("([^|]*)|") do
+      if segment == "" then
+        sendRegionError(reqId, regionName, "Malformed empty patch segment.")
+        return
+      end
+      local offStr, b64Str = segment:match("^(%d+):([A-Za-z0-9+/=]+)$")
+      local offset = offStr and tonumber(offStr) or nil
+      local bytes = b64Str and base64Decode(b64Str) or nil
+      if not offset or not bytes or #bytes == 0 or offset < 0 or (offset + #bytes) > region.size then
+        sendRegionError(reqId, regionName, "Rejected out-of-bounds or malformed region patch.")
+        return
+      end
+      for i = 1, #patches do
+        local prev = patches[i]
+        if offset < (prev.offset + #prev.bytes) and prev.offset < (offset + #bytes) then
+          sendRegionError(reqId, regionName, "Rejected overlapping region patches.")
+          return
+        end
+      end
+      patches[#patches + 1] = { offset = offset, bytes = bytes }
+    end
+  end
+
+  if #patches == 0 then
+    sendRegionData(reqId, regionName, currentBin, currentHash, currentAuxKey, canEdit, reason)
+    return
+  end
+
+  if region.validateWrite then
+    local okValid, validErr = region.validateWrite(saveLayout, patches, currentBin)
+    if not okValid then
+      sendRegionError(reqId, regionName, validErr or ("Rejected invalid " .. regionName .. " write."))
+      return
+    end
+  end
+
+  local okWrite, writeErr = region.write(saveLayout, patches)
+  if not okWrite then
+    sendRegionError(reqId, regionName, writeErr or ("Failed writing " .. regionName .. " memory."))
+    return
+  end
+
+  if region.postWrite then
+    pcall(region.postWrite, emu.framecount())
+  end
+
+  local freshLayout, freshCanEdit, freshReason = activeProfile.resolveSafeWriteContext(region.actionLabel)
+  if not freshLayout then
+    sendRegionError(reqId, regionName, freshReason or ("Failed verifying " .. regionName .. " write."))
+    return
+  end
+  local nextBin, nextHash, nextAuxKey = region.read(freshLayout)
+  if not nextBin or #nextBin ~= region.size then
+    sendRegionError(reqId, regionName, "Failed reading back " .. regionName .. " memory after write.")
+    return
+  end
+  for i = 1, #patches do
+    local patch = patches[i]
+    if nextBin:sub(patch.offset + 1, patch.offset + #patch.bytes) ~= patch.bytes then
+      sendRegionError(reqId, regionName, "RAM write to " .. regionName .. " did not take effect.")
+      return
+    end
+  end
+  sendRegionData(reqId, regionName, nextBin, nextHash, nextAuxKey, freshCanEdit, freshReason)
+end
+
+local function handleCommand(raw)
+  if not raw or raw == "" then
+    return
+  end
+  local line = raw:gsub("^%s+", ""):gsub("%s+$", "")
+  if line == "" then
+    return
+  end
+
+  if line:sub(1, 5) == "SAVE:" then
+    local target = line:sub(6)
+    local ok, result = pcall(function()
+      local saved = savestate.save(target)
+      if saved == false then
+        return false
+      end
+      client.saveram()
+      return true
+    end)
+    if ok and result == true then
+      sendJson(
+        '{"type":"checkpoint_saved","path":"'
+          .. escapeJson(target)
+          .. '","frame":'
+          .. tostring(emu.framecount())
+          .. "}"
+      )
+    else
+      local msg = ok and "BizHawk savestate.save returned false" or tostring(result)
+      sendJson(
+        '{"type":"checkpoint_failed","path":"'
+          .. escapeJson(target)
+          .. '","message":"'
+          .. escapeJson(msg)
+          .. '"}'
+      )
+    end
+  elseif line:sub(1, 12) == "READ_REGION:" then
+    handleReadRegion(line:sub(13))
+  elseif line:sub(1, 13) == "WRITE_REGION:" then
+    handleWriteRegion(line:sub(14))
+  elseif line == "RESYNC" then
+    resyncTrackingState()
+  elseif line == "FLUSH" then
+    pcall(function()
+      client.saveram()
+    end)
+    sendJson('{"type":"flushed","frame":' .. tostring(emu.framecount()) .. "}")
+  elseif line == "CLOSE" then
+    pendingClose = true
+    pcall(function()
+      client.saveram()
+    end)
+    sendJson('{"type":"closing","frame":' .. tostring(emu.framecount()) .. "}")
+    client.exit()
+  end
+end
+
+event.onframeend(function()
+  if pendingClose then
+    return
+  end
+
+  local frame = emu.framecount()
+  local jumpedBack = lastFrame ~= nil and frame < lastFrame
+  if jumpedBack and not stateLoadPending then
+    epoch = epoch + 1
+    resetTrackingState()
+  end
+  local wasStateLoad = stateLoadPending
+  stateLoadPending = false
+  lastFrame = frame
+
+  if not sentHello then
+    sentHello = true
+    sendJson(
+      '{"type":"hello","system":"'
+        .. escapeJson(emu.getsystemid())
+        .. '","game":"'
+        .. escapeJson(gameinfo.getromname())
+        .. '","frame":'
+        .. tostring(frame)
+        .. "}"
+    )
+    if profileLoadError then
+      sendJson('{"type":"error","message":"' .. escapeJson(profileLoadError) .. '"}')
+    end
+    lastHeartbeatFrame = frame
+  elseif frame - lastHeartbeatFrame >= 60 or frame < lastHeartbeatFrame then
+    lastHeartbeatFrame = frame
+    sendJson('{"type":"heartbeat","frame":' .. tostring(frame) .. "}")
+  end
+
+  local justRestored = false
+  if not restored and restorePath ~= nil and frame >= 2 then
+    restored = true
+    local ok, result = pcall(function()
+      local didLoad = savestate.load(restorePath)
+      if didLoad == false then
+        return false
+      end
+      return true
+    end)
+    if ok and result == true then
+      if not stateLoadPending then
+        epoch = epoch + 1
+        resetTrackingState()
+      end
+      stateLoadPending = false
+      justRestored = true
+      frame = emu.framecount()
+      lastFrame = frame
+      sendJson(
+        '{"type":"checkpoint_loaded","path":"'
+          .. escapeJson(restorePath)
+          .. '","frame":'
+          .. tostring(frame)
+          .. "}"
+      )
+    else
+      local msg = ok and "BizHawk savestate.load returned false (missing or incompatible checkpoint)" or tostring(result)
+      sendJson(
+        '{"type":"checkpoint_restore_failed","path":"'
+          .. escapeJson(restorePath)
+          .. '","message":"'
+          .. escapeJson(msg)
+          .. '"}'
+      )
+    end
+  end
+
+  if activeProfile and activeProfile.pollFrame then
+    local ok, err = pcall(
+      activeProfile.pollFrame,
+      frame,
+      (justRestored or wasStateLoad or jumpedBack) and "restore" or nil
+    )
+    if not ok then
+      local prefix = activeProfile.errorPrefix or "RAM probe error"
+      sendJson('{"type":"error","message":"' .. escapeJson(prefix) .. ": " .. escapeJson(err) .. '"}')
+    end
+  end
+
+  if frame % 10 == 0 then
+    local ok, cmd = pcall(function()
+      return comm.socketServerResponse()
+    end)
+    if ok and cmd and cmd ~= "" then
+      for line in cmd:gmatch("[^\r\n]+") do
+        handleCommand(line)
+      end
+    end
+  end
+end)

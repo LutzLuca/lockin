@@ -21,6 +21,7 @@ import {
   buildFireRedQuickPresets,
   computeFireRedBagPocketPatches,
   decodeFireRedBagPockets,
+  encodeFireRedBagPocketPatches,
   readFireRedItemQuantity,
 } from "./gen3/items.ts";
 import { decodeFireRedBattleStyle, patchFireRedBattleStyle } from "./gen3/options.ts";
@@ -33,13 +34,14 @@ import {
   buildPlatinumQuickPresets,
   computePlatinumBagPocketPatches,
   decodePlatinumBagPockets,
+  encodePlatinumBagPocketPatches,
   readPlatinumItemQuantity,
-  serializeBagWriteCommand,
 } from "./gen4/items.ts";
 import { decodePlatinumBattleStyle, patchPlatinumBattleStyle } from "./gen4/options.ts";
 import { loadPlatinumRomProfile, type PlatinumRomProfile } from "./gen4/platinum-profile.ts";
 import { PLATINUM_BOSS_MILESTONES } from "./gen4/progression.ts";
 import { inspectRomHeader, type RomHeaderInfo } from "./rom.ts";
+import type { SafeRamBytePatch } from "./safe-ram.ts";
 
 export interface GameRomProfile {
   readonly profileId?: MemoryProfileId;
@@ -100,17 +102,11 @@ export interface GameBagAdapter {
   buildCatalog(profile: GameRomProfile | null): readonly ItemCatalogEntry[];
   buildQuickPresets(profile: GameRomProfile | null): readonly QuickItemPreset[];
   readItemQuantity(bagBytes: Uint8Array, itemId: number, bagKey?: number | null): number;
-  computePatches(
+  computeBytePatches(
     bagBytes: Uint8Array,
     edits: readonly BagItemEdit[],
     bagKey?: number | null,
-  ): readonly BagPocketPatch[];
-  serializeWriteCommand(
-    reqId: string,
-    expectedEpoch: number,
-    expectedBagHash: string,
-    patches: readonly BagPocketPatch[],
-  ): string;
+  ): readonly SafeRamBytePatch[];
 }
 
 export type GameBattleStyle = "shift" | "set";
@@ -123,26 +119,20 @@ export interface OptionsPatchResult {
 export interface GameOptionsAdapter {
   decodeBattleStyle(optionsBytes: Uint8Array): GameBattleStyle;
   patchBattleStyle(optionsBytes: Uint8Array, style: GameBattleStyle): OptionsPatchResult;
-  serializeWriteCommand(
-    reqId: string,
-    expectedEpoch: number,
-    expectedOptionsHash: string,
-    rawU16: number,
-  ): string;
+  computeBattleStylePatches(
+    optionsBytes: Uint8Array,
+    style: GameBattleStyle,
+  ): readonly SafeRamBytePatch[];
 }
 
-export function serializeOptionsWriteCommand(
-  reqId: string,
-  expectedEpoch: number,
-  expectedOptionsHash: string,
-  rawU16: number,
-): string {
+export function encodeOptionsU16Patch(rawU16: number): SafeRamBytePatch {
   if (!Number.isInteger(rawU16) || rawU16 < 0 || rawU16 > 0xffff) {
     throw new Error(`Invalid options u16 value: ${rawU16}`);
   }
-  const safeReqId = reqId.replaceAll(/[^a-zA-Z0-9_-]/g, "");
-  const safeHash = expectedOptionsHash.replaceAll(/[^a-zA-Z0-9_-]/g, "");
-  return `WRITE_OPTIONS:${safeReqId}|${expectedEpoch}|${safeHash}|${rawU16}`;
+  return {
+    offset: 0,
+    bytes: Uint8Array.from([rawU16 & 0xff, (rawU16 >>> 8) & 0xff]),
+  };
 }
 
 export const SUPPORTED_LIVE_GAMES_LABEL =
@@ -224,9 +214,8 @@ const PLATINUM_BAG_ADAPTER: GameBagAdapter = {
   buildQuickPresets: (profile) =>
     buildPlatinumQuickPresets(isPlatinumProfile(profile) ? profile : null),
   readItemQuantity: (bagBytes, itemId) => readPlatinumItemQuantity(bagBytes, itemId),
-  computePatches: (bagBytes, edits) => computePlatinumBagPocketPatches(bagBytes, edits),
-  serializeWriteCommand: (reqId, expectedEpoch, expectedBagHash, patches) =>
-    serializeBagWriteCommand(reqId, expectedEpoch, expectedBagHash, patches),
+  computeBytePatches: (bagBytes, edits) =>
+    encodePlatinumBagPocketPatches(computePlatinumBagPocketPatches(bagBytes, edits)),
 };
 
 const FIRERED_BAG_ADAPTER: GameBagAdapter = {
@@ -243,10 +232,10 @@ const FIRERED_BAG_ADAPTER: GameBagAdapter = {
     buildFireRedQuickPresets(isFireRedProfile(profile) ? profile : null),
   readItemQuantity: (bagBytes, itemId, bagKey) =>
     readFireRedItemQuantity(bagBytes, itemId, requireBagKey(bagKey)),
-  computePatches: (bagBytes, edits, bagKey) =>
-    computeFireRedBagPocketPatches(bagBytes, edits, requireBagKey(bagKey)),
-  serializeWriteCommand: (reqId, expectedEpoch, expectedBagHash, patches) =>
-    serializeBagWriteCommand(reqId, expectedEpoch, expectedBagHash, patches),
+  computeBytePatches: (bagBytes, edits, bagKey) => {
+    const key = requireBagKey(bagKey);
+    return encodeFireRedBagPocketPatches(computeFireRedBagPocketPatches(bagBytes, edits, key), key);
+  },
 };
 
 export function loadGameRomProfile(
@@ -283,13 +272,19 @@ export function createLiveAssembler(
 const PLATINUM_OPTIONS_ADAPTER: GameOptionsAdapter = {
   decodeBattleStyle: decodePlatinumBattleStyle,
   patchBattleStyle: patchPlatinumBattleStyle,
-  serializeWriteCommand: serializeOptionsWriteCommand,
+  computeBattleStylePatches: (optionsBytes, style) => {
+    const patch = patchPlatinumBattleStyle(optionsBytes, style);
+    return patch.changed ? [encodeOptionsU16Patch(patch.rawU16)] : [];
+  },
 };
 
 const FIRERED_OPTIONS_ADAPTER: GameOptionsAdapter = {
   decodeBattleStyle: decodeFireRedBattleStyle,
   patchBattleStyle: patchFireRedBattleStyle,
-  serializeWriteCommand: serializeOptionsWriteCommand,
+  computeBattleStylePatches: (optionsBytes, style) => {
+    const patch = patchFireRedBattleStyle(optionsBytes, style);
+    return patch.changed ? [encodeOptionsU16Patch(patch.rawU16)] : [];
+  },
 };
 
 export function getGameBagAdapter(profileId: MemoryProfileId | null): GameBagAdapter | null {

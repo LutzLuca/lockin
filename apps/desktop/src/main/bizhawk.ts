@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { createServer, type Server, type Socket } from "node:net";
 import { dirname, join } from "node:path";
 import { inflateRawSync } from "node:zlib";
@@ -9,8 +9,24 @@ import {
   type MemoryProfileId,
 } from "@lockin/domain";
 import { Data, Effect, Option, Schema } from "effect";
-import bizhawkBridgeLua from "./lua/bizhawk-bridge.lua?raw";
+import bridgeCoreLua from "./lua/core.lua?raw";
+import bprdRev0ProfileLua from "./lua/profiles/bprd_rev0.lua?raw";
+import cpudRev0ProfileLua from "./lua/profiles/cpud_rev0.lua?raw";
+import {
+  SafeRamRegionNameSchema,
+  serializeRegionReadCommand,
+  serializeRegionWriteCommand,
+  type SafeRamRegionClient,
+  type SafeRamRegionName,
+  type SafeRamRegionReadResult,
+  type SafeRamWriteParams,
+} from "./safe-ram.ts";
 import { closeMainWindowGracefully, hideOwnedWindowByTitle } from "./win32-window.ts";
+
+const PROFILE_LUA_BY_ID: Readonly<Record<MemoryProfileId, string>> = {
+  cpud_rev0: cpudRev0ProfileLua,
+  bprd_rev0: bprdRev0ProfileLua,
+};
 
 export class BizHawkError extends Data.TaggedError("BizHawkError")<{
   readonly message: string;
@@ -198,36 +214,22 @@ export const BridgePcBoxesDelta = Schema.Struct({
 });
 export type BizHawkPcBoxesDelta = Schema.Schema.Type<typeof BridgePcBoxesDelta>;
 
-const BridgeBagData = Schema.Struct({
-  type: Schema.Literal("bag_data"),
+const BridgeRegionData = Schema.Struct({
+  type: Schema.Literal("region_data"),
   reqId: Schema.String,
+  region: SafeRamRegionNameSchema,
   epoch: Schema.Number,
-  bagHash: Schema.NullOr(Schema.String),
-  bagKey: Schema.optional(Schema.NullOr(Schema.Number)),
+  regionHash: Schema.NullOr(Schema.String),
+  auxKey: Schema.optional(Schema.NullOr(Schema.Number)),
   canEdit: Schema.Boolean,
   reason: Schema.NullOr(Schema.String),
-  bagB64: Schema.NullOr(Schema.String),
+  dataB64: Schema.NullOr(Schema.String),
 });
 
-const BridgeBagError = Schema.Struct({
-  type: Schema.Literal("bag_error"),
+const BridgeRegionError = Schema.Struct({
+  type: Schema.Literal("region_error"),
   reqId: Schema.String,
-  message: Schema.String,
-});
-
-const BridgeOptionsData = Schema.Struct({
-  type: Schema.Literal("options_data"),
-  reqId: Schema.String,
-  epoch: Schema.Number,
-  optionsHash: Schema.NullOr(Schema.String),
-  canEdit: Schema.Boolean,
-  reason: Schema.NullOr(Schema.String),
-  optionsB64: Schema.NullOr(Schema.String),
-});
-
-const BridgeOptionsError = Schema.Struct({
-  type: Schema.Literal("options_error"),
-  reqId: Schema.String,
+  region: Schema.optional(Schema.String),
   message: Schema.String,
 });
 
@@ -243,10 +245,8 @@ export const BizHawkBridgeMessage = Schema.Union([
   BridgeErrorMsg,
   BridgeRamSnapshot,
   BridgePcBoxesDelta,
-  BridgeBagData,
-  BridgeBagError,
-  BridgeOptionsData,
-  BridgeOptionsError,
+  BridgeRegionData,
+  BridgeRegionError,
 ]);
 
 export type BizHawkBridgeMessage = Schema.Schema.Type<typeof BizHawkBridgeMessage>;
@@ -900,12 +900,14 @@ export function syncBackBizHawkPreferences(
 function buildBridgeConfigLua(
   restoreCheckpointPath: string | null,
   memoryProfile: BizHawkMemoryProfile | null,
+  profileFile: string | null,
 ): string {
   const restoreLiteral = restoreCheckpointPath
     ? JSON.stringify(restoreCheckpointPath.replaceAll("\\", "/"))
     : "nil";
   const profileLiteral = memoryProfile ? JSON.stringify(memoryProfile) : "nil";
-  return `return { restorePath = ${restoreLiteral}, profile = ${profileLiteral} }\n`;
+  const profileFileLiteral = profileFile ? JSON.stringify(profileFile) : "nil";
+  return `return { restorePath = ${restoreLiteral}, profile = ${profileLiteral}, profileFile = ${profileFileLiteral} }\n`;
 }
 
 export interface BizHawkLaunchOptions {
@@ -943,24 +945,7 @@ export function createIdleSessionStatus(): LiveSessionStatus {
   };
 }
 
-export interface BizHawkBagReadResult {
-  readonly epoch: number;
-  readonly bagHash: string | null;
-  readonly bagKey: number | null;
-  readonly canEdit: boolean;
-  readonly reason: string | null;
-  readonly bagBytes: Buffer | null;
-}
-
-export interface BizHawkOptionsReadResult {
-  readonly epoch: number;
-  readonly optionsHash: string | null;
-  readonly canEdit: boolean;
-  readonly reason: string | null;
-  readonly optionsBytes: Buffer | null;
-}
-
-export class BizHawkSession {
+export class BizHawkSession implements SafeRamRegionClient {
   readonly #options: BizHawkLaunchOptions;
   #server: Server | null = null;
   #socket: Socket | null = null;
@@ -974,22 +959,15 @@ export class BizHawkSession {
   #resolveExited: (() => void) | null = null;
   #isClosing = false;
   #checkpointLoaded = false;
+  #profileLoadError: string | null = null;
   #lastLivenessEmitMs = 0;
   #status: LiveSessionStatus;
-  #bagReqSeq = 0;
-  readonly #pendingBagReqs = new Map<
+  #regionReqSeq = 0;
+  readonly #pendingRegionReqs = new Map<
     string,
     {
-      readonly resolve: (result: BizHawkBagReadResult) => void;
-      readonly reject: (err: Error) => void;
-      readonly timer: NodeJS.Timeout;
-    }
-  >();
-  #optionsReqSeq = 0;
-  readonly #pendingOptionsReqs = new Map<
-    string,
-    {
-      readonly resolve: (result: BizHawkOptionsReadResult) => void;
+      readonly region: SafeRamRegionName;
+      readonly resolve: (result: SafeRamRegionReadResult) => void;
       readonly reject: (err: Error) => void;
       readonly timer: NodeJS.Timeout;
     }
@@ -1022,84 +1000,50 @@ export class BizHawkSession {
     this.#sendCommand("RESYNC");
   }
 
-  #sendBagRequest(
+  #sendRegionRequest(
+    region: SafeRamRegionName,
     kind: "read" | "write",
     buildCommand: (reqId: string) => string,
-  ): Promise<BizHawkBagReadResult> {
+  ): Promise<SafeRamRegionReadResult> {
     const socket = this.#socket;
     if (!socket || socket.destroyed || this.#status.state !== "connected") {
       return Promise.reject(new Error("BizHawk bridge is not connected."));
     }
-    const reqId = `bag_${++this.#bagReqSeq}`;
-    return new Promise<BizHawkBagReadResult>((resolve, reject) => {
+    const reqId = `reg_${++this.#regionReqSeq}`;
+    const label = region === "bag" ? "Bag" : "Options";
+    return new Promise<SafeRamRegionReadResult>((resolve, reject) => {
       const timer = setTimeout(() => {
-        if (this.#pendingBagReqs.delete(reqId)) {
+        if (this.#pendingRegionReqs.delete(reqId)) {
           reject(
             new Error(
               kind === "write"
-                ? "Bag write timed out (emulator may be paused) — outcome unknown; unpause and click Refresh Bag before retrying."
-                : "Bag read timed out waiting for BizHawk (make sure emulation is not paused).",
+                ? `${label} write timed out (emulator may be paused) — outcome unknown; unpause and refresh before retrying.`
+                : `${label} read timed out waiting for BizHawk (make sure emulation is not paused).`,
             ),
           );
         }
       }, 6_000);
-      this.#pendingBagReqs.set(reqId, { resolve, reject, timer });
+      this.#pendingRegionReqs.set(reqId, { region, resolve, reject, timer });
       try {
         this.#sendCommand(buildCommand(reqId));
       } catch (err) {
         clearTimeout(timer);
-        this.#pendingBagReqs.delete(reqId);
+        this.#pendingRegionReqs.delete(reqId);
         reject(err instanceof Error ? err : new Error(String(err)));
       }
     });
   }
 
-  readBag(): Promise<BizHawkBagReadResult> {
-    return this.#sendBagRequest("read", (reqId) => `READ_BAG:${reqId}`);
+  readRegion(region: SafeRamRegionName): Promise<SafeRamRegionReadResult> {
+    return this.#sendRegionRequest(region, "read", (reqId) =>
+      serializeRegionReadCommand(reqId, region),
+    );
   }
 
-  writeBagCommand(buildCommand: (reqId: string) => string): Promise<BizHawkBagReadResult> {
-    return this.#sendBagRequest("write", buildCommand);
-  }
-
-  #sendOptionsRequest(
-    kind: "read" | "write",
-    buildCommand: (reqId: string) => string,
-  ): Promise<BizHawkOptionsReadResult> {
-    const socket = this.#socket;
-    if (!socket || socket.destroyed || this.#status.state !== "connected") {
-      return Promise.reject(new Error("BizHawk bridge is not connected."));
-    }
-    const reqId = `opt_${++this.#optionsReqSeq}`;
-    return new Promise<BizHawkOptionsReadResult>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        if (this.#pendingOptionsReqs.delete(reqId)) {
-          reject(
-            new Error(
-              kind === "write"
-                ? "Options write timed out waiting for BizHawk."
-                : "Options read timed out waiting for BizHawk.",
-            ),
-          );
-        }
-      }, 6_000);
-      this.#pendingOptionsReqs.set(reqId, { resolve, reject, timer });
-      try {
-        this.#sendCommand(buildCommand(reqId));
-      } catch (err) {
-        clearTimeout(timer);
-        this.#pendingOptionsReqs.delete(reqId);
-        reject(err instanceof Error ? err : new Error(String(err)));
-      }
-    });
-  }
-
-  readOptions(): Promise<BizHawkOptionsReadResult> {
-    return this.#sendOptionsRequest("read", (reqId) => `READ_OPTIONS:${reqId}`);
-  }
-
-  writeOptionsCommand(buildCommand: (reqId: string) => string): Promise<BizHawkOptionsReadResult> {
-    return this.#sendOptionsRequest("write", buildCommand);
+  writeRegion(params: SafeRamWriteParams): Promise<SafeRamRegionReadResult> {
+    return this.#sendRegionRequest(params.region, "write", (reqId) =>
+      serializeRegionWriteCommand(reqId, params),
+    );
   }
 
   #emit(patch: Partial<LiveSessionStatus>): void {
@@ -1142,15 +1086,21 @@ export class BizHawkSession {
 
     const configLuaPath = join(this.#options.attemptDir, "bridge-config.lua");
     const bridgeLuaPath = join(this.#options.attemptDir, "lockin-bridge.lua");
+    const profileLuaPath = join(this.#options.attemptDir, "bridge-profile.lua");
+    const activeProfileId = this.#options.memoryProfile ?? null;
+    const profileLua = activeProfileId ? PROFILE_LUA_BY_ID[activeProfileId] : null;
+    const profileFileName = profileLua ? "bridge-profile.lua" : null;
     await writeFile(
       configLuaPath,
-      buildBridgeConfigLua(
-        this.#options.restoreCheckpointPath,
-        this.#options.memoryProfile ?? null,
-      ),
+      buildBridgeConfigLua(this.#options.restoreCheckpointPath, activeProfileId, profileFileName),
       "utf8",
     );
-    await writeFile(bridgeLuaPath, bizhawkBridgeLua, "utf8");
+    await writeFile(bridgeLuaPath, bridgeCoreLua, "utf8");
+    if (profileLua) {
+      await writeFile(profileLuaPath, profileLua, "utf8");
+    } else {
+      await rm(profileLuaPath, { force: true });
+    }
 
     const port = await this.#startTcpServer();
     this.#emit({ state: "launching" });
@@ -1483,7 +1433,9 @@ export class BizHawkSession {
           emulatorGameName: msg.game,
           connectedAtMs: this.#status.connectedAtMs ?? now,
           lastHeartbeatMs: now,
-          errorMessage: this.#status.restoreFailed ? this.#status.errorMessage : null,
+          errorMessage: this.#status.restoreFailed
+            ? this.#status.errorMessage
+            : this.#profileLoadError,
         });
         return;
       }
@@ -1526,7 +1478,7 @@ export class BizHawkSession {
           frameCount: msg.frame,
           lastHeartbeatMs: now,
           restoreFailed: false,
-          errorMessage: null,
+          errorMessage: this.#profileLoadError,
         });
         return;
       }
@@ -1551,47 +1503,32 @@ export class BizHawkSession {
         this.#options.onPcBoxesDelta?.(msg);
         return;
       }
-      case "bag_data": {
-        const pending = this.#pendingBagReqs.get(msg.reqId);
+      case "region_data": {
+        const pending = this.#pendingRegionReqs.get(msg.reqId);
         if (!pending) return;
-        this.#pendingBagReqs.delete(msg.reqId);
+        this.#pendingRegionReqs.delete(msg.reqId);
         clearTimeout(pending.timer);
+        if (msg.region !== pending.region) {
+          pending.reject(
+            new Error(`Mismatched region response: expected ${pending.region}, got ${msg.region}.`),
+          );
+          return;
+        }
         pending.resolve({
+          region: msg.region,
           epoch: msg.epoch,
-          bagHash: msg.bagHash,
-          bagKey: msg.bagKey ?? null,
+          regionHash: msg.regionHash,
+          auxKey: msg.auxKey ?? null,
           canEdit: msg.canEdit,
           reason: msg.reason,
-          bagBytes: msg.bagB64 ? Buffer.from(msg.bagB64, "base64") : null,
+          bytes: msg.dataB64 ? Buffer.from(msg.dataB64, "base64") : null,
         });
         return;
       }
-      case "bag_error": {
-        const pending = this.#pendingBagReqs.get(msg.reqId);
+      case "region_error": {
+        const pending = this.#pendingRegionReqs.get(msg.reqId);
         if (!pending) return;
-        this.#pendingBagReqs.delete(msg.reqId);
-        clearTimeout(pending.timer);
-        pending.reject(new Error(msg.message));
-        return;
-      }
-      case "options_data": {
-        const pending = this.#pendingOptionsReqs.get(msg.reqId);
-        if (!pending) return;
-        this.#pendingOptionsReqs.delete(msg.reqId);
-        clearTimeout(pending.timer);
-        pending.resolve({
-          epoch: msg.epoch,
-          optionsHash: msg.optionsHash,
-          canEdit: msg.canEdit,
-          reason: msg.reason,
-          optionsBytes: msg.optionsB64 ? Buffer.from(msg.optionsB64, "base64") : null,
-        });
-        return;
-      }
-      case "options_error": {
-        const pending = this.#pendingOptionsReqs.get(msg.reqId);
-        if (!pending) return;
-        this.#pendingOptionsReqs.delete(msg.reqId);
+        this.#pendingRegionReqs.delete(msg.reqId);
         clearTimeout(pending.timer);
         pending.reject(new Error(msg.message));
         return;
@@ -1605,6 +1542,12 @@ export class BizHawkSession {
         return;
       }
       case "error": {
+        if (
+          msg.message.startsWith("Failed loading bridge profile") ||
+          msg.message.startsWith("Failed initializing bridge profile")
+        ) {
+          this.#profileLoadError = msg.message;
+        }
         this.#options.onBridgeEvent?.({
           kind: "lifecycle",
           event: "lua_error",
@@ -1653,15 +1596,10 @@ export class BizHawkSession {
   }
 
   #rejectPending(error: Error): void {
-    for (const [reqId, pendingBag] of this.#pendingBagReqs) {
-      clearTimeout(pendingBag.timer);
-      this.#pendingBagReqs.delete(reqId);
-      pendingBag.reject(error);
-    }
-    for (const [reqId, pendingOptions] of this.#pendingOptionsReqs) {
-      clearTimeout(pendingOptions.timer);
-      this.#pendingOptionsReqs.delete(reqId);
-      pendingOptions.reject(error);
+    for (const [reqId, pendingRegion] of this.#pendingRegionReqs) {
+      clearTimeout(pendingRegion.timer);
+      this.#pendingRegionReqs.delete(reqId);
+      pendingRegion.reject(error);
     }
     if (!this.#pendingCheckpoint) return;
     clearTimeout(this.#pendingCheckpoint.timer);

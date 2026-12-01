@@ -1,7 +1,7 @@
 import type { LiveGameState, MemoryProfileId } from "@lockin/domain";
 import { describe, expect, it } from "@effect/vitest";
 import { AutoBattleStyleController } from "./battle-style-auto.ts";
-import type { BizHawkOptionsReadResult } from "./bizhawk.ts";
+import type { SafeRamRegionReadResult, SafeRamWriteParams } from "./safe-ram.ts";
 
 function u16Buf(value: number): Buffer {
   const buf = Buffer.alloc(2);
@@ -57,7 +57,7 @@ describe("AutoBattleStyleController", () => {
       const attemptId = `att-${profile}`;
       let ramOptions = initial;
       let readCount = 0;
-      const writes: string[] = [];
+      const writes: SafeRamWriteParams[] = [];
 
       await controller.prepareAttemptSession({
         attemptId,
@@ -71,28 +71,35 @@ describe("AutoBattleStyleController", () => {
           state,
           profileId: profile,
           isSessionActive: () => true,
-          readOptions: () => {
-            readCount += 1;
-            return Promise.resolve<BizHawkOptionsReadResult>({
-              epoch: 2,
-              optionsHash: `h_${ramOptions}`,
-              canEdit,
-              reason: canEdit ? null : "Close menus first.",
-              optionsBytes: u16Buf(ramOptions),
-            });
-          },
-          writeOptionsCommand: (buildCommand) => {
-            const cmd = buildCommand("opt_1");
-            writes.push(cmd);
-            const rawVal = Number(cmd.split("|")[3]);
-            ramOptions = rawVal;
-            return Promise.resolve<BizHawkOptionsReadResult>({
-              epoch: 2,
-              optionsHash: `h_${ramOptions}`,
-              canEdit: true,
-              reason: null,
-              optionsBytes: u16Buf(ramOptions),
-            });
+          ramClient: {
+            readRegion: (region) => {
+              readCount += 1;
+              return Promise.resolve<SafeRamRegionReadResult>({
+                region,
+                epoch: 2,
+                regionHash: `h_${ramOptions}`,
+                auxKey: null,
+                canEdit,
+                reason: canEdit ? null : "Close menus first.",
+                bytes: u16Buf(ramOptions),
+              });
+            },
+            writeRegion: (params) => {
+              writes.push(params);
+              const patchBytes = params.patches[0]?.bytes;
+              if (patchBytes && patchBytes.length === 2) {
+                ramOptions = (patchBytes[0] ?? 0) | ((patchBytes[1] ?? 0) << 8);
+              }
+              return Promise.resolve<SafeRamRegionReadResult>({
+                region: params.region,
+                epoch: 2,
+                regionHash: `h_${ramOptions}`,
+                auxKey: null,
+                canEdit: true,
+                reason: null,
+                bytes: u16Buf(ramOptions),
+              });
+            },
           },
         });
 
@@ -109,7 +116,14 @@ describe("AutoBattleStyleController", () => {
       // Next safe overworld frame applies Set mode via CAS write.
       await runFrame(makeLiveState(profile), true);
       expect(readCount).toBe(2);
-      expect(writes).toEqual([`WRITE_OPTIONS:opt_1|2|h_${initial}|${expected}`]);
+      expect(writes).toEqual([
+        {
+          region: "options",
+          expectedEpoch: 2,
+          expectedHash: `h_${initial}`,
+          patches: [{ offset: 0, bytes: Uint8Array.from(u16Buf(expected)) }],
+        },
+      ]);
       expect(ramOptions).toBe(expected);
 
       // Player later switches back to Shift manually in-game; Lockin must NOT fight them.
@@ -153,27 +167,33 @@ describe("AutoBattleStyleController", () => {
         state: makeLiveState("cpud_rev0"),
         profileId: "cpud_rev0",
         isSessionActive: () => true,
-        readOptions: () =>
-          Promise.resolve({
-            epoch: 1,
-            optionsHash: "abc",
-            canEdit: true,
-            reason: null,
-            optionsBytes: u16Buf(0x0001),
-          }),
-        writeOptionsCommand: () => {
-          writeCalls += 1;
-          if (failWriteOnce) {
-            failWriteOnce = false;
-            return Promise.reject(new Error("Options changed in-game before update applied."));
-          }
-          return Promise.resolve({
-            epoch: 1,
-            optionsHash: "def",
-            canEdit: true,
-            reason: null,
-            optionsBytes: u16Buf(0x0041),
-          });
+        ramClient: {
+          readRegion: (region) =>
+            Promise.resolve({
+              region,
+              epoch: 1,
+              regionHash: "abc",
+              auxKey: null,
+              canEdit: true,
+              reason: null,
+              bytes: u16Buf(0x0001),
+            }),
+          writeRegion: (params) => {
+            writeCalls += 1;
+            if (failWriteOnce) {
+              failWriteOnce = false;
+              return Promise.reject(new Error("Game memory changed before edit applied."));
+            }
+            return Promise.resolve({
+              region: params.region,
+              epoch: 1,
+              regionHash: "def",
+              auxKey: null,
+              canEdit: true,
+              reason: null,
+              bytes: u16Buf(0x0041),
+            });
+          },
         },
       });
 
@@ -207,25 +227,31 @@ describe("AutoBattleStyleController", () => {
         state: makeLiveState("bprd_rev0"),
         profileId: "bprd_rev0",
         isSessionActive: () => true,
-        readOptions: () => {
-          reads += 1;
-          return Promise.resolve({
-            epoch: 1,
-            optionsHash: "h",
-            canEdit: true,
-            reason: null,
-            optionsBytes: u16Buf(optionsValue),
-          });
-        },
-        writeOptionsCommand: () => {
-          writes += 1;
-          return Promise.resolve({
-            epoch: 1,
-            optionsHash: "h2",
-            canEdit: true,
-            reason: null,
-            optionsBytes: u16Buf(optionsValue),
-          });
+        ramClient: {
+          readRegion: (region) => {
+            reads += 1;
+            return Promise.resolve({
+              region,
+              epoch: 1,
+              regionHash: "h",
+              auxKey: null,
+              canEdit: true,
+              reason: null,
+              bytes: u16Buf(optionsValue),
+            });
+          },
+          writeRegion: (params) => {
+            writes += 1;
+            return Promise.resolve({
+              region: params.region,
+              epoch: 1,
+              regionHash: "h2",
+              auxKey: null,
+              canEdit: true,
+              reason: null,
+              bytes: u16Buf(optionsValue),
+            });
+          },
         },
       });
 

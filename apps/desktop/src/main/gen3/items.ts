@@ -7,6 +7,7 @@ import type {
   QuickItemPreset,
 } from "@lockin/domain";
 import type { BagPatchSlot, BagPocketPatch } from "../game-profile.ts";
+import type { SafeRamBytePatch } from "../safe-ram.ts";
 import type { FireRedRomProfile } from "./firered-profile.ts";
 
 // SaveBlock1 bag region runs from bagPocket_Items (+0x310) through end of bagPocket_Berries (+0x5F8).
@@ -424,4 +425,23 @@ export function computeFireRedBagPocketPatches(
   }
 
   return patches;
+}
+
+export function encodeFireRedBagPocketPatches(
+  patches: readonly BagPocketPatch[],
+  bagKey: number,
+): readonly SafeRamBytePatch[] {
+  const keyLo = bagKey & 0xffff;
+  return patches.map((patch) => {
+    const buf = new Uint8Array(patch.capacity * 4);
+    const view = new DataView(buf.buffer);
+    for (let i = 0; i < patch.capacity; i++) {
+      const slot = patch.slots[i];
+      const itemId = slot?.itemId ?? 0;
+      const qty = slot?.quantity ?? 0;
+      view.setUint16(i * 4, itemId, true);
+      view.setUint16(i * 4 + 2, (qty ^ keyLo) & 0xffff, true);
+    }
+    return { offset: patch.offset, bytes: buf };
+  });
 }

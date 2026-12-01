@@ -1,0 +1,173 @@
+import { Schema } from "effect";
+
+export const SafeRamRegionNameSchema = Schema.Literals(["bag", "options"]);
+export type SafeRamRegionName = Schema.Schema.Type<typeof SafeRamRegionNameSchema>;
+
+export interface SafeRamBytePatch {
+  readonly offset: number;
+  readonly bytes: Uint8Array;
+}
+
+export interface SafeRamRegionReadResult {
+  readonly region: SafeRamRegionName;
+  readonly epoch: number;
+  readonly regionHash: string | null;
+  readonly auxKey: number | null;
+  readonly canEdit: boolean;
+  readonly reason: string | null;
+  readonly bytes: Buffer | null;
+}
+
+export interface SafeRamWriteParams {
+  readonly region: SafeRamRegionName;
+  readonly expectedEpoch: number;
+  readonly expectedHash: string;
+  readonly patches: readonly SafeRamBytePatch[];
+}
+
+export interface SafeRamRegionClient {
+  readRegion(region: SafeRamRegionName): Promise<SafeRamRegionReadResult>;
+  writeRegion(params: SafeRamWriteParams): Promise<SafeRamRegionReadResult>;
+}
+
+function sanitizeToken(raw: string, label: string): string {
+  const safe = raw.replaceAll(/[^a-zA-Z0-9_-]/g, "");
+  if (safe.length === 0) {
+    throw new Error(`Invalid ${label} for safe RAM command.`);
+  }
+  return safe;
+}
+
+function validateNonOverlappingPatches(patches: readonly SafeRamBytePatch[]): void {
+  const ranges: { readonly start: number; readonly end: number }[] = [];
+  for (const patch of patches) {
+    if (!Number.isInteger(patch.offset) || patch.offset < 0) {
+      throw new Error(`Invalid safe RAM patch offset: ${patch.offset}`);
+    }
+    if (patch.bytes.byteLength === 0) {
+      throw new Error(`Safe RAM patch at offset ${patch.offset} cannot be empty.`);
+    }
+    ranges.push({ start: patch.offset, end: patch.offset + patch.bytes.byteLength });
+  }
+  ranges.sort((a, b) => a.start - b.start);
+  for (let i = 1; i < ranges.length; i++) {
+    const prev = ranges[i - 1];
+    const curr = ranges[i];
+    if (prev && curr && curr.start < prev.end) {
+      throw new Error(
+        `Overlapping safe RAM patches at offsets ${prev.start}..${prev.end} and ${curr.start}..${curr.end}.`,
+      );
+    }
+  }
+}
+
+export function serializeRegionReadCommand(reqId: string, region: SafeRamRegionName): string {
+  const safeReqId = sanitizeToken(reqId, "reqId");
+  return `READ_REGION:${safeReqId}|${region}`;
+}
+
+export function serializeRegionWriteCommand(reqId: string, params: SafeRamWriteParams): string {
+  const safeReqId = sanitizeToken(reqId, "reqId");
+  const safeHash = sanitizeToken(params.expectedHash, "expectedHash");
+  if (!Number.isInteger(params.expectedEpoch) || params.expectedEpoch < 0) {
+    throw new Error(`Invalid expectedEpoch: ${params.expectedEpoch}`);
+  }
+  validateNonOverlappingPatches(params.patches);
+  const parts = params.patches.map((patch) => {
+    const b64 = Buffer.from(
+      patch.bytes.buffer,
+      patch.bytes.byteOffset,
+      patch.bytes.byteLength,
+    ).toString("base64");
+    return `${patch.offset}:${b64}`;
+  });
+  return `WRITE_REGION:${safeReqId}|${params.region}|${params.expectedEpoch}|${safeHash}|${parts.join("|")}`;
+}
+
+export function buildUndoPatches(
+  beforeBytes: Uint8Array,
+  forwardPatches: readonly SafeRamBytePatch[],
+): readonly SafeRamBytePatch[] {
+  validateNonOverlappingPatches(forwardPatches);
+  return forwardPatches.map((patch) => {
+    const end = patch.offset + patch.bytes.byteLength;
+    if (end > beforeBytes.byteLength) {
+      throw new Error(
+        `Patch range ${patch.offset}..${end} exceeds region buffer size (${beforeBytes.byteLength}).`,
+      );
+    }
+    return {
+      offset: patch.offset,
+      bytes: Uint8Array.from(beforeBytes.subarray(patch.offset, end)),
+    };
+  });
+}
+
+export interface SafeRegionEditResult {
+  readonly before: SafeRamRegionReadResult;
+  readonly after: SafeRamRegionReadResult;
+  readonly changed: boolean;
+  readonly undoPatches: readonly SafeRamBytePatch[];
+}
+
+function verifyAppliedPatches(
+  afterBytes: Uint8Array | null,
+  patches: readonly SafeRamBytePatch[],
+  region: SafeRamRegionName,
+): void {
+  if (!afterBytes) {
+    throw new Error(`RAM write to ${region} returned no post-write bytes to verify.`);
+  }
+  for (const patch of patches) {
+    const end = patch.offset + patch.bytes.byteLength;
+    if (end > afterBytes.byteLength) {
+      throw new Error(
+        `RAM write to ${region} returned truncated memory (${afterBytes.byteLength} bytes).`,
+      );
+    }
+    for (let i = 0; i < patch.bytes.byteLength; i++) {
+      if (afterBytes[patch.offset + i] !== patch.bytes[i]) {
+        throw new Error(
+          `RAM write to ${region} did not take effect at offset ${patch.offset + i}.`,
+        );
+      }
+    }
+  }
+}
+
+export async function applySafeRegionEdit(params: {
+  readonly client: SafeRamRegionClient;
+  readonly region: SafeRamRegionName;
+  readonly computePatches: (read: {
+    readonly bytes: Buffer;
+    readonly auxKey: number | null;
+  }) => readonly SafeRamBytePatch[];
+  readonly throwIfUneditable?: boolean;
+}): Promise<SafeRegionEditResult> {
+  const before = await params.client.readRegion(params.region);
+  if (!before.canEdit || !before.bytes || !before.regionHash) {
+    if (params.throwIfUneditable !== false) {
+      throw new Error(before.reason ?? `Cannot edit ${params.region} right now.`);
+    }
+    return { before, after: before, changed: false, undoPatches: [] };
+  }
+
+  // Pass a defensive copy so an in-place mutating patcher cannot corrupt `before.bytes` or `undoPatches`.
+  const patches = params.computePatches({
+    bytes: Buffer.from(before.bytes),
+    auxKey: before.auxKey,
+  });
+  if (patches.length === 0) {
+    return { before, after: before, changed: false, undoPatches: [] };
+  }
+
+  const undoPatches = buildUndoPatches(before.bytes, patches);
+  const after = await params.client.writeRegion({
+    region: params.region,
+    expectedEpoch: before.epoch,
+    expectedHash: before.regionHash,
+    patches,
+  });
+  verifyAppliedPatches(after.bytes, patches, params.region);
+  return { before, after, changed: true, undoPatches };
+}

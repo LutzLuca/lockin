@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { serializeBagWriteCommand } from "../gen4/items.ts";
+import { serializeRegionWriteCommand } from "../safe-ram.ts";
 import type { FireRedRomProfile } from "./firered-profile.ts";
 import {
   FIRERED_BAG_BYTE_SIZE,
@@ -11,6 +11,7 @@ import {
   buildFireRedQuickPresets,
   computeFireRedBagPocketPatches,
   decodeFireRedBagPockets,
+  encodeFireRedBagPocketPatches,
   readFireRedItemQuantity,
 } from "./items.ts";
 
@@ -164,8 +165,25 @@ describe("FireRed Gen III bag codec & catalog", () => {
       { itemId: 289, quantity: 5 },
     ]);
 
-    const cmd = serializeBagWriteCommand("req_2", 4, "hash_45c1", patches);
-    expect(cmd).toBe("WRITE_BAG:req_2|4|hash_45c1|0:42:13,3;121,1;68,999|340:58:339,1;289,5");
+    const bytePatches = encodeFireRedBagPocketPatches(patches, bagKey);
+    expect(bytePatches).toHaveLength(2);
+    // Apply encoded encrypted byte patches onto a copy of the bag buffer and verify round-trip decoding.
+    const patchedBag = Buffer.from(bag);
+    for (const bp of bytePatches) {
+      patchedBag.set(bp.bytes, bp.offset);
+    }
+    expect(readFireRedItemQuantity(patchedBag, 13, bagKey)).toBe(3);
+    expect(readFireRedItemQuantity(patchedBag, 19, bagKey)).toBe(0);
+    expect(readFireRedItemQuantity(patchedBag, 68, bagKey)).toBe(999);
+    expect(readFireRedItemQuantity(patchedBag, 289, bagKey)).toBe(5);
+    const cmd = serializeRegionWriteCommand("req_2", {
+      region: "bag",
+      expectedEpoch: 4,
+      expectedHash: "hash_45c1",
+      patches: bytePatches,
+    });
+    expect(cmd.startsWith("WRITE_REGION:req_2|bag|4|hash_45c1|0:")).toBe(true);
+    expect(cmd).toContain("|340:");
 
     expect(() =>
       computeFireRedBagPocketPatches(bag, [{ itemId: 339, quantity: 1 }], bagKey),

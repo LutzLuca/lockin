@@ -102,31 +102,33 @@ describe("BizHawk bridge schema, wire framing & preference persistence", () => {
     }
 
     const optionsDataPayload =
-      '{"type":"options_data","reqId":"opt_1","epoch":2,"optionsHash":"abcd","canEdit":true,"reason":null,"optionsB64":"AQA="}';
+      '{"type":"region_data","reqId":"reg_1","region":"options","epoch":2,"regionHash":"abcd","auxKey":null,"canEdit":true,"reason":null,"dataB64":"AQA="}';
     const optionsData = parseBizHawkBridgeLine(
       `${Buffer.byteLength(optionsDataPayload, "utf8")} ${optionsDataPayload}`,
     );
     expect(Option.isSome(optionsData)).toBe(true);
     if (Option.isSome(optionsData)) {
       expect(optionsData.value).toEqual({
-        type: "options_data",
-        reqId: "opt_1",
+        type: "region_data",
+        reqId: "reg_1",
+        region: "options",
         epoch: 2,
-        optionsHash: "abcd",
+        regionHash: "abcd",
+        auxKey: null,
         canEdit: true,
         reason: null,
-        optionsB64: "AQA=",
+        dataB64: "AQA=",
       });
     }
 
     const optionsErrPayload =
-      '{"type":"options_error","reqId":"opt_2","message":"Rejected Options write outside Battle Style bit."}';
+      '{"type":"region_error","reqId":"reg_2","region":"options","message":"Rejected Options write outside Battle Style bit."}';
     const optionsErr = parseBizHawkBridgeLine(
       `${Buffer.byteLength(optionsErrPayload, "utf8")} ${optionsErrPayload}`,
     );
     expect(Option.isSome(optionsErr)).toBe(true);
     if (Option.isSome(optionsErr)) {
-      expect(optionsErr.value.type).toBe("options_error");
+      expect(optionsErr.value.type).toBe("region_error");
     }
   });
 
@@ -225,14 +227,15 @@ describe("BizHawk bridge schema, wire framing & preference persistence", () => {
       battle: null,
     });
     const bprdBag = JSON.stringify({
-      type: "bag_data",
-      reqId: "bag_1",
+      type: "region_data",
+      reqId: "reg_1",
+      region: "bag",
       epoch: 2,
-      bagHash: "abc_17857",
-      bagKey: 0x45c1,
+      regionHash: "abc_17857",
+      auxKey: 0x45c1,
       canEdit: true,
       reason: null,
-      bagB64: "AAAA",
+      dataB64: "AAAA",
     });
     const bprdCombined = Buffer.concat([
       Buffer.from(`${Buffer.byteLength(bprdSnap, "utf8") + 1} ${bprdSnap}\n`, "utf8"),
@@ -243,7 +246,11 @@ describe("BizHawk bridge schema, wire framing & preference persistence", () => {
     expect(bprdParsed.protocolError).toBeNull();
     expect(bprdParsed.messages).toHaveLength(2);
     expect(bprdParsed.messages[0]).toMatchObject({ type: "ram_snapshot", profile: "bprd_rev0" });
-    expect(bprdParsed.messages[1]).toMatchObject({ type: "bag_data", bagKey: 0x45c1 });
+    expect(bprdParsed.messages[1]).toMatchObject({
+      type: "region_data",
+      region: "bag",
+      auxKey: 0x45c1,
+    });
   });
 
   it.effect(

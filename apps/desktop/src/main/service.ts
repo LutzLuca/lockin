@@ -52,6 +52,7 @@ import {
 } from "./game-profile.ts";
 import { detectJavaVersion, runRandomizer } from "./randomizer.ts";
 import { inspectRomFile, inspectRomHeader } from "./rom.ts";
+import { applySafeRegionEdit, type SafeRamRegionReadResult } from "./safe-ram.ts";
 import { SoulLinkManager } from "./sync/manager.ts";
 import { LiveObservationDetector, type DetectedEvent } from "./tracker/detector.ts";
 import { projectAttemptState } from "./tracker/projector.ts";
@@ -93,7 +94,7 @@ export class LockinService {
   #lastTrackerView: AttemptTrackerView | null = null;
   #debugTrace: DebugTraceRecorder | null = null;
   #eventWriteChain: Promise<void> = Promise.resolve();
-  #bagOpChain: Promise<void> = Promise.resolve();
+  #ramOpChain: Promise<void> = Promise.resolve();
   readonly #starterCandyPersistedAttempts = new Set<string>();
   readonly #starterCandyGrantedInSession = new Set<string>();
   readonly #starterCandyFailedAttempts = new Set<string>();
@@ -120,7 +121,7 @@ export class LockinService {
       hasPersisted: (attemptId) => this.#runDb((db) => db.hasBattleStyleSetApplied(attemptId)),
       markPersisted: (attemptId, atMs) =>
         this.#runDb((db) => db.markBattleStyleSetApplied(attemptId, atMs)),
-      enqueueRamOp: (fn) => this.#serializeBagOp(fn),
+      enqueueRamOp: (fn) => this.#serializeRamOp(fn),
     });
     this.#soulLink = new SoulLinkManager({
       runDb: (fn) => this.#runDb(fn),
@@ -1079,26 +1080,16 @@ export class LockinService {
   }
 
   async saveCheckpoint(): Promise<string> {
-    await this.#bagOpChain.catch(() => undefined);
+    await this.#ramOpChain.catch(() => undefined);
     if (!this.#activeSession) {
       throw new Error("No active emulator session.");
     }
     return this.#activeSession.saveCheckpoint();
   }
 
-  #buildLiveBagState(
-    bagAdapter: GameBagAdapter,
-    read: {
-      readonly canEdit: boolean;
-      readonly reason: string | null;
-      readonly bagBytes: Buffer | null;
-      readonly bagKey: number | null;
-    },
-  ): LiveBagState {
+  #buildLiveBagState(bagAdapter: GameBagAdapter, read: SafeRamRegionReadResult): LiveBagState {
     const profile = this.#activeRomProfile;
-    const pockets = read.bagBytes
-      ? bagAdapter.decodePockets(read.bagBytes, profile, read.bagKey)
-      : [];
+    const pockets = read.bytes ? bagAdapter.decodePockets(read.bytes, profile, read.auxKey) : [];
     return {
       supported: true,
       canEdit: read.canEdit,
@@ -1109,9 +1100,9 @@ export class LockinService {
     };
   }
 
-  #serializeBagOp<T>(fn: () => Promise<T>): Promise<T> {
-    const run = this.#bagOpChain.catch(() => undefined).then(fn);
-    this.#bagOpChain = run.then(
+  #serializeRamOp<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.#ramOpChain.catch(() => undefined).then(fn);
+    this.#ramOpChain = run.then(
       () => undefined,
       () => undefined,
     );
@@ -1119,7 +1110,7 @@ export class LockinService {
   }
 
   getLiveBag(): Promise<LiveBagState> {
-    return this.#serializeBagOp(async () => {
+    return this.#serializeRamOp(async () => {
       const session = this.#activeSession;
       if (!session || session.status.state !== "connected") {
         return {
@@ -1142,13 +1133,13 @@ export class LockinService {
           quickPresets: [],
         };
       }
-      const read = await session.readBag();
+      const read = await session.readRegion("bag");
       return this.#buildLiveBagState(bagAdapter, read);
     });
   }
 
   applyBagEdits(input: ApplyBagEditsInput): Promise<LiveBagState> {
-    return this.#serializeBagOp(async () => {
+    return this.#serializeRamOp(async () => {
       const session = this.#activeSession;
       if (!session || session.status.state !== "connected") {
         throw new Error("BizHawk session is not connected.");
@@ -1157,23 +1148,16 @@ export class LockinService {
       if (!bagAdapter) {
         throw new Error(`Bag editing currently supports ${SUPPORTED_LIVE_GAMES_LABEL}.`);
       }
-      const current = await session.readBag();
-      if (!current.canEdit || !current.bagBytes || !current.bagHash) {
-        throw new Error(current.reason ?? "Cannot edit the Bag right now.");
-      }
-      const patches = bagAdapter.computePatches(current.bagBytes, input.edits, current.bagKey);
-      if (patches.length === 0) {
-        return this.#buildLiveBagState(bagAdapter, current);
-      }
-      const expectedEpoch = current.epoch;
-      const expectedBagHash = current.bagHash;
-      const updated = await session.writeBagCommand((reqId) =>
-        bagAdapter.serializeWriteCommand(reqId, expectedEpoch, expectedBagHash, patches),
-      );
-      if (this.#activeAttemptId) {
+      const res = await applySafeRegionEdit({
+        client: session,
+        region: "bag",
+        computePatches: ({ bytes, auxKey }) =>
+          bagAdapter.computeBytePatches(bytes, input.edits, auxKey),
+      });
+      if (res.changed && this.#activeAttemptId) {
         this.#starterCandyFailedAttempts.delete(this.#activeAttemptId);
       }
-      return this.#buildLiveBagState(bagAdapter, updated);
+      return this.#buildLiveBagState(bagAdapter, res.after);
     });
   }
 
@@ -1204,7 +1188,7 @@ export class LockinService {
       return;
     }
     this.#starterCandyInFlight.add(attemptId);
-    void this.#serializeBagOp(async () => {
+    void this.#serializeRamOp(async () => {
       const stillAuthorized = () =>
         this.#activeSession === session &&
         this.#activeAttemptId === attemptId &&
@@ -1221,36 +1205,45 @@ export class LockinService {
         return;
       }
       if (!stillAuthorized()) return;
-      const current = await session.readBag();
-      if (!current.canEdit || !current.bagBytes || !current.bagHash) {
+      class NonTransientBagPatchError extends Error {}
+      let res: Awaited<ReturnType<typeof applySafeRegionEdit>>;
+      try {
+        res = await applySafeRegionEdit({
+          client: session,
+          region: "bag",
+          throwIfUneditable: false,
+          computePatches: ({ bytes, auxKey }) => {
+            if (!stillAuthorized()) return [];
+            const existingQty = bagAdapter.readItemQuantity(
+              bytes,
+              bagAdapter.rareCandyItemId,
+              auxKey,
+            );
+            if (existingQty >= bagAdapter.starterRareCandyQty) return [];
+            try {
+              return bagAdapter.computeBytePatches(
+                bytes,
+                [{ itemId: bagAdapter.rareCandyItemId, quantity: bagAdapter.starterRareCandyQty }],
+                auxKey,
+              );
+            } catch (err) {
+              // Non-transient pocket error (e.g. pocket full or malformed RAM): stop retrying until bag changes.
+              throw new NonTransientBagPatchError(err instanceof Error ? err.message : String(err));
+            }
+          },
+        });
+      } catch (err) {
+        if (err instanceof NonTransientBagPatchError) {
+          this.#starterCandyFailedAttempts.add(attemptId);
+          return;
+        }
+        throw err;
+      }
+      if (!res.before.canEdit || !res.before.bytes || !res.before.regionHash) {
         // Player may be in a menu, shop, dialogue, or battle; retry next overworld frame.
         return;
       }
       if (!stillAuthorized()) return;
-      const existingQty = bagAdapter.readItemQuantity(
-        current.bagBytes,
-        bagAdapter.rareCandyItemId,
-        current.bagKey,
-      );
-      if (existingQty < bagAdapter.starterRareCandyQty) {
-        let patches: ReturnType<GameBagAdapter["computePatches"]>;
-        try {
-          patches = bagAdapter.computePatches(
-            current.bagBytes,
-            [{ itemId: bagAdapter.rareCandyItemId, quantity: bagAdapter.starterRareCandyQty }],
-            current.bagKey,
-          );
-        } catch {
-          // Non-transient pocket error (e.g. pocket full or malformed RAM): stop retrying until bag changes.
-          this.#starterCandyFailedAttempts.add(attemptId);
-          return;
-        }
-        const expectedEpoch = current.epoch;
-        const expectedBagHash = current.bagHash;
-        await session.writeBagCommand((reqId) =>
-          bagAdapter.serializeWriteCommand(reqId, expectedEpoch, expectedBagHash, patches),
-        );
-      }
       // Mark granted in-session now; persist to SQLite once a checkpoint is saved so Close Without Saving doesn't burn it.
       this.#starterCandyGrantedInSession.add(attemptId);
     })
@@ -1274,14 +1267,13 @@ export class LockinService {
         this.#activeAttemptId === attemptId &&
         session.status.state === "connected" &&
         !session.status.restoreFailed,
-      readOptions: () => session.readOptions(),
-      writeOptionsCommand: (buildCommand) => session.writeOptionsCommand(buildCommand),
+      ramClient: session,
     });
   }
 
   async closeSession(saveBeforeClose = false): Promise<void> {
     if (saveBeforeClose) {
-      await this.#bagOpChain.catch(() => undefined);
+      await this.#ramOpChain.catch(() => undefined);
     }
     const session = this.#activeSession;
     if (!session) return;

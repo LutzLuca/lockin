@@ -6,6 +6,7 @@ import type {
   ItemCatalogEntry,
   QuickItemPreset,
 } from "@lockin/domain";
+import type { SafeRamBytePatch } from "../safe-ram.ts";
 import type { PlatinumRomProfile } from "./platinum-profile.ts";
 
 export const PLATINUM_BAG_BYTE_SIZE = 0x770;
@@ -397,17 +398,18 @@ export function computePlatinumBagPocketPatches(
   return patches;
 }
 
-export function serializeBagWriteCommand(
-  reqId: string,
-  expectedEpoch: number,
-  expectedBagHash: string,
+export function encodePlatinumBagPocketPatches(
   patches: readonly PlatinumBagPocketPatch[],
-): string {
-  const safeReqId = reqId.replaceAll(/[^a-zA-Z0-9_-]/g, "");
-  const safeHash = expectedBagHash.replaceAll(/[^a-zA-Z0-9_-]/g, "");
-  const parts = patches.map((patch) => {
-    const entries = patch.slots.map((slot) => `${slot.itemId},${slot.quantity}`).join(";");
-    return `${patch.offset}:${patch.capacity}:${entries}`;
+): readonly SafeRamBytePatch[] {
+  return patches.map((patch) => {
+    const buf = new Uint8Array(patch.capacity * 4);
+    const view = new DataView(buf.buffer);
+    for (let i = 0; i < patch.slots.length; i++) {
+      const slot = patch.slots[i];
+      if (!slot) continue;
+      view.setUint16(i * 4, slot.itemId, true);
+      view.setUint16(i * 4 + 2, slot.quantity, true);
+    }
+    return { offset: patch.offset, bytes: buf };
   });
-  return `WRITE_BAG:${safeReqId}|${expectedEpoch}|${safeHash}|${parts.join("|")}`;
 }

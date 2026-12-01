@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { serializeRegionWriteCommand } from "../safe-ram.ts";
 import {
   PLATINUM_BAG_BYTE_SIZE,
   PLATINUM_RARE_CANDY_ID,
@@ -6,8 +7,8 @@ import {
   buildPlatinumQuickPresets,
   computePlatinumBagPocketPatches,
   decodePlatinumBagPockets,
+  encodePlatinumBagPocketPatches,
   readPlatinumItemQuantity,
-  serializeBagWriteCommand,
 } from "./items.ts";
 import { extractPlatinumTmHmMoves, type PlatinumRomProfile } from "./platinum-profile.ts";
 
@@ -134,10 +135,24 @@ describe("Platinum Gen IV bag codec & catalog", () => {
       { itemId: 420, quantity: 1 },
     ]);
 
-    const cmd = serializeBagWriteCommand("req_1", 3, "deadbeef", patches);
-    expect(cmd).toBe(
-      "WRITE_BAG:req_1|3|deadbeef|1308:40:17,3;27,1;50,900|860:100:328,5;350,1;420,1",
-    );
+    const bytePatches = encodePlatinumBagPocketPatches(patches);
+    expect(bytePatches).toHaveLength(2);
+    const patchedBag = Buffer.from(bag);
+    for (const bp of bytePatches) {
+      patchedBag.set(bp.bytes, bp.offset);
+    }
+    expect(readPlatinumItemQuantity(patchedBag, 17)).toBe(3);
+    expect(readPlatinumItemQuantity(patchedBag, 23)).toBe(0);
+    expect(readPlatinumItemQuantity(patchedBag, 50)).toBe(900);
+    expect(readPlatinumItemQuantity(patchedBag, 328)).toBe(5);
+    const cmd = serializeRegionWriteCommand("req_1", {
+      region: "bag",
+      expectedEpoch: 3,
+      expectedHash: "deadbeef",
+      patches: bytePatches,
+    });
+    expect(cmd.startsWith("WRITE_REGION:req_1|bag|3|deadbeef|1308:")).toBe(true);
+    expect(cmd).toContain("|860:");
   });
 
   it("rejects malformed duplicate slots or out-of-range quantities in existing RAM pockets", () => {

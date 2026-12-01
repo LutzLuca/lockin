@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
-import { getGameOptionsAdapter, serializeOptionsWriteCommand } from "../game-profile.ts";
+import { encodeOptionsU16Patch, getGameOptionsAdapter } from "../game-profile.ts";
 import {
   PLATINUM_BATTLE_STYLE_MASK,
   decodePlatinumBattleStyle,
@@ -37,15 +37,16 @@ describe("Gen IV Platinum options codec", () => {
     expect(decodePlatinumBattleStyle(u16Bytes(backToShift.rawU16))).toBe("shift");
   });
 
-  it("rejects malformed buffers and serializes safe CAS write commands", () => {
+  it("rejects malformed buffers and encodes safe byte patches", () => {
     expect(() => decodePlatinumBattleStyle(new Uint8Array(1))).toThrow();
     expect(() => patchPlatinumBattleStyle(new Uint8Array(4), "set")).toThrow();
 
-    expect(serializeOptionsWriteCommand("opt_1", 3, "deadbeef", 0x0041)).toBe(
-      "WRITE_OPTIONS:opt_1|3|deadbeef|65",
-    );
-    expect(() => serializeOptionsWriteCommand("opt_1", 3, "deadbeef", -1)).toThrow();
-    expect(() => serializeOptionsWriteCommand("opt_1", 3, "deadbeef", 0x10000)).toThrow();
+    expect(encodeOptionsU16Patch(0x0041)).toEqual({
+      offset: 0,
+      bytes: Uint8Array.from([0x41, 0x00]),
+    });
+    expect(() => encodeOptionsU16Patch(-1)).toThrow();
+    expect(() => encodeOptionsU16Patch(0x10000)).toThrow();
 
     expect(getGameOptionsAdapter("cpud_rev0")).not.toBeNull();
     expect(getGameOptionsAdapter("bprd_rev0")).not.toBeNull();

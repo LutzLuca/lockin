@@ -29,7 +29,7 @@ Before calling a change done, check which boundaries apply:
 
 - **Domain contracts (`packages/domain`).** Shared types and Effect `Schema` definitions live here so desktop main, preload, renderer, and sync-worker stay in lockstep.
 - **IPC surface (`apps/desktop/src/main/index.ts`, `src/preload/api.ts`, `src/preload/index.ts`).** Every renderer-callable method validates inputs with Effect `Schema` in `index.ts` and checks `assertTrustedSender`.
-- **Emulator bridge (`apps/desktop/src/main/lua/bizhawk-bridge.lua`, `src/main/bizhawk.ts`).** Protocol changes must handle framing, timeouts, disconnects, and `epoch` resets cleanly.
+- **Emulator bridge (`apps/desktop/src/main/lua/core.lua`, `src/main/lua/profiles/*.lua`, `src/main/bizhawk.ts`, `src/main/safe-ram.ts`).** Protocol changes must handle framing, timeouts, disconnects, and `epoch` resets cleanly.
 - **Sync backwards compatibility (`packages/domain/src/sync.ts`, `apps/sync-worker/src/room-storage.ts`, `apps/desktop/src/main/db.ts`).** New room rule fields must be optional on wire/storage and preserved if an older client omits them on update.
 - **Reversibility.** Automatic tracker or Soul Link outcomes need an inline correction path; destructive or risky live-RAM mutations need safe bounds and/or undo.
 
@@ -39,7 +39,7 @@ Before calling a change done, check which boundaries apply:
 - `apps/desktop/src/main/`: Electron main process:
   - `service.ts`: `LockinService` orchestrating DB, BizHawk sessions, RAM decoding, tracker detection/projection, Bag operations, and Soul Link sync.
   - `db.ts`: SQLite schema & queries via `@effect/sql-sqlite-node`.
-  - `bizhawk.ts` & `lua/bizhawk-bridge.lua`: BizHawk process/config management and length-prefixed TCP Lua bridge.
+  - `bizhawk.ts`, `safe-ram.ts`, `lua/core.lua`, & `lua/profiles/*.lua`: BizHawk process/config management, modular Lua bridge, and shared safe-RAM region read/write protocol.
   - `game-profile.ts`: Game-profile dispatch across supported ROMs (`gen3`, `gen4`).
   - `gen3/`: FireRed (`BPRD` rev 0) ROM profile extraction, charmap, `.pk3` RAM decoder, and encrypted Bag/item codec.
   - `gen4/`: Platinum (`CPUD` rev 0) ROM profile extraction, `.pk4` RAM decoder, evolution families, primary types, and Bag/item codec.

@@ -1,6 +1,6 @@
 import type { LiveGameState, MemoryProfileId } from "@lockin/domain";
-import type { BizHawkOptionsReadResult } from "./bizhawk.ts";
 import { getGameOptionsAdapter } from "./game-profile.ts";
+import { applySafeRegionEdit, type SafeRamRegionClient } from "./safe-ram.ts";
 
 export interface AutoBattleStyleDeps {
   readonly hasPersisted: (attemptId: string) => Promise<boolean>;
@@ -13,10 +13,7 @@ export interface AutoBattleStyleApplyParams {
   readonly state: LiveGameState;
   readonly profileId: MemoryProfileId | null;
   readonly isSessionActive: () => boolean;
-  readonly readOptions: () => Promise<BizHawkOptionsReadResult>;
-  readonly writeOptionsCommand: (
-    buildCommand: (reqId: string) => string,
-  ) => Promise<BizHawkOptionsReadResult>;
+  readonly ramClient: SafeRamRegionClient;
 }
 
 export class AutoBattleStyleController {
@@ -95,26 +92,20 @@ export class AutoBattleStyleController {
         }
         if (!stillAuthorized()) return;
 
-        const current = await params.readOptions();
-        if (!current.canEdit || !current.optionsBytes || !current.optionsHash) {
+        const res = await applySafeRegionEdit({
+          client: params.ramClient,
+          region: "options",
+          throwIfUneditable: false,
+          computePatches: ({ bytes }) => {
+            if (!stillAuthorized()) return [];
+            return optionsAdapter.computeBattleStylePatches(bytes, "set");
+          },
+        });
+        if (!res.before.canEdit || !res.before.bytes || !res.before.regionHash) {
           // Player may still be in an intro dialogue, menu, or fade; retry on next overworld frame.
           return;
         }
         if (!stillAuthorized()) return;
-
-        const patch = optionsAdapter.patchBattleStyle(current.optionsBytes, "set");
-        if (patch.changed) {
-          const expectedEpoch = current.epoch;
-          const expectedOptionsHash = current.optionsHash;
-          await params.writeOptionsCommand((reqId) =>
-            optionsAdapter.serializeWriteCommand(
-              reqId,
-              expectedEpoch,
-              expectedOptionsHash,
-              patch.rawU16,
-            ),
-          );
-        }
         // Mark applied in-session; persisted to SQLite on checkpoint save so Close Without Saving stays clean.
         this.#appliedInSession.add(attemptId);
       })
