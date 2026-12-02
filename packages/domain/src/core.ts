@@ -240,6 +240,7 @@ export type SpawnPokemonInput = Schema.Schema.Type<typeof SpawnPokemonInputSchem
 
 export const EditPartyPokemonInputSchema = Schema.Struct({
   slot: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(5)),
+  expectedInstanceKey: Schema.optionalKey(NonEmptyStringSchema.check(Schema.isMaxLength(128))),
   heal: Schema.optionalKey(Schema.Boolean),
   level: Schema.optionalKey(
     Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(100)),

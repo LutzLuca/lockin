@@ -95,6 +95,7 @@ export const DEFAULT_FALLBACK_MOVE_PP = 15;
 /**
  * Computes minimum total EXP required for a given level (1..100) under Gen III/IV growth curves:
  * 0=Medium Fast, 1=Erratic, 2=Fluctuating, 3=Medium Slow, 4=Fast, 5=Slow.
+ * Note: Gen IV uses 0 EXP for level 1, while FireRed (Gen III) uses 1 EXP for level 1.
  */
 export function expForLevel(growthRate: number, level: number): number {
   if (!Number.isInteger(level) || level < 1 || level > 100) {
@@ -124,6 +125,14 @@ export function expForLevel(growthRate: number, level: number): number {
     default:
       return n3;
   }
+}
+
+/** FireRed gExperienceTables stores 0 at index 0 and 1 at index 1 across all 6 growth curves. */
+export function expForLevelGen3(growthRate: number, level: number): number {
+  if (!Number.isInteger(level) || level < 1 || level > 100) {
+    throw new Error(`Invalid Pokemon level: ${level}`);
+  }
+  return level === 1 ? 1 : expForLevel(growthRate, level);
 }
 
 export function levelForExp(growthRate: number, exp: number): number {

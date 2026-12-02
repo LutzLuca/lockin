@@ -3,6 +3,7 @@ import {
   calculateMoveMaxPp,
   calculatePokemonStats,
   expForLevel,
+  expForLevelGen3,
   generatePokemonPid,
   getNatureIdFromPid,
   getNatureInfo,
@@ -15,6 +16,8 @@ describe("pokemon-math EXP curves, stat calculation, PP, and PID generation", ()
   it("matches Gen III/IV experience curves across all 6 growth rates", () => {
     for (let rate = 0; rate <= 5; rate++) {
       expect(expForLevel(rate, 1)).toBe(0);
+      expect(expForLevelGen3(rate, 1)).toBe(1);
+      expect(expForLevelGen3(rate, 2)).toBe(expForLevel(rate, 2));
     }
     // Level 100 exact endpoints for all 6 curves:
     expect(expForLevel(0, 100)).toBe(1_000_000); // Medium Fast

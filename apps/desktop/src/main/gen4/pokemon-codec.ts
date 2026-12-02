@@ -571,6 +571,11 @@ export function patchGen4PartySlot(params: {
   if (!decoded) {
     throw new Error(`Party slot ${edit.slot + 1} could not be decoded safely.`);
   }
+  if (edit.expectedInstanceKey !== undefined && decoded.instanceKey !== edit.expectedInstanceKey) {
+    throw new Error(
+      `Party slot ${edit.slot + 1} changed in-game before edit applied. Refresh and retry.`,
+    );
+  }
   if (decoded.isEgg) {
     throw new Error("Cannot edit an Egg slot.");
   }

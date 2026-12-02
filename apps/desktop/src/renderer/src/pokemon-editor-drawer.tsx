@@ -76,6 +76,7 @@ function sumEvs(evs: PokemonEvSpread): number {
 }
 
 interface PartyEditDraft {
+  readonly expectedInstanceKey: string;
   readonly level: string;
   readonly heldItemId: number;
   readonly moves: readonly [number, number, number, number];
@@ -86,6 +87,7 @@ interface PartyEditDraft {
 
 function makeDraftFromPartyMon(mon: EditablePartyPokemon): PartyEditDraft {
   return {
+    expectedInstanceKey: mon.instanceKey,
     level: String(mon.level),
     heldItemId: mon.heldItemId,
     moves: [
@@ -368,7 +370,11 @@ export const PokemonEditorDrawer = memo(function PokemonEditorDrawer({
     setSaving(true);
     setStatusMessage(null);
     try {
-      const next = await onEditPartyPokemon({ slot: mon.slot, heal: true });
+      const next = await onEditPartyPokemon({
+        slot: mon.slot,
+        expectedInstanceKey: mon.instanceKey,
+        heal: true,
+      });
       setEditor(next);
       setStatusMessage({
         tone: "ok",
@@ -405,6 +411,7 @@ export const PokemonEditorDrawer = memo(function PokemonEditorDrawer({
     try {
       const next = await onEditPartyPokemon({
         slot,
+        expectedInstanceKey: partyDraft.expectedInstanceKey,
         level,
         heldItemId: partyDraft.heldItemId,
         moves,

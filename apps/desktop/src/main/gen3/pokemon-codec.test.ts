@@ -310,6 +310,28 @@ describe("gen3 pokemon-codec (.pk3 spawner & party editor)", () => {
     // Undo restores exact original bytes
     updatedBuf.set(partyUndo.bytes, 0);
     expect(updatedBuf).toEqual(partyBuf);
+
+    // Rejects edit if slot occupant changed in-game (expectedInstanceKey mismatch)
+    expect(() =>
+      patchGen3PartySlot({
+        partyBytes: partyBuf,
+        partyCount: 1,
+        edit: { slot: 0, expectedInstanceKey: "ffffffff:00000000:std", heal: true },
+        profile,
+      }),
+    ).toThrow(/changed in-game/);
+
+    // Level 1 spawn in FireRed uses EXP = 1 so withdrawing from PC computes Level 1 (not Level 0)
+    const lv1 = encodeGen3BoxedPokemon({
+      input: { speciesId: 6, level: 1 },
+      trainer: { otName: "ROT", otGender: 0, tid: 1, sid: 2 },
+      profile,
+      pidSeed: 77,
+    });
+    const lv1Party = new Uint8Array(GEN3_PARTY_BUFFER_SIZE);
+    lv1Party.set(boxMonToPartyMon(lv1.bytes, 1, 12, 12), 0);
+    const lv1Editable = decodeGen3EditablePartyPokemon(lv1Party, 1, profile, new Set());
+    expect(lv1Editable[0]?.exp).toBe(1);
   });
 
   it("rejects editing an Egg slot", () => {

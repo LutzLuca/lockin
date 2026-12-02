@@ -15,7 +15,7 @@ import {
   DEFAULT_FALLBACK_MOVE_PP,
   calculateMoveMaxPp,
   calculatePokemonStats,
-  expForLevel,
+  expForLevelGen3,
   generatePokemonPid,
   getNatureIdFromPid,
   getNatureInfo,
@@ -210,7 +210,7 @@ export function encodeGen3BoxedPokemon(params: {
   viewG.setUint16(0x02, heldItemId, true);
   viewG.setUint32(
     0x04,
-    expForLevel(getSpeciesGrowthRate(input.speciesId, profile), input.level),
+    expForLevelGen3(getSpeciesGrowthRate(input.speciesId, profile), input.level),
     true,
   );
   blockG[0x08] = 0; // ppBonuses
@@ -449,6 +449,11 @@ export function patchGen3PartySlot(params: {
   if (!decoded) {
     throw new Error(`Party slot ${edit.slot + 1} could not be decoded safely.`);
   }
+  if (edit.expectedInstanceKey !== undefined && decoded.instanceKey !== edit.expectedInstanceKey) {
+    throw new Error(
+      `Party slot ${edit.slot + 1} changed in-game before edit applied. Refresh and retry.`,
+    );
+  }
   if (decoded.isEgg) {
     throw new Error("Cannot edit an Egg slot.");
   }
@@ -519,7 +524,7 @@ export function patchGen3PartySlot(params: {
   if (edit.level !== undefined && edit.level !== decoded.level) {
     level = edit.level;
     const growthRate = getSpeciesGrowthRate(speciesId, profile);
-    viewG.setUint32(0x04, expForLevel(growthRate, level), true);
+    viewG.setUint32(0x04, expForLevelGen3(growthRate, level), true);
     next[0x54] = level;
     statsDirty = true;
     actions.push(`Lv.${level}`);

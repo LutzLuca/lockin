@@ -84,6 +84,7 @@ interface PokemonUndoEntry {
   readonly undoPatches: readonly SafeRamBytePatch[];
   readonly summary: string;
   readonly createdAtMs: number;
+  readonly spawnedInstanceKey?: string;
   readonly spawnedDebugRecord?: DebugPokemonRecord;
 }
 
@@ -139,8 +140,28 @@ export class LockinService {
   #battleEntryKey: string | null = null;
   #battleEntryLevels: ReadonlyMap<string, number> | null = null;
   #activeDebugPokemon: DebugPokemonRecord[] = [];
+  #provisionalDebugIgnored: DebugPokemonRecord[] = [];
   readonly #activeDebugIgnoredKeys = new Set<string>();
   #pokemonUndoStack: PokemonUndoEntry[] = [];
+
+  #rebuildDebugIgnoredKeys(): void {
+    this.#activeDebugIgnoredKeys.clear();
+    for (const rec of this.#activeDebugPokemon) {
+      this.#activeDebugIgnoredKeys.add(rec.instanceKey);
+      this.#activeDebugIgnoredKeys.add(`${rec.identityKey}:shedinja`);
+    }
+    for (const rec of this.#provisionalDebugIgnored) {
+      this.#activeDebugIgnoredKeys.add(rec.instanceKey);
+      this.#activeDebugIgnoredKeys.add(`${rec.identityKey}:shedinja`);
+    }
+  }
+
+  #remainingDebugIdentityKeys(): ReadonlySet<string> {
+    const ids = new Set<string>();
+    for (const rec of this.#activeDebugPokemon) ids.add(rec.identityKey);
+    for (const rec of this.#provisionalDebugIgnored) ids.add(rec.identityKey);
+    return ids;
+  }
 
   constructor(dataDir: string) {
     this.#dataDir = dataDir;
@@ -957,6 +978,7 @@ export class LockinService {
             this.#autoBattleStyle.onSessionEnded();
             this.#activeLevelCapOverride = null;
             this.#activeDebugPokemon = [];
+            this.#provisionalDebugIgnored = [];
             this.#activeDebugIgnoredKeys.clear();
             this.#pokemonUndoStack = [];
             this.#resetBattleEntryTracking();
@@ -1092,10 +1114,8 @@ export class LockinService {
           }
           this.#activeLevelCapOverride = savedLevelCapOverride;
           this.#activeDebugPokemon = [...savedDebugPokemon];
-          this.#activeDebugIgnoredKeys.clear();
-          for (const rec of savedDebugPokemon) {
-            this.#activeDebugIgnoredKeys.add(rec.instanceKey);
-          }
+          this.#provisionalDebugIgnored = [];
+          this.#rebuildDebugIgnoredKeys();
           this.#pokemonUndoStack = [];
           this.#resetBattleEntryTracking();
           this.#activeSession = session;
@@ -1125,6 +1145,7 @@ export class LockinService {
         this.#autoBattleStyle.onSessionEnded();
         this.#activeLevelCapOverride = null;
         this.#activeDebugPokemon = [];
+        this.#provisionalDebugIgnored = [];
         this.#activeDebugIgnoredKeys.clear();
         this.#pokemonUndoStack = [];
         this.#resetBattleEntryTracking();
@@ -1413,10 +1434,15 @@ export class LockinService {
       // Pre-register debug ignore before the RAM write so the immediate postWrite PC delta never emits tracker events.
       const wasAlreadyIgnored = this.#activeDebugIgnoredKeys.has(debugRecord.instanceKey);
       if (ignoreInTracker && !wasAlreadyIgnored) {
-        this.#activeDebugIgnoredKeys.add(debugRecord.instanceKey);
+        this.#provisionalDebugIgnored = [
+          debugRecord,
+          ...this.#provisionalDebugIgnored.filter((r) => r.instanceKey !== debugRecord.instanceKey),
+        ];
+        this.#rebuildDebugIgnoredKeys();
         this.#activeDetector?.addDebugIgnoredPokemon(debugRecord);
       }
 
+      let writeConfirmed = false;
       try {
         const explicitTarget = input.boxIndex !== undefined && input.boxIndex !== null;
 
@@ -1462,16 +1488,11 @@ export class LockinService {
         if (!spawnOutcome || !afterHash) {
           throw new Error("All PC boxes are full. Free a PC box slot before spawning.");
         }
+        writeConfirmed = true;
         const { boxIdx: chosenBox, slotIdx: chosenSlot, applied } = spawnOutcome;
 
-        if (ignoreInTracker) {
-          await this.#runDb((db) => db.upsertAttemptDebugPokemon(attemptId, debugRecord));
-          this.#activeDebugPokemon = [
-            debugRecord,
-            ...this.#activeDebugPokemon.filter((r) => r.instanceKey !== debugRecord.instanceKey),
-          ];
-        }
-
+        // Record Undo and active in-memory debug ignore immediately after confirmed RAM write so
+        // any downstream persistence error cannot strip Undo or tracker suppression.
         const summary = `Spawned ${decoded.displayName} (Lv.${input.level}) into Box ${chosenBox + 1} Slot ${chosenSlot + 1}`;
         this.#pushPokemonUndo({
           id: randomUUID(),
@@ -1481,8 +1502,21 @@ export class LockinService {
           undoPatches: applied.undoPatches,
           summary,
           createdAtMs: Date.now(),
+          spawnedInstanceKey: decoded.instanceKey,
           ...(ignoreInTracker ? { spawnedDebugRecord: debugRecord } : {}),
         });
+
+        if (ignoreInTracker) {
+          this.#provisionalDebugIgnored = this.#provisionalDebugIgnored.filter(
+            (r) => r.instanceKey !== debugRecord.instanceKey,
+          );
+          this.#activeDebugPokemon = [
+            debugRecord,
+            ...this.#activeDebugPokemon.filter((r) => r.instanceKey !== debugRecord.instanceKey),
+          ];
+          this.#rebuildDebugIgnoredKeys();
+          await this.#runDb((db) => db.upsertAttemptDebugPokemon(attemptId, debugRecord));
+        }
 
         const partyRead = await session.readRegion("party");
         return {
@@ -1495,10 +1529,18 @@ export class LockinService {
           },
         };
       } catch (err) {
-        if (ignoreInTracker && !wasAlreadyIgnored) {
-          this.#activeDebugIgnoredKeys.delete(debugRecord.instanceKey);
-          const remainingIds = new Set(this.#activeDebugPokemon.map((r) => r.identityKey));
-          this.#activeDetector?.removeDebugIgnoredPokemon(debugRecord.instanceKey, remainingIds);
+        const msg = err instanceof Error ? err.message : String(err);
+        // Only roll back provisional ignore on a definite pre-write rejection; keep it if a timed-out
+        // write may still execute once BizHawk resumes or if the RAM write already succeeded.
+        if (ignoreInTracker && !wasAlreadyIgnored && !writeConfirmed && !/timed out/i.test(msg)) {
+          this.#provisionalDebugIgnored = this.#provisionalDebugIgnored.filter(
+            (r) => r.instanceKey !== debugRecord.instanceKey,
+          );
+          this.#rebuildDebugIgnoredKeys();
+          this.#activeDetector?.removeDebugIgnoredPokemon(
+            debugRecord.instanceKey,
+            this.#remainingDebugIdentityKeys(),
+          );
         }
         throw err;
       }
@@ -1564,6 +1606,11 @@ export class LockinService {
         throw new Error("No recent Pokemon edit is available to undo.");
       }
 
+      if (top.region === "party") {
+        // Clear cached party HP baseline before restoring pre-edit bytes so Undo Heal cannot fabricate a faint/wipe.
+        this.#activeDetector?.clearPartyHpBaseline();
+      }
+
       let afterRead: SafeRamRegionReadResult;
       try {
         afterRead = await undoSafeRegionEdit({
@@ -1590,9 +1637,39 @@ export class LockinService {
         const key = top.spawnedDebugRecord.instanceKey;
         await this.#runDb((db) => db.deleteAttemptDebugPokemon(attemptId, key));
         this.#activeDebugPokemon = this.#activeDebugPokemon.filter((r) => r.instanceKey !== key);
-        this.#activeDebugIgnoredKeys.delete(key);
-        const remainingIds = new Set(this.#activeDebugPokemon.map((r) => r.identityKey));
-        this.#activeDetector?.removeDebugIgnoredPokemon(key, remainingIds);
+        this.#provisionalDebugIgnored = this.#provisionalDebugIgnored.filter(
+          (r) => r.instanceKey !== key,
+        );
+        this.#rebuildDebugIgnoredKeys();
+        this.#activeDetector?.removeDebugIgnoredPokemon(key, this.#remainingDebugIdentityKeys());
+      }
+
+      if (top.spawnedInstanceKey && attemptId) {
+        // If this spawn was tracked (either spawned tracked or un-ignored before Undo),
+        // mark its acquisition ignored so undoing removes any phantom entry and Dupes exclusion.
+        await this.#eventWriteChain.catch(() => undefined);
+        const trackedEvent = this.#activeEvents.find(
+          (ev) =>
+            ev.payload.type === "pokemon_obtained" &&
+            ev.payload.instanceKey === top.spawnedInstanceKey,
+        );
+        if (trackedEvent && trackedEvent.payload.type === "pokemon_obtained") {
+          const trackedPokemonId = trackedEvent.payload.pokemonId;
+          const alreadyIgnored =
+            this.#lastTrackerView?.pokemon.find((p) => p.pokemonId === trackedPokemonId)?.status ===
+            "ignored";
+          if (!alreadyIgnored) {
+            await this.appendPlayerCorrection(attemptId, {
+              type: "player_correction",
+              action: "classify_pokemon",
+              pokemonId: trackedPokemonId,
+              slotKind: "gift",
+              areaKey: null,
+              areaName: null,
+              ignore: true,
+            });
+          }
+        }
       }
 
       const partyRead = top.region === "party" ? afterRead : await session.readRegion("party");
@@ -1620,9 +1697,14 @@ export class LockinService {
         this.#activeDebugPokemon = this.#activeDebugPokemon.filter(
           (r) => r.instanceKey !== input.instanceKey,
         );
-        this.#activeDebugIgnoredKeys.delete(input.instanceKey);
-        const remainingIds = new Set(this.#activeDebugPokemon.map((r) => r.identityKey));
-        this.#activeDetector?.removeDebugIgnoredPokemon(input.instanceKey, remainingIds);
+        this.#provisionalDebugIgnored = this.#provisionalDebugIgnored.filter(
+          (r) => r.instanceKey !== input.instanceKey,
+        );
+        this.#rebuildDebugIgnoredKeys();
+        this.#activeDetector?.removeDebugIgnoredPokemon(
+          input.instanceKey,
+          this.#remainingDebugIdentityKeys(),
+        );
 
         if (this.#activeDetector && this.#lastGameState) {
           this.#enqueueDetectedEvents(
@@ -1651,7 +1733,7 @@ export class LockinService {
           rec,
           ...this.#activeDebugPokemon.filter((r) => r.instanceKey !== rec.instanceKey),
         ];
-        this.#activeDebugIgnoredKeys.add(rec.instanceKey);
+        this.#rebuildDebugIgnoredKeys();
         this.#activeDetector?.addDebugIgnoredPokemon(rec);
       }
 
@@ -1791,6 +1873,7 @@ export class LockinService {
       this.#autoBattleStyle.onSessionEnded();
       this.#activeLevelCapOverride = null;
       this.#activeDebugPokemon = [];
+      this.#provisionalDebugIgnored = [];
       this.#activeDebugIgnoredKeys.clear();
       this.#pokemonUndoStack = [];
       this.#resetBattleEntryTracking();

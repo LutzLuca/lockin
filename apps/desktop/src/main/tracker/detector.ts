@@ -307,6 +307,11 @@ export class LiveObservationDetector {
     this.#applyHistoricalEvent(payload);
   }
 
+  /** Clears cached party HP transition baseline before an intentional RAM undo so restoring 0 HP cannot fabricate a faint/wipe. */
+  clearPartyHpBaseline(): void {
+    this.#lastHpByPokemonId.clear();
+  }
+
   addDebugIgnoredPokemon(entry: {
     readonly instanceKey: string;
     readonly identityKey: string;

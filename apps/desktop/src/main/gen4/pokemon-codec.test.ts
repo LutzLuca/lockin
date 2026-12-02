@@ -269,5 +269,14 @@ describe("gen4 pokemon-codec (.pk4 spawner & party editor)", () => {
     // Undo restores exact original live RAM bytes
     updatedBuf.set(partyUndo.bytes, partyUndo.offset);
     expect(updatedBuf).toEqual(partyBuf);
+
+    // Rejects edit if slot occupant changed in-game (expectedInstanceKey mismatch)
+    expect(() =>
+      patchGen4PartySlot({
+        partyBytes: partyBuf,
+        edit: { slot: 0, expectedInstanceKey: "ffffffff:00000000:std", heal: true },
+        profile,
+      }),
+    ).toThrow(/changed in-game/);
   });
 });

@@ -1024,4 +1024,51 @@ describe("LiveObservationDetector", () => {
       speciesId: 150,
     });
   });
+
+  it("does not emit false faint or party wipe when clearPartyHpBaseline precedes an Undo Heal (0 -> full -> 0 HP)", () => {
+    let seqId = 0;
+    const detector = new LiveObservationDetector([], () => `ev-${++seqId}`);
+    const mon = makePartyMon({
+      slot: 0,
+      pid: 0x55556666,
+      speciesId: 25,
+      speciesName: "PIKACHU",
+      displayName: "PIKACHU",
+      hp: 0,
+      maxHp: 50,
+    });
+
+    // Observe initial fainted mon (0 HP) — no transition yet.
+    detector.observe(
+      makeState({
+        frame: 10,
+        scene: "overworld",
+        hasPokeballs: true,
+        party: [mon],
+      }),
+    );
+
+    // User clicks Full Heal -> HP transitions 0 -> 50.
+    const afterHeal = detector.observe(
+      makeState({
+        frame: 20,
+        scene: "overworld",
+        hasPokeballs: true,
+        party: [{ ...mon, hp: 50 }],
+      }),
+    );
+    expect(afterHeal).toEqual([]);
+
+    // User clicks Undo Heal -> service clears party HP baseline before RAM reverts 50 -> 0.
+    detector.clearPartyHpBaseline();
+    const afterUndo = detector.observe(
+      makeState({
+        frame: 30,
+        scene: "overworld",
+        hasPokeballs: true,
+        party: [{ ...mon, hp: 0 }],
+      }),
+    );
+    expect(afterUndo).toEqual([]);
+  });
 });

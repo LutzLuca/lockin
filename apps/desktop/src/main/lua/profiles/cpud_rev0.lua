@@ -30,6 +30,7 @@ return function(host)
   local CPUD_OPTIONS_BYTE_SIZE = 2
   local CPUD_BATTLE_STYLE_MASK = 0x0040
   local CPUD_TRAINER_BYTE_SIZE = 28
+  local CPUD_FULL_SAVE_REQUIRED_OFFSET = 0x0C
   local CPUD_STORED_MON_SIZE = 136
   local CPUD_PARTY_MON_SIZE = 236
   local CPUD_ALL_ZERO_STORED_MON = string.rep("\0", 136)
@@ -1077,6 +1078,8 @@ return function(host)
         if not writeBytes(slotAddr, patch.bytes) then
           return false, "Failed writing PC Box memory."
         end
+        -- Match SaveData_SetFullSaveRequired() in pokeplatinum so in-game Save flushes Block 1 (PC Boxes) to flash.
+        writeBytes(saveLayout.save + CPUD_FULL_SAVE_REQUIRED_OFFSET, "\1\0\0\0")
         return true, nil
       end,
       postWrite = function(frame)
