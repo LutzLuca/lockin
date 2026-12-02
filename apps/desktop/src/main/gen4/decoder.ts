@@ -417,6 +417,43 @@ function parseGen4PartyTail(
   return { statusRaw, level, hp, maxHp };
 }
 
+export interface DecryptedGen4PartyTail {
+  readonly plainTail: Uint8Array;
+  readonly statusRaw: number;
+  readonly level: number;
+  readonly hp: number;
+  readonly maxHp: number;
+  readonly usedPlaintextFallback: boolean;
+}
+
+export function decryptGen4PartyTail(
+  rawTail: Uint8Array,
+  pid: number,
+  flags: number,
+): DecryptedGen4PartyTail | null {
+  if (rawTail.length !== GEN4_PARTY_MON_SIZE - GEN4_STORED_MON_SIZE) {
+    return null;
+  }
+  if ((flags & 1) !== 0) {
+    const plainTail = Uint8Array.from(rawTail);
+    const parsed = parseGen4PartyTail(plainTail, false);
+    if (!parsed) return null;
+    return { plainTail, ...parsed, usedPlaintextFallback: false };
+  }
+  const decryptedTail = gen4Crypt(rawTail, pid);
+  const parsedDecrypted = parseGen4PartyTail(decryptedTail, false);
+  if (parsedDecrypted) {
+    return { plainTail: decryptedTail, ...parsedDecrypted, usedPlaintextFallback: false };
+  }
+  // Platinum's Pokemon_GetValue decrypts the party tail in place without setting flags bit 0.
+  const plainTail = Uint8Array.from(rawTail);
+  const parsedPlain = parseGen4PartyTail(plainTail, true);
+  if (parsedPlain) {
+    return { plainTail, ...parsedPlain, usedPlaintextFallback: true };
+  }
+  return null;
+}
+
 export function decodeGen4PartyMon(
   raw: Uint8Array,
   slot: number,
@@ -436,22 +473,13 @@ export function decodeGen4PartyMon(
   const headerView = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
   const flags = headerView.getUint16(4, true);
   const rawTail = raw.subarray(GEN4_STORED_MON_SIZE, GEN4_PARTY_MON_SIZE);
-  let parsed: ReturnType<typeof parseGen4PartyTail> = null;
-  if ((flags & 1) !== 0) {
-    parsed = parseGen4PartyTail(rawTail, false);
-  } else {
-    parsed = parseGen4PartyTail(gen4Crypt(rawTail, stored.pid), false);
-    if (!parsed) {
-      // Platinum's Pokemon_GetValue decrypts the party tail in place without setting flags bit 0.
-      parsed = parseGen4PartyTail(rawTail, true);
-      if (parsed) {
-        reportDiag(diagCtx, "in_place_plaintext_fallback");
-      }
-    }
-  }
+  const parsed = decryptGen4PartyTail(rawTail, stored.pid, flags);
   if (!parsed) {
     reportDiag(diagCtx, "bad_tail");
     return null;
+  }
+  if (parsed.usedPlaintextFallback) {
+    reportDiag(diagCtx, "in_place_plaintext_fallback");
   }
 
   return {

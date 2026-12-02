@@ -121,6 +121,29 @@ describe("BizHawk bridge schema, wire framing & preference persistence", () => {
       });
     }
 
+    const regionErrWithCodePayload =
+      '{"type":"region_error","reqId":"reg_2","region":"pc_box_0","message":"Game memory changed","code":"cas_conflict"}';
+    const regionErrWithCode = parseBizHawkBridgeLine(
+      `${Buffer.byteLength(regionErrWithCodePayload, "utf8")} ${regionErrWithCodePayload}`,
+    );
+    expect(Option.isSome(regionErrWithCode)).toBe(true);
+    if (Option.isSome(regionErrWithCode)) {
+      expect(regionErrWithCode.value).toEqual({
+        type: "region_error",
+        reqId: "reg_2",
+        region: "pc_box_0",
+        message: "Game memory changed",
+        code: "cas_conflict",
+      });
+    }
+
+    const legacyRegionErrPayload =
+      '{"type":"region_error","reqId":"reg_3","region":"party","message":"Legacy error without code"}';
+    const legacyRegionErr = parseBizHawkBridgeLine(
+      `${Buffer.byteLength(legacyRegionErrPayload, "utf8")} ${legacyRegionErrPayload}`,
+    );
+    expect(Option.isSome(legacyRegionErr)).toBe(true);
+
     const optionsErrPayload =
       '{"type":"region_error","reqId":"reg_2","region":"options","message":"Rejected Options write outside Battle Style bit."}';
     const optionsErr = parseBizHawkBridgeLine(

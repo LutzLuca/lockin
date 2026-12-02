@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  SafeRamError,
   applySafeRegionEdit,
   buildUndoPatches,
+  formatSafeRamRegionLabel,
+  isSafeRamError,
   pcBoxRegionName,
   serializeRegionReadCommand,
   serializeRegionWriteCommand,
@@ -309,5 +312,85 @@ describe("safe-ram region serialization, undo patches, and edit pipeline", () =>
         undoPatches: editRes2.undoPatches,
       }),
     ).rejects.toThrow(/Savestate changed/);
+  });
+
+  it("formats human-readable region labels and emits typed SafeRamError codes", async () => {
+    expect(formatSafeRamRegionLabel("bag")).toBe("Bag");
+    expect(formatSafeRamRegionLabel("options")).toBe("Options");
+    expect(formatSafeRamRegionLabel("trainer")).toBe("Trainer");
+    expect(formatSafeRamRegionLabel("party")).toBe("Party");
+    expect(formatSafeRamRegionLabel("pc_box_0")).toBe("PC Box 1");
+    expect(formatSafeRamRegionLabel("pc_box_17")).toBe("PC Box 18");
+
+    const lockedClient: SafeRamRegionClient = {
+      readRegion: (region) =>
+        Promise.resolve({
+          region,
+          epoch: 1,
+          regionHash: null,
+          auxKey: null,
+          canEdit: false,
+          reason: "Close menu first.",
+          bytes: null,
+        }),
+      writeRegion: () => Promise.reject(new Error("should not write")),
+    };
+    const uneditableErr = await applySafeRegionEdit({
+      client: lockedClient,
+      region: "party",
+      computePatches: () => [{ offset: 0, bytes: Uint8Array.from([1]) }],
+    }).catch((err: unknown) => err);
+    expect(isSafeRamError(uneditableErr) && uneditableErr.code).toBe("uneditable");
+
+    const computeThrowsClient: SafeRamRegionClient = {
+      readRegion: (region) =>
+        Promise.resolve({
+          region,
+          epoch: 1,
+          regionHash: "h1",
+          auxKey: null,
+          canEdit: true,
+          reason: null,
+          bytes: Buffer.from([1, 2, 3, 4]),
+        }),
+      writeRegion: () => Promise.reject(new Error("should not write")),
+    };
+    const preWriteErr = await applySafeRegionEdit({
+      client: computeThrowsClient,
+      region: "pc_box_0",
+      computePatches: () => {
+        throw new Error("Slot occupied");
+      },
+    }).catch((err: unknown) => err);
+    expect(isSafeRamError(preWriteErr) && preWriteErr.code).toBe("pre_write_rejected");
+
+    const verifyFailClient: SafeRamRegionClient = {
+      readRegion: (region) =>
+        Promise.resolve({
+          region,
+          epoch: 1,
+          regionHash: "h1",
+          auxKey: null,
+          canEdit: true,
+          reason: null,
+          bytes: Buffer.from([0x01, 0x00]),
+        }),
+      writeRegion: (params) =>
+        Promise.resolve({
+          region: params.region,
+          epoch: 1,
+          regionHash: "h1",
+          auxKey: null,
+          canEdit: true,
+          reason: null,
+          bytes: Buffer.from([0x01, 0x00]),
+        }),
+    };
+    const uncertainErr = await applySafeRegionEdit({
+      client: verifyFailClient,
+      region: "party",
+      computePatches: () => [{ offset: 0, bytes: Uint8Array.from([0xff]) }],
+    }).catch((err: unknown) => err);
+    expect(uncertainErr instanceof SafeRamError && uncertainErr.code).toBe("uncertain_write");
   });
 });

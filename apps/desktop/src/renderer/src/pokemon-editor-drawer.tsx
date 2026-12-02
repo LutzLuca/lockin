@@ -153,7 +153,6 @@ export const PokemonEditorDrawer = memo(function PokemonEditorDrawer({
   const [showSpawnStats, setShowSpawnStats] = useState<boolean>(false);
 
   // Party edit state
-  const [editingSlot, setEditingSlot] = useState<number | null>(null);
   const [partyDraft, setPartyDraft] = useState<PartyEditDraft | null>(null);
   const [partyMoveSearch, setPartyMoveSearch] = useState("");
   const [partyItemSearch, setPartyItemSearch] = useState("");
@@ -421,10 +420,8 @@ export const PokemonEditorDrawer = memo(function PokemonEditorDrawer({
         ...(alsoHeal ? { heal: true } : {}),
       });
       setEditor(next);
-      const updatedMon = next.party.find((p) => p.slot === slot);
-      if (updatedMon) {
-        setPartyDraft(makeDraftFromPartyMon(updatedMon));
-      }
+      const updatedMon = next.party.find((p) => p.instanceKey === partyDraft.expectedInstanceKey);
+      setPartyDraft(updatedMon ? makeDraftFromPartyMon(updatedMon) : null);
       setStatusMessage({
         tone: "ok",
         text: `Updated Slot ${slot + 1}${alsoHeal ? " and healed" : ""}.`,
@@ -445,9 +442,11 @@ export const PokemonEditorDrawer = memo(function PokemonEditorDrawer({
     try {
       const res = await onUndoLastEdit();
       setEditor(res.state);
-      if (editingSlot !== null) {
-        const refreshed = res.state.party.find((p) => p.slot === editingSlot);
-        if (refreshed) setPartyDraft(makeDraftFromPartyMon(refreshed));
+      if (partyDraft !== null) {
+        const refreshed = res.state.party.find(
+          (p) => p.instanceKey === partyDraft.expectedInstanceKey,
+        );
+        setPartyDraft(refreshed ? makeDraftFromPartyMon(refreshed) : null);
       }
       setStatusMessage({ tone: "ok", text: `Undone: ${res.undoneSummary}.` });
     } catch (err) {
@@ -931,7 +930,7 @@ export const PokemonEditorDrawer = memo(function PokemonEditorDrawer({
                 </p>
               ) : (
                 editor.party.map((mon) => {
-                  const isEditing = editingSlot === mon.slot && partyDraft !== null;
+                  const isEditing = partyDraft?.expectedInstanceKey === mon.instanceKey;
                   const draftEvTotal = partyDraft ? sumEvs(partyDraft.evs) : 0;
                   return (
                     <div
@@ -980,10 +979,8 @@ export const PokemonEditorDrawer = memo(function PokemonEditorDrawer({
                               type="button"
                               onClick={() => {
                                 if (isEditing) {
-                                  setEditingSlot(null);
                                   setPartyDraft(null);
                                 } else {
-                                  setEditingSlot(mon.slot);
                                   setPartyDraft(makeDraftFromPartyMon(mon));
                                   setPartyMoveSearch("");
                                   setPartyItemSearch("");
@@ -1013,268 +1010,273 @@ export const PokemonEditorDrawer = memo(function PokemonEditorDrawer({
                         </div>
                       )}
 
-                      {editingSlot === mon.slot && partyDraft !== null && (
-                        <div className="mt-2 flex flex-col gap-2 border-t border-slate-800 pt-2">
-                          <div className="grid gap-2 sm:grid-cols-3">
-                            <label className="flex flex-col gap-1">
-                              <span className="text-[10px] font-medium uppercase tracking-wider text-slate-400">
-                                Level (recalculates EXP &amp; stats)
-                              </span>
-                              <div className="flex items-center gap-1">
-                                <input
-                                  type="number"
-                                  min={1}
-                                  max={100}
-                                  value={partyDraft.level}
-                                  onChange={(e) =>
-                                    setPartyDraft((prev) =>
-                                      prev ? { ...prev, level: e.target.value } : prev,
-                                    )
-                                  }
-                                  className="w-16 rounded border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-[11px] text-white"
-                                />
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setPartyDraft((prev) =>
-                                      prev
-                                        ? {
-                                            ...prev,
-                                            level: String(
-                                              Math.min(
-                                                100,
-                                                clampInt(prev.level, 1, 100, mon.level) + 5,
-                                              ),
-                                            ),
-                                          }
-                                        : prev,
-                                    )
-                                  }
-                                  className="rounded border border-slate-700 bg-slate-900 px-1.5 py-1 text-[10px] text-slate-200 hover:bg-slate-800"
-                                >
-                                  +5
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setPartyDraft((prev) =>
-                                      prev ? { ...prev, level: "100" } : prev,
-                                    )
-                                  }
-                                  className="rounded border border-slate-700 bg-slate-900 px-1.5 py-1 text-[10px] text-slate-200 hover:bg-slate-800"
-                                >
-                                  100
-                                </button>
-                              </div>
-                            </label>
-
-                            <label className="flex flex-col gap-1 sm:col-span-2">
-                              <span className="text-[10px] font-medium uppercase tracking-wider text-slate-400">
-                                Held Item
-                              </span>
-                              <div className="flex gap-1.5">
-                                <input
-                                  type="text"
-                                  value={partyItemSearch}
-                                  onChange={(e) => setPartyItemSearch(e.target.value)}
-                                  placeholder="Filter item…"
-                                  className="w-28 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] text-white placeholder:text-slate-500"
-                                />
-                                <select
-                                  aria-label="Party held item"
-                                  value={partyDraft.heldItemId}
-                                  onChange={(e) =>
-                                    setPartyDraft((prev) =>
-                                      prev ? { ...prev, heldItemId: Number(e.target.value) } : prev,
-                                    )
-                                  }
-                                  className="min-w-0 flex-1 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] text-white"
-                                >
-                                  <option value={0}>(None)</option>
-                                  {partyFilteredItems.map((item) => (
-                                    <option key={item.itemId} value={item.itemId}>
-                                      {item.name}
-                                    </option>
-                                  ))}
-                                </select>
-                              </div>
-                            </label>
-                          </div>
-
-                          <div className="rounded border border-slate-800/80 bg-slate-950/60 p-2">
-                            <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
-                              <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                                Moves
-                              </span>
-                              <div className="flex items-center gap-2">
-                                <label className="flex items-center gap-1 text-[11px] text-slate-300">
+                      {partyDraft !== null &&
+                        partyDraft.expectedInstanceKey === mon.instanceKey && (
+                          <div className="mt-2 flex flex-col gap-2 border-t border-slate-800 pt-2">
+                            <div className="grid gap-2 sm:grid-cols-3">
+                              <label className="flex flex-col gap-1">
+                                <span className="text-[10px] font-medium uppercase tracking-wider text-slate-400">
+                                  Level (recalculates EXP &amp; stats)
+                                </span>
+                                <div className="flex items-center gap-1">
                                   <input
-                                    type="checkbox"
-                                    checked={partyDraft.restoreMovePp}
+                                    type="number"
+                                    min={1}
+                                    max={100}
+                                    value={partyDraft.level}
                                     onChange={(e) =>
                                       setPartyDraft((prev) =>
-                                        prev ? { ...prev, restoreMovePp: e.target.checked } : prev,
+                                        prev ? { ...prev, level: e.target.value } : prev,
                                       )
                                     }
-                                    className="accent-emerald-500"
+                                    className="w-16 rounded border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-[11px] text-white"
                                   />
-                                  Restore PP
-                                </label>
-                                <input
-                                  type="text"
-                                  value={partyMoveSearch}
-                                  onChange={(e) => setPartyMoveSearch(e.target.value)}
-                                  placeholder="Filter moves…"
-                                  className="w-32 rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-[11px] text-white placeholder:text-slate-500"
-                                />
-                              </div>
-                            </div>
-                            <div className="grid gap-1.5 sm:grid-cols-2 lg:grid-cols-4">
-                              {[0, 1, 2, 3].map((idx) => (
-                                <select
-                                  key={idx}
-                                  aria-label={`Party Move ${idx + 1}`}
-                                  value={partyDraft.moves[idx] ?? 0}
-                                  onChange={(e) => {
-                                    const val = Number(e.target.value);
-                                    setPartyDraft((prev) => {
-                                      if (!prev) return prev;
-                                      const copy: [number, number, number, number] = [
-                                        prev.moves[0],
-                                        prev.moves[1],
-                                        prev.moves[2],
-                                        prev.moves[3],
-                                      ];
-                                      copy[idx] = val;
-                                      return { ...prev, moves: copy };
-                                    });
-                                  }}
-                                  className="rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-white"
-                                >
-                                  <option value={0}>(Empty)</option>
-                                  {partyFilteredMoves.map((m) => (
-                                    <option key={m.moveId} value={m.moveId}>
-                                      {m.name} ({m.basePp} PP)
-                                    </option>
-                                  ))}
-                                </select>
-                              ))}
-                            </div>
-                          </div>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setPartyDraft((prev) =>
+                                        prev
+                                          ? {
+                                              ...prev,
+                                              level: String(
+                                                Math.min(
+                                                  100,
+                                                  clampInt(prev.level, 1, 100, mon.level) + 5,
+                                                ),
+                                              ),
+                                            }
+                                          : prev,
+                                      )
+                                    }
+                                    className="rounded border border-slate-700 bg-slate-900 px-1.5 py-1 text-[10px] text-slate-200 hover:bg-slate-800"
+                                  >
+                                    +5
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setPartyDraft((prev) =>
+                                        prev ? { ...prev, level: "100" } : prev,
+                                      )
+                                    }
+                                    className="rounded border border-slate-700 bg-slate-900 px-1.5 py-1 text-[10px] text-slate-200 hover:bg-slate-800"
+                                  >
+                                    100
+                                  </button>
+                                </div>
+                              </label>
 
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <button
-                              type="button"
-                              onClick={() => setShowPartyStats((prev) => !prev)}
-                              className="text-[11px] font-medium text-slate-300 underline decoration-slate-600 hover:text-white"
-                            >
-                              {showPartyStats ? "Hide IVs / EVs" : "Edit IVs / EVs"} (EVs:{" "}
-                              {draftEvTotal}/510)
-                            </button>
-                            <div className="flex items-center gap-1.5">
-                              <button
-                                type="button"
-                                disabled={!canWrite || draftEvTotal > 510}
-                                onClick={() => void handleApplyPartyDraft(mon.slot, false)}
-                                className="rounded bg-slate-800 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-slate-700 disabled:opacity-40"
-                              >
-                                Apply Edits
-                              </button>
-                              <button
-                                type="button"
-                                disabled={!canWrite || draftEvTotal > 510}
-                                onClick={() => void handleApplyPartyDraft(mon.slot, true)}
-                                className="rounded bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-500 disabled:opacity-40"
-                              >
-                                Apply &amp; Heal
-                              </button>
+                              <label className="flex flex-col gap-1 sm:col-span-2">
+                                <span className="text-[10px] font-medium uppercase tracking-wider text-slate-400">
+                                  Held Item
+                                </span>
+                                <div className="flex gap-1.5">
+                                  <input
+                                    type="text"
+                                    value={partyItemSearch}
+                                    onChange={(e) => setPartyItemSearch(e.target.value)}
+                                    placeholder="Filter item…"
+                                    className="w-28 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] text-white placeholder:text-slate-500"
+                                  />
+                                  <select
+                                    aria-label="Party held item"
+                                    value={partyDraft.heldItemId}
+                                    onChange={(e) =>
+                                      setPartyDraft((prev) =>
+                                        prev
+                                          ? { ...prev, heldItemId: Number(e.target.value) }
+                                          : prev,
+                                      )
+                                    }
+                                    className="min-w-0 flex-1 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] text-white"
+                                  >
+                                    <option value={0}>(None)</option>
+                                    {partyFilteredItems.map((item) => (
+                                      <option key={item.itemId} value={item.itemId}>
+                                        {item.name}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </div>
+                              </label>
                             </div>
-                          </div>
 
-                          {showPartyStats && (
                             <div className="rounded border border-slate-800/80 bg-slate-950/60 p-2">
                               <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
                                 <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                                  IVs (top) &amp; EVs (bottom)
+                                  Moves
                                 </span>
-                                <div className="flex gap-1">
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      setPartyDraft((prev) =>
-                                        prev ? { ...prev, ivs: MAX_IVS } : prev,
-                                      )
-                                    }
-                                    className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-[10px] text-slate-200 hover:bg-slate-800"
-                                  >
-                                    31 All IVs
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      setPartyDraft((prev) =>
-                                        prev ? { ...prev, evs: ZERO_EVS } : prev,
-                                      )
-                                    }
-                                    className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-[10px] text-slate-400 hover:bg-slate-800"
-                                  >
-                                    0 EVs
-                                  </button>
+                                <div className="flex items-center gap-2">
+                                  <label className="flex items-center gap-1 text-[11px] text-slate-300">
+                                    <input
+                                      type="checkbox"
+                                      checked={partyDraft.restoreMovePp}
+                                      onChange={(e) =>
+                                        setPartyDraft((prev) =>
+                                          prev
+                                            ? { ...prev, restoreMovePp: e.target.checked }
+                                            : prev,
+                                        )
+                                      }
+                                      className="accent-emerald-500"
+                                    />
+                                    Restore PP
+                                  </label>
+                                  <input
+                                    type="text"
+                                    value={partyMoveSearch}
+                                    onChange={(e) => setPartyMoveSearch(e.target.value)}
+                                    placeholder="Filter moves…"
+                                    className="w-32 rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-[11px] text-white placeholder:text-slate-500"
+                                  />
                                 </div>
                               </div>
-                              <div className="grid grid-cols-6 gap-1.5">
-                                {STAT_KEYS.map((key) => (
-                                  <div key={key} className="flex flex-col gap-1">
-                                    <span className="text-center text-[10px] font-semibold text-slate-400">
-                                      {STAT_SHORT[key]}
-                                    </span>
-                                    <input
-                                      type="number"
-                                      min={0}
-                                      max={31}
-                                      value={partyDraft.ivs[key]}
-                                      onChange={(e) =>
-                                        setPartyDraft((prev) =>
-                                          prev
-                                            ? {
-                                                ...prev,
-                                                ivs: {
-                                                  ...prev.ivs,
-                                                  [key]: clampInt(e.target.value, 0, 31, 0),
-                                                },
-                                              }
-                                            : prev,
-                                        )
-                                      }
-                                      className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-center font-mono text-[11px] text-white"
-                                    />
-                                    <input
-                                      type="number"
-                                      min={0}
-                                      max={255}
-                                      value={partyDraft.evs[key]}
-                                      onChange={(e) =>
-                                        setPartyDraft((prev) =>
-                                          prev
-                                            ? {
-                                                ...prev,
-                                                evs: {
-                                                  ...prev.evs,
-                                                  [key]: clampInt(e.target.value, 0, 255, 0),
-                                                },
-                                              }
-                                            : prev,
-                                        )
-                                      }
-                                      className="rounded border border-slate-800 bg-slate-900 px-1.5 py-0.5 text-center font-mono text-[11px] text-emerald-200"
-                                    />
-                                  </div>
+                              <div className="grid gap-1.5 sm:grid-cols-2 lg:grid-cols-4">
+                                {[0, 1, 2, 3].map((idx) => (
+                                  <select
+                                    key={idx}
+                                    aria-label={`Party Move ${idx + 1}`}
+                                    value={partyDraft.moves[idx] ?? 0}
+                                    onChange={(e) => {
+                                      const val = Number(e.target.value);
+                                      setPartyDraft((prev) => {
+                                        if (!prev) return prev;
+                                        const copy: [number, number, number, number] = [
+                                          prev.moves[0],
+                                          prev.moves[1],
+                                          prev.moves[2],
+                                          prev.moves[3],
+                                        ];
+                                        copy[idx] = val;
+                                        return { ...prev, moves: copy };
+                                      });
+                                    }}
+                                    className="rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-white"
+                                  >
+                                    <option value={0}>(Empty)</option>
+                                    {partyFilteredMoves.map((m) => (
+                                      <option key={m.moveId} value={m.moveId}>
+                                        {m.name} ({m.basePp} PP)
+                                      </option>
+                                    ))}
+                                  </select>
                                 ))}
                               </div>
                             </div>
-                          )}
-                        </div>
-                      )}
+
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <button
+                                type="button"
+                                onClick={() => setShowPartyStats((prev) => !prev)}
+                                className="text-[11px] font-medium text-slate-300 underline decoration-slate-600 hover:text-white"
+                              >
+                                {showPartyStats ? "Hide IVs / EVs" : "Edit IVs / EVs"} (EVs:{" "}
+                                {draftEvTotal}/510)
+                              </button>
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={!canWrite || draftEvTotal > 510}
+                                  onClick={() => void handleApplyPartyDraft(mon.slot, false)}
+                                  className="rounded bg-slate-800 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-slate-700 disabled:opacity-40"
+                                >
+                                  Apply Edits
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={!canWrite || draftEvTotal > 510}
+                                  onClick={() => void handleApplyPartyDraft(mon.slot, true)}
+                                  className="rounded bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-500 disabled:opacity-40"
+                                >
+                                  Apply &amp; Heal
+                                </button>
+                              </div>
+                            </div>
+
+                            {showPartyStats && (
+                              <div className="rounded border border-slate-800/80 bg-slate-950/60 p-2">
+                                <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+                                  <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                                    IVs (top) &amp; EVs (bottom)
+                                  </span>
+                                  <div className="flex gap-1">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setPartyDraft((prev) =>
+                                          prev ? { ...prev, ivs: MAX_IVS } : prev,
+                                        )
+                                      }
+                                      className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-[10px] text-slate-200 hover:bg-slate-800"
+                                    >
+                                      31 All IVs
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setPartyDraft((prev) =>
+                                          prev ? { ...prev, evs: ZERO_EVS } : prev,
+                                        )
+                                      }
+                                      className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-[10px] text-slate-400 hover:bg-slate-800"
+                                    >
+                                      0 EVs
+                                    </button>
+                                  </div>
+                                </div>
+                                <div className="grid grid-cols-6 gap-1.5">
+                                  {STAT_KEYS.map((key) => (
+                                    <div key={key} className="flex flex-col gap-1">
+                                      <span className="text-center text-[10px] font-semibold text-slate-400">
+                                        {STAT_SHORT[key]}
+                                      </span>
+                                      <input
+                                        type="number"
+                                        min={0}
+                                        max={31}
+                                        value={partyDraft.ivs[key]}
+                                        onChange={(e) =>
+                                          setPartyDraft((prev) =>
+                                            prev
+                                              ? {
+                                                  ...prev,
+                                                  ivs: {
+                                                    ...prev.ivs,
+                                                    [key]: clampInt(e.target.value, 0, 31, 0),
+                                                  },
+                                                }
+                                              : prev,
+                                          )
+                                        }
+                                        className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-center font-mono text-[11px] text-white"
+                                      />
+                                      <input
+                                        type="number"
+                                        min={0}
+                                        max={255}
+                                        value={partyDraft.evs[key]}
+                                        onChange={(e) =>
+                                          setPartyDraft((prev) =>
+                                            prev
+                                              ? {
+                                                  ...prev,
+                                                  evs: {
+                                                    ...prev.evs,
+                                                    [key]: clampInt(e.target.value, 0, 255, 0),
+                                                  },
+                                                }
+                                              : prev,
+                                          )
+                                        }
+                                        className="rounded border border-slate-800 bg-slate-900 px-1.5 py-0.5 text-center font-mono text-[11px] text-emerald-200"
+                                      />
+                                    </div>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        )}
                     </div>
                   );
                 })

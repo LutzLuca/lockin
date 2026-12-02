@@ -8,6 +8,7 @@ import {
   decodeGen4PartyMon,
   decodeGen4StoredMon,
   decodeGen4String,
+  gen4Crypt,
 } from "./decoder.ts";
 import type { PlatinumRomProfile } from "./platinum-profile.ts";
 import {
@@ -278,5 +279,101 @@ describe("gen4 pokemon-codec (.pk4 spawner & party editor)", () => {
         profile,
       }),
     ).toThrow(/changed in-game/);
+  });
+
+  it("handles in-place plaintext Platinum party tails without false-positive XOR decryption", () => {
+    const profile = makeProfile();
+    const plainTail = new Uint8Array(GEN4_PARTY_MON_SIZE - GEN4_STORED_MON_SIZE);
+    const tailView = new DataView(plainTail.buffer);
+    tailView.setUint32(0, 0x08, true); // Poisoned
+    plainTail[4] = 50; // Level 50
+    tailView.setUint16(6, 53, true); // HP 53
+    tailView.setUint16(8, 100, true); // Max HP 100
+    tailView.setUint16(10, 82, true); // Atk
+    tailView.setUint16(12, 74, true); // Def
+    tailView.setUint16(14, 91, true); // Spe
+    tailView.setUint16(16, 65, true); // SpA
+    tailView.setUint16(18, 70, true); // SpD
+
+    const { bytes: boxed } = encodeGen4BoxedPokemon({
+      input: { speciesId: 445, level: 50 },
+      trainer: { otName: "LUCIA", otGender: 1, tid: 100, sid: 200 },
+      profile,
+      pidSeed: 1,
+    });
+    // Find a PID with the same block shuffle selector where naive XOR of plainTail produces
+    // plausible lv/hp/maxHp (the old loose check) while statusRaw has invalid high bits.
+    const baseSelector = ((new DataView(boxed.buffer).getUint32(0, true) >>> 13) & 31) % 24;
+    let matchingPid = -1;
+    for (let base = 0; base < 1_000_000; base++) {
+      const pid = (((base & ~0x3e000) | (baseSelector << 13)) >>> 0) + 1;
+      if (((pid >>> 13) & 31) % 24 !== baseSelector) continue;
+      const dec = gen4Crypt(plainTail, pid);
+      const dv = new DataView(dec.buffer);
+      const lv = dec[4] ?? 0;
+      const hp = dv.getUint16(6, true);
+      const maxHp = dv.getUint16(8, true);
+      const statusRaw = dv.getUint32(0, true);
+      if (
+        lv >= 1 &&
+        lv <= 100 &&
+        maxHp >= 1 &&
+        maxHp <= 999 &&
+        hp <= maxHp &&
+        (statusRaw & ~0xff) !== 0
+      ) {
+        matchingPid = pid;
+        break;
+      }
+    }
+    expect(matchingPid).toBeGreaterThan(0);
+
+    const partyMon = new Uint8Array(GEN4_PARTY_MON_SIZE);
+    partyMon.set(boxed, 0);
+    new DataView(partyMon.buffer).setUint32(0, matchingPid >>> 0, true);
+    new DataView(partyMon.buffer).setUint16(4, 0, true); // flags = 0 (plaintext tail without bit 0)
+    partyMon.set(plainTail, GEN4_STORED_MON_SIZE);
+
+    const partyBuf = new Uint8Array(GEN4_PARTY_STRUCT_SIZE);
+    const hdr = new DataView(partyBuf.buffer);
+    hdr.setUint32(0, 6, true);
+    hdr.setUint32(4, 1, true);
+    partyBuf.set(partyMon, 8);
+
+    const editable = decodeGen4EditablePartyPokemon(partyBuf, profile, new Set());
+    expect(editable).toHaveLength(1);
+    expect(editable[0]?.level).toBe(50);
+    expect(editable[0]?.stats).toEqual({
+      hp: 53,
+      maxHp: 100,
+      atk: 82,
+      def: 74,
+      spe: 91,
+      spa: 65,
+      spd: 70,
+    });
+
+    const healed = patchGen4PartySlot({
+      partyBytes: partyBuf,
+      edit: { slot: 0, heal: true },
+      profile,
+    });
+    const healPatch = healed.patches[0];
+    if (!healPatch) throw new Error("Expected heal patch");
+    const nextParty = Uint8Array.from(partyBuf);
+    nextParty.set(healPatch.bytes, healPatch.offset);
+
+    const afterEditable = decodeGen4EditablePartyPokemon(nextParty, profile, new Set())[0];
+    expect(afterEditable?.level).toBe(50);
+    expect(afterEditable?.statusRaw).toBe(0);
+    expect(afterEditable?.stats).toEqual({
+      hp: 100,
+      maxHp: 100,
+      atk: 82,
+      def: 74,
+      spe: 91,
+      spa: 65,
+      spd: 70,
+    });
   });
 });

@@ -37,6 +37,7 @@ import {
   decodeGen4PartyMon,
   decodeGen4StoredMon,
   decodeGen4String,
+  decryptGen4PartyTail,
   gen4Checksum,
   gen4Crypt,
 } from "./decoder.ts";
@@ -432,23 +433,10 @@ function decryptGen4PartySections(raw: Uint8Array): {
   }
 
   const rawTail = raw.subarray(GEN4_STORED_MON_SIZE, GEN4_PARTY_MON_SIZE);
-  let plainTail: Uint8Array;
-  if ((flags & 1) !== 0) {
-    plainTail = Uint8Array.from(rawTail);
-  } else {
-    const decryptedTail = gen4Crypt(rawTail, pid);
-    const lv = decryptedTail[4] ?? 0;
-    const decView = new DataView(decryptedTail.buffer);
-    const maxHp = decView.getUint16(8, true);
-    const hp = decView.getUint16(6, true);
-    if (lv >= 1 && lv <= 100 && maxHp >= 1 && maxHp <= 999 && hp <= maxHp) {
-      plainTail = decryptedTail;
-    } else {
-      plainTail = Uint8Array.from(rawTail);
-    }
-  }
+  const tailResult = decryptGen4PartyTail(rawTail, pid, flags);
+  if (!tailResult) return null;
 
-  return { pid, plainBody, plainTail };
+  return { pid, plainBody, plainTail: tailResult.plainTail };
 }
 
 export function decodeGen4EditablePartyPokemon(
