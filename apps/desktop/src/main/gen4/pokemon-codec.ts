@@ -22,6 +22,7 @@ import {
   statSpreadEqual,
   validateEvSpread,
   validateIvSpread,
+  type ActiveTrainerIdentity,
   type BaseStatTuple,
 } from "../pokemon-math.ts";
 import type { SafeRamBytePatch } from "../safe-ram.ts";
@@ -51,13 +52,6 @@ const GEN4_ORIGIN_PLATINUM = 12;
 const GEN4_POKEBALL_ID = 4;
 const GEN4_FARAWAY_MET_LOCATION = 3002;
 const GEN4_DEFAULT_MOVE_ID = 33; // Tackle
-
-export interface ActiveTrainerIdentity {
-  readonly otName: string;
-  readonly otGender: 0 | 1;
-  readonly tid: number;
-  readonly sid: number;
-}
 
 const DEFAULT_IVS: PokemonIvSpread = { hp: 15, atk: 15, def: 15, spa: 15, spd: 15, spe: 15 };
 const DEFAULT_EVS: PokemonEvSpread = { hp: 0, atk: 0, def: 0, spa: 0, spd: 0, spe: 0 };

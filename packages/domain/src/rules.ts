@@ -191,30 +191,6 @@ export function normalizeRunRules(partial?: Partial<RunRules> | null): RunRules 
   };
 }
 
-export function runRulesEqual(
-  a: Partial<RunRules> | null | undefined,
-  b: Partial<RunRules> | null | undefined,
-): boolean {
-  const left = normalizeRunRules(a);
-  const right = normalizeRunRules(b);
-  return (
-    left.dupesMode === right.dupesMode &&
-    left.sharedDupesClause === right.sharedDupesClause &&
-    left.maxEncounterAttempts === right.maxEncounterAttempts &&
-    left.failedEncounterExcludesSpecies === right.failedEncounterExcludesSpecies &&
-    left.exemptSpecialFromDupes === right.exemptSpecialFromDupes &&
-    left.maxFossils === right.maxFossils &&
-    left.shinyClause === right.shinyClause &&
-    levelCapRulesEqual(left.levelCapRule, right.levelCapRule) &&
-    left.battleStyleSet === right.battleStyleSet &&
-    left.inBattleItems === right.inBattleItems &&
-    left.eliteFourOutOfBattleItemCap === right.eliteFourOutOfBattleItemCap &&
-    left.maxLegendariesInParty === right.maxLegendariesInParty &&
-    left.primaryTypeClause === right.primaryTypeClause &&
-    left.starterRareCandies === right.starterRareCandies
-  );
-}
-
 export function formatRunRulesSummaryParts(
   rulesInput: Partial<RunRules> | null | undefined,
   options?: { readonly includeSoulLink?: boolean },

@@ -173,6 +173,13 @@ export function validateEvSpread(evs: PokemonStatBlock): void {
   }
 }
 
+export interface ActiveTrainerIdentity {
+  readonly otName: string;
+  readonly otGender: 0 | 1;
+  readonly tid: number;
+  readonly sid: number;
+}
+
 export function statSpreadEqual(a: PokemonStatBlock, b: PokemonStatBlock): boolean {
   return (
     a.hp === b.hp &&

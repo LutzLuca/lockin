@@ -87,8 +87,6 @@ export const ToolSettingsSchema = Schema.Struct({
   javaPath: Schema.String,
   syncServerUrl: Schema.optionalKey(Schema.String),
   hideUnseenTrainerPokemon: Schema.optionalKey(Schema.Boolean),
-  defaultBattleStyleSet: Schema.optionalKey(Schema.Boolean),
-  levelCapRule: Schema.optionalKey(LevelCapRuleSchema),
 });
 export type ToolSettings = Schema.Schema.Type<typeof ToolSettingsSchema>;
 

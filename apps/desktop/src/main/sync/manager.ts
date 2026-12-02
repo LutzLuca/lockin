@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
   DEFAULT_SOUL_LINK_RULES,
-  LEVEL_CAP_RULE_OFF,
   formatCanonicalAreaKey,
   normalizeRoomCode,
   normalizeRunRules,
@@ -12,7 +11,6 @@ import {
   type BindSyncAttemptInput,
   type CreateSyncRoomInput,
   type JoinSyncRoomInput,
-  type LevelCapRule,
   type LiveGameState,
   type MemberPresence,
   type MemberTelemetry,
@@ -248,25 +246,6 @@ export class SoulLinkManager {
     return {
       boundToRoom: true,
       rules: normalizeRunRules(snap.projected.rules),
-    };
-  }
-
-  hasStarterRareCandiesRuleForAttempt(attemptId: string): boolean {
-    const resolved = this.getEffectiveRulesForAttempt(attemptId);
-    return resolved.rules?.starterRareCandies === true;
-  }
-
-  getLevelCapRuleForAttempt(attemptId: string): {
-    readonly boundToRoom: boolean;
-    readonly rule: LevelCapRule;
-  } {
-    const resolved = this.getEffectiveRulesForAttempt(attemptId);
-    if (!resolved.boundToRoom || !resolved.rules) {
-      return { boundToRoom: false, rule: LEVEL_CAP_RULE_OFF };
-    }
-    return {
-      boundToRoom: true,
-      rule: resolved.rules.levelCapRule,
     };
   }
 

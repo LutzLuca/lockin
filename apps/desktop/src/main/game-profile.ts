@@ -48,9 +48,10 @@ import {
   encodeGen3BoxedPokemon,
   findGen3EmptyPcSlot,
   patchGen3PartySlot,
-  type ActiveTrainerIdentity,
 } from "./gen3/pokemon-codec.ts";
 import { FIRERED_BOSS_MILESTONES, type RomBossMilestoneSpec } from "./gen3/progression.ts";
+import type { ActiveTrainerIdentity } from "./pokemon-math.ts";
+import { platinumMapLabels } from "./gen4/tables.ts";
 import {
   GEN4_PC_BOX_COUNT,
   GEN4_PC_BOX_SLOTS,
@@ -269,6 +270,40 @@ export function isTrackableLocationId(
     return locationId >= 0x58 && locationId <= 0xc4;
   }
   return locationId > 0 && locationId < 2000;
+}
+
+export function isTrackableLocationIdForPrefix(
+  locationId: number,
+  locPrefix: string,
+  fallback: (locId: number) => boolean,
+): boolean {
+  if (locPrefix === "frlg:loc:") {
+    return locationId >= 0x58 && locationId <= 0xc4;
+  }
+  if (locPrefix === "loc:") {
+    return locationId > 0 && locationId < 2000;
+  }
+  return fallback(locationId);
+}
+
+export function isHealingBerryItem(itemId: number, profileId?: MemoryProfileId | null): boolean {
+  if (profileId === "bprd_rev0") {
+    return itemId >= 133 && itemId <= 147;
+  }
+  if (profileId === "cpud_rev0") {
+    return itemId >= 149 && itemId <= 163;
+  }
+  return false;
+}
+
+export function resolveBattleMapLocationId(
+  mapHeaderId: number,
+  profileId?: MemoryProfileId | null,
+): number | undefined {
+  if (profileId === "cpud_rev0") {
+    return platinumMapLabels[mapHeaderId];
+  }
+  return undefined;
 }
 
 export function resolveProfileAreaName(

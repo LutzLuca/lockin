@@ -12,9 +12,13 @@ import {
   type PlayerCorrectionPayload,
   type PokemonOriginKind,
 } from "@lockin/domain";
-import { getAreaKeyNamespace, isTrackableLocationId } from "../game-profile.ts";
+import {
+  getAreaKeyNamespace,
+  isHealingBerryItem,
+  isTrackableLocationId,
+  resolveBattleMapLocationId,
+} from "../game-profile.ts";
 import { getSpeciesFamilyRoot } from "../gen4/families.ts";
-import { platinumMapLabels } from "../gen4/tables.ts";
 
 export { formatCanonicalAreaKey };
 
@@ -24,11 +28,8 @@ const RECENT_CAPTURE_WINDOW_FRAMES = 180;
 function countPartyHeldHealingBerries(state: LiveGameState): number {
   let count = 0;
   for (const mon of state.party) {
-    const id = mon.heldItemId;
-    if (state.profile === "bprd_rev0") {
-      if (id >= 133 && id <= 147) count += 1;
-    } else {
-      if (id >= 149 && id <= 163) count += 1;
+    if (isHealingBerryItem(mon.heldItemId, state.profile)) {
+      count += 1;
     }
   }
   return count;
@@ -166,9 +167,7 @@ function resolveBattleArea(
   const mappedLocId =
     battle.locationId !== undefined
       ? battle.locationId
-      : state.profile === "cpud_rev0"
-        ? platinumMapLabels[battle.mapHeaderId]
-        : undefined;
+      : resolveBattleMapLocationId(battle.mapHeaderId, state.profile);
   const locationId =
     mappedLocId !== undefined && mappedLocId !== null
       ? mappedLocId

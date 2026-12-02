@@ -7,9 +7,7 @@ import {
   DEFAULT_SYNC_SERVER_URL,
   GameIdSchema,
   GameSystemSchema,
-  LEVEL_CAP_RULE_ADJUSTED_HARDCORE,
   LevelCapOverrideSchema,
-  LevelCapRuleSchema,
   PartialRunRulesSchema,
   RomLanguageSchema,
   RoomLogPayloadSchema,
@@ -25,7 +23,6 @@ import {
   type ChallengeWithAttempts,
   type DebugPokemonRecord,
   type LevelCapOverride,
-  type LevelCapRule,
   type MemberRunBinding,
   type RoomLogEntry,
   type RoomMemberInfo,
@@ -285,9 +282,6 @@ export interface NewAttemptPayload {
   readonly updatedAtMs: number;
 }
 
-const decodeLevelCapRuleJson = Schema.decodeUnknownOption(
-  Schema.fromJsonString(LevelCapRuleSchema),
-);
 const decodeLevelCapOverrideJson = Schema.decodeUnknownOption(
   Schema.fromJsonString(LevelCapOverrideSchema),
 );
@@ -305,9 +299,7 @@ const makeLockinDb = Effect.gen(function* () {
         'randomizerJarPath',
         'javaPath',
         'syncServerUrl',
-        'hideUnseenTrainerPokemon',
-        'defaultBattleStyleSet',
-        'levelCapRule'
+        'hideUnseenTrainerPokemon'
       )
     `,
   });
@@ -942,21 +934,12 @@ const makeLockinDb = Effect.gen(function* () {
   const getToolSettings = selectToolSettings(undefined).pipe(
     Effect.map((rows): ToolSettings => {
       const map = new Map(rows.map((r) => [r.key, r.value]));
-      const rawLevelCapRule = map.get("levelCapRule");
-      const levelCapRule: LevelCapRule = rawLevelCapRule
-        ? Option.getOrElse(
-            decodeLevelCapRuleJson(rawLevelCapRule),
-            () => LEVEL_CAP_RULE_ADJUSTED_HARDCORE,
-          )
-        : LEVEL_CAP_RULE_ADJUSTED_HARDCORE;
       return {
         bizhawkPath: map.get("bizhawkPath") ?? null,
         randomizerJarPath: map.get("randomizerJarPath") ?? null,
         javaPath: map.get("javaPath") ?? "java",
         syncServerUrl: map.get("syncServerUrl") ?? DEFAULT_SYNC_SERVER_URL,
         hideUnseenTrainerPokemon: map.get("hideUnseenTrainerPokemon") !== "false",
-        defaultBattleStyleSet: map.get("defaultBattleStyleSet") !== "false",
-        levelCapRule,
       };
     }),
   );
@@ -977,11 +960,6 @@ const makeLockinDb = Effect.gen(function* () {
           [
             "hideUnseenTrainerPokemon",
             settings.hideUnseenTrainerPokemon === false ? "false" : "true",
-          ],
-          ["defaultBattleStyleSet", settings.defaultBattleStyleSet === false ? "false" : "true"],
-          [
-            "levelCapRule",
-            JSON.stringify(settings.levelCapRule ?? LEVEL_CAP_RULE_ADJUSTED_HARDCORE),
           ],
         ];
         for (const [key, value] of entries) {

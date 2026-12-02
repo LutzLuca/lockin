@@ -66,7 +66,7 @@ import { inspectRomFile, inspectRomHeader } from "./rom.ts";
 import { applySafeRegionEdit, type SafeRamRegionReadResult } from "./safe-ram.ts";
 import { SoulLinkManager } from "./sync/manager.ts";
 import { LiveObservationDetector, type DetectedEvent } from "./tracker/detector.ts";
-import { projectAttemptState } from "./tracker/projector.ts";
+import { projectAttemptState, resolveLocalEffectiveRules } from "./tracker/projector.ts";
 
 function liveGameStateFingerprint(state: LiveGameState | null): string {
   if (!state) return "null";
@@ -228,33 +228,23 @@ export class LockinService {
     await this.#soulLink.init();
   }
 
-  #resolveLocalEffectiveRules(
-    initialRules: RunRules,
-    events: readonly AttemptEventRecord[],
-  ): RunRules {
-    let active = normalizeRunRules(initialRules);
-    let lastRetroSeq = -1;
-    for (const ev of events) {
-      if (
-        ev.payload.type === "player_correction" &&
-        ev.payload.action === "set_rules" &&
-        ev.payload.applyMode === "retroactive"
-      ) {
-        active = normalizeRunRules(ev.payload.rules);
-        lastRetroSeq = ev.seq;
-      }
-    }
-    for (const ev of events) {
-      if (
-        ev.payload.type === "player_correction" &&
-        ev.payload.action === "set_rules" &&
-        ev.payload.applyMode === "from_now" &&
-        ev.seq > lastRetroSeq
-      ) {
-        active = normalizeRunRules(ev.payload.rules);
-      }
-    }
-    return active;
+  #resetActiveSessionState(): void {
+    this.#activeSession = null;
+    this.#activeChallengeId = null;
+    this.#activeAttemptId = null;
+    this.#activeAttemptInitialRules = DEFAULT_RUN_RULES;
+    this.#activeDetector = null;
+    this.#activeRomProfile = null;
+    this.#activeEvents = [];
+    this.#starterCandyGrantedInSession.clear();
+    this.#starterCandyFailedAttempts.clear();
+    this.#autoBattleStyle.onSessionEnded();
+    this.#activeLevelCapOverride = null;
+    this.#pokemonEditor.onSessionEnded();
+    this.#resetBattleEntryTracking();
+    this.#sessionReserved = false;
+    this.#publishGameState(null);
+    this.#publishTrackerView(null);
   }
 
   #resolveEffectiveRulesForActiveAttempt(attemptId: string): {
@@ -267,7 +257,7 @@ export class LockinService {
     }
     return {
       source: "local",
-      rules: this.#resolveLocalEffectiveRules(this.#activeAttemptInitialRules, this.#activeEvents),
+      rules: resolveLocalEffectiveRules(this.#activeAttemptInitialRules, this.#activeEvents),
     };
   }
 
@@ -413,7 +403,6 @@ export class LockinService {
       return nextView;
     }
     const profile = this.#activeRomProfile;
-    const sharedCtx = this.#soulLink.getSharedDupesContextForAttempt(this.#activeAttemptId);
     const view: AttemptTrackerView = {
       ...projectAttemptState(this.#activeAttemptId, this.#activeEvents, {
         rules: this.#activeAttemptInitialRules,
@@ -423,9 +412,6 @@ export class LockinService {
         areaKeyNamespace: getAreaKeyNamespace(profile?.profileId ?? null),
         isTrackableLocationId: (locId) => isTrackableLocationId(locId, profile?.profileId ?? null),
         knownAreas: buildProfileKnownAreas(profile),
-        liveExternalExcludedFamilies: sharedCtx.boundToSharedDupesRoom
-          ? sharedCtx.externalExcludedFamilies
-          : null,
       }),
       levelCap,
     };
@@ -1083,22 +1069,7 @@ export class LockinService {
           if (status.state === "idle" || status.state === "error") {
             clearResyncTimer();
             traceRecorder.recordLifecycle("session_closed", { detail: status.state });
-            this.#activeSession = null;
-            this.#activeChallengeId = null;
-            this.#activeAttemptId = null;
-            this.#activeAttemptInitialRules = DEFAULT_RUN_RULES;
-            this.#activeDetector = null;
-            this.#activeRomProfile = null;
-            this.#activeEvents = [];
-            this.#starterCandyGrantedInSession.clear();
-            this.#starterCandyFailedAttempts.clear();
-            this.#autoBattleStyle.onSessionEnded();
-            this.#activeLevelCapOverride = null;
-            this.#pokemonEditor.onSessionEnded();
-            this.#resetBattleEntryTracking();
-            this.#sessionReserved = false;
-            this.#publishGameState(null);
-            this.#publishTrackerView(null);
+            this.#resetActiveSessionState();
           } else if (
             prevStatusState !== status.state &&
             (prevStatusState === "connected" || status.state === "connected")
@@ -1217,7 +1188,7 @@ export class LockinService {
           const launchRules =
             roomRulesAtLaunch.boundToRoom && roomRulesAtLaunch.rules
               ? roomRulesAtLaunch.rules
-              : this.#resolveLocalEffectiveRules(attempt.initialRules, existingEvents);
+              : resolveLocalEffectiveRules(attempt.initialRules, existingEvents);
           const [savedLevelCapOverride] = await Promise.all([
             this.#runDb((db) => db.getAttemptLevelCapOverride(attempt.id)),
             this.#autoBattleStyle.prepareAttemptSession({
@@ -1250,20 +1221,10 @@ export class LockinService {
       return session.status;
     } catch (err) {
       if (this.#activeSession === session) {
-        this.#activeSession = null;
-        this.#activeChallengeId = null;
-        this.#activeAttemptId = null;
-        this.#activeAttemptInitialRules = DEFAULT_RUN_RULES;
-        this.#activeDetector = null;
-        this.#activeRomProfile = null;
-        this.#activeEvents = [];
-        this.#autoBattleStyle.onSessionEnded();
-        this.#activeLevelCapOverride = null;
-        this.#pokemonEditor.onSessionEnded();
-        this.#resetBattleEntryTracking();
-        this.#publishTrackerView(null);
+        this.#resetActiveSessionState();
+      } else {
+        this.#sessionReserved = false;
       }
-      this.#sessionReserved = false;
       throw err;
     }
   }
@@ -1514,22 +1475,7 @@ export class LockinService {
     await session.close(saveBeforeClose);
     await this.#eventWriteChain.catch(() => undefined);
     if (this.#activeSession === session) {
-      this.#activeSession = null;
-      this.#activeChallengeId = null;
-      this.#activeAttemptId = null;
-      this.#activeAttemptInitialRules = DEFAULT_RUN_RULES;
-      this.#activeDetector = null;
-      this.#activeRomProfile = null;
-      this.#activeEvents = [];
-      this.#starterCandyGrantedInSession.clear();
-      this.#starterCandyFailedAttempts.clear();
-      this.#autoBattleStyle.onSessionEnded();
-      this.#activeLevelCapOverride = null;
-      this.#pokemonEditor.onSessionEnded();
-      this.#resetBattleEntryTracking();
-      this.#sessionReserved = false;
-      this.#publishGameState(null);
-      this.#publishTrackerView(null);
+      this.#resetActiveSessionState();
     }
   }
 }

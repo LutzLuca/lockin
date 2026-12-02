@@ -17,8 +17,8 @@ import { RulesModal, RulesSummaryBar } from "./rules-modal.tsx";
 
 const CONNECTION_STYLES: Readonly<Record<SyncConnectionState, { label: string; dot: string }>> = {
   connected: { label: "Connected", dot: "bg-emerald-400" },
-  connecting: { label: "Connecting…", dot: "bg-sky-400 animate-pulse" },
-  authenticating: { label: "Authenticating…", dot: "bg-sky-400 animate-pulse" },
+  connecting: { label: "Connecting…", dot: "bg-sky-400" },
+  authenticating: { label: "Authenticating…", dot: "bg-sky-400" },
   disconnected: { label: "Offline (Local)", dot: "bg-amber-400" },
   error: { label: "Sync Error", dot: "bg-rose-400" },
 };

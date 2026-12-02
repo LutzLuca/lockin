@@ -26,9 +26,14 @@ import {
   type TrackerWarning,
   type WipeEventView,
 } from "@lockin/domain";
-import { getAreaKeyNamespace, isE4GauntletActive, isTrackableLocationId } from "../game-profile.ts";
+import {
+  getAreaKeyNamespace,
+  isE4GauntletActive,
+  isTrackableLocationId,
+  isTrackableLocationIdForPrefix,
+  resolveBattleMapLocationId,
+} from "../game-profile.ts";
 import { getSpeciesFamilyRoot } from "../gen4/families.ts";
-import { platinumMapLabels } from "../gen4/tables.ts";
 import { formatCanonicalAreaKey } from "./detector.ts";
 import {
   getEvolutionBranchInfo,
@@ -176,21 +181,37 @@ export interface ProjectAttemptOptions {
   readonly areaKeyNamespace?: string | null;
   readonly isTrackableLocationId?: (locationId: number) => boolean;
   readonly knownAreas?: readonly AreaChoice[];
-  readonly getExternalExcludedFamilies?: (event: AttemptEventRecord) => ReadonlySet<number> | null;
-  readonly liveExternalExcludedFamilies?: ReadonlySet<number> | null;
   readonly getExternalDupesState?: (event: AttemptEventRecord) => DupesExclusionState | null;
   readonly liveExternalDupesState?: DupesExclusionState | null;
 }
 
-function familySetToDupesState(
-  families: ReadonlySet<number> | null | undefined,
-): DupesExclusionState | null {
-  if (!families || families.size === 0) return null;
-  return {
-    excludedFamilyRoots: families,
-    lockedBranchKeys: families,
-    occupiedSharedBaseRoots: new Set<number>(),
-  };
+export function resolveLocalEffectiveRules(
+  initialRules: Partial<RunRules> | null | undefined,
+  events: readonly AttemptEventRecord[],
+): RunRules {
+  let active = normalizeRunRules(initialRules ?? DEFAULT_RUN_RULES);
+  let lastRetroSeq = -1;
+  for (const ev of events) {
+    if (
+      ev.payload.type === "player_correction" &&
+      ev.payload.action === "set_rules" &&
+      ev.payload.applyMode === "retroactive"
+    ) {
+      active = normalizeRunRules(ev.payload.rules);
+      lastRetroSeq = ev.seq;
+    }
+  }
+  for (const ev of events) {
+    if (
+      ev.payload.type === "player_correction" &&
+      ev.payload.action === "set_rules" &&
+      ev.payload.applyMode === "from_now" &&
+      ev.seq > lastRetroSeq
+    ) {
+      active = normalizeRunRules(ev.payload.rules);
+    }
+  }
+  return active;
 }
 
 export function computeDupesStateFromTrackerView(view: AttemptTrackerView): DupesExclusionState {
@@ -247,8 +268,6 @@ export function projectAttemptState(
     isTrackableLocationId: checkTrackableLocationId = (locId: number) =>
       isTrackableLocationId(locId, liveState?.profile),
     knownAreas = [],
-    getExternalExcludedFamilies,
-    liveExternalExcludedFamilies = null,
     getExternalDupesState,
     liveExternalDupesState = null,
   } = options;
@@ -294,12 +313,8 @@ export function projectAttemptState(
     occupiedSharedBaseRoots,
   });
 
-  const getMergedDupesStateForEvent = (record: AttemptEventRecord): DupesExclusionState => {
-    const ext =
-      getExternalDupesState?.(record) ??
-      familySetToDupesState(getExternalExcludedFamilies?.(record));
-    return mergeDupesExclusionStates(getLocalDupesState(), ext);
-  };
+  const getMergedDupesStateForEvent = (record: AttemptEventRecord): DupesExclusionState =>
+    mergeDupesExclusionStates(getLocalDupesState(), getExternalDupesState?.(record) ?? null);
 
   const rememberAreaName = (areaKey: string | null, areaName: string | null): void => {
     if (areaKey && areaName && areaName.trim().length > 0) {
@@ -744,16 +759,22 @@ export function projectAttemptState(
       case "pokemon_obtained": {
         rememberAreaName(payload.areaKey, payload.areaName);
         const eventLocPrefix = payload.areaKey?.match(/^([a-z0-9_]+:)?loc:/)?.[0] ?? locKeyPrefix;
-        const eventCheckTrackable =
-          eventLocPrefix === "frlg:loc:"
-            ? (locId: number) => locId >= 88 && locId <= 196
-            : eventLocPrefix === "loc:"
-              ? (locId: number) => locId > 0 && locId < 2000
-              : checkTrackableLocationId;
-        if (eventCheckTrackable(payload.metLocationId)) {
+        if (
+          isTrackableLocationIdForPrefix(
+            payload.metLocationId,
+            eventLocPrefix,
+            checkTrackableLocationId,
+          )
+        ) {
           rememberAreaName(`${eventLocPrefix}${payload.metLocationId}`, payload.metLocationName);
         }
-        if (eventCheckTrackable(payload.eggLocationId)) {
+        if (
+          isTrackableLocationIdForPrefix(
+            payload.eggLocationId,
+            eventLocPrefix,
+            checkTrackableLocationId,
+          )
+        ) {
           rememberAreaName(`${eventLocPrefix}${payload.eggLocationId}`, payload.eggLocationName);
         }
         if (pokemonById.has(payload.pokemonId)) {
@@ -768,10 +789,24 @@ export function projectAttemptState(
           ? lookupAreaName(payload.areaKey, payload.areaName)
           : null;
         if (payload.originKind === "unclassified") {
-          if (payload.isEgg && eventCheckTrackable(payload.eggLocationId)) {
+          if (
+            payload.isEgg &&
+            isTrackableLocationIdForPrefix(
+              payload.eggLocationId,
+              eventLocPrefix,
+              checkTrackableLocationId,
+            )
+          ) {
             initialAreaKey = `${eventLocPrefix}${payload.eggLocationId}`;
             initialAreaName = lookupAreaName(initialAreaKey, payload.eggLocationName);
-          } else if (!payload.isEgg && eventCheckTrackable(payload.metLocationId)) {
+          } else if (
+            !payload.isEgg &&
+            isTrackableLocationIdForPrefix(
+              payload.metLocationId,
+              eventLocPrefix,
+              checkTrackableLocationId,
+            )
+          ) {
             initialAreaKey = `${eventLocPrefix}${payload.metLocationId}`;
             initialAreaName = lookupAreaName(initialAreaKey, payload.metLocationName);
           }
@@ -1230,12 +1265,9 @@ export function projectAttemptState(
                 !activeRules.exemptSpecialFromDupes &&
                 !(mon.isShiny && activeRules.shinyClause !== "off")
               ) {
-                const ext =
-                  getExternalDupesState?.(record) ??
-                  familySetToDupesState(getExternalExcludedFamilies?.(record));
                 const mergedWithoutMon = mergeDupesExclusionStates(
                   getLocalDupesStateExcluding(mon.pokemonId),
-                  ext,
+                  getExternalDupesState?.(record) ?? null,
                 );
                 if (
                   isSpeciesExcludedByDupes(
@@ -1593,9 +1625,7 @@ export function projectAttemptState(
       const mappedLocId =
         liveState.battle.locationId !== undefined
           ? liveState.battle.locationId
-          : liveState.profile === "cpud_rev0"
-            ? platinumMapLabels[liveState.battle.mapHeaderId]
-            : undefined;
+          : resolveBattleMapLocationId(liveState.battle.mapHeaderId, liveState.profile);
       const battleLocId =
         mappedLocId !== undefined && mappedLocId !== null
           ? mappedLocId
@@ -1615,7 +1645,7 @@ export function projectAttemptState(
       const existingSlot = slotsByKey.get(formatAreaSlotKey(battleAreaKey, encounterKind));
       const liveMergedDupes = mergeDupesExclusionStates(
         getLocalDupesState(),
-        liveExternalDupesState ?? familySetToDupesState(liveExternalExcludedFamilies),
+        liveExternalDupesState,
       );
       const exemptFromDupes = finalRules.exemptSpecialFromDupes && encounterKind === "static";
       const attemptsUsed = existingSlot ? existingSlot.rerolls.length + 1 : 1;

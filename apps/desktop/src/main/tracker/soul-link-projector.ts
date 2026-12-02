@@ -150,12 +150,15 @@ function memberAttemptKey(memberId: string, attemptId: string): string {
 
 const AREA_SLOT_ENCOUNTER_KINDS = new Set<string>(["wild", "static", "safari", "roaming"]);
 
-function isAutoLinkableNonAreaPrimary(mon: TrackedPokemonView): boolean {
+function isAutoLinkableNonAreaPrimary(
+  mon: TrackedPokemonView,
+  duplicateFamilyPokemonIds: ReadonlySet<string>,
+): boolean {
   if (mon.status === "ignored" || mon.unresolved || !mon.assignedSlot) return false;
   if (mon.assignedSlot.isAlternative) return false;
   if (mon.assignedSlot.slotKind === "shiny_standalone") return false;
   if (AREA_SLOT_ENCOUNTER_KINDS.has(mon.assignedSlot.slotKind)) return false;
-  if (mon.warnings.some((w) => w.includes("already-used species family"))) return false;
+  if (duplicateFamilyPokemonIds.has(mon.pokemonId)) return false;
   return true;
 }
 
@@ -670,8 +673,17 @@ function applyOverridesToGroups(params: {
       }
     }
 
+    const duplicateFamilyPokemonIds = new Set<string>();
+    for (const warning of view.warnings) {
+      if (warning.code === "duplicate_family_capture" && warning.pokemonId) {
+        duplicateFamilyPokemonIds.add(warning.pokemonId);
+      }
+    }
+
     for (const mon of view.pokemon) {
-      if (!isAutoLinkableNonAreaPrimary(mon) || !mon.assignedSlot) continue;
+      if (!isAutoLinkableNonAreaPrimary(mon, duplicateFamilyPokemonIds) || !mon.assignedSlot) {
+        continue;
+      }
       const refKey = pokemonRefKey(memberId, attemptId, mon.pokemonId);
       if (explicitlyUnlinked.has(refKey) || manualAssignments.has(refKey)) continue;
 
