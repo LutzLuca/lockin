@@ -1097,6 +1097,9 @@ export class PlatinumLiveAssembler {
       currentBox: this.#currentBox,
       boxedPokemon,
       battle: battleState,
+      ...(snap.e4HealingItemCount !== undefined
+        ? { e4HealingItemCount: snap.e4HealingItemCount }
+        : {}),
       warning,
     };
     this.#lastState = state;

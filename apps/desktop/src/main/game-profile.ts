@@ -153,6 +153,22 @@ export function getAreaKeyNamespace(profileId?: MemoryProfileId | null): string 
   return profileId === "bprd_rev0" ? "frlg" : null;
 }
 
+export function isE4GauntletActive(
+  profileId?: MemoryProfileId | null,
+  bossProgressMask?: number | null,
+): boolean {
+  if (typeof bossProgressMask !== "number" || bossProgressMask <= 0) return false;
+  if (profileId === "bprd_rev0") {
+    // Lorelei (bit 7) defeated and Champion/Game Clear (bit 11) not yet set.
+    return ((bossProgressMask >>> 7) & 1) === 1 && ((bossProgressMask >>> 11) & 1) === 0;
+  }
+  if (profileId === "cpud_rev0") {
+    // Aaron (bit 14) defeated and Champion Cynthia/Game Clear (bit 18) not yet set.
+    return ((bossProgressMask >>> 14) & 1) === 1 && ((bossProgressMask >>> 18) & 1) === 0;
+  }
+  return false;
+}
+
 export function isTrackableLocationId(
   locationId: number,
   profileId?: MemoryProfileId | null,

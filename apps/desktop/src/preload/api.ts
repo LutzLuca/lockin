@@ -16,10 +16,13 @@ import type {
   LiveSessionStatus,
   PlayerCorrectionPayload,
   RomIdentity,
+  RulePresetRecord,
+  SaveRulePresetInput,
   SoulLinkRoomSnapshot,
   StartSyncRunInput,
   ToolSettings,
   ToolStatus,
+  UpdateChallengeRulesInput,
   UpdateSyncRulesInput,
 } from "@lockin/domain";
 
@@ -34,6 +37,10 @@ export interface LockinDesktopApi {
   readonly createChallenge: (
     input: CreateChallengeInput,
   ) => Promise<{ readonly challenge: ChallengeWithAttempts; readonly attempt: AttemptRecord }>;
+  readonly updateChallengeRules: (input: UpdateChallengeRulesInput) => Promise<void>;
+  readonly listRulePresets: () => Promise<readonly RulePresetRecord[]>;
+  readonly saveRulePreset: (input: SaveRulePresetInput) => Promise<RulePresetRecord>;
+  readonly deleteRulePreset: (id: string) => Promise<void>;
   readonly createAttempt: (challengeId: string, randomize: boolean) => Promise<AttemptRecord>;
   readonly setAttemptStatus: (attemptId: string, status: AttemptStatus) => Promise<void>;
   readonly launchAttempt: (attemptId: string) => Promise<LiveSessionStatus>;

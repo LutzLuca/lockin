@@ -14,6 +14,7 @@ import {
   type RoomLogPayload,
   type RoomMemberInfo,
   type RoomSummary,
+  type RuleApplyMode,
   type SoulLinkOverridePayload,
   type SoulLinkRules,
   type SyncErrorCode,
@@ -145,6 +146,65 @@ function parseLogEntry(raw: Record<string, unknown>): RoomLogEntry {
     receivedAtMs: row.received_at_ms,
     payload: decodeLogPayloadJson(row.payload_json),
   };
+}
+
+function mergeSoulLinkRules(current: SoulLinkRules, incoming: SoulLinkRules): SoulLinkRules {
+  const pick = <K extends keyof SoulLinkRules>(key: K) =>
+    incoming[key] !== undefined
+      ? { [key]: incoming[key] }
+      : current[key] !== undefined
+        ? { [key]: current[key] }
+        : {};
+  return {
+    sharedDupesClause: incoming.sharedDupesClause,
+    primaryTypeClause: incoming.primaryTypeClause,
+    ...pick("dupesMode"),
+    ...pick("maxEncounterAttempts"),
+    ...pick("failedEncounterExcludesSpecies"),
+    ...pick("exemptSpecialFromDupes"),
+    ...pick("maxFossils"),
+    ...pick("shinyClause"),
+    ...pick("starterRareCandies"),
+    ...pick("levelCapRule"),
+    ...pick("battleStyleSet"),
+    ...pick("inBattleItems"),
+    ...pick("eliteFourOutOfBattleItemCap"),
+    ...pick("maxLegendariesInParty"),
+  };
+}
+
+function incomingRulesMatchStored(stored: SoulLinkRules, incoming: SoulLinkRules): boolean {
+  if (
+    stored.sharedDupesClause !== incoming.sharedDupesClause ||
+    stored.primaryTypeClause !== incoming.primaryTypeClause
+  ) {
+    return false;
+  }
+  if (
+    incoming.levelCapRule !== undefined &&
+    !levelCapRulesEqual(stored.levelCapRule, incoming.levelCapRule)
+  ) {
+    return false;
+  }
+  const scalarKeys = [
+    "dupesMode",
+    "maxEncounterAttempts",
+    "failedEncounterExcludesSpecies",
+    "exemptSpecialFromDupes",
+    "maxFossils",
+    "shinyClause",
+    "starterRareCandies",
+    "battleStyleSet",
+    "inBattleItems",
+    "eliteFourOutOfBattleItemCap",
+    "maxLegendariesInParty",
+  ] as const;
+  for (const key of scalarKeys) {
+    if (incoming[key] !== undefined && stored[key] !== incoming[key]) {
+      return false;
+    }
+  }
+  return true;
 }
 
 export class RoomEngine {
@@ -857,6 +917,7 @@ export class RoomEngine {
     readonly entryId: string;
     readonly memberId: string;
     readonly rules: SoulLinkRules;
+    readonly applyMode?: RuleApplyMode;
     readonly nowMs: number;
   }): RoomEngineResult<{
     readonly entry: RoomLogEntry;
@@ -874,33 +935,15 @@ export class RoomEngine {
       if (!meta) return { ok: false, code: "room_not_found", message: "Room not found." };
 
       const currentRules = meta.rules_json;
-      const mergedRules: SoulLinkRules = {
-        sharedDupesClause: params.rules.sharedDupesClause,
-        primaryTypeClause: params.rules.primaryTypeClause,
-        ...(params.rules.starterRareCandies !== undefined
-          ? { starterRareCandies: params.rules.starterRareCandies }
-          : currentRules.starterRareCandies !== undefined
-            ? { starterRareCandies: currentRules.starterRareCandies }
-            : {}),
-        ...(params.rules.levelCapRule !== undefined
-          ? { levelCapRule: params.rules.levelCapRule }
-          : currentRules.levelCapRule !== undefined
-            ? { levelCapRule: currentRules.levelCapRule }
-            : {}),
-      };
+      const mergedRules = mergeSoulLinkRules(currentRules, params.rules);
 
       const existing = this.#findLogByEntryId(params.entryId);
       if (existing) {
         if (existing.entry.payload.kind === "room_rules_updated") {
           const prevRules = existing.entry.payload.rules;
-          const sameRequest =
-            prevRules.sharedDupesClause === params.rules.sharedDupesClause &&
-            prevRules.primaryTypeClause === params.rules.primaryTypeClause &&
-            (params.rules.starterRareCandies === undefined ||
-              prevRules.starterRareCandies === params.rules.starterRareCandies) &&
-            (params.rules.levelCapRule === undefined ||
-              levelCapRulesEqual(prevRules.levelCapRule, params.rules.levelCapRule));
-          if (sameRequest) {
+          const sameApplyMode =
+            params.applyMode === undefined || existing.entry.payload.applyMode === params.applyMode;
+          if (sameApplyMode && incomingRulesMatchStored(prevRules, params.rules)) {
             return { ok: true, entry: existing.entry, duplicate: true };
           }
         }
@@ -915,6 +958,7 @@ export class RoomEngine {
         kind: "room_rules_updated",
         rules: mergedRules,
         updatedByMemberId: params.memberId,
+        ...(params.applyMode !== undefined ? { applyMode: params.applyMode } : {}),
       };
       this.#sql.exec(
         "UPDATE room_meta SET rules_json = ?, updated_at_ms = ? WHERE id = 1",

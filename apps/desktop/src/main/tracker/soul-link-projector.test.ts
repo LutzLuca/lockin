@@ -1811,7 +1811,11 @@ describe("projectSoulLinkState", () => {
   });
 
   it("detects same-location link conflicts and handles shiny link alternatives accurately", () => {
-    const room = makeRoom({ sharedDupesClause: true, primaryTypeClause: false });
+    const room = makeRoom({
+      sharedDupesClause: true,
+      primaryTypeClause: false,
+      shinyClause: "route_alternative",
+    });
     const members = makeMembers(["alice", "Alice"], ["bob", "Bob"]);
     const bindings = makeBindings(["alice", "att-a"], ["bob", "att-b"]);
 
@@ -1935,7 +1939,7 @@ describe("projectSoulLinkState", () => {
 
     // A. Alice runs her shiny Route 201 alternative (Kricketot) paired with Bob's Route 201 Bidoof -> valid match!
     const altMatched = projectSoulLinkState({
-      room,
+      room: { ...room, rules: { ...room.rules, shinyClause: "route_alternative" } },
       runNumber: 1,
       localMemberId: "alice",
       members,
@@ -1959,7 +1963,7 @@ describe("projectSoulLinkState", () => {
 
     // B. Alice puts BOTH Starly (primary) and Kricketot (shiny alt) from the same link in party -> conflict!
     const dupSameGroup = projectSoulLinkState({
-      room,
+      room: { ...room, rules: { ...room.rules, shinyClause: "route_alternative" } },
       runNumber: 1,
       localMemberId: "alice",
       members,
@@ -2154,5 +2158,352 @@ describe("projectSoulLinkState", () => {
         (w) => w.code === "party_link_mismatch" && w.groupId === "slot:loc:16:static:0",
       ),
     ).toBe(false);
+  });
+
+  it("enforces branch-aware shared dupes (Rabauz -> Kicklee unlocks Rabauz, warns on branch collision), partner level-cap link warnings, and legendary party limit", () => {
+    const room = makeRoom({
+      sharedDupesClause: true,
+      primaryTypeClause: false,
+      dupesMode: "branch",
+      maxLegendariesInParty: 1,
+      levelCapRule: { kind: "flat", offset: 0 },
+    });
+    const members: RoomMemberInfo[] = [
+      { memberId: "alice", displayName: "Alice", joinedAtMs: 1000, leftAtMs: null },
+      { memberId: "bob", displayName: "Bob", joinedAtMs: 2000, leftAtMs: null },
+    ];
+    const bindings: MemberRunBinding[] = [
+      { runNumber: 1, memberId: "alice", attemptId: "att-a", updatedAtMs: 1000 },
+      { runNumber: 1, memberId: "bob", attemptId: "att-b", updatedAtMs: 2000 },
+    ];
+
+    const logEntries: RoomLogEntry[] = [
+      makeAttemptLogEntry({
+        serverSeq: 1,
+        entryId: "br-1",
+        memberId: "alice",
+        attemptId: "att-a",
+        clientSeq: 1,
+        observedServerSeq: 0,
+        payload: {
+          type: "challenge_started",
+          trigger: "pokeballs_obtained",
+          areaKey: "loc:16",
+          areaName: "Route 201",
+        },
+      }),
+      makeAttemptLogEntry({
+        serverSeq: 2,
+        entryId: "br-2",
+        memberId: "bob",
+        attemptId: "att-b",
+        clientSeq: 1,
+        observedServerSeq: 1,
+        payload: {
+          type: "challenge_started",
+          trigger: "pokeballs_obtained",
+          areaKey: "loc:16",
+          areaName: "Route 201",
+        },
+      }),
+      // Alice catches Tyrogue (236) on Route 201
+      makeAttemptLogEntry({
+        serverSeq: 3,
+        entryId: "br-3",
+        memberId: "alice",
+        attemptId: "att-a",
+        clientSeq: 2,
+        observedServerSeq: 2,
+        payload: {
+          type: "pokemon_obtained",
+          pokemonId: "a-tyrogue",
+          identityKey: "a1:1",
+          instanceKey: "a-tyrogue:1:0",
+          speciesId: 236,
+          speciesName: "RABAUZ",
+          nickname: "RABAUZ",
+          displayName: "RABAUZ",
+          isShiny: false,
+          isEgg: false,
+          metLocationId: 16,
+          metLocationName: "Route 201",
+          eggLocationId: 0,
+          eggLocationName: null,
+          originKind: "wild_capture",
+          areaKey: "loc:16",
+          areaName: "Route 201",
+          sourcePokemonId: null,
+          sourceSpeciesId: null,
+          linkedEncounterEventId: null,
+        },
+      }),
+      // Alice evolves Tyrogue -> Hitmonlee (106)
+      makeAttemptLogEntry({
+        serverSeq: 4,
+        entryId: "br-4",
+        memberId: "alice",
+        attemptId: "att-a",
+        clientSeq: 3,
+        observedServerSeq: 3,
+        payload: {
+          type: "pokemon_updated",
+          pokemonId: "a-tyrogue",
+          change: "evolved",
+          fromSpeciesId: 236,
+          fromSpeciesName: "RABAUZ",
+          toSpeciesId: 106,
+          toSpeciesName: "KICKLEE",
+          nickname: "KICKLEE",
+          displayName: "KICKLEE",
+          metLocationId: 16,
+          metLocationName: "Route 201",
+          areaKey: "loc:16",
+          areaName: "Route 201",
+        },
+      }),
+      // Bob catches Tyrogue (236) on Route 201 AFTER Alice evolved -> NOT a dupe!
+      makeAttemptLogEntry({
+        serverSeq: 5,
+        entryId: "br-5",
+        memberId: "bob",
+        attemptId: "att-b",
+        clientSeq: 2,
+        observedServerSeq: 4,
+        payload: {
+          type: "pokemon_obtained",
+          pokemonId: "b-tyrogue",
+          identityKey: "b1:1",
+          instanceKey: "b-tyrogue:1:0",
+          speciesId: 236,
+          speciesName: "RABAUZ",
+          nickname: "RABAUZ2",
+          displayName: "RABAUZ2",
+          isShiny: false,
+          isEgg: false,
+          metLocationId: 16,
+          metLocationName: "Route 201",
+          eggLocationId: 0,
+          eggLocationName: null,
+          originKind: "wild_capture",
+          areaKey: "loc:16",
+          areaName: "Route 201",
+          sourcePokemonId: null,
+          sourceSpeciesId: null,
+          linkedEncounterEventId: null,
+        },
+      }),
+      // Bob evolves Tyrogue -> Hitmonlee (106) -> branch collision!
+      makeAttemptLogEntry({
+        serverSeq: 6,
+        entryId: "br-6",
+        memberId: "bob",
+        attemptId: "att-b",
+        clientSeq: 3,
+        observedServerSeq: 4,
+        payload: {
+          type: "pokemon_updated",
+          pokemonId: "b-tyrogue",
+          change: "evolved",
+          fromSpeciesId: 236,
+          fromSpeciesName: "RABAUZ",
+          toSpeciesId: 106,
+          toSpeciesName: "KICKLEE",
+          nickname: "KICKLEE2",
+          displayName: "KICKLEE2",
+          metLocationId: 16,
+          metLocationName: "Route 201",
+          areaKey: "loc:16",
+          areaName: "Route 201",
+        },
+      }),
+    ];
+
+    const bobPresence: ReadonlyMap<string, MemberPresence> = new Map([
+      [
+        "bob",
+        {
+          memberId: "bob",
+          connected: true,
+          telemetry: {
+            runNumber: 1,
+            attemptId: "att-b",
+            scene: "overworld",
+            areaKey: "loc:16",
+            areaName: "Route 201",
+            badgeCount: 0,
+            battle: null,
+            overLevelCapInstanceKeys: ["b-tyrogue:1:0"],
+            party: [
+              {
+                slot: 0,
+                instanceKey: "b-tyrogue:1:0",
+                speciesId: 106,
+                speciesName: "KICKLEE",
+                displayName: "KICKLEE2",
+                level: 25,
+                hp: 60,
+                maxHp: 60,
+                isShiny: false,
+                isEgg: false,
+                primaryTypeId: 1,
+                primaryTypeName: "Fighting",
+                statusConditions: [],
+              },
+              {
+                slot: 1,
+                instanceKey: "b-legi-1:1:0",
+                speciesId: 150,
+                speciesName: "MEWTU",
+                displayName: "MEWTU",
+                level: 10,
+                hp: 40,
+                maxHp: 40,
+                isShiny: false,
+                isEgg: false,
+                primaryTypeId: 14,
+                primaryTypeName: "Psychic",
+                statusConditions: [],
+              },
+              {
+                slot: 2,
+                instanceKey: "b-legi-2:1:0",
+                speciesId: 487,
+                speciesName: "GIRATINA",
+                displayName: "GIRATINA",
+                level: 10,
+                hp: 40,
+                maxHp: 40,
+                isShiny: false,
+                isEgg: false,
+                primaryTypeId: 7,
+                primaryTypeName: "Ghost",
+                statusConditions: [],
+              },
+            ],
+            updatedAtMs: 5000,
+          },
+        },
+      ],
+    ]);
+
+    const proj = projectSoulLinkState({
+      room,
+      runNumber: 1,
+      localMemberId: "alice",
+      members,
+      bindings,
+      logEntries,
+      presences: bobPresence,
+    });
+
+    // Bob's Tyrogue caught Route 201 cleanly as primary (NOT blocked as dupe after Alice evolved!)
+    const bobMember = proj.members.find((m) => m.memberId === "bob");
+    expect(
+      bobMember?.tracker?.areaSlots.find((s) => s.areaKey === "loc:16")?.primaryPokemonId,
+    ).toBe("b-tyrogue");
+    expect(bobMember?.tracker?.warnings.some((w) => w.code === "duplicate_family_capture")).toBe(
+      false,
+    );
+    // Branch collision detected!
+    expect(proj.warnings.some((w) => w.code === "duplicate_branch_evolution")).toBe(true);
+    // Partner over-level-cap link warning surfaced!
+    expect(proj.warnings.some((w) => w.code === "level_cap_link_warning")).toBe(true);
+    // Partner exceeded maxLegendariesInParty=1!
+    expect(proj.warnings.some((w) => w.code === "legendary_limit_exceeded")).toBe(true);
+  });
+
+  it("scopes retroactive rule edits to the active run and preserves offline catches under prior from_now rules", () => {
+    const baseRules = {
+      sharedDupesClause: true,
+      primaryTypeClause: false,
+      shinyClause: "route_alternative" as const,
+    };
+    const jokerRules = {
+      ...baseRules,
+      shinyClause: "joker" as const,
+    };
+    const room = makeRoom(jokerRules);
+    const members: RoomMemberInfo[] = [
+      { memberId: "alice", displayName: "Alice", joinedAtMs: 1000, leftAtMs: null },
+      { memberId: "bob", displayName: "Bob", joinedAtMs: 2000, leftAtMs: null },
+    ];
+    const bindings: MemberRunBinding[] = [
+      { runNumber: 1, memberId: "alice", attemptId: "att-a1", updatedAtMs: 1000 },
+      { runNumber: 1, memberId: "bob", attemptId: "att-b1", updatedAtMs: 2000 },
+    ];
+
+    const logEntries: RoomLogEntry[] = [
+      {
+        serverSeq: 1,
+        entryId: "sys:rules:init",
+        receivedAtMs: 1000,
+        payload: { kind: "room_rules_updated", rules: baseRules, updatedByMemberId: "alice" },
+      },
+      makeAttemptLogEntry({
+        serverSeq: 2,
+        entryId: "r1-b-catch",
+        memberId: "bob",
+        attemptId: "att-b1",
+        clientSeq: 1,
+        observedServerSeq: 1,
+        payload: makeWildPayload("b-bidoof", 399, "Bidoof", "loc:16", "Route 201"),
+      }),
+      // Bob switches to Joker with from_now at seq 3 while Alice is offline
+      {
+        serverSeq: 3,
+        entryId: "r1-rules-from-now",
+        receivedAtMs: 3000,
+        payload: {
+          kind: "room_rules_updated",
+          rules: jokerRules,
+          updatedByMemberId: "bob",
+          applyMode: "from_now",
+        },
+      },
+      // Alice reconnects and uploads her shiny Route 201 catch that was recorded at observedServerSeq=2 (before seq 3!)
+      makeAttemptLogEntry({
+        serverSeq: 4,
+        entryId: "r1-a-offline-shiny",
+        memberId: "alice",
+        attemptId: "att-a1",
+        clientSeq: 1,
+        observedServerSeq: 2,
+        payload: {
+          ...makeWildPayload("a-shiny", 396, "Starly", "loc:16", "Route 201"),
+          isShiny: true,
+        },
+      }),
+      // Run 2 starts at seq 5, then a retroactive Joker edit happens in Run 2 at seq 6
+      {
+        serverSeq: 5,
+        entryId: "r2-start",
+        receivedAtMs: 5000,
+        payload: { kind: "run_started", runNumber: 2, startedByMemberId: "alice" },
+      },
+      {
+        serverSeq: 6,
+        entryId: "r2-retro-joker",
+        receivedAtMs: 6000,
+        payload: {
+          kind: "room_rules_updated",
+          rules: jokerRules,
+          updatedByMemberId: "alice",
+          applyMode: "retroactive",
+        },
+      },
+    ];
+
+    const run1 = projectSoulLinkState({
+      room,
+      runNumber: 1,
+      localMemberId: "alice",
+      members,
+      bindings,
+      logEntries,
+    });
+    // Alice's offline catch stays paired on Route 201 (neither rewritten by seq 3 from_now nor seq 6 Run 2 retroactive!)
+    const route201 = run1.groups.find((g) => g.groupId === "slot:loc:16:wild:0");
+    expect(route201?.status).toBe("linked");
+    expect(route201?.members.find((m) => m.memberId === "alice")?.pokemonId).toBe("a-shiny");
   });
 });

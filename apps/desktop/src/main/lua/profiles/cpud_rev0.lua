@@ -310,6 +310,41 @@ return function(host)
       + readBagPocketTotal(bagAddr, BAG_BATTLE_ITEMS_OFFSET, BAG_BATTLE_ITEMS_SLOTS)
   end
 
+  local function isE4GauntletActive(bossProgressMask)
+    return math.floor(bossProgressMask / 16384) % 2 == 1
+      and math.floor(bossProgressMask / 262144) % 2 == 0
+  end
+
+  -- Counts out-of-battle healing/status/PP medicine (17..44, 54 Old Gateau) and healing berries (149..163);
+  -- explicitly excludes Rare Candy (50), vitamins (45..49, 52), PP Up/Max (51, 53), TMs, and Poké Balls.
+  local function readE4HealingItemCount(bagAddr)
+    if not isRamPtr(bagAddr, CPUD_BAG_BYTE_SIZE) then
+      return nil
+    end
+    local total = 0
+    local medPocket = bagAddr + BAG_MEDICINE_OFFSET
+    for i = 0, BAG_MEDICINE_SLOTS - 1 do
+      local itemId = r16(medPocket + i * 4) or 0
+      if (itemId >= 17 and itemId <= 44) or itemId == 54 then
+        local qty = r16(medPocket + i * 4 + 2) or 0
+        if qty >= 1 and qty <= 999 then
+          total = total + qty
+        end
+      end
+    end
+    local berryPocket = bagAddr + BAG_BERRIES_OFFSET
+    for i = 0, BAG_BERRIES_SLOTS - 1 do
+      local itemId = r16(berryPocket + i * 4) or 0
+      if itemId >= 149 and itemId <= 163 then
+        local qty = r16(berryPocket + i * 4 + 2) or 0
+        if qty >= 1 and qty <= 999 then
+          total = total + qty
+        end
+      end
+    end
+    return total
+  end
+
   local function inspectBattle(saveLayout, fieldAddr)
     local isBattleChild = false
     local execState = -1
@@ -594,6 +629,7 @@ return function(host)
     local runningFieldMap = fieldActive and (r32(fieldAddr + 0x68) or 0) or 0
     local tid, sid, badges, bossProgressMask = 0, 0, 0, 0
     local hasPokeballs = false
+    local e4HealingItemCount = nil
     local mapHeaderId, warpId, posX, posZ, facing = 0, 0, 0, 0, 0
     local partyHash = ""
     local battle = nil
@@ -655,6 +691,9 @@ return function(host)
           latchedBattleLiveResult = nil
         end
       end
+      if battle == nil and isE4GauntletActive(bossProgressMask) then
+        e4HealingItemCount = readE4HealingItemCount(saveLayout.bag)
+      end
     end
 
     flushPendingEdgePayloads()
@@ -669,6 +708,7 @@ return function(host)
       tostring(badges),
       tostring(bossProgressMask),
       hasPokeballs and "1" or "0",
+      e4HealingItemCount == nil and "n" or tostring(e4HealingItemCount),
       partyHash,
       battleKey,
     }, "|")
@@ -804,6 +844,8 @@ return function(host)
         .. locJson
         .. ',"hasPokeballs":'
         .. (saveLayout and (hasPokeballs and "true" or "false") or "null")
+        .. ',"e4HealingItemCount":'
+        .. (e4HealingItemCount ~= nil and tostring(e4HealingItemCount) or "null")
         .. ',"partyB64":'
         .. jsonStrOrNull(partyBin)
         .. ',"battle":'

@@ -3,10 +3,12 @@ import type {
   DecodedPartyPokemon,
   LevelCapMilestoneChoice,
   LevelCapOverride,
-  LevelCapRule,
   LevelCapViolation,
   LiveLevelCapView,
 } from "./core.ts";
+import { formatLevelCapRuleLabel, levelCapRulesEqual, type LevelCapRule } from "./rules.ts";
+
+export { formatLevelCapRuleLabel, levelCapRulesEqual };
 
 export interface BossMilestoneDefinition {
   readonly id: string;
@@ -23,46 +25,6 @@ export interface BossMilestoneDefinition {
 export interface LiveBossProgress {
   readonly badges: number;
   readonly bossProgressMask: number;
-}
-
-export function levelCapRulesEqual(
-  a: LevelCapRule | undefined,
-  b: LevelCapRule | undefined,
-): boolean {
-  if (a === b) return true;
-  if (!a || !b || a.kind !== b.kind) return false;
-  switch (a.kind) {
-    case "none":
-      return true;
-    case "flat":
-      return b.kind === "flat" && a.offset === b.offset;
-    case "ace_plus_rest":
-      return (
-        b.kind === "ace_plus_rest" &&
-        a.aceCount === b.aceCount &&
-        a.aceOffset === b.aceOffset &&
-        a.restOffset === b.restOffset
-      );
-    default:
-      return false;
-  }
-}
-
-export function formatLevelCapRuleLabel(rule: LevelCapRule): string {
-  switch (rule.kind) {
-    case "none":
-      return "Off";
-    case "flat":
-      if (rule.offset === 0) return "Standard Hardcore";
-      return rule.offset < 0 ? `Hardcore (${rule.offset})` : `Relaxed (+${rule.offset})`;
-    case "ace_plus_rest":
-      if (rule.aceCount === 1 && rule.aceOffset === 0 && rule.restOffset === -2) {
-        return "Adjusted Hardcore";
-      }
-      return `Ace ×${rule.aceCount} (${rule.aceOffset >= 0 ? `+${rule.aceOffset}` : rule.aceOffset}) / Rest (${rule.restOffset >= 0 ? `+${rule.restOffset}` : rule.restOffset})`;
-    default:
-      return "Off";
-  }
 }
 
 export function formatLevelCapRuleSummary(rule: LevelCapRule, capLevel: number | null): string {

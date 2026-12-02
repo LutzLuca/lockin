@@ -1,6 +1,6 @@
 import {
+  DEFAULT_RUN_RULES,
   DEFAULT_SYNC_SERVER_URL,
-  LEVEL_CAP_RULE_ADJUSTED_HARDCORE,
   formatGameDisplayName,
   type AttemptStatus,
   type AttemptTrackerView,
@@ -11,20 +11,18 @@ import {
   type LiveSessionStatus,
   type PlayerCorrectionPayload,
   type RomIdentity,
+  type RulePresetRecord,
+  type RunRules,
+  type SaveRulePresetInput,
   type SoulLinkRoomSnapshot,
   type ToolSettings,
   type ToolStatus,
 } from "@lockin/domain";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BagEditorDrawer } from "./bag-editor-drawer.tsx";
-import {
-  LEVEL_CAP_PRESETS,
-  formatCustomLevelCapOption,
-  matchLevelCapPresetId,
-  resolveLevelCapPresetRule,
-} from "./level-cap-presets.ts";
 import { LiveStatePanel } from "./live-state-panel.tsx";
 import { RoomSetupForm } from "./room-setup-form.tsx";
+import { RulesModal, RulesSummaryBar } from "./rules-modal.tsx";
 import { SoulLinkPanel } from "./soul-link-panel.tsx";
 import { TrackerPanel } from "./tracker-panel.tsx";
 
@@ -55,12 +53,11 @@ export function App() {
     javaPath: "java",
     syncServerUrl: DEFAULT_SYNC_SERVER_URL,
     hideUnseenTrainerPokemon: true,
-    defaultBattleStyleSet: true,
-    levelCapRule: LEVEL_CAP_RULE_ADJUSTED_HARDCORE,
   });
   const [syncUrlDraft, setSyncUrlDraft] = useState(DEFAULT_SYNC_SERVER_URL);
   const [toolStatus, setToolStatus] = useState<ToolStatus | null>(null);
   const [challenges, setChallenges] = useState<readonly ChallengeWithAttempts[]>([]);
+  const [rulePresets, setRulePresets] = useState<readonly RulePresetRecord[]>([]);
   const [syncRooms, setSyncRooms] = useState<readonly SoulLinkRoomSnapshot[]>([]);
   const [workspace, setWorkspace] = useState<Workspace | null>(null);
   const [livePane, setLivePane] = useState<LivePane | null>(null);
@@ -84,6 +81,9 @@ export function App() {
   const [newRomPath, setNewRomPath] = useState("");
   const [newRomInfo, setNewRomInfo] = useState<RomIdentity | null>(null);
   const [newPresetPath, setNewPresetPath] = useState<string | null>(null);
+  const [newRules, setNewRules] = useState<RunRules>(() => ({ ...DEFAULT_RUN_RULES }));
+  const [newRulesModalOpen, setNewRulesModalOpen] = useState(false);
+  const [editingChallengeRulesId, setEditingChallengeRulesId] = useState<string | null>(null);
   const [randomizeFirst, setRandomizeFirst] = useState(true);
 
   const romInspectSeq = useRef(0);
@@ -135,19 +135,72 @@ export function App() {
     [api],
   );
 
+  const handleSetE4ItemsUsed = useCallback(
+    async (count: number) => {
+      if (!api || !activeSessionAttemptId) return;
+      setError(null);
+      try {
+        await api.applyPlayerCorrection(activeSessionAttemptId, {
+          type: "player_correction",
+          action: "set_e4_items_used",
+          count,
+        });
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [api, activeSessionAttemptId],
+  );
+
+  const handleSaveRulePreset = useCallback(
+    async (input: SaveRulePresetInput): Promise<RulePresetRecord | null> => {
+      if (!api) return null;
+      setError(null);
+      try {
+        const saved = await api.saveRulePreset(input);
+        const list = await api.listRulePresets();
+        setRulePresets(list);
+        return saved;
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+        return null;
+      }
+    },
+    [api],
+  );
+
+  const handleDeleteRulePreset = useCallback(
+    async (id: string): Promise<boolean> => {
+      if (!api) return false;
+      setError(null);
+      try {
+        await api.deleteRulePreset(id);
+        const list = await api.listRulePresets();
+        setRulePresets(list);
+        return true;
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+        return false;
+      }
+    },
+    [api],
+  );
+
   const refreshData = useCallback(async () => {
     if (!api) return;
     const startSyncSeq = syncPushSeq.current;
-    const [s, ts, ch, rooms] = await Promise.all([
+    const [s, ts, ch, presets, rooms] = await Promise.all([
       api.getSettings(),
       api.checkToolStatus(),
       api.listChallenges(),
+      api.listRulePresets(),
       api.listSyncRooms(),
     ]);
     setSettings(s);
     setSyncUrlDraft(s.syncServerUrl ?? DEFAULT_SYNC_SERVER_URL);
     setToolStatus(ts);
     setChallenges(ch);
+    setRulePresets(presets);
     if (syncPushSeq.current === startSyncSeq) {
       setSyncRooms(rooms);
     }
@@ -387,11 +440,13 @@ export function App() {
         romPath: newRomPath,
         presetPath: newPresetPath,
         randomizeFirstAttempt: randomizeFirst && Boolean(newPresetPath),
+        rules: newRules,
       });
       setNewName("");
       setNewRomPath("");
       setNewRomInfo(null);
       setNewPresetPath(null);
+      setNewRules({ ...DEFAULT_RUN_RULES });
     });
   };
 
@@ -691,6 +746,10 @@ export function App() {
               sessionState={session.state}
               hasMemoryProfile={Boolean(session.memoryProfile)}
               liveState={liveState}
+              activeRules={activeTracker?.activeRules}
+              e4ItemsUsed={activeTracker?.e4ItemsUsed}
+              e4GauntletActive={activeTracker?.e4GauntletActive}
+              onSetE4ItemsUsed={session.attemptId ? handleSetE4ItemsUsed : undefined}
               encounterHint={activeTracker?.liveEncounterHint}
               levelCap={activeTracker?.levelCap}
               onSetLevelCapOverride={session.attemptId ? handleSetLevelCapOverride : undefined}
@@ -730,7 +789,10 @@ export function App() {
                 key={`${room.roomId}:${room.activeRunNumber}`}
                 snapshot={room}
                 localAttempts={challenges.find((c) => c.id === room.challengeId)?.attempts ?? []}
+                rulePresets={rulePresets}
                 busy={Boolean(busy)}
+                onSaveRulePreset={handleSaveRulePreset}
+                onDeleteRulePreset={handleDeleteRulePreset}
                 onBindAttempt={(runNumber, attemptId) =>
                   runAction("Binding attempt to Soul Link run...", async () => {
                     await api.bindSyncAttempt({ roomId: room.roomId, runNumber, attemptId });
@@ -745,9 +807,9 @@ export function App() {
                     });
                   })
                 }
-                onUpdateRules={(rules) =>
+                onUpdateRules={(rules, applyMode) =>
                   runAction("Updating Soul Link rules...", async () => {
-                    await api.updateSyncRules({ roomId: room.roomId, rules });
+                    await api.updateSyncRules({ roomId: room.roomId, rules, applyMode });
                   })
                 }
                 onApplyOverride={(runNumber, override) =>
@@ -935,61 +997,6 @@ export function App() {
             />
             Hide unseen trainer Pokémon in battle overlay (show &ldquo;?&rdquo; until sent out)
           </label>
-
-          <label className="mt-2 flex items-center gap-2 rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2 text-xs text-slate-300">
-            <input
-              type="checkbox"
-              disabled={Boolean(busy)}
-              checked={settings.defaultBattleStyleSet ?? true}
-              onChange={(e) =>
-                void runAction("Saving default battle style preference...", async () => {
-                  await api.saveSettings({
-                    ...settings,
-                    defaultBattleStyleSet: e.target.checked,
-                  });
-                })
-              }
-            />
-            Default new runs to Battle Style: Set (applied automatically once on entering the
-            overworld)
-          </label>
-
-          <div className="mt-2 flex flex-wrap items-center gap-2 rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2 text-xs text-slate-300">
-            <span className="font-semibold text-slate-300">Solo Level Cap Rule</span>
-            <select
-              aria-label="Solo level cap rule"
-              disabled={Boolean(busy)}
-              value={matchLevelCapPresetId(
-                settings.levelCapRule ?? LEVEL_CAP_RULE_ADJUSTED_HARDCORE,
-              )}
-              onChange={(e) => {
-                const nextRule = resolveLevelCapPresetRule(e.target.value);
-                if (!nextRule) return;
-                void runAction("Saving level cap rule...", async () => {
-                  await api.saveSettings({
-                    ...settings,
-                    levelCapRule: nextRule,
-                  });
-                });
-              }}
-              className="rounded border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs text-slate-100"
-            >
-              {matchLevelCapPresetId(settings.levelCapRule ?? LEVEL_CAP_RULE_ADJUSTED_HARDCORE) ===
-                "__custom__" && (
-                <option value="__custom__">
-                  {formatCustomLevelCapOption(settings.levelCapRule)}
-                </option>
-              )}
-              {LEVEL_CAP_PRESETS.map((preset) => (
-                <option key={preset.id} value={preset.id}>
-                  {preset.label}
-                </option>
-              ))}
-            </select>
-            <span className="text-[11px] text-slate-500">
-              Used for solo runs (Soul Link runs follow the room&apos;s rule).
-            </span>
-          </div>
         </section>
 
         <section
@@ -1076,6 +1083,12 @@ export function App() {
                     Create Challenge
                   </button>
                 </div>
+                <RulesSummaryBar
+                  rules={newRules}
+                  includeSoulLink={newMode === "soul_link"}
+                  disabled={Boolean(busy)}
+                  onConfigure={() => setNewRulesModalOpen(true)}
+                />
               </div>
             </div>
           </details>
@@ -1125,6 +1138,16 @@ export function App() {
                             {isRoomSetupOpen ? "Cancel Room" : "Create / Join Room"}
                           </button>
                         )}
+                        {(!room || ch.mode === "solo") && (
+                          <button
+                            type="button"
+                            disabled={Boolean(busy)}
+                            onClick={() => setEditingChallengeRulesId(ch.id)}
+                            className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800 disabled:opacity-40"
+                          >
+                            Rules
+                          </button>
+                        )}
                         <button
                           type="button"
                           disabled={Boolean(busy)}
@@ -1144,8 +1167,12 @@ export function App() {
                       <RoomSetupForm
                         challengeId={ch.id}
                         defaultRoomName={ch.name}
+                        initialRules={ch.rules}
                         latestAttemptId={latestAttempt?.id ?? null}
+                        rulePresets={rulePresets}
                         busy={Boolean(busy)}
+                        onSaveRulePreset={handleSaveRulePreset}
+                        onDeleteRulePreset={handleDeleteRulePreset}
                         onCreate={(input) =>
                           runAction("Creating Soul Link room...", async () => {
                             const createdRoom = await api.createSyncRoom(input);
@@ -1249,6 +1276,59 @@ export function App() {
           )}
         </section>
       </main>
+
+      {newRulesModalOpen && (
+        <RulesModal
+          title="New Challenge Rules"
+          mode={newMode}
+          initialRules={newRules}
+          presets={rulePresets}
+          busy={Boolean(busy)}
+          onSavePreset={handleSaveRulePreset}
+          onDeletePreset={handleDeleteRulePreset}
+          onApply={(rules) => {
+            setNewRules(rules);
+            setNewRulesModalOpen(false);
+          }}
+          onClose={() => setNewRulesModalOpen(false)}
+        />
+      )}
+
+      {editingChallengeRulesId &&
+        (() => {
+          const ch = challenges.find((c) => c.id === editingChallengeRulesId);
+          if (!ch) return null;
+          const activeAttemptForCh =
+            session?.challengeId === ch.id && session.attemptId
+              ? session.attemptId
+              : (ch.attempts[0]?.id ?? null);
+          return (
+            <RulesModal
+              title={`Rules — ${ch.name}`}
+              mode={ch.mode}
+              initialRules={ch.rules}
+              presets={rulePresets}
+              showApplyMode={Boolean(activeAttemptForCh)}
+              busy={Boolean(busy)}
+              onSavePreset={handleSaveRulePreset}
+              onDeletePreset={handleDeleteRulePreset}
+              onApply={async (rules, applyMode) => {
+                const ok = await runAction("Updating challenge rules...", async () => {
+                  await api.updateChallengeRules({
+                    challengeId: ch.id,
+                    rules,
+                    applyMode,
+                    attemptId: activeAttemptForCh,
+                  });
+                });
+                if (ok) {
+                  setEditingChallengeRulesId(null);
+                }
+              }}
+              onClose={() => setEditingChallengeRulesId(null)}
+            />
+          );
+        })()}
     </div>
   );
 }

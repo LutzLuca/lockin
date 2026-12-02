@@ -8,14 +8,17 @@ import {
   CreateAttemptInputSchema,
   CreateChallengeInputSchema,
   CreateSyncRoomInputSchema,
+  DeleteRulePresetInputSchema,
   FilePickerKindSchema,
   JoinSyncRoomInputSchema,
   LeaveSyncRoomInputSchema,
   NonEmptyStringSchema,
+  SaveRulePresetInputSchema,
   SetAttemptLevelCapOverrideInputSchema,
   SetAttemptStatusInputSchema,
   StartSyncRunInputSchema,
   ToolSettingsSchema,
+  UpdateChallengeRulesInputSchema,
   UpdateSyncRulesInputSchema,
   type FilePickerKind,
 } from "@lockin/domain";
@@ -98,6 +101,9 @@ const decodeToolSettings = Schema.decodeUnknownSync(ToolSettingsSchema);
 const decodeNonEmptyString = Schema.decodeUnknownSync(NonEmptyStringSchema);
 const decodeBoolean = Schema.decodeUnknownSync(Schema.Boolean);
 const decodeCreateChallenge = Schema.decodeUnknownSync(CreateChallengeInputSchema);
+const decodeUpdateChallengeRules = Schema.decodeUnknownSync(UpdateChallengeRulesInputSchema);
+const decodeSaveRulePreset = Schema.decodeUnknownSync(SaveRulePresetInputSchema);
+const decodeDeleteRulePreset = Schema.decodeUnknownSync(DeleteRulePresetInputSchema);
 const decodeCreateAttempt = Schema.decodeUnknownSync(CreateAttemptInputSchema);
 const decodeSetAttemptStatus = Schema.decodeUnknownSync(SetAttemptStatusInputSchema);
 const decodeSetAttemptLevelCapOverride = Schema.decodeUnknownSync(
@@ -156,6 +162,16 @@ function registerIpcHandlers(): void {
   handleIpc("lockin:listChallenges", () => getService().listChallenges());
   handleIpc("lockin:createChallenge", (_event, rawInput: unknown) =>
     getService().createChallenge(decodeCreateChallenge(rawInput)),
+  );
+  handleIpc("lockin:updateChallengeRules", (_event, rawInput: unknown) =>
+    getService().updateChallengeRules(decodeUpdateChallengeRules(rawInput)),
+  );
+  handleIpc("lockin:listRulePresets", () => getService().listRulePresets());
+  handleIpc("lockin:saveRulePreset", (_event, rawInput: unknown) =>
+    getService().saveRulePreset(decodeSaveRulePreset(rawInput)),
+  );
+  handleIpc("lockin:deleteRulePreset", (_event, rawInput: unknown) =>
+    getService().deleteRulePreset(decodeDeleteRulePreset(rawInput).id),
   );
   handleIpc("lockin:createAttempt", (_event, rawInput: unknown) => {
     const { challengeId, randomize } = decodeCreateAttempt(rawInput);

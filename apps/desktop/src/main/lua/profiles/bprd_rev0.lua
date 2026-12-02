@@ -311,6 +311,39 @@ return function(host)
     return total
   end
 
+  local function isE4GauntletActive(bossProgressMask)
+    return math.floor(bossProgressMask / 128) % 2 == 1
+      and math.floor(bossProgressMask / 2048) % 2 == 0
+  end
+
+  -- Counts out-of-battle healing/status/PP medicine (13..38, 44..45) and healing berries (133..147);
+  -- explicitly excludes Rare Candy (68), vitamins, X-items, TMs, and Poké Balls.
+  local function readE4HealingItemCount(saveLayout)
+    local keyLo = saveLayout.keyLo
+    local total = 0
+    local itemsPocket = saveLayout.sb1 + 0x310
+    for i = 0, 41 do
+      local itemId = gr16(itemsPocket + i * 4) or 0
+      if (itemId >= 13 and itemId <= 38) or itemId == 44 or itemId == 45 then
+        local qty = bxor16(gr16(itemsPocket + i * 4 + 2) or 0, keyLo)
+        if qty >= 1 and qty <= 999 then
+          total = total + qty
+        end
+      end
+    end
+    local berriesPocket = saveLayout.sb1 + 0x54C
+    for i = 0, 42 do
+      local itemId = gr16(berriesPocket + i * 4) or 0
+      if itemId >= 133 and itemId <= 147 then
+        local qty = bxor16(gr16(berriesPocket + i * 4 + 2) or 0, keyLo)
+        if qty >= 1 and qty <= 999 then
+          total = total + qty
+        end
+      end
+    end
+    return total
+  end
+
   local function hasActiveTask(targetFuncs)
     for i = 0, 15 do
       local base = BPRD_TASKS_ADDR + i * 0x28
@@ -570,6 +603,7 @@ return function(host)
     local inOverworld = fieldActive and isOverworldCb and not isBattleCb and not teachyTvActive and not helpActive
     local tid, sid, badges, bossProgressMask = 0, 0, 0, 0
     local hasPokeballs = nil
+    local e4HealingItemCount = nil
     local mapGroup, mapNum, posX, posY = 0, 0, 0, 0
     local partyCount = 0
     local partyHash = ""
@@ -617,6 +651,9 @@ return function(host)
         else
           bprdLatchedOutcome = 0
           bprdBattleOutcomeArmed = false
+          if not teachyTvActive and isE4GauntletActive(bossProgressMask) then
+            e4HealingItemCount = readE4HealingItemCount(liveSave)
+          end
         end
       else
         bprdLatchedOutcome = 0
@@ -638,6 +675,7 @@ return function(host)
       tostring(badges),
       tostring(bossProgressMask),
       hasPokeballs == nil and "n" or (hasPokeballs and "1" or "0"),
+      e4HealingItemCount == nil and "n" or tostring(e4HealingItemCount),
       tostring(partyCount),
       partyHash,
       battleKey,
@@ -750,6 +788,8 @@ return function(host)
         .. locJson
         .. ',"hasPokeballs":'
         .. hasBallsJson
+        .. ',"e4HealingItemCount":'
+        .. (e4HealingItemCount ~= nil and tostring(e4HealingItemCount) or "null")
         .. ',"partyCount":'
         .. tostring(partyCount)
         .. ',"partyB64":'

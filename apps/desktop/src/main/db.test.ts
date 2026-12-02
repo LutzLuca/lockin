@@ -1,6 +1,10 @@
 import { SqliteClient } from "@effect/sql-sqlite-node";
 import { describe, expect, it } from "@effect/vitest";
-import { LEVEL_CAP_RULE_ADJUSTED_HARDCORE, LEVEL_CAP_RULE_OFF } from "@lockin/domain";
+import {
+  DEFAULT_RUN_RULES,
+  LEVEL_CAP_RULE_ADJUSTED_HARDCORE,
+  LEVEL_CAP_RULE_OFF,
+} from "@lockin/domain";
 import { Effect, Layer } from "effect";
 import { LockinDb } from "./db.ts";
 
@@ -66,6 +70,7 @@ describe("LockinDb (Effect SqlSchema)", () => {
             baseRomPath: "C:\\ROMs\\firered.gba",
             baseRomSha256: "abc123",
             presetPath: "C:\\Presets\\fr.rnqs",
+            rules: { ...DEFAULT_RUN_RULES, dupesMode: "branch", maxLegendariesInParty: 2 },
             createdAtMs: now,
             updatedAtMs: now,
           },
@@ -155,6 +160,33 @@ describe("LockinDb (Effect SqlSchema)", () => {
         expect(loaded).toHaveLength(2);
         expect(loaded[0]?.payload.type).toBe("challenge_started");
         expect(loaded[1]?.payload.type).toBe("player_correction");
+
+        expect(challenges[0]?.rules.dupesMode).toBe("branch");
+        expect(att1?.initialRules.maxLegendariesInParty).toBe(2);
+
+        yield* db.updateChallengeRules(
+          "ch-1",
+          { ...DEFAULT_RUN_RULES, maxEncounterAttempts: null, maxFossils: 2 },
+          now + 3000,
+        );
+        const updatedCh = yield* db.getChallengeById("ch-1");
+        expect(updatedCh?.rules.maxEncounterAttempts).toBeNull();
+        expect(updatedCh?.rules.maxFossils).toBe(2);
+
+        yield* db.saveRulePreset({
+          id: "preset-1",
+          name: "My BW2 Trio",
+          rules: { ...DEFAULT_RUN_RULES, dupesMode: "branch", maxLegendariesInParty: 2 },
+          createdAtMs: now + 3100,
+          updatedAtMs: now + 3100,
+        });
+        const presets = yield* db.listRulePresets();
+        expect(presets).toHaveLength(1);
+        expect(presets[0]?.name).toBe("My BW2 Trio");
+        expect(presets[0]?.rules.dupesMode).toBe("branch");
+
+        yield* db.deleteRulePreset("preset-1");
+        expect(yield* db.listRulePresets()).toHaveLength(0);
       }).pipe(Effect.provide(TestDbLayer)),
   );
 });

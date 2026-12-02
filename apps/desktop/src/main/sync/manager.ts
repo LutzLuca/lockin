@@ -4,6 +4,7 @@ import {
   LEVEL_CAP_RULE_OFF,
   formatCanonicalAreaKey,
   normalizeRoomCode,
+  normalizeRunRules,
   type ApplySoulLinkOverrideInput,
   type AreaChoice,
   type AttemptEventRecord,
@@ -16,6 +17,7 @@ import {
   type MemberPresence,
   type MemberTelemetry,
   type RoomJoinResponse,
+  type RunRules,
   type SoulLinkBattleGraceRecord,
   type SoulLinkRoomSnapshot,
   type StartSyncRunInput,
@@ -52,6 +54,7 @@ export interface ActiveLiveContext {
   readonly liveState: LiveGameState | null;
   readonly romProfile: GameRomProfile | null;
   readonly activeBattleId: string | null;
+  readonly overLevelCapInstanceKeys?: readonly string[];
   readonly resolveAreaName: (areaKey: string) => string | null;
   readonly knownAreas: readonly AreaChoice[];
 }
@@ -145,6 +148,9 @@ function buildTelemetryFromLive(
         statusConditions: [...mon.statusConditions],
       };
     }),
+    ...(ctx.overLevelCapInstanceKeys && ctx.overLevelCapInstanceKeys.length > 0
+      ? { overLevelCapInstanceKeys: ctx.overLevelCapInstanceKeys.slice(0, 6) }
+      : {}),
     updatedAtMs: live.updatedAtMs,
   };
 }
@@ -222,22 +228,36 @@ export class SoulLinkManager {
     };
   }
 
-  hasStarterRareCandiesRuleForAttempt(attemptId: string): boolean {
+  getEffectiveRulesForAttempt(attemptId: string): {
+    readonly boundToRoom: boolean;
+    readonly rules: RunRules | null;
+  } {
     const snap = this.#findSnapshotBoundTo(attemptId);
-    return snap?.projected.rules.starterRareCandies === true;
+    if (!snap) {
+      return { boundToRoom: false, rules: null };
+    }
+    return {
+      boundToRoom: true,
+      rules: normalizeRunRules(snap.projected.rules),
+    };
+  }
+
+  hasStarterRareCandiesRuleForAttempt(attemptId: string): boolean {
+    const resolved = this.getEffectiveRulesForAttempt(attemptId);
+    return resolved.rules?.starterRareCandies === true;
   }
 
   getLevelCapRuleForAttempt(attemptId: string): {
     readonly boundToRoom: boolean;
     readonly rule: LevelCapRule;
   } {
-    const snap = this.#findSnapshotBoundTo(attemptId);
-    if (!snap) {
+    const resolved = this.getEffectiveRulesForAttempt(attemptId);
+    if (!resolved.boundToRoom || !resolved.rules) {
       return { boundToRoom: false, rule: LEVEL_CAP_RULE_OFF };
     }
     return {
       boundToRoom: true,
-      rule: snap.projected.rules.levelCapRule ?? LEVEL_CAP_RULE_OFF,
+      rule: resolved.rules.levelCapRule,
     };
   }
 
@@ -603,7 +623,7 @@ export class SoulLinkManager {
 
   updateRules(input: UpdateSyncRulesInput): Promise<SoulLinkRoomSnapshot> {
     return this.#mutateRoom(input.roomId, async (rt) => {
-      await rt.connection.updateRules(input.rules);
+      await rt.connection.updateRules(input.rules, input.applyMode);
     });
   }
 

@@ -254,6 +254,11 @@ describe("projectAttemptState", () => {
     expect(postView.areaSlots[0]?.status).toBe("failed");
     expect(postView.areaSlots[0]?.failedEncounter?.speciesId).toBe(396);
     expect(postView.excludedFamilyRootIds).toEqual([393, 396]);
+
+    const caughtOnlyView = projectAttemptState("attempt-1", events, {
+      rules: { failedEncounterExcludesSpecies: false },
+    });
+    expect(caughtOnlyView.excludedFamilyRootIds).toEqual([393]);
   });
 
   it("handles whole-family dupes rerolls, eligible failed exclusions, and grinding isolation", () => {
@@ -352,7 +357,9 @@ describe("projectAttemptState", () => {
       ),
     ];
 
-    const view = projectAttemptState("attempt-1", events);
+    const view = projectAttemptState("attempt-1", events, {
+      rules: { failedEncounterExcludesSpecies: true },
+    });
     const route202 = view.areaSlots.find((s) => s.areaKey === "loc:17");
     const route203 = view.areaSlots.find((s) => s.areaKey === "loc:18");
 
@@ -455,7 +462,9 @@ describe("projectAttemptState", () => {
       }),
     ];
 
-    const view = projectAttemptState("attempt-1", events);
+    const view = projectAttemptState("attempt-1", events, {
+      rules: { shinyClause: "route_alternative" },
+    });
     const wildSlot = view.areaSlots.find((s) => s.slotKey === "loc:50:wild:0");
     const staticSlot = view.areaSlots.find((s) => s.slotKey === "loc:50:static:0");
 
@@ -880,7 +889,9 @@ describe("projectAttemptState", () => {
     expect(viewBeforeFail.areaSlots[0]?.extraPokemonIds).toEqual(["mon-dup-pichu"]);
     expect(viewBeforeFail.warnings.some((w) => w.code === "duplicate_family_capture")).toBe(true);
 
-    const finalView = projectAttemptState("attempt-1", events);
+    const finalView = projectAttemptState("attempt-1", events, {
+      rules: { shinyClause: "route_alternative" },
+    });
     const route202 = finalView.areaSlots.find((s) => s.areaKey === "loc:17");
     expect(route202?.status).toBe("open");
     expect(route202?.primaryPokemonId).toBeNull();
@@ -1162,5 +1173,539 @@ describe("projectAttemptState", () => {
     expect(offlineView.pokemon[0]?.areaName).toBe("ALABASTIA");
     expect(platinumViewerView.pokemon[0]?.areaKey).toBe("frlg:loc:88");
     expect(platinumViewerView.pokemon[0]?.areaName).toBe("ALABASTIA");
+  });
+
+  it("closes a route when maxEncounterAttempts is exhausted on dupes, and supports infinite rerolls", () => {
+    nextSeq = 1;
+    const events: AttemptEventRecord[] = [
+      makeEvent({
+        type: "challenge_started",
+        trigger: "pokeballs_obtained",
+        areaKey: "loc:16",
+        areaName: "Route 201",
+      }),
+      makeEvent({
+        type: "pokemon_obtained",
+        pokemonId: "mon-starly",
+        identityKey: "11:1",
+        instanceKey: "11:1:0",
+        speciesId: 396,
+        speciesName: "STARALILI",
+        nickname: "STARALILI",
+        displayName: "STARALILI",
+        isShiny: false,
+        isEgg: false,
+        metLocationId: 16,
+        metLocationName: "Route 201",
+        eggLocationId: 0,
+        eggLocationName: null,
+        originKind: "wild_capture",
+        areaKey: "loc:16",
+        areaName: "Route 201",
+        sourcePokemonId: null,
+        sourceSpeciesId: null,
+        linkedEncounterEventId: null,
+      }),
+      ...[1, 2, 3].map((n) =>
+        makeEvent({
+          type: "encounter_resolved",
+          areaKey: "loc:17",
+          areaName: "Route 202",
+          mapHeaderId: 356,
+          locationId: 17,
+          encounterKind: "wild",
+          speciesId: 396,
+          speciesName: "STARALILI",
+          level: 3 + n,
+          isShiny: false,
+          outcome: "fled",
+          caughtPokemonId: null,
+        }),
+      ),
+    ];
+
+    const viewAfter2 = projectAttemptState("att-1", events.slice(0, 4), {
+      rules: { maxEncounterAttempts: 3 },
+    });
+    expect(viewAfter2.areaSlots.find((s) => s.areaKey === "loc:17")?.status).toBe("open");
+    expect(viewAfter2.areaSlots.find((s) => s.areaKey === "loc:17")?.rerolls).toHaveLength(2);
+
+    const viewAfter3 = projectAttemptState("att-1", events, {
+      rules: { maxEncounterAttempts: 3 },
+    });
+    expect(viewAfter3.areaSlots.find((s) => s.areaKey === "loc:17")?.status).toBe("failed");
+    expect(viewAfter3.areaSlots.find((s) => s.areaKey === "loc:17")?.rerolls).toHaveLength(3);
+
+    const viewInfinite = projectAttemptState("att-1", events, {
+      rules: { maxEncounterAttempts: null },
+    });
+    expect(viewInfinite.areaSlots.find((s) => s.areaKey === "loc:17")?.status).toBe("open");
+    expect(viewInfinite.areaSlots.find((s) => s.areaKey === "loc:17")?.rerolls).toHaveLength(3);
+  });
+
+  it("handles Shiny Joker without consuming open routes, Static dupes exemption, maxFossils, Legendaries, and E4 item cap", () => {
+    nextSeq = 1;
+    const events: AttemptEventRecord[] = [
+      makeEvent({
+        type: "challenge_started",
+        trigger: "pokeballs_obtained",
+        areaKey: "loc:16",
+        areaName: "Route 201",
+      }),
+      makeEvent({
+        type: "pokemon_obtained",
+        pokemonId: "mon-pika-1",
+        identityKey: "10:1",
+        instanceKey: "10:1:0",
+        speciesId: 25,
+        speciesName: "PIKACHU",
+        nickname: "PIKACHU",
+        displayName: "PIKACHU",
+        isShiny: false,
+        isEgg: false,
+        metLocationId: 16,
+        metLocationName: "Route 201",
+        eggLocationId: 0,
+        eggLocationName: null,
+        originKind: "wild_capture",
+        areaKey: "loc:16",
+        areaName: "Route 201",
+        sourcePokemonId: null,
+        sourceSpeciesId: null,
+        linkedEncounterEventId: null,
+      }),
+      makeEvent({
+        type: "pokemon_obtained",
+        pokemonId: "mon-shiny-joker",
+        identityKey: "20:1",
+        instanceKey: "20:1:0",
+        speciesId: 399,
+        speciesName: "BIDIZA",
+        nickname: "GOLD",
+        displayName: "GOLD",
+        isShiny: true,
+        isEgg: false,
+        metLocationId: 17,
+        metLocationName: "Route 202",
+        eggLocationId: 0,
+        eggLocationName: null,
+        originKind: "wild_capture",
+        areaKey: "loc:17",
+        areaName: "Route 202",
+        sourcePokemonId: null,
+        sourceSpeciesId: null,
+        linkedEncounterEventId: null,
+      }),
+      makeEvent({
+        type: "pokemon_obtained",
+        pokemonId: "mon-pika-static",
+        identityKey: "30:1",
+        instanceKey: "30:1:0",
+        speciesId: 25,
+        speciesName: "PIKACHU",
+        nickname: "STATIC",
+        displayName: "STATIC",
+        isShiny: false,
+        isEgg: false,
+        metLocationId: 18,
+        metLocationName: "Route 203",
+        eggLocationId: 0,
+        eggLocationName: null,
+        originKind: "static_capture",
+        areaKey: "loc:18",
+        areaName: "Route 203",
+        sourcePokemonId: null,
+        sourceSpeciesId: null,
+        linkedEncounterEventId: null,
+      }),
+      makeEvent({
+        type: "pokemon_obtained",
+        pokemonId: "mon-fossil-1",
+        identityKey: "40:1",
+        instanceKey: "40:1:0",
+        speciesId: 138,
+        speciesName: "AMONITAS",
+        nickname: "F1",
+        displayName: "F1",
+        isShiny: false,
+        isEgg: false,
+        metLocationId: 10,
+        metLocationName: "Erzelingen",
+        eggLocationId: 0,
+        eggLocationName: null,
+        originKind: "unclassified",
+        areaKey: "loc:10",
+        areaName: "Erzelingen",
+        sourcePokemonId: null,
+        sourceSpeciesId: null,
+        linkedEncounterEventId: null,
+      }),
+      makeEvent({
+        type: "player_correction",
+        action: "classify_pokemon",
+        pokemonId: "mon-fossil-1",
+        slotKind: "fossil",
+        areaKey: "loc:10",
+        areaName: "Erzelingen",
+        ignore: false,
+      }),
+      makeEvent({
+        type: "pokemon_obtained",
+        pokemonId: "mon-fossil-2",
+        identityKey: "41:1",
+        instanceKey: "41:1:0",
+        speciesId: 140,
+        speciesName: "KABUTO",
+        nickname: "F2",
+        displayName: "F2",
+        isShiny: false,
+        isEgg: false,
+        metLocationId: 10,
+        metLocationName: "Erzelingen",
+        eggLocationId: 0,
+        eggLocationName: null,
+        originKind: "unclassified",
+        areaKey: "loc:10",
+        areaName: "Erzelingen",
+        sourcePokemonId: null,
+        sourceSpeciesId: null,
+        linkedEncounterEventId: null,
+      }),
+      makeEvent({
+        type: "player_correction",
+        action: "classify_pokemon",
+        pokemonId: "mon-fossil-2",
+        slotKind: "fossil",
+        areaKey: "loc:10",
+        areaName: "Erzelingen",
+        ignore: false,
+      }),
+      makeEvent({
+        type: "e4_item_used",
+        count: 16,
+        areaKey: "loc:99",
+        areaName: "Pokémon-Liga",
+      }),
+    ];
+
+    const liveWithDupesAndLegis = {
+      profile: "cpud_rev0" as const,
+      epoch: 1,
+      seq: 10,
+      frame: 100,
+      updatedAtMs: 5000,
+      scene: "overworld" as const,
+      trainer: { tid: 1, sid: 1, badges: 0xff, badgeCount: 8, bossProgressMask: 1 << 14 },
+      location: { mapHeaderId: 1, locationId: 99, name: "Pokémon-Liga", settled: true },
+      hasPokeballs: true,
+      party: [
+        {
+          slot: 0,
+          identityKey: "10:1",
+          instanceKey: "10:1:0",
+          pid: 1,
+          otId: 1,
+          speciesId: 25,
+          speciesName: "PIKACHU",
+          nickname: "PIKACHU",
+          displayName: "PIKACHU",
+          isNicknamed: false,
+          isEgg: false,
+          isShiny: false,
+          gender: "male" as const,
+          form: 0,
+          abilityId: 9,
+          abilityName: "Static",
+          heldItemId: 0,
+          heldItemName: null,
+          metLocationId: 16,
+          metLocationName: "Route 201",
+          eggLocationId: 0,
+          eggLocationName: null,
+          metLevel: 5,
+          originGameId: 12,
+          level: 20,
+          hp: 40,
+          maxHp: 40,
+          statusRaw: 0,
+          statusConditions: [],
+        },
+        {
+          slot: 1,
+          identityKey: "30:1",
+          instanceKey: "30:1:0",
+          pid: 2,
+          otId: 1,
+          speciesId: 25,
+          speciesName: "PIKACHU",
+          nickname: "STATIC",
+          displayName: "STATIC",
+          isNicknamed: true,
+          isEgg: false,
+          isShiny: false,
+          gender: "female" as const,
+          form: 0,
+          abilityId: 9,
+          abilityName: "Static",
+          heldItemId: 0,
+          heldItemName: null,
+          metLocationId: 18,
+          metLocationName: "Route 203",
+          eggLocationId: 0,
+          eggLocationName: null,
+          metLevel: 5,
+          originGameId: 12,
+          level: 20,
+          hp: 40,
+          maxHp: 40,
+          statusRaw: 0,
+          statusConditions: [],
+        },
+        {
+          slot: 2,
+          identityKey: "50:1",
+          instanceKey: "50:1:0",
+          pid: 3,
+          otId: 1,
+          speciesId: 150,
+          speciesName: "MEWTU",
+          nickname: "MEWTU",
+          displayName: "MEWTU",
+          isNicknamed: false,
+          isEgg: false,
+          isShiny: false,
+          gender: "genderless" as const,
+          form: 0,
+          abilityId: 46,
+          abilityName: "Pressure",
+          heldItemId: 0,
+          heldItemName: null,
+          metLocationId: 18,
+          metLocationName: "Route 203",
+          eggLocationId: 0,
+          eggLocationName: null,
+          metLevel: 70,
+          originGameId: 12,
+          level: 70,
+          hp: 200,
+          maxHp: 200,
+          statusRaw: 0,
+          statusConditions: [],
+        },
+        {
+          slot: 3,
+          identityKey: "51:1",
+          instanceKey: "51:1:0",
+          pid: 4,
+          otId: 1,
+          speciesId: 487,
+          speciesName: "GIRATINA",
+          nickname: "GIRATINA",
+          displayName: "GIRATINA",
+          isNicknamed: false,
+          isEgg: false,
+          isShiny: false,
+          gender: "genderless" as const,
+          form: 0,
+          abilityId: 46,
+          abilityName: "Pressure",
+          heldItemId: 0,
+          heldItemName: null,
+          metLocationId: 18,
+          metLocationName: "Route 203",
+          eggLocationId: 0,
+          eggLocationName: null,
+          metLevel: 47,
+          originGameId: 12,
+          level: 47,
+          hp: 200,
+          maxHp: 200,
+          statusRaw: 0,
+          statusConditions: [],
+        },
+      ],
+      boxedCount: 0,
+      currentBox: 0,
+      boxedPokemon: [],
+      battle: null,
+      warning: null,
+    };
+
+    const view = projectAttemptState("att-rules", events, {
+      rules: {
+        shinyClause: "joker",
+        exemptSpecialFromDupes: true,
+        maxFossils: 1,
+        maxLegendariesInParty: 1,
+        eliteFourOutOfBattleItemCap: 15,
+      },
+      liveState: liveWithDupesAndLegis,
+    });
+
+    expect(view.areaSlots.find((s) => s.areaKey === "loc:17")).toBeUndefined();
+    expect(
+      view.pokemon.find((m) => m.pokemonId === "mon-shiny-joker")?.assignedSlot?.slotKind,
+    ).toBe("shiny_standalone");
+    expect(view.areaSlots.find((s) => s.slotKey === "loc:18:static:0")?.primaryPokemonId).toBe(
+      "mon-pika-static",
+    );
+    expect(view.warnings.some((w) => w.code === "duplicate_family_capture")).toBe(false);
+    expect(view.warnings.some((w) => w.code === "duplicate_species_in_party")).toBe(true);
+    expect(view.fossilsClaimed).toBe(2);
+    expect(view.warnings.some((w) => w.code === "fossil_limit_exceeded")).toBe(true);
+    expect(view.warnings.some((w) => w.code === "legendary_limit_exceeded")).toBe(true);
+    expect(view.e4ItemsUsed).toBe(16);
+    expect(view.e4GauntletActive).toBe(true);
+    expect(view.warnings.some((w) => w.code === "e4_item_cap_exceeded")).toBe(true);
+  });
+
+  it("counts caught duplicates toward maxEncounterAttempts and flags duplicate gifts when exemptSpecialFromDupes is false", () => {
+    nextSeq = 1;
+    const events: AttemptEventRecord[] = [
+      makeEvent({
+        type: "challenge_started",
+        trigger: "pokeballs_obtained",
+        areaKey: "loc:16",
+        areaName: "Route 201",
+      }),
+      makeEvent({
+        type: "pokemon_obtained",
+        pokemonId: "mon-starly-1",
+        identityKey: "10:1",
+        instanceKey: "10:1:0",
+        speciesId: 396,
+        speciesName: "STARALILI",
+        nickname: "S1",
+        displayName: "S1",
+        isShiny: false,
+        isEgg: false,
+        metLocationId: 16,
+        metLocationName: "Route 201",
+        eggLocationId: 0,
+        eggLocationName: null,
+        originKind: "wild_capture",
+        areaKey: "loc:16",
+        areaName: "Route 201",
+        sourcePokemonId: null,
+        sourceSpeciesId: null,
+        linkedEncounterEventId: null,
+      }),
+      // Catch two dupe Starly on Route 202 with maxEncounterAttempts = 2 -> exhausts route!
+      makeEvent({
+        type: "pokemon_obtained",
+        pokemonId: "mon-dup-1",
+        identityKey: "11:1",
+        instanceKey: "11:1:0",
+        speciesId: 396,
+        speciesName: "STARALILI",
+        nickname: "D1",
+        displayName: "D1",
+        isShiny: false,
+        isEgg: false,
+        metLocationId: 17,
+        metLocationName: "Route 202",
+        eggLocationId: 0,
+        eggLocationName: null,
+        originKind: "wild_capture",
+        areaKey: "loc:17",
+        areaName: "Route 202",
+        sourcePokemonId: null,
+        sourceSpeciesId: null,
+        linkedEncounterEventId: null,
+      }),
+      makeEvent({
+        type: "pokemon_obtained",
+        pokemonId: "mon-dup-2",
+        identityKey: "12:1",
+        instanceKey: "12:1:0",
+        speciesId: 396,
+        speciesName: "STARALILI",
+        nickname: "D2",
+        displayName: "D2",
+        isShiny: false,
+        isEgg: false,
+        metLocationId: 17,
+        metLocationName: "Route 202",
+        eggLocationId: 0,
+        eggLocationName: null,
+        originKind: "wild_capture",
+        areaKey: "loc:17",
+        areaName: "Route 202",
+        sourcePokemonId: null,
+        sourceSpeciesId: null,
+        linkedEncounterEventId: null,
+      }),
+      // Third catch (Bidoof) on Route 202 must be an extra capture because the route already closed!
+      makeEvent({
+        type: "pokemon_obtained",
+        pokemonId: "mon-bidoof",
+        identityKey: "13:1",
+        instanceKey: "13:1:0",
+        speciesId: 399,
+        speciesName: "BIDIZA",
+        nickname: "B1",
+        displayName: "B1",
+        isShiny: false,
+        isEgg: false,
+        metLocationId: 17,
+        metLocationName: "Route 202",
+        eggLocationId: 0,
+        eggLocationName: null,
+        originKind: "wild_capture",
+        areaKey: "loc:17",
+        areaName: "Route 202",
+        sourcePokemonId: null,
+        sourceSpeciesId: null,
+        linkedEncounterEventId: null,
+      }),
+      // Duplicate gift classified as Gift when exemptSpecialFromDupes is false -> duplicate warning!
+      makeEvent({
+        type: "pokemon_obtained",
+        pokemonId: "mon-gift-dup",
+        identityKey: "14:1",
+        instanceKey: "14:1:0",
+        speciesId: 396,
+        speciesName: "STARALILI",
+        nickname: "GIFT",
+        displayName: "GIFT",
+        isShiny: false,
+        isEgg: false,
+        metLocationId: 10,
+        metLocationName: "Jubelstadt",
+        eggLocationId: 0,
+        eggLocationName: null,
+        originKind: "unclassified",
+        areaKey: "loc:10",
+        areaName: "Jubelstadt",
+        sourcePokemonId: null,
+        sourceSpeciesId: null,
+        linkedEncounterEventId: null,
+      }),
+      makeEvent({
+        type: "player_correction",
+        action: "classify_pokemon",
+        pokemonId: "mon-gift-dup",
+        slotKind: "gift",
+        areaKey: "loc:10",
+        areaName: "Jubelstadt",
+        ignore: false,
+      }),
+    ];
+
+    const view = projectAttemptState("att-cap-gift", events, {
+      rules: { maxEncounterAttempts: 2, exemptSpecialFromDupes: false },
+    });
+    const route202 = view.areaSlots.find((s) => s.areaKey === "loc:17");
+    expect(route202?.status).toBe("failed");
+    expect(route202?.primaryPokemonId).toBeNull();
+    expect(route202?.rerolls).toHaveLength(2);
+    expect(
+      view.warnings.some((w) => w.code === "extra_area_capture" && w.pokemonId === "mon-bidoof"),
+    ).toBe(true);
+    expect(
+      view.warnings.some(
+        (w) => w.code === "duplicate_family_capture" && w.pokemonId === "mon-gift-dup",
+      ),
+    ).toBe(true);
   });
 });

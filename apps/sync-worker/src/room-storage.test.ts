@@ -1,4 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
+import { DEFAULT_SOUL_LINK_RULES } from "@lockin/domain";
 import { describe, expect, it } from "vitest";
 import {
   formatRoomCode,
@@ -103,7 +104,7 @@ describe("RoomEngine SQLite state machine", () => {
     if (!created.ok) return;
     expect(created.created).toBe(true);
     expect(created.room.activeRunNumber).toBe(1);
-    expect(created.room.rules).toEqual({ sharedDupesClause: true, primaryTypeClause: false });
+    expect(created.room.rules).toEqual(DEFAULT_SOUL_LINK_RULES);
     expect(created.bindings).toHaveLength(1);
 
     // Retrying creation with the same requestId + member credentials is idempotent.

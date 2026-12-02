@@ -3,7 +3,8 @@ import { copyFile, mkdir, rm, stat } from "node:fs/promises";
 import { extname, join } from "node:path";
 import { SqliteClient } from "@effect/sql-sqlite-node";
 import {
-  LEVEL_CAP_RULE_ADJUSTED_HARDCORE,
+  DEFAULT_RUN_RULES,
+  normalizeRunRules,
   resolveLiveLevelCapView,
   type ApplyBagEditsInput,
   type ApplySoulLinkOverrideInput,
@@ -18,17 +19,20 @@ import {
   type GameSystem,
   type JoinSyncRoomInput,
   type LevelCapOverride,
-  type LevelCapRule,
   type LiveBagState,
   type LiveGameState,
   type LiveLevelCapView,
   type LiveSessionStatus,
   type PlayerCorrectionPayload,
   type RomIdentity,
+  type RulePresetRecord,
+  type RunRules,
+  type SaveRulePresetInput,
   type SoulLinkRoomSnapshot,
   type StartSyncRunInput,
   type ToolSettings,
   type ToolStatus,
+  type UpdateChallengeRulesInput,
   type UpdateSyncRulesInput,
 } from "@lockin/domain";
 import { Effect, Layer, ManagedRuntime } from "effect";
@@ -101,9 +105,10 @@ export class LockinService {
   readonly #starterCandyInFlight = new Set<string>();
   readonly #autoBattleStyle: AutoBattleStyleController;
   readonly #soulLink: SoulLinkManager;
-  #localLevelCapRule: LevelCapRule = LEVEL_CAP_RULE_ADJUSTED_HARDCORE;
-  #settingsSeq = 0;
+  #activeChallengeId: string | null = null;
+  #activeAttemptInitialRules: RunRules = DEFAULT_RUN_RULES;
   #activeLevelCapOverride: LevelCapOverride | null = null;
+  #lastOverLevelCapKey = "";
   #battleEntryEpoch: number | null = null;
   #sawNonBattleInEpoch = false;
   #battleEntryKey: string | null = null;
@@ -133,15 +138,28 @@ export class LockinService {
           this.#lastStatus.state === "connected"
             ? (this.#activeDetector?.getActiveBattleId() ?? null)
             : null,
+        overLevelCapInstanceKeys:
+          this.#lastStatus.state === "connected"
+            ? (this.#lastTrackerView?.levelCap?.violations.map((v) => v.instanceKey) ?? [])
+            : [],
         resolveAreaName: (areaKey) => resolveProfileAreaName(this.#activeRomProfile, areaKey),
         knownAreas: buildProfileKnownAreas(this.#activeRomProfile),
       }),
       onPartnerStateChanged: () => {
         this.#syncActiveDetectorWithSoulLink();
         if (this.#activeAttemptId) {
-          this.#recomputeActiveTrackerView();
+          const eff = this.#resolveEffectiveRulesForActiveAttempt(this.#activeAttemptId);
+          this.#autoBattleStyle.setDefaultEnabled(eff.rules.battleStyleSet);
+          const prevOverCapKey = this.#lastOverLevelCapKey;
+          const nextView = this.#recomputeActiveTrackerView();
+          const overCapKey =
+            nextView?.levelCap?.violations.map((v) => v.instanceKey).join(",") ?? "";
+          if (overCapKey !== prevOverCapKey) {
+            this.#soulLink.notifyLiveStateUpdated(true);
+          }
           if (this.#lastGameState) {
             this.#maybeAutoGrantStarterRareCandies(this.#activeAttemptId, this.#lastGameState);
+            this.#maybeAutoApplyDefaultBattleStyle(this.#activeAttemptId, this.#lastGameState);
           }
         }
       },
@@ -167,9 +185,50 @@ export class LockinService {
   async init(): Promise<void> {
     await mkdir(this.#dataDir, { recursive: true });
     await this.#runDb((db) => db.initSchema);
-    const settings = await this.getSettings();
-    this.#localLevelCapRule = settings.levelCapRule ?? LEVEL_CAP_RULE_ADJUSTED_HARDCORE;
     await this.#soulLink.init();
+  }
+
+  #resolveLocalEffectiveRules(
+    initialRules: RunRules,
+    events: readonly AttemptEventRecord[],
+  ): RunRules {
+    let active = normalizeRunRules(initialRules);
+    let lastRetroSeq = -1;
+    for (const ev of events) {
+      if (
+        ev.payload.type === "player_correction" &&
+        ev.payload.action === "set_rules" &&
+        ev.payload.applyMode === "retroactive"
+      ) {
+        active = normalizeRunRules(ev.payload.rules);
+        lastRetroSeq = ev.seq;
+      }
+    }
+    for (const ev of events) {
+      if (
+        ev.payload.type === "player_correction" &&
+        ev.payload.action === "set_rules" &&
+        ev.payload.applyMode === "from_now" &&
+        ev.seq > lastRetroSeq
+      ) {
+        active = normalizeRunRules(ev.payload.rules);
+      }
+    }
+    return active;
+  }
+
+  #resolveEffectiveRulesForActiveAttempt(attemptId: string): {
+    readonly source: "room" | "local";
+    readonly rules: RunRules;
+  } {
+    const roomRules = this.#soulLink.getEffectiveRulesForAttempt(attemptId);
+    if (roomRules.boundToRoom && roomRules.rules) {
+      return { source: "room", rules: roomRules.rules };
+    }
+    return {
+      source: "local",
+      rules: this.#resolveLocalEffectiveRules(this.#activeAttemptInitialRules, this.#activeEvents),
+    };
   }
 
   async dispose(): Promise<void> {
@@ -224,6 +283,18 @@ export class LockinService {
 
   #publishTrackerView(next: AttemptTrackerView | null): void {
     this.#lastTrackerView = next;
+    this.#lastOverLevelCapKey =
+      next?.levelCap?.violations.map((v) => v.instanceKey).join(",") ?? "";
+    if (next && this.#activeDetector && next.attemptId === this.#activeAttemptId) {
+      this.#activeDetector.setSuppressedSlots(
+        next.areaSlots
+          .filter((slot) => slot.status === "caught")
+          .map((slot) => ({
+            areaKindKey: `${slot.areaKey}:${slot.encounterKind}`,
+            primaryPokemonId: slot.primaryPokemonId,
+          })),
+      );
+    }
     for (const listener of this.#trackerListeners) {
       listener(next);
     }
@@ -237,9 +308,9 @@ export class LockinService {
     const milestones = getGameBossMilestones(profileId, this.#activeRomProfile);
     if (milestones.length === 0) return null;
 
-    const roomRule = this.#soulLink.getLevelCapRuleForAttempt(attemptId);
-    const rule = roomRule.boundToRoom ? roomRule.rule : this.#localLevelCapRule;
-    const ruleSource = roomRule.boundToRoom ? "room" : "local";
+    const resolved = this.#resolveEffectiveRulesForActiveAttempt(attemptId);
+    const rule = resolved.rules.levelCapRule;
+    const ruleSource = resolved.source;
     const state = this.#lastGameState;
     const progress = state?.trainer
       ? {
@@ -303,6 +374,7 @@ export class LockinService {
     const sharedCtx = this.#soulLink.getSharedDupesContextForAttempt(this.#activeAttemptId);
     const view: AttemptTrackerView = {
       ...projectAttemptState(this.#activeAttemptId, this.#activeEvents, {
+        rules: this.#activeAttemptInitialRules,
         liveState: this.#lastGameState,
         resolveAreaName: (areaKey) => resolveProfileAreaName(profile, areaKey),
         areaKeyNamespace: getAreaKeyNamespace(profile?.profileId ?? null),
@@ -360,6 +432,7 @@ export class LockinService {
       return (
         this.#recomputeActiveTrackerView() ??
         projectAttemptState(attemptId, this.#activeEvents, {
+          rules: this.#activeAttemptInitialRules,
           liveState: this.#lastGameState,
           resolveAreaName: (areaKey) => resolveProfileAreaName(this.#activeRomProfile, areaKey),
           knownAreas: buildProfileKnownAreas(this.#activeRomProfile),
@@ -391,6 +464,7 @@ export class LockinService {
       return roomTracker;
     }
     return projectAttemptState(attemptId, events, {
+      rules: attempt.initialRules,
       liveState: null,
       resolveAreaName,
       areaKeyNamespace,
@@ -533,8 +607,14 @@ export class LockinService {
       .then(async () => {
         await this.#runDb((db) => db.setAttemptLevelCapOverride(attemptId, override));
         if (this.#activeAttemptId === attemptId) {
+          const prevOverCapKey = this.#lastOverLevelCapKey;
           this.#activeLevelCapOverride = override;
           const view = this.#recomputeActiveTrackerView();
+          const nextOverCapKey =
+            view?.levelCap?.violations.map((v) => v.instanceKey).join(",") ?? "";
+          if (nextOverCapKey !== prevOverCapKey) {
+            this.#soulLink.notifyLiveStateUpdated(true);
+          }
           if (view) return view;
         }
         return null;
@@ -602,14 +682,61 @@ export class LockinService {
   }
 
   async saveSettings(settings: ToolSettings): Promise<ToolSettings> {
-    this.#settingsSeq += 1;
-    const saved = await this.#runDb((db) => db.saveToolSettings(settings));
-    this.#autoBattleStyle.setDefaultEnabled(saved.defaultBattleStyleSet !== false);
-    this.#localLevelCapRule = saved.levelCapRule ?? LEVEL_CAP_RULE_ADJUSTED_HARDCORE;
-    if (this.#activeAttemptId) {
-      this.#recomputeActiveTrackerView();
+    return this.#runDb((db) => db.saveToolSettings(settings));
+  }
+
+  async listRulePresets(): Promise<readonly RulePresetRecord[]> {
+    return this.#runDb((db) => db.listRulePresets());
+  }
+
+  async saveRulePreset(input: SaveRulePresetInput): Promise<RulePresetRecord> {
+    const trimmedName = input.name.trim();
+    if (!trimmedName) {
+      throw new Error("Preset name is required.");
     }
-    return saved;
+    const now = Date.now();
+    const existingList = await this.listRulePresets();
+    const existing = input.id ? existingList.find((p) => p.id === input.id) : undefined;
+    const record: RulePresetRecord = {
+      id: existing?.id ?? input.id ?? randomUUID(),
+      name: trimmedName,
+      rules: normalizeRunRules(input.rules),
+      createdAtMs: existing?.createdAtMs ?? now,
+      updatedAtMs: now,
+    };
+    await this.#runDb((db) => db.saveRulePreset(record));
+    return record;
+  }
+
+  async deleteRulePreset(id: string): Promise<void> {
+    await this.#runDb((db) => db.deleteRulePreset(id));
+  }
+
+  async updateChallengeRules(input: UpdateChallengeRulesInput): Promise<void> {
+    const normalized = normalizeRunRules(input.rules);
+    await this.#runDb((db) => db.updateChallengeRules(input.challengeId, normalized, Date.now()));
+    const targetAttemptId =
+      input.attemptId !== undefined
+        ? input.attemptId
+        : this.#activeChallengeId === input.challengeId
+          ? this.#activeAttemptId
+          : null;
+    if (targetAttemptId) {
+      await this.appendPlayerCorrection(targetAttemptId, {
+        type: "player_correction",
+        action: "set_rules",
+        rules: normalized,
+        applyMode: input.applyMode ?? "retroactive",
+      });
+      if (this.#activeAttemptId === targetAttemptId) {
+        const eff = this.#resolveEffectiveRulesForActiveAttempt(targetAttemptId);
+        this.#autoBattleStyle.setDefaultEnabled(eff.rules.battleStyleSet);
+        if (this.#lastGameState) {
+          this.#maybeAutoGrantStarterRareCandies(targetAttemptId, this.#lastGameState);
+          this.#maybeAutoApplyDefaultBattleStyle(targetAttemptId, this.#lastGameState);
+        }
+      }
+    }
   }
 
   async checkToolStatus(): Promise<ToolStatus> {
@@ -747,6 +874,7 @@ export class LockinService {
             baseRomPath: input.romPath,
             baseRomSha256: rom.sha256,
             presetPath: input.presetPath,
+            rules: normalizeRunRules(input.rules),
             createdAtMs: now,
             updatedAtMs: now,
           },
@@ -759,6 +887,7 @@ export class LockinService {
             romSha256: prepared.romSha256,
             randomized: prepared.randomized,
             randomizerSeed: prepared.randomizerSeed,
+            initialRules: normalizeRunRules(input.rules),
             createdAtMs: now,
             updatedAtMs: now,
           },
@@ -827,7 +956,6 @@ export class LockinService {
 
     let session: BizHawkSession | null = null;
     try {
-      const launchSettingsSeq = this.#settingsSeq;
       const settings = await this.getSettings();
       if (!settings.bizhawkPath) {
         throw new Error("BizHawk (EmuHawk.exe) path is not configured in Tool Setup.");
@@ -912,7 +1040,9 @@ export class LockinService {
             clearResyncTimer();
             traceRecorder.recordLifecycle("session_closed", { detail: status.state });
             this.#activeSession = null;
+            this.#activeChallengeId = null;
             this.#activeAttemptId = null;
+            this.#activeAttemptInitialRules = DEFAULT_RUN_RULES;
             this.#activeDetector = null;
             this.#activeRomProfile = null;
             this.#activeEvents = [];
@@ -1032,17 +1162,21 @@ export class LockinService {
               ...(initialSuppressedSlots !== undefined ? { initialSuppressedSlots } : {}),
             });
           }
+          const roomRulesAtLaunch = this.#soulLink.getEffectiveRulesForAttempt(attempt.id);
+          const launchRules =
+            roomRulesAtLaunch.boundToRoom && roomRulesAtLaunch.rules
+              ? roomRulesAtLaunch.rules
+              : this.#resolveLocalEffectiveRules(attempt.initialRules, existingEvents);
           const [savedLevelCapOverride] = await Promise.all([
             this.#runDb((db) => db.getAttemptLevelCapOverride(attempt.id)),
             this.#autoBattleStyle.prepareAttemptSession({
               attemptId: attempt.id,
               isFreshAttempt: attempt.latestCheckpointPath === null && existingEvents.length === 0,
-              defaultEnabled: settings.defaultBattleStyleSet !== false,
+              defaultEnabled: launchRules.battleStyleSet,
             }),
           ]);
-          if (this.#settingsSeq === launchSettingsSeq) {
-            this.#localLevelCapRule = settings.levelCapRule ?? LEVEL_CAP_RULE_ADJUSTED_HARDCORE;
-          }
+          this.#activeChallengeId = attempt.challengeId;
+          this.#activeAttemptInitialRules = attempt.initialRules;
           this.#activeLevelCapOverride = savedLevelCapOverride;
           this.#resetBattleEntryTracking();
           this.#activeSession = session;
@@ -1065,7 +1199,9 @@ export class LockinService {
     } catch (err) {
       if (this.#activeSession === session) {
         this.#activeSession = null;
+        this.#activeChallengeId = null;
         this.#activeAttemptId = null;
+        this.#activeAttemptInitialRules = DEFAULT_RUN_RULES;
         this.#activeDetector = null;
         this.#activeRomProfile = null;
         this.#activeEvents = [];
@@ -1184,7 +1320,7 @@ export class LockinService {
     ) {
       return;
     }
-    if (!this.#soulLink.hasStarterRareCandiesRuleForAttempt(attemptId)) {
+    if (!this.#resolveEffectiveRulesForActiveAttempt(attemptId).rules.starterRareCandies) {
       return;
     }
     this.#starterCandyInFlight.add(attemptId);
@@ -1194,7 +1330,7 @@ export class LockinService {
         this.#activeAttemptId === attemptId &&
         session.status.state === "connected" &&
         !session.status.restoreFailed &&
-        this.#soulLink.hasStarterRareCandiesRuleForAttempt(attemptId);
+        this.#resolveEffectiveRulesForActiveAttempt(attemptId).rules.starterRareCandies;
 
       if (!stillAuthorized()) return;
       const alreadyPersisted = await this.#runDb((db) =>
@@ -1281,7 +1417,9 @@ export class LockinService {
     await this.#eventWriteChain.catch(() => undefined);
     if (this.#activeSession === session) {
       this.#activeSession = null;
+      this.#activeChallengeId = null;
       this.#activeAttemptId = null;
+      this.#activeAttemptInitialRules = DEFAULT_RUN_RULES;
       this.#activeDetector = null;
       this.#activeRomProfile = null;
       this.#activeEvents = [];

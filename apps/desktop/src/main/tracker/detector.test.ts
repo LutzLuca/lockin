@@ -915,4 +915,49 @@ describe("LiveObservationDetector", () => {
     );
     expect(tutorialEvents.some((e) => e.payload.type === "challenge_started")).toBe(false);
   });
+
+  it("tracks Platinum E4 healing items inside the Bag sub-app (scene=title) and ignores equipping healing berries", () => {
+    let seqId = 0;
+    const detector = new LiveObservationDetector([], () => `ev-${++seqId}`);
+    const mon = makePartyMon({ pid: 0x10000001, speciesId: 393, speciesName: "PLINFA" });
+
+    // Epoch baseline in overworld during E4 gauntlet with 10 healing items
+    detector.observe(
+      makeState({
+        epoch: 1,
+        frame: 10,
+        scene: "overworld",
+        hasPokeballs: true,
+        party: [mon],
+        e4HealingItemCount: 10,
+      }),
+    );
+
+    // Equip an Oran Berry (155) from Bag onto mon while in Bag sub-app (scene=title) -> total unchanged (9 + 1 = 10)
+    const equipEvs = detector.observe(
+      makeState({
+        epoch: 1,
+        frame: 20,
+        scene: "title",
+        hasPokeballs: true,
+        party: [{ ...mon, heldItemId: 155 }],
+        e4HealingItemCount: 9,
+      }),
+    );
+    expect(equipEvs.filter((e) => e.payload.type === "e4_item_used")).toHaveLength(0);
+
+    // Use 2 Hyper Potions while still in Platinum Bag sub-app (scene=title) -> emits e4_item_used (count: 2)
+    const useEvs = detector.observe(
+      makeState({
+        epoch: 1,
+        frame: 30,
+        scene: "title",
+        hasPokeballs: true,
+        party: [{ ...mon, heldItemId: 155 }],
+        e4HealingItemCount: 7,
+      }),
+    );
+    expect(useEvs).toHaveLength(1);
+    expect(useEvs[0]?.payload).toMatchObject({ type: "e4_item_used", count: 2 });
+  });
 });

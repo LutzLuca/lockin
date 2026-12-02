@@ -21,6 +21,19 @@ export { formatCanonicalAreaKey };
 const SHEDINJA_SPECIES_ID = 292;
 const RECENT_CAPTURE_WINDOW_FRAMES = 180;
 
+function countPartyHeldHealingBerries(state: LiveGameState): number {
+  let count = 0;
+  for (const mon of state.party) {
+    const id = mon.heldItemId;
+    if (state.profile === "bprd_rev0") {
+      if (id >= 133 && id <= 147) count += 1;
+    } else {
+      if (id >= 149 && id <= 163) count += 1;
+    }
+  }
+  return count;
+}
+
 export interface DetectedEvent {
   readonly id: string;
   readonly epoch: number;
@@ -239,6 +252,7 @@ export class LiveObservationDetector {
   #activeBattle: PendingBattle | null = null;
   #recentCapturedBattles: RecentCapturedBattle[] = [];
   #partyWipedInCurrentStreak = false;
+  #lastE4HealingItemCount: number | null = null;
 
   constructor(
     existingEvents: readonly AttemptEventRecord[] = [],
@@ -284,6 +298,23 @@ export class LiveObservationDetector {
 
   setDisableGrindingSuppression(disabled: boolean): void {
     this.#disableGrindingSuppression = disabled;
+  }
+
+  setSuppressedSlots(
+    slots: readonly {
+      readonly areaKindKey: string;
+      readonly primaryPokemonId: string | null;
+    }[],
+  ): void {
+    this.#nonShinyOwnersByAreaKind.clear();
+    this.#forcedSuppressedAreaKinds.clear();
+    for (const slot of slots) {
+      if (slot.primaryPokemonId) {
+        this.#addAreaKindOwner(slot.areaKindKey, slot.primaryPokemonId);
+      } else {
+        this.#forcedSuppressedAreaKinds.add(slot.areaKindKey);
+      }
+    }
   }
 
   getActiveBattleId(): string | null {
@@ -423,7 +454,8 @@ export class LiveObservationDetector {
         return;
       }
       case "pokemon_fainted":
-      case "party_wipe_detected": {
+      case "party_wipe_detected":
+      case "e4_item_used": {
         return;
       }
     }
@@ -436,6 +468,7 @@ export class LiveObservationDetector {
     this.#recentCapturedBattles = [];
     this.#lastHpByPokemonId.clear();
     this.#partyWipedInCurrentStreak = false;
+    this.#lastE4HealingItemCount = null;
   }
 
   #finalizeBattle(battle: PendingBattle, state: LiveGameState, emitted: DetectedEvent[]): void {
@@ -762,17 +795,65 @@ export class LiveObservationDetector {
     return known;
   }
 
+  #observeE4HealingItems(
+    state: LiveGameState,
+    areaKey: string | null,
+    areaName: string | null,
+    isEpochBaseline: boolean,
+    emitted: DetectedEvent[],
+  ): void {
+    if (state.battle === null && typeof state.e4HealingItemCount === "number") {
+      // Include healing berries held by party Pokémon so equipping/unequipping a berry does not spend the cap.
+      const total = state.e4HealingItemCount + countPartyHeldHealingBerries(state);
+      if (
+        !isEpochBaseline &&
+        this.#lastE4HealingItemCount !== null &&
+        total < this.#lastE4HealingItemCount
+      ) {
+        const delta = Math.min(99, this.#lastE4HealingItemCount - total);
+        if (delta > 0) {
+          emitted.push({
+            id: this.#nextId(),
+            epoch: state.epoch,
+            frame: state.frame,
+            createdAtMs: state.updatedAtMs,
+            payload: {
+              type: "e4_item_used",
+              count: delta,
+              areaKey,
+              areaName,
+            },
+          });
+        }
+      }
+      this.#lastE4HealingItemCount = total;
+    } else {
+      this.#lastE4HealingItemCount = null;
+    }
+  }
+
   observe(state: LiveGameState): readonly DetectedEvent[] {
     const isNewEpoch = this.#activeEpoch !== state.epoch;
     if (isNewEpoch) {
       this.#resetLiveStateForEpoch(state.epoch);
     }
+    const emitted: DetectedEvent[] = [];
+    const areaKey = formatCanonicalAreaKey(
+      state.location?.locationId ?? null,
+      state.location?.mapHeaderId ?? null,
+      getAreaKeyNamespace(state.profile),
+    );
+    const areaName = state.location?.name ?? null;
     if (state.scene === "booting" || state.scene === "title") {
       this.#activeBattle = null;
-      return [];
+      // Platinum's Bag menu clears fieldActive (scene="title") while saveValid + e4HealingItemCount stay live.
+      if (state.scene === "title" && typeof state.e4HealingItemCount === "number") {
+        this.#observeE4HealingItems(state, areaKey, areaName, this.#awaitingEpochBaseline, emitted);
+      } else {
+        this.#lastE4HealingItemCount = null;
+      }
+      return emitted;
     }
-
-    const emitted: DetectedEvent[] = [];
 
     if (this.#recentCapturedBattles.length > 0) {
       this.#recentCapturedBattles = this.#recentCapturedBattles.filter(
@@ -781,13 +862,6 @@ export class LiveObservationDetector {
           state.frame - entry.endedAtFrame <= RECENT_CAPTURE_WINDOW_FRAMES,
       );
     }
-
-    const areaKey = formatCanonicalAreaKey(
-      state.location?.locationId ?? null,
-      state.location?.mapHeaderId ?? null,
-      getAreaKeyNamespace(state.profile),
-    );
-    const areaName = state.location?.name ?? null;
 
     if (
       !this.#challengeStarted &&
@@ -975,6 +1049,9 @@ export class LiveObservationDetector {
       } else if (nonEggParty.some((item) => item.hp > 0)) {
         this.#partyWipedInCurrentStreak = false;
       }
+      this.#observeE4HealingItems(state, areaKey, areaName, isEpochBaseline, emitted);
+    } else {
+      this.#observeE4HealingItems(state, areaKey, areaName, this.#awaitingEpochBaseline, emitted);
     }
 
     return emitted;

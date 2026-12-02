@@ -12,9 +12,11 @@ import type {
   LiveGameState,
   LiveSessionStatus,
   PlayerCorrectionPayload,
+  SaveRulePresetInput,
   SoulLinkRoomSnapshot,
   StartSyncRunInput,
   ToolSettings,
+  UpdateChallengeRulesInput,
   UpdateSyncRulesInput,
 } from "@lockin/domain";
 import { contextBridge, ipcRenderer } from "electron";
@@ -30,6 +32,12 @@ const api: LockinDesktopApi = {
   listChallenges: () => ipcRenderer.invoke("lockin:listChallenges"),
   createChallenge: (input: CreateChallengeInput) =>
     ipcRenderer.invoke("lockin:createChallenge", input),
+  updateChallengeRules: (input: UpdateChallengeRulesInput) =>
+    ipcRenderer.invoke("lockin:updateChallengeRules", input),
+  listRulePresets: () => ipcRenderer.invoke("lockin:listRulePresets"),
+  saveRulePreset: (input: SaveRulePresetInput) =>
+    ipcRenderer.invoke("lockin:saveRulePreset", input),
+  deleteRulePreset: (id: string) => ipcRenderer.invoke("lockin:deleteRulePreset", { id }),
   createAttempt: (challengeId: string, randomize: boolean) =>
     ipcRenderer.invoke("lockin:createAttempt", { challengeId, randomize }),
   setAttemptStatus: (attemptId: string, status: AttemptStatus) =>

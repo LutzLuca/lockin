@@ -4,14 +4,21 @@ import {
   AttemptEventSourceSchema,
   BattleKindSchema,
   BattleOutcomeSchema,
-  LevelCapRuleSchema,
   LiveGameSceneSchema,
-  NonEmptyStringSchema,
   PokemonStatusConditionSchema,
   type AttemptTrackerView,
   type BattleOutcome,
   type SoulLinkPokemonEffectiveStatus,
 } from "./core.ts";
+import {
+  DEFAULT_RUN_RULES,
+  DupesModeSchema,
+  InBattleItemsRuleSchema,
+  LevelCapRuleSchema,
+  NonEmptyStringSchema,
+  RuleApplyModeSchema,
+  ShinyClauseSchema,
+} from "./rules.ts";
 
 export const SYNC_PROTOCOL_VERSION = 1 as const;
 export const DEFAULT_SYNC_SERVER_URL = "http://127.0.0.1:8787";
@@ -34,14 +41,39 @@ const BoundedReasonSchema = Schema.String.check(Schema.isMaxLength(240));
 export const SoulLinkRulesSchema = Schema.Struct({
   sharedDupesClause: Schema.Boolean,
   primaryTypeClause: Schema.Boolean,
+  dupesMode: Schema.optionalKey(DupesModeSchema),
+  maxEncounterAttempts: Schema.optionalKey(
+    Schema.NullOr(
+      Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(99)),
+    ),
+  ),
+  failedEncounterExcludesSpecies: Schema.optionalKey(Schema.Boolean),
+  exemptSpecialFromDupes: Schema.optionalKey(Schema.Boolean),
+  maxFossils: Schema.optionalKey(
+    Schema.NullOr(
+      Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(20)),
+    ),
+  ),
+  shinyClause: Schema.optionalKey(ShinyClauseSchema),
   starterRareCandies: Schema.optionalKey(Schema.Boolean),
   levelCapRule: Schema.optionalKey(LevelCapRuleSchema),
+  battleStyleSet: Schema.optionalKey(Schema.Boolean),
+  inBattleItems: Schema.optionalKey(InBattleItemsRuleSchema),
+  eliteFourOutOfBattleItemCap: Schema.optionalKey(
+    Schema.NullOr(
+      Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(99)),
+    ),
+  ),
+  maxLegendariesInParty: Schema.optionalKey(
+    Schema.NullOr(
+      Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(6)),
+    ),
+  ),
 });
 export type SoulLinkRules = Schema.Schema.Type<typeof SoulLinkRulesSchema>;
 
 export const DEFAULT_SOUL_LINK_RULES: SoulLinkRules = {
-  sharedDupesClause: true,
-  primaryTypeClause: false,
+  ...DEFAULT_RUN_RULES,
 };
 
 export const RoomMemberInfoSchema = Schema.Struct({
@@ -126,6 +158,7 @@ export const RoomLogPayloadSchema = Schema.Union([
     kind: Schema.Literal("room_rules_updated"),
     rules: SoulLinkRulesSchema,
     updatedByMemberId: BoundedIdSchema,
+    applyMode: Schema.optionalKey(RuleApplyModeSchema),
   }),
   Schema.Struct({
     kind: Schema.Literal("attempt_event"),
@@ -202,6 +235,9 @@ export const MemberTelemetrySchema = Schema.Struct({
   badgeCount: Schema.NullOr(NonNegIntSchema),
   battle: Schema.NullOr(PresenceBattleSummarySchema),
   party: Schema.Array(PresencePartyMonSchema).check(Schema.isMaxLength(6)),
+  overLevelCapInstanceKeys: Schema.optionalKey(
+    Schema.Array(BoundedShortStringSchema).check(Schema.isMaxLength(6)),
+  ),
   updatedAtMs: FiniteNumberSchema,
 });
 export type MemberTelemetry = Schema.Schema.Type<typeof MemberTelemetrySchema>;
@@ -292,6 +328,7 @@ export const SyncClientMessageSchema = Schema.Union([
     type: Schema.Literal("update_rules"),
     entryId: BoundedIdSchema,
     rules: SoulLinkRulesSchema,
+    applyMode: Schema.optionalKey(RuleApplyModeSchema),
   }),
   Schema.Struct({
     type: Schema.Literal("apply_link_override"),
@@ -459,7 +496,11 @@ export interface SoulLinkWarning {
     | "primary_type_conflict"
     | "broken_slot_conflict"
     | "party_link_mismatch"
-    | "party_location_conflict";
+    | "party_location_conflict"
+    | "level_cap_link_warning"
+    | "legendary_limit_exceeded"
+    | "duplicate_species_in_party"
+    | "duplicate_branch_evolution";
   readonly message: string;
   readonly pokemonId?: string;
   readonly groupId?: string;
@@ -566,6 +607,7 @@ export type StartSyncRunInput = Schema.Schema.Type<typeof StartSyncRunInputSchem
 export const UpdateSyncRulesInputSchema = Schema.Struct({
   roomId: BoundedIdSchema,
   rules: SoulLinkRulesSchema,
+  applyMode: Schema.optionalKey(RuleApplyModeSchema),
 });
 export type UpdateSyncRulesInput = Schema.Schema.Type<typeof UpdateSyncRulesInputSchema>;
 

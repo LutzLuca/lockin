@@ -3,15 +3,19 @@ import {
   AttemptEventSourceSchema,
   AttemptStatusSchema,
   ChallengeModeSchema,
+  DEFAULT_RUN_RULES,
   DEFAULT_SYNC_SERVER_URL,
   GameIdSchema,
   GameSystemSchema,
   LEVEL_CAP_RULE_ADJUSTED_HARDCORE,
   LevelCapOverrideSchema,
   LevelCapRuleSchema,
+  PartialRunRulesSchema,
   RomLanguageSchema,
   RoomLogPayloadSchema,
+  RunRulesSchema,
   SoulLinkRulesSchema,
+  normalizeRunRules,
   type AttemptEventPayload,
   type AttemptEventRecord,
   type AttemptEventSource,
@@ -24,6 +28,8 @@ import {
   type MemberRunBinding,
   type RoomLogEntry,
   type RoomMemberInfo,
+  type RulePresetRecord,
+  type RunRules,
   type SoulLinkBattleGraceRecord,
   type SoulLinkRules,
   type ToolSettings,
@@ -47,6 +53,7 @@ const ChallengeRowSchema = Schema.Struct({
   baseRomPath: Schema.String,
   baseRomSha256: Schema.String,
   presetPath: Schema.NullOr(Schema.String),
+  rulesJson: Schema.NullOr(Schema.String),
   createdAtMs: Schema.Number,
   updatedAtMs: Schema.Number,
 });
@@ -63,6 +70,15 @@ const AttemptRowSchema = Schema.Struct({
   randomizerSeed: Schema.NullOr(Schema.String),
   latestCheckpointPath: Schema.NullOr(Schema.String),
   latestCheckpointAtMs: Schema.NullOr(Schema.Number),
+  initialRulesJson: Schema.NullOr(Schema.String),
+  createdAtMs: Schema.Number,
+  updatedAtMs: Schema.Number,
+});
+
+const RulePresetRowSchema = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  rulesJson: Schema.String,
   createdAtMs: Schema.Number,
   updatedAtMs: Schema.Number,
 });
@@ -180,6 +196,59 @@ export type PendingSyncJoinRecord = Schema.Schema.Type<typeof PendingSyncJoinRow
 const encodeEventPayloadJson = Schema.encodeSync(Schema.fromJsonString(AttemptEventPayloadSchema));
 const encodeRoomLogPayloadJson = Schema.encodeSync(Schema.fromJsonString(RoomLogPayloadSchema));
 const encodeSoulLinkRulesJson = Schema.encodeSync(Schema.fromJsonString(SoulLinkRulesSchema));
+const encodeRunRulesJson = Schema.encodeSync(Schema.fromJsonString(RunRulesSchema));
+const decodePartialRunRulesJson = Schema.decodeUnknownOption(
+  Schema.fromJsonString(PartialRunRulesSchema),
+);
+
+function parseStoredRunRules(raw: string | null | undefined, fallback?: RunRules): RunRules {
+  if (!raw) return fallback ? { ...fallback } : { ...DEFAULT_RUN_RULES };
+  const parsed = decodePartialRunRulesJson(raw);
+  return Option.match(parsed, {
+    onNone: () => (fallback ? { ...fallback } : { ...DEFAULT_RUN_RULES }),
+    onSome: (val) => normalizeRunRules(val),
+  });
+}
+
+function toChallengeRecord(row: Schema.Schema.Type<typeof ChallengeRowSchema>): ChallengeRecord {
+  return {
+    id: row.id,
+    name: row.name,
+    mode: row.mode,
+    gameId: row.gameId,
+    gameCode: row.gameCode,
+    system: row.system,
+    language: row.language,
+    baseRomPath: row.baseRomPath,
+    baseRomSha256: row.baseRomSha256,
+    presetPath: row.presetPath,
+    rules: parseStoredRunRules(row.rulesJson),
+    createdAtMs: row.createdAtMs,
+    updatedAtMs: row.updatedAtMs,
+  };
+}
+
+function toAttemptRecord(
+  row: Schema.Schema.Type<typeof AttemptRowSchema>,
+  fallbackRules?: RunRules,
+): AttemptRecord {
+  return {
+    id: row.id,
+    challengeId: row.challengeId,
+    attemptNumber: row.attemptNumber,
+    status: row.status,
+    attemptDir: row.attemptDir,
+    romPath: row.romPath,
+    romSha256: row.romSha256,
+    randomized: row.randomized,
+    randomizerSeed: row.randomizerSeed,
+    latestCheckpointPath: row.latestCheckpointPath,
+    latestCheckpointAtMs: row.latestCheckpointAtMs,
+    initialRules: parseStoredRunRules(row.initialRulesJson, fallbackRules),
+    createdAtMs: row.createdAtMs,
+    updatedAtMs: row.updatedAtMs,
+  };
+}
 
 export interface NewAttemptEventInput {
   readonly id: string;
@@ -201,6 +270,7 @@ export interface NewAttemptPayload {
   readonly romSha256: string;
   readonly randomized: boolean;
   readonly randomizerSeed: string | null;
+  readonly initialRules?: RunRules;
   readonly createdAtMs: number;
   readonly updatedAtMs: number;
 }
@@ -247,6 +317,7 @@ const makeLockinDb = Effect.gen(function* () {
         base_rom_path AS baseRomPath,
         base_rom_sha256 AS baseRomSha256,
         preset_path AS presetPath,
+        rules_json AS rulesJson,
         created_at_ms AS createdAtMs,
         updated_at_ms AS updatedAtMs
       FROM challenges
@@ -269,6 +340,7 @@ const makeLockinDb = Effect.gen(function* () {
         base_rom_path AS baseRomPath,
         base_rom_sha256 AS baseRomSha256,
         preset_path AS presetPath,
+        rules_json AS rulesJson,
         created_at_ms AS createdAtMs,
         updated_at_ms AS updatedAtMs
       FROM challenges
@@ -292,6 +364,7 @@ const makeLockinDb = Effect.gen(function* () {
         randomizer_seed AS randomizerSeed,
         latest_checkpoint_path AS latestCheckpointPath,
         latest_checkpoint_at_ms AS latestCheckpointAtMs,
+        initial_rules_json AS initialRulesJson,
         created_at_ms AS createdAtMs,
         updated_at_ms AS updatedAtMs
       FROM attempts
@@ -315,6 +388,7 @@ const makeLockinDb = Effect.gen(function* () {
         randomizer_seed AS randomizerSeed,
         latest_checkpoint_path AS latestCheckpointPath,
         latest_checkpoint_at_ms AS latestCheckpointAtMs,
+        initial_rules_json AS initialRulesJson,
         created_at_ms AS createdAtMs,
         updated_at_ms AS updatedAtMs
       FROM attempts
@@ -335,12 +409,12 @@ const makeLockinDb = Effect.gen(function* () {
     execute: (record) => sql`
       INSERT INTO challenges (
         id, name, mode, game_id, game_code, system, language,
-        base_rom_path, base_rom_sha256, preset_path, created_at_ms, updated_at_ms
+        base_rom_path, base_rom_sha256, preset_path, rules_json, created_at_ms, updated_at_ms
       ) VALUES (
         ${record.id}, ${record.name}, ${record.mode}, ${record.gameId},
         ${record.gameCode}, ${record.system}, ${record.language},
         ${record.baseRomPath}, ${record.baseRomSha256}, ${record.presetPath},
-        ${record.createdAtMs}, ${record.updatedAtMs}
+        ${record.rulesJson}, ${record.createdAtMs}, ${record.updatedAtMs}
       )
     `,
   });
@@ -351,15 +425,42 @@ const makeLockinDb = Effect.gen(function* () {
       INSERT INTO attempts (
         id, challenge_id, attempt_number, status, attempt_dir,
         rom_path, rom_sha256, randomized, randomizer_seed,
-        latest_checkpoint_path, latest_checkpoint_at_ms, created_at_ms, updated_at_ms
+        latest_checkpoint_path, latest_checkpoint_at_ms, initial_rules_json, created_at_ms, updated_at_ms
       ) VALUES (
         ${record.id}, ${record.challengeId}, ${record.attemptNumber}, ${record.status},
         ${record.attemptDir}, ${record.romPath}, ${record.romSha256},
         ${record.randomized}, ${record.randomizerSeed},
         ${record.latestCheckpointPath}, ${record.latestCheckpointAtMs},
-        ${record.createdAtMs}, ${record.updatedAtMs}
+        ${record.initialRulesJson}, ${record.createdAtMs}, ${record.updatedAtMs}
       )
     `,
+  });
+
+  const selectAllRulePresets = SqlSchema.findAll({
+    Request: Schema.Void,
+    Result: RulePresetRowSchema,
+    execute: () => sql`
+      SELECT
+        id,
+        name,
+        rules_json AS rulesJson,
+        created_at_ms AS createdAtMs,
+        updated_at_ms AS updatedAtMs
+      FROM rule_presets
+      ORDER BY updated_at_ms DESC, name ASC
+    `,
+  });
+
+  const selectChallengeTableInfo = SqlSchema.findAll({
+    Request: Schema.Void,
+    Result: TableInfoRowSchema,
+    execute: () => sql`PRAGMA table_info(challenges)`,
+  });
+
+  const selectAttemptTableInfo = SqlSchema.findAll({
+    Request: Schema.Void,
+    Result: TableInfoRowSchema,
+    execute: () => sql`PRAGMA table_info(attempts)`,
   });
 
   const updateCheckpointQuery = SqlSchema.void({
@@ -648,10 +749,15 @@ const makeLockinDb = Effect.gen(function* () {
         base_rom_path TEXT NOT NULL,
         base_rom_sha256 TEXT NOT NULL,
         preset_path TEXT,
+        rules_json TEXT,
         created_at_ms INTEGER NOT NULL,
         updated_at_ms INTEGER NOT NULL
       )
     `;
+    const challengeColumns = yield* selectChallengeTableInfo(undefined);
+    if (!challengeColumns.some((col) => col.name === "rules_json")) {
+      yield* sql`ALTER TABLE challenges ADD COLUMN rules_json TEXT`;
+    }
     yield* sql`
       CREATE TABLE IF NOT EXISTS attempts (
         id TEXT PRIMARY KEY,
@@ -665,9 +771,31 @@ const makeLockinDb = Effect.gen(function* () {
         randomizer_seed TEXT,
         latest_checkpoint_path TEXT,
         latest_checkpoint_at_ms INTEGER,
+        initial_rules_json TEXT,
         created_at_ms INTEGER NOT NULL,
         updated_at_ms INTEGER NOT NULL,
         UNIQUE(challenge_id, attempt_number)
+      )
+    `;
+    const attemptColumns = yield* selectAttemptTableInfo(undefined);
+    if (!attemptColumns.some((col) => col.name === "initial_rules_json")) {
+      yield* sql`ALTER TABLE attempts ADD COLUMN initial_rules_json TEXT`;
+    }
+    yield* sql`
+      UPDATE attempts
+      SET initial_rules_json = COALESCE(
+        (SELECT rules_json FROM challenges WHERE challenges.id = attempts.challenge_id),
+        ${encodeRunRulesJson(DEFAULT_RUN_RULES)}
+      )
+      WHERE initial_rules_json IS NULL
+    `;
+    yield* sql`
+      CREATE TABLE IF NOT EXISTS rule_presets (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        rules_json TEXT NOT NULL,
+        created_at_ms INTEGER NOT NULL,
+        updated_at_ms INTEGER NOT NULL
       )
     `;
     yield* sql`
@@ -832,12 +960,16 @@ const makeLockinDb = Effect.gen(function* () {
     );
 
   const listChallengesWithAttempts = Effect.gen(function* () {
-    const [challenges, attempts] = yield* Effect.all([
+    const [challengeRows, attemptRows] = yield* Effect.all([
       selectAllChallenges(undefined),
       selectAllAttempts(undefined),
     ]);
+    const challenges = challengeRows.map(toChallengeRecord);
+    const challengeById = new Map(challenges.map((ch) => [ch.id, ch]));
     const byChallenge = new Map<string, AttemptRecord[]>();
-    for (const attempt of attempts) {
+    for (const row of attemptRows) {
+      const parent = challengeById.get(row.challengeId);
+      const attempt = toAttemptRecord(row, parent?.rules);
       const list = byChallenge.get(attempt.challengeId) ?? [];
       list.push(attempt);
       byChallenge.set(attempt.challengeId, list);
@@ -853,6 +985,7 @@ const makeLockinDb = Effect.gen(function* () {
       baseRomPath: ch.baseRomPath,
       baseRomSha256: ch.baseRomSha256,
       presetPath: ch.presetPath,
+      rules: ch.rules,
       createdAtMs: ch.createdAtMs,
       updatedAtMs: ch.updatedAtMs,
       attempts: byChallenge.get(ch.id) ?? [],
@@ -865,6 +998,12 @@ const makeLockinDb = Effect.gen(function* () {
       Effect.gen(function* () {
         const maxRow = yield* selectMaxAttemptNumber(payload.challengeId);
         const attemptNumber = (maxRow.maxNum ?? 0) + 1;
+        const parentRowOpt = yield* selectChallengeById(payload.challengeId);
+        const parentRules = Option.match(parentRowOpt, {
+          onNone: () => DEFAULT_RUN_RULES,
+          onSome: (row) => parseStoredRunRules(row.rulesJson),
+        });
+        const initialRules = normalizeRunRules(payload.initialRules ?? parentRules);
         const record: AttemptRecord = {
           id: payload.id,
           challengeId: payload.challengeId,
@@ -877,10 +1016,14 @@ const makeLockinDb = Effect.gen(function* () {
           randomizerSeed: payload.randomizerSeed,
           latestCheckpointPath: null,
           latestCheckpointAtMs: null,
+          initialRules,
           createdAtMs: payload.createdAtMs,
           updatedAtMs: payload.updatedAtMs,
         };
-        yield* insertAttemptRowQuery(record);
+        yield* insertAttemptRowQuery({
+          ...record,
+          initialRulesJson: encodeRunRulesJson(initialRules),
+        });
         yield* sql`
           UPDATE challenges SET updated_at_ms = ${record.updatedAtMs}
           WHERE id = ${record.challengeId}
@@ -895,10 +1038,20 @@ const makeLockinDb = Effect.gen(function* () {
   ) =>
     sql.withTransaction(
       Effect.gen(function* () {
-        yield* insertChallengeQuery(challenge);
+        const normalizedRules = normalizeRunRules(challenge.rules);
+        const challengeRecord: ChallengeRecord = {
+          ...challenge,
+          rules: normalizedRules,
+        };
+        const rulesJson = encodeRunRulesJson(normalizedRules);
+        yield* insertChallengeQuery({
+          ...challengeRecord,
+          rulesJson,
+        });
+        const initialRules = normalizeRunRules(firstAttempt.initialRules ?? normalizedRules);
         const attemptRecord: AttemptRecord = {
           id: firstAttempt.id,
-          challengeId: challenge.id,
+          challengeId: challengeRecord.id,
           attemptNumber: 1,
           status: firstAttempt.status,
           attemptDir: firstAttempt.attemptDir,
@@ -908,16 +1061,74 @@ const makeLockinDb = Effect.gen(function* () {
           randomizerSeed: firstAttempt.randomizerSeed,
           latestCheckpointPath: null,
           latestCheckpointAtMs: null,
+          initialRules,
           createdAtMs: firstAttempt.createdAtMs,
           updatedAtMs: firstAttempt.updatedAtMs,
         };
-        yield* insertAttemptRowQuery(attemptRecord);
+        yield* insertAttemptRowQuery({
+          ...attemptRecord,
+          initialRulesJson: encodeRunRulesJson(initialRules),
+        });
         return {
-          challenge: { ...challenge, attempts: [attemptRecord] } satisfies ChallengeWithAttempts,
+          challenge: {
+            ...challengeRecord,
+            attempts: [attemptRecord],
+          } satisfies ChallengeWithAttempts,
           attempt: attemptRecord,
         };
       }),
     );
+
+  const updateChallengeRules = (challengeId: string, rules: RunRules, updatedAtMs: number) =>
+    sql.withTransaction(
+      Effect.gen(function* () {
+        yield* sql`
+          UPDATE attempts
+          SET initial_rules_json = COALESCE(
+            (SELECT rules_json FROM challenges WHERE challenges.id = attempts.challenge_id),
+            ${encodeRunRulesJson(DEFAULT_RUN_RULES)}
+          )
+          WHERE challenge_id = ${challengeId} AND initial_rules_json IS NULL
+        `;
+        yield* sql`
+          UPDATE challenges
+          SET rules_json = ${encodeRunRulesJson(normalizeRunRules(rules))},
+              updated_at_ms = ${updatedAtMs}
+          WHERE id = ${challengeId}
+        `;
+      }),
+    );
+
+  const listRulePresets = selectAllRulePresets(undefined).pipe(
+    Effect.map((rows): readonly RulePresetRecord[] =>
+      rows.map((row) => ({
+        id: row.id,
+        name: row.name,
+        rules: parseStoredRunRules(row.rulesJson),
+        createdAtMs: row.createdAtMs,
+        updatedAtMs: row.updatedAtMs,
+      })),
+    ),
+  );
+
+  const saveRulePreset = (preset: RulePresetRecord) =>
+    sql`
+      INSERT INTO rule_presets (id, name, rules_json, created_at_ms, updated_at_ms)
+      VALUES (
+        ${preset.id},
+        ${preset.name},
+        ${encodeRunRulesJson(normalizeRunRules(preset.rules))},
+        ${preset.createdAtMs},
+        ${preset.updatedAtMs}
+      )
+      ON CONFLICT(id) DO UPDATE SET
+        name = excluded.name,
+        rules_json = excluded.rules_json,
+        updated_at_ms = excluded.updated_at_ms
+    `.pipe(Effect.asVoid);
+
+  const deleteRulePreset = (id: string) =>
+    sql`DELETE FROM rule_presets WHERE id = ${id}`.pipe(Effect.asVoid);
 
   const appendAttemptEvents = (
     attemptId: string,
@@ -1255,10 +1466,26 @@ const makeLockinDb = Effect.gen(function* () {
     saveToolSettings,
     listChallengesWithAttempts,
     getChallengeById: (id: string) =>
-      selectChallengeById(id).pipe(Effect.map((opt) => Option.getOrNull(opt))),
+      selectChallengeById(id).pipe(
+        Effect.map((opt) => Option.match(opt, { onNone: () => null, onSome: toChallengeRecord })),
+      ),
     getAttemptById: (id: string) =>
-      selectAttemptById(id).pipe(Effect.map((opt) => Option.getOrNull(opt))),
+      Effect.gen(function* () {
+        const rowOpt = yield* selectAttemptById(id);
+        if (Option.isNone(rowOpt)) return null;
+        const row = rowOpt.value;
+        const chOpt = yield* selectChallengeById(row.challengeId);
+        const fallback = Option.match(chOpt, {
+          onNone: () => undefined,
+          onSome: (ch) => parseStoredRunRules(ch.rulesJson),
+        });
+        return toAttemptRecord(row, fallback);
+      }),
     createChallengeWithFirstAttempt,
+    updateChallengeRules,
+    listRulePresets: () => listRulePresets,
+    saveRulePreset,
+    deleteRulePreset,
     allocateAndInsertAttempt,
     updateAttemptCheckpoint: (attemptId: string, checkpointPath: string, atMs: number) =>
       updateCheckpointQuery({ attemptId, checkpointPath, atMs }),

@@ -8,6 +8,7 @@ import type {
   LiveLevelCapView,
   LiveSessionStatus,
   PokemonStatusCondition,
+  RunRules,
   SoulLinkWarning,
 } from "@lockin/domain";
 import { memo, useState } from "react";
@@ -224,6 +225,10 @@ export const LiveStatePanel = memo(function LiveStatePanel({
   sessionState,
   hasMemoryProfile,
   liveState,
+  activeRules,
+  e4ItemsUsed = 0,
+  e4GauntletActive = false,
+  onSetE4ItemsUsed,
   encounterHint,
   levelCap,
   onSetLevelCapOverride,
@@ -237,6 +242,10 @@ export const LiveStatePanel = memo(function LiveStatePanel({
   readonly sessionState: LiveSessionStatus["state"];
   readonly hasMemoryProfile: boolean;
   readonly liveState: LiveGameState | null;
+  readonly activeRules?: RunRules | null | undefined;
+  readonly e4ItemsUsed?: number | undefined;
+  readonly e4GauntletActive?: boolean | undefined;
+  readonly onSetE4ItemsUsed?: ((count: number) => Promise<void>) | undefined;
   readonly encounterHint?: LiveEncounterHint | null | undefined;
   readonly levelCap?: LiveLevelCapView | null | undefined;
   readonly onSetLevelCapOverride?:
@@ -310,6 +319,54 @@ export const LiveStatePanel = memo(function LiveStatePanel({
             </>
           )}
           <span>PC Boxed: {liveState.boxedCount}</span>
+          {activeRules &&
+            activeRules.eliteFourOutOfBattleItemCap !== null &&
+            (e4GauntletActive || e4ItemsUsed > 0) && (
+              <span
+                className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 font-mono text-[11px] font-medium ${
+                  e4ItemsUsed > activeRules.eliteFourOutOfBattleItemCap
+                    ? "border-rose-500/45 bg-rose-500/20 text-rose-200"
+                    : e4ItemsUsed >= activeRules.eliteFourOutOfBattleItemCap - 2
+                      ? "border-amber-500/40 bg-amber-500/15 text-amber-200"
+                      : "border-slate-700 bg-slate-900 text-slate-200"
+                }`}
+                title="Elite Four between-battle healing/status/PP items used (excludes Candies, TMs, Balls)"
+              >
+                <span>
+                  Top 4 Healing: {e4ItemsUsed}/{activeRules.eliteFourOutOfBattleItemCap}
+                </span>
+                {onSetE4ItemsUsed && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={busy || e4ItemsUsed <= 0}
+                      onClick={() => void onSetE4ItemsUsed(Math.max(0, e4ItemsUsed - 1))}
+                      className="rounded bg-slate-800 px-1 text-[10px] text-slate-200 hover:bg-slate-700 disabled:opacity-40"
+                    >
+                      −
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void onSetE4ItemsUsed(e4ItemsUsed + 1)}
+                      className="rounded bg-slate-800 px-1 text-[10px] text-slate-200 hover:bg-slate-700 disabled:opacity-40"
+                    >
+                      +
+                    </button>
+                    {e4ItemsUsed > 0 && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void onSetE4ItemsUsed(0)}
+                        className="rounded bg-slate-800 px-1 text-[10px] text-slate-400 hover:bg-slate-700 hover:text-white disabled:opacity-40"
+                      >
+                        0
+                      </button>
+                    )}
+                  </>
+                )}
+              </span>
+            )}
         </div>
       </div>
 
@@ -340,9 +397,28 @@ export const LiveStatePanel = memo(function LiveStatePanel({
             </div>
             <div className="flex flex-wrap items-center gap-2">
               {liveState.battle.kind === "trainer" &&
+                (activeRules?.inBattleItems ?? "mirror_opponent") !== "unlimited" &&
                 (() => {
+                  const mode = activeRules?.inBattleItems ?? "mirror_opponent";
                   const trainerUsed = liveState.battle.trainerItemsUsed ?? 0;
                   const playerUsed = liveState.battle.playerItemsUsed ?? 0;
+                  if (mode === "none") {
+                    const violated = playerUsed > 0;
+                    return (
+                      <span
+                        title={`In-battle items banned · You used ${playerUsed}`}
+                        className={`rounded border px-2 py-0.5 font-mono text-[11px] font-medium ${
+                          violated
+                            ? "border-rose-500/45 bg-rose-500/20 text-rose-200"
+                            : "border-slate-700 bg-slate-900 text-slate-300"
+                        }`}
+                      >
+                        {violated
+                          ? `Battle Items Used: ${playerUsed} (Banned)`
+                          : "Battle Items: None"}
+                      </span>
+                    );
+                  }
                   const remaining = trainerUsed - playerUsed;
                   const tone =
                     remaining > 0
@@ -383,9 +459,29 @@ export const LiveStatePanel = memo(function LiveStatePanel({
                   <span className="text-rose-300/90">{encounterHint.linkBrokenReason}</span>
                 </>
               ) : encounterHint.slotStatus === "open" ? (
-                <span className="rounded border border-sky-500/35 bg-sky-950/35 px-2 py-0.5 text-sky-200">
-                  Area Open
-                </span>
+                <>
+                  <span className="rounded border border-sky-500/35 bg-sky-950/35 px-2 py-0.5 text-sky-200">
+                    Area Open
+                  </span>
+                  {encounterHint.exemptFromDupes && (
+                    <span className="rounded border border-emerald-500/35 bg-emerald-950/35 px-2 py-0.5 text-emerald-200">
+                      Dupes Exempt
+                    </span>
+                  )}
+                  {!encounterHint.exemptFromDupes &&
+                    encounterHint.maxAttempts !== undefined &&
+                    encounterHint.maxAttempts !== null && (
+                      <span
+                        className={`rounded border px-2 py-0.5 font-mono ${
+                          (encounterHint.attemptsUsed ?? 1) >= encounterHint.maxAttempts
+                            ? "border-amber-500/40 bg-amber-950/40 text-amber-200"
+                            : "border-slate-700 bg-slate-900 text-slate-300"
+                        }`}
+                      >
+                        Attempt {encounterHint.attemptsUsed ?? 1}/{encounterHint.maxAttempts}
+                      </span>
+                    )}
+                </>
               ) : (
                 <span className="rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-slate-300">
                   Area already {encounterHint.slotStatus}
@@ -428,9 +524,10 @@ export const LiveStatePanel = memo(function LiveStatePanel({
                 const enemyHint = encounterHint?.enemies.find((e) => e.slot === enemy.slot);
                 let badge: { readonly label: string; readonly tone: string } | null = null;
                 if (encounterHint && enemyHint) {
-                  if (enemyHint.isShiny) {
+                  const shinyClause = activeRules?.shinyClause ?? "joker";
+                  if (enemyHint.isShiny && shinyClause !== "off") {
                     badge = {
-                      label: "Shiny exception",
+                      label: shinyClause === "joker" ? "Shiny Joker" : "Shiny exception",
                       tone: "border-amber-400/40 bg-amber-500/15 text-amber-200",
                     };
                   } else if (enemyHint.isDuplicateFamily) {

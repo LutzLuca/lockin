@@ -40,7 +40,7 @@ export class AutoBattleStyleController {
     this.#defaultEnabled = params.defaultEnabled;
     this.#eligibleAttempts.clear();
     this.#appliedInSession.clear();
-    if (!params.defaultEnabled || !params.isFreshAttempt) {
+    if (!params.isFreshAttempt) {
       return;
     }
     if (this.#persistedAttempts.has(params.attemptId)) {

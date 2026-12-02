@@ -577,6 +577,7 @@ export class SoulLinkRoom extends DurableObject<unknown> {
             entryId: message.entryId,
             memberId: senderMemberId,
             rules: message.rules,
+            ...(message.applyMode !== undefined ? { applyMode: message.applyMode } : {}),
             nowMs,
           }),
         );

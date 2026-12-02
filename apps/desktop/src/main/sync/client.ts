@@ -17,6 +17,7 @@ import {
   type RoomLogEntry,
   type RoomMemberInfo,
   type RoomSummary,
+  type RuleApplyMode,
   type SoulLinkOverridePayload,
   type SoulLinkRules,
   type SyncClientMessage,
@@ -331,12 +332,13 @@ export class SoulLinkRoomConnection {
     });
   }
 
-  async updateRules(rules: SoulLinkRules): Promise<number> {
+  async updateRules(rules: SoulLinkRules, applyMode?: RuleApplyMode): Promise<number> {
     const entryId = randomUUID();
     return this.#sendMutation(entryId, {
       type: "update_rules",
       entryId,
       rules,
+      ...(applyMode !== undefined ? { applyMode } : {}),
     });
   }
 

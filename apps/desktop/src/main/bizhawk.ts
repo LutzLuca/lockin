@@ -145,6 +145,7 @@ export const BridgeCpudRamSnapshot = Schema.Struct({
   trainer: Schema.NullOr(BridgeTrainerSchema),
   location: Schema.NullOr(BridgeLocationSchema),
   hasPokeballs: Schema.optional(Schema.NullOr(Schema.Boolean)),
+  e4HealingItemCount: Schema.optional(Schema.NullOr(Schema.Number)),
   partyB64: Schema.NullOr(Schema.String),
   battle: Schema.NullOr(BridgeBattleSchema),
 });
@@ -187,6 +188,7 @@ export const BridgeBprdRamSnapshot = Schema.Struct({
   trainer: Schema.NullOr(BridgeTrainerSchema),
   location: Schema.NullOr(BridgeBprdLocationSchema),
   hasPokeballs: Schema.optional(Schema.NullOr(Schema.Boolean)),
+  e4HealingItemCount: Schema.optional(Schema.NullOr(Schema.Number)),
   partyCount: Schema.Number,
   partyB64: Schema.NullOr(Schema.String),
   battle: Schema.NullOr(BridgeBprdBattleSchema),

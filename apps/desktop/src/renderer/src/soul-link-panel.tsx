@@ -1,7 +1,9 @@
 import {
-  LEVEL_CAP_RULE_OFF,
   formatFailedEncounterReason,
   type AttemptRecord,
+  type RuleApplyMode,
+  type RulePresetRecord,
+  type SaveRulePresetInput,
   type SoulLinkGroupStatus,
   type SoulLinkGroupView,
   type SoulLinkMemberProjection,
@@ -11,12 +13,7 @@ import {
   type SyncConnectionState,
 } from "@lockin/domain";
 import { useState } from "react";
-import {
-  LEVEL_CAP_PRESETS,
-  formatCustomLevelCapOption,
-  matchLevelCapPresetId,
-  resolveLevelCapPresetRule,
-} from "./level-cap-presets.ts";
+import { RulesModal, RulesSummaryBar } from "./rules-modal.tsx";
 
 const CONNECTION_STYLES: Readonly<Record<SyncConnectionState, { label: string; dot: string }>> = {
   connected: { label: "Connected", dot: "bg-emerald-400" },
@@ -446,7 +443,10 @@ function createCustomGroupId(): string {
 export function SoulLinkPanel({
   snapshot,
   localAttempts,
+  rulePresets,
   busy,
+  onSaveRulePreset,
+  onDeleteRulePreset,
   onBindAttempt,
   onStartRun,
   onUpdateRules,
@@ -456,13 +456,16 @@ export function SoulLinkPanel({
 }: {
   readonly snapshot: SoulLinkRoomSnapshot;
   readonly localAttempts: readonly AttemptRecord[];
+  readonly rulePresets: readonly RulePresetRecord[];
   readonly busy: boolean;
+  readonly onSaveRulePreset: (input: SaveRulePresetInput) => Promise<RulePresetRecord | null>;
+  readonly onDeleteRulePreset: (id: string) => Promise<boolean>;
   readonly onBindAttempt: (runNumber: number, attemptId: string) => Promise<boolean>;
   readonly onStartRun: (
     expectedActiveRunNumber: number,
     boundAttemptId: string | null,
   ) => Promise<boolean>;
-  readonly onUpdateRules: (rules: SoulLinkRules) => Promise<boolean>;
+  readonly onUpdateRules: (rules: SoulLinkRules, applyMode: RuleApplyMode) => Promise<boolean>;
   readonly onApplyOverride: (
     runNumber: number,
     override: SoulLinkOverridePayload,
@@ -472,6 +475,7 @@ export function SoulLinkPanel({
 }) {
   const [copied, setCopied] = useState(false);
   const [confirmLeave, setConfirmLeave] = useState(false);
+  const [rulesModalOpen, setRulesModalOpen] = useState(false);
   const [pairFilter, setPairFilter] = useState<PairFilter | null>(null);
   const [showCustomLink, setShowCustomLink] = useState(false);
   const [customLabel, setCustomLabel] = useState("");
@@ -631,81 +635,14 @@ export function SoulLinkPanel({
         </div>
       </div>
 
-      <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-300">
-        <label className="flex items-center gap-2">
-          <input
-            type="checkbox"
-            disabled={busy || isOffline}
-            checked={projected.rules.sharedDupesClause}
-            onChange={(e) =>
-              void onUpdateRules({
-                ...projected.rules,
-                sharedDupesClause: e.target.checked,
-              })
-            }
-          />
-          Shared Dupes Clause
-        </label>
-        <label className="flex items-center gap-2">
-          <input
-            type="checkbox"
-            disabled={busy || isOffline}
-            checked={projected.rules.primaryTypeClause}
-            onChange={(e) =>
-              void onUpdateRules({
-                ...projected.rules,
-                primaryTypeClause: e.target.checked,
-              })
-            }
-          />
-          Primary-Type Party Clause
-        </label>
-        <label
-          className="flex items-center gap-2"
-          title="Automatically grants 999× Rare Candy once per bound attempt upon entering the overworld"
-        >
-          <input
-            type="checkbox"
-            disabled={busy || isOffline}
-            checked={projected.rules.starterRareCandies ?? false}
-            onChange={(e) =>
-              void onUpdateRules({
-                ...projected.rules,
-                starterRareCandies: e.target.checked,
-              })
-            }
-          />
-          Starter Rare Candies (999×)
-        </label>
-        <label className="flex items-center gap-1.5">
-          <span>Level Cap:</span>
-          <select
-            aria-label="Room level cap rule"
-            disabled={busy || isOffline}
-            value={matchLevelCapPresetId(projected.rules.levelCapRule ?? LEVEL_CAP_RULE_OFF)}
-            onChange={(e) => {
-              const nextRule = resolveLevelCapPresetRule(e.target.value);
-              if (!nextRule) return;
-              void onUpdateRules({
-                ...projected.rules,
-                levelCapRule: nextRule,
-              });
-            }}
-            className="rounded border border-slate-700 bg-slate-950 px-2 py-0.5 text-xs text-slate-200 disabled:opacity-50"
-          >
-            {matchLevelCapPresetId(projected.rules.levelCapRule ?? LEVEL_CAP_RULE_OFF) ===
-              "__custom__" && (
-              <option value="__custom__">
-                {formatCustomLevelCapOption(projected.rules.levelCapRule)}
-              </option>
-            )}
-            {LEVEL_CAP_PRESETS.map((preset) => (
-              <option key={preset.id} value={preset.id}>
-                {preset.label}
-              </option>
-            ))}
-          </select>
-        </label>
+      <div className="mt-2 flex flex-col gap-1.5">
+        <RulesSummaryBar
+          rules={projected.rules}
+          includeSoulLink={true}
+          disabled={busy || isOffline}
+          buttonLabel="Edit Rules…"
+          onConfigure={() => setRulesModalOpen(true)}
+        />
         {projected.rules.primaryTypeClause && projected.primaryTypeCoveragePartial && (
           <span className="text-[11px] text-slate-400">
             (Partial type coverage — waiting for offline/unknown party telemetry)
@@ -852,6 +789,26 @@ export function SoulLinkPanel({
           </div>
         )}
       </div>
+
+      {rulesModalOpen && (
+        <RulesModal
+          title={`Room Rules — ${snapshot.roomName}`}
+          mode="soul_link"
+          initialRules={projected.rules}
+          presets={rulePresets}
+          showApplyMode={true}
+          busy={busy || isOffline}
+          onSavePreset={onSaveRulePreset}
+          onDeletePreset={onDeleteRulePreset}
+          onApply={async (nextRules, applyMode) => {
+            const ok = await onUpdateRules(nextRules, applyMode);
+            if (ok) {
+              setRulesModalOpen(false);
+            }
+          }}
+          onClose={() => setRulesModalOpen(false)}
+        />
+      )}
     </section>
   );
 }

@@ -1,4 +1,22 @@
 import { Schema } from "effect";
+import {
+  LEVEL_CAP_RULE_ADJUSTED_HARDCORE,
+  LEVEL_CAP_RULE_OFF,
+  LevelCapRuleSchema,
+  NonEmptyStringSchema,
+  RuleApplyModeSchema,
+  RunRulesSchema,
+  type LevelCapRule,
+  type RunRules,
+} from "./rules.ts";
+
+export {
+  LEVEL_CAP_RULE_ADJUSTED_HARDCORE,
+  LEVEL_CAP_RULE_OFF,
+  LevelCapRuleSchema,
+  NonEmptyStringSchema,
+};
+export type { LevelCapRule };
 
 export const GameSystemSchema = Schema.Literals(["gba", "nds"]);
 export type GameSystem = Schema.Schema.Type<typeof GameSystemSchema>;
@@ -43,36 +61,6 @@ export type AttemptStatus = Schema.Schema.Type<typeof AttemptStatusSchema>;
 export const FilePickerKindSchema = Schema.Literals(["bizhawk", "randomizer", "rom", "preset"]);
 export type FilePickerKind = Schema.Schema.Type<typeof FilePickerKindSchema>;
 
-export const LevelCapRuleSchema = Schema.Union([
-  Schema.Struct({
-    kind: Schema.Literal("none"),
-  }),
-  Schema.Struct({
-    kind: Schema.Literal("flat"),
-    offset: Schema.Int.check(Schema.isGreaterThanOrEqualTo(-20), Schema.isLessThanOrEqualTo(20)),
-  }),
-  Schema.Struct({
-    kind: Schema.Literal("ace_plus_rest"),
-    aceCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(6)),
-    aceOffset: Schema.Int.check(Schema.isGreaterThanOrEqualTo(-20), Schema.isLessThanOrEqualTo(20)),
-    restOffset: Schema.Int.check(
-      Schema.isGreaterThanOrEqualTo(-20),
-      Schema.isLessThanOrEqualTo(20),
-    ),
-  }),
-]);
-export type LevelCapRule = Schema.Schema.Type<typeof LevelCapRuleSchema>;
-
-export const LEVEL_CAP_RULE_OFF: LevelCapRule = { kind: "none" };
-export const LEVEL_CAP_RULE_ADJUSTED_HARDCORE: LevelCapRule = {
-  kind: "ace_plus_rest",
-  aceCount: 1,
-  aceOffset: 0,
-  restOffset: -2,
-};
-
-export const NonEmptyStringSchema = Schema.String.check(Schema.isMinLength(1));
-
 export const LevelCapOverrideSchema = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal("milestone"),
@@ -110,6 +98,7 @@ export const CreateChallengeInputSchema = Schema.Struct({
   romPath: Schema.String,
   presetPath: Schema.NullOr(Schema.String),
   randomizeFirstAttempt: Schema.Boolean,
+  rules: Schema.optionalKey(RunRulesSchema),
 });
 export type CreateChallengeInput = Schema.Schema.Type<typeof CreateChallengeInputSchema>;
 
@@ -215,6 +204,7 @@ export interface ChallengeRecord {
   readonly baseRomPath: string;
   readonly baseRomSha256: string;
   readonly presetPath: string | null;
+  readonly rules: RunRules;
   readonly createdAtMs: number;
   readonly updatedAtMs: number;
 }
@@ -231,6 +221,7 @@ export interface AttemptRecord {
   readonly randomizerSeed: string | null;
   readonly latestCheckpointPath: string | null;
   readonly latestCheckpointAtMs: number | null;
+  readonly initialRules: RunRules;
   readonly createdAtMs: number;
   readonly updatedAtMs: number;
 }
@@ -389,6 +380,7 @@ export interface LiveGameState {
   readonly currentBox: number | null;
   readonly boxedPokemon: readonly DecodedBoxPokemon[];
   readonly battle: LiveBattleState | null;
+  readonly e4HealingItemCount?: number | null;
   readonly warning: string | null;
 }
 
@@ -524,6 +516,13 @@ export const PartyWipeDetectedPayloadSchema = Schema.Struct({
   faintedPokemonIds: Schema.Array(Schema.String),
 });
 
+export const E4ItemUsedPayloadSchema = Schema.Struct({
+  type: Schema.Literal("e4_item_used"),
+  count: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(99)),
+  areaKey: Schema.NullOr(Schema.String),
+  areaName: Schema.NullOr(Schema.String),
+});
+
 export const PlayerCorrectionPayloadSchema = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("player_correction"),
@@ -559,6 +558,17 @@ export const PlayerCorrectionPayloadSchema = Schema.Union([
     action: Schema.Literal("set_challenge_started"),
     started: Schema.Boolean,
   }),
+  Schema.Struct({
+    type: Schema.Literal("player_correction"),
+    action: Schema.Literal("set_rules"),
+    rules: RunRulesSchema,
+    applyMode: RuleApplyModeSchema,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("player_correction"),
+    action: Schema.Literal("set_e4_items_used"),
+    count: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(999)),
+  }),
 ]);
 export type PlayerCorrectionPayload = Schema.Schema.Type<typeof PlayerCorrectionPayloadSchema>;
 
@@ -574,6 +584,7 @@ export const AttemptEventPayloadSchema = Schema.Union([
   EncounterResolvedPayloadSchema,
   PokemonFaintedPayloadSchema,
   PartyWipeDetectedPayloadSchema,
+  E4ItemUsedPayloadSchema,
   PlayerCorrectionPayloadSchema,
 ]);
 export type AttemptEventPayload = Schema.Schema.Type<typeof AttemptEventPayloadSchema>;
@@ -756,6 +767,9 @@ export interface LiveEncounterHint {
   readonly encounterKind: EncounterTrackKind;
   readonly slotStatus: AreaSlotStatus;
   readonly challengeStarted: boolean;
+  readonly attemptsUsed?: number;
+  readonly maxAttempts?: number | null;
+  readonly exemptFromDupes?: boolean;
   readonly linkBrokenReason?: string | null;
   readonly enemies: readonly LiveEncounterEnemyHint[];
 }
@@ -764,6 +778,11 @@ export type TrackerWarningCode =
   | "dead_in_party"
   | "extra_area_capture"
   | "duplicate_family_capture"
+  | "duplicate_species_in_party"
+  | "duplicate_branch_evolution"
+  | "fossil_limit_exceeded"
+  | "legendary_limit_exceeded"
+  | "e4_item_cap_exceeded"
   | "unclassified_pokemon"
   | "party_wipe";
 
@@ -829,11 +848,17 @@ export interface AttemptTrackerView {
   readonly areaSlots: readonly AreaSlotView[];
   readonly availableAreas: readonly AreaChoice[];
   readonly excludedFamilyRootIds: readonly number[];
+  readonly lockedBranchKeys?: readonly number[];
+  readonly occupiedSharedBaseRoots?: readonly number[];
   readonly wipes: readonly WipeEventView[];
   readonly warnings: readonly TrackerWarning[];
   readonly liveEncounterHint: LiveEncounterHint | null;
   readonly currentAreaKey: string | null;
   readonly currentAreaName: string | null;
+  readonly activeRules?: RunRules;
+  readonly e4ItemsUsed?: number;
+  readonly e4GauntletActive?: boolean;
+  readonly fossilsClaimed?: number;
   readonly linkedStatusByPokemonId?: Readonly<Record<string, SoulLinkPokemonEffectiveStatus>>;
   readonly levelCap?: LiveLevelCapView | null;
 }
