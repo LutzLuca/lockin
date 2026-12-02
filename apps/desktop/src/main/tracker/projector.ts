@@ -1274,6 +1274,7 @@ export function projectAttemptState(
             if (payload.status === "open") {
               slot.failedEncounter = null;
               slot.failedExcludesSpecies = false;
+              slot.rerolls.length = 0;
               if (slot.pendingPrimaryEventId) {
                 const pendingPrimary = pendingCapturesByEventId.get(slot.pendingPrimaryEventId);
                 if (pendingPrimary) {

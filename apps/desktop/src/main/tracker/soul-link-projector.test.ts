@@ -2619,4 +2619,182 @@ describe("projectSoulLinkState", () => {
       aliceTracker?.warnings.filter((w) => w.code === "legendary_limit_exceeded") ?? [],
     ).toEqual([]);
   });
+
+  it("uses run-scoped resolvedRules for Primary Type Clause and deduplicates branch collisions by memberId", () => {
+    // Room head rules have primaryTypeClause: true (enabled in Run 2), while Run 1 had it disabled.
+    const run1Rules = {
+      sharedDupesClause: true,
+      primaryTypeClause: false,
+      dupesMode: "branch" as const,
+    };
+    const run2Rules = {
+      sharedDupesClause: true,
+      primaryTypeClause: true,
+      dupesMode: "branch" as const,
+    };
+    const room = makeRoom(run2Rules);
+    // Both members intentionally share the exact same display name!
+    const members: RoomMemberInfo[] = [
+      { memberId: "alice", displayName: "Player", joinedAtMs: 1000, leftAtMs: null },
+      { memberId: "bob", displayName: "Player", joinedAtMs: 2000, leftAtMs: null },
+    ];
+    const bindings: MemberRunBinding[] = [
+      { runNumber: 1, memberId: "alice", attemptId: "att-a", updatedAtMs: 1000 },
+      { runNumber: 1, memberId: "bob", attemptId: "att-b", updatedAtMs: 2000 },
+    ];
+
+    const logEntries: RoomLogEntry[] = [
+      {
+        serverSeq: 1,
+        entryId: "sys:r1-rules",
+        receivedAtMs: 1000,
+        payload: { kind: "room_rules_updated", rules: run1Rules, updatedByMemberId: "alice" },
+      },
+      makeAttemptLogEntry({
+        serverSeq: 2,
+        entryId: "e-a-eevee",
+        memberId: "alice",
+        attemptId: "att-a",
+        clientSeq: 1,
+        observedServerSeq: 1,
+        payload: makeWildPayload("a-eevee", 133, "EVOLI", "loc:16", "Route 201"),
+      }),
+      makeAttemptLogEntry({
+        serverSeq: 3,
+        entryId: "e-a-vap",
+        memberId: "alice",
+        attemptId: "att-a",
+        clientSeq: 2,
+        observedServerSeq: 2,
+        payload: {
+          type: "pokemon_updated",
+          pokemonId: "a-eevee",
+          change: "evolved",
+          fromSpeciesId: 133,
+          fromSpeciesName: "EVOLI",
+          toSpeciesId: 134,
+          toSpeciesName: "AQUANA",
+          nickname: "AQUANA",
+          displayName: "AQUANA",
+          metLocationId: 16,
+          metLocationName: "Route 201",
+          areaKey: "loc:16",
+          areaName: "Route 201",
+        },
+      }),
+      makeAttemptLogEntry({
+        serverSeq: 4,
+        entryId: "e-b-eevee",
+        memberId: "bob",
+        attemptId: "att-b",
+        clientSeq: 1,
+        observedServerSeq: 3,
+        payload: makeWildPayload("b-eevee", 133, "EVOLI", "loc:16", "Route 201"),
+      }),
+      makeAttemptLogEntry({
+        serverSeq: 5,
+        entryId: "e-b-vap",
+        memberId: "bob",
+        attemptId: "att-b",
+        clientSeq: 2,
+        observedServerSeq: 4,
+        payload: {
+          type: "pokemon_updated",
+          pokemonId: "b-eevee",
+          change: "evolved",
+          fromSpeciesId: 133,
+          fromSpeciesName: "EVOLI",
+          toSpeciesId: 134,
+          toSpeciesName: "AQUANA",
+          nickname: "AQUANA2",
+          displayName: "AQUANA2",
+          metLocationId: 16,
+          metLocationName: "Route 201",
+          areaKey: "loc:16",
+          areaName: "Route 201",
+        },
+      }),
+      // Run 2 starts and enables Primary Type Clause
+      {
+        serverSeq: 6,
+        entryId: "sys:r2-start",
+        receivedAtMs: 5000,
+        payload: { kind: "run_started", runNumber: 2, startedByMemberId: "alice" },
+      },
+      {
+        serverSeq: 7,
+        entryId: "sys:r2-rules",
+        receivedAtMs: 6000,
+        payload: {
+          kind: "room_rules_updated",
+          rules: run2Rules,
+          updatedByMemberId: "alice",
+          applyMode: "retroactive",
+        },
+      },
+    ];
+
+    const speciesPrimaryTypes = Array.from({ length: 494 }, () => 0);
+    speciesPrimaryTypes[134] = 11; // Water
+
+    const run1 = projectSoulLinkState({
+      room,
+      runNumber: 1,
+      localMemberId: "alice",
+      members,
+      bindings,
+      logEntries,
+      localLiveState: makeLiveStateWithParty([
+        {
+          slot: 0,
+          instanceKey: "a-eevee:1:0",
+          speciesId: 134,
+          speciesName: "AQUANA",
+          displayName: "AQUANA",
+        },
+      ]),
+      localSpeciesPrimaryTypes: speciesPrimaryTypes,
+      presences: new Map([
+        [
+          "bob",
+          {
+            memberId: "bob",
+            connected: true,
+            telemetry: {
+              runNumber: 1,
+              attemptId: "att-b",
+              scene: "overworld",
+              areaKey: "loc:16",
+              areaName: "Route 201",
+              badgeCount: 0,
+              battle: null,
+              party: [
+                {
+                  slot: 0,
+                  instanceKey: "b-eevee:1:0",
+                  speciesId: 134,
+                  speciesName: "AQUANA",
+                  displayName: "AQUANA2",
+                  level: 20,
+                  hp: 60,
+                  maxHp: 60,
+                  isShiny: false,
+                  isEgg: false,
+                  primaryTypeId: 11,
+                  primaryTypeName: "Water",
+                  statusConditions: [],
+                },
+              ],
+              updatedAtMs: 5000,
+            },
+          },
+        ],
+      ]),
+    });
+
+    // Run 1 had primaryTypeClause=false -> must NOT warn even though room head has true!
+    expect(run1.warnings.filter((w) => w.code === "primary_type_conflict")).toEqual([]);
+    // Both members share displayName "Player", yet branch collision must still be detected by memberId!
+    expect(run1.warnings.some((w) => w.code === "duplicate_branch_evolution")).toBe(true);
+  });
 });

@@ -1731,7 +1731,7 @@ export function projectSoulLinkWithLive(
   // Primary-Type Party Clause (optional room rule, default OFF):
   // One primary type across the combined active parties of all room members.
   let primaryTypeCoveragePartial = false;
-  if (history.room.rules.primaryTypeClause) {
+  if (history.resolvedRules.primaryTypeClause) {
     const byPrimaryType = new Map<
       number,
       {
@@ -1952,7 +1952,12 @@ export function projectSoulLinkWithLive(
   if (history.resolvedRules.dupesMode === "branch" && history.resolvedRules.sharedDupesClause) {
     const byBranch = new Map<
       number,
-      { readonly memberName: string; readonly monName: string; readonly speciesName: string }[]
+      {
+        readonly memberId: string;
+        readonly memberName: string;
+        readonly monName: string;
+        readonly speciesName: string;
+      }[]
     >();
     for (const member of history.activeMembers) {
       const trackerEntry = finalTrackers.get(member.memberId);
@@ -1963,6 +1968,7 @@ export function projectSoulLinkWithLive(
         if (!info.isBranched || info.isSharedBase || info.branchKey === null) continue;
         const list = byBranch.get(info.branchKey) ?? [];
         list.push({
+          memberId: member.memberId,
           memberName: member.displayName,
           monName: mon.displayName,
           speciesName: mon.currentSpeciesName,
@@ -1971,7 +1977,7 @@ export function projectSoulLinkWithLive(
       }
     }
     for (const entries of byBranch.values()) {
-      const distinctMembers = new Set(entries.map((e) => e.memberName));
+      const distinctMembers = new Set(entries.map((e) => e.memberId));
       if (distinctMembers.size < 2) continue;
       const summary = entries.map((e) => `${e.monName} (${e.memberName})`).join(" & ");
       const speciesName = entries[0]?.speciesName ?? "branch";

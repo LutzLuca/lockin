@@ -1708,4 +1708,97 @@ describe("projectAttemptState", () => {
       ),
     ).toBe(true);
   });
+
+  it("clears prior dupe rerolls when an exhausted area slot is reopened via override_area_slot", () => {
+    const events: AttemptEventRecord[] = [
+      makeEvent({
+        type: "challenge_started",
+        trigger: "pokeballs_obtained",
+        areaKey: "loc:16",
+        areaName: "Route 201",
+      }),
+      makeEvent({
+        type: "pokemon_obtained",
+        pokemonId: "mon-starly",
+        identityKey: "20:1",
+        instanceKey: "20:1:0",
+        speciesId: 396,
+        speciesName: "STARALILI",
+        nickname: "STAR",
+        displayName: "STAR",
+        isShiny: false,
+        isEgg: false,
+        metLocationId: 16,
+        metLocationName: "Route 201",
+        eggLocationId: 0,
+        eggLocationName: null,
+        originKind: "wild_capture",
+        areaKey: "loc:16",
+        areaName: "Route 201",
+        sourcePokemonId: null,
+        sourceSpeciesId: null,
+        linkedEncounterEventId: null,
+      }),
+      // Exhaust Route 202 with 2 dupe encounters (maxEncounterAttempts = 2)
+      makeEvent({
+        type: "encounter_resolved",
+        areaKey: "loc:17",
+        areaName: "Route 202",
+        mapHeaderId: 356,
+        locationId: 17,
+        encounterKind: "wild",
+        speciesId: 396,
+        speciesName: "STARALILI",
+        level: 3,
+        isShiny: false,
+        outcome: "fled",
+        caughtPokemonId: null,
+      }),
+      makeEvent({
+        type: "encounter_resolved",
+        areaKey: "loc:17",
+        areaName: "Route 202",
+        mapHeaderId: 356,
+        locationId: 17,
+        encounterKind: "wild",
+        speciesId: 396,
+        speciesName: "STARALILI",
+        level: 4,
+        isShiny: false,
+        outcome: "fled",
+        caughtPokemonId: null,
+      }),
+      // Player reopens Route 202
+      makeEvent({
+        type: "player_correction",
+        action: "override_area_slot",
+        areaKey: "loc:17",
+        encounterKind: "wild",
+        status: "open",
+        reason: "accidental reroll",
+      }),
+      // One more dupe on the reopened route should be Attempt 1/2 (still open, NOT immediately failed!)
+      makeEvent({
+        type: "encounter_resolved",
+        areaKey: "loc:17",
+        areaName: "Route 202",
+        mapHeaderId: 356,
+        locationId: 17,
+        encounterKind: "wild",
+        speciesId: 396,
+        speciesName: "STARALILI",
+        level: 5,
+        isShiny: false,
+        outcome: "fled",
+        caughtPokemonId: null,
+      }),
+    ];
+
+    const view = projectAttemptState("att-reopen", events, {
+      rules: { maxEncounterAttempts: 2 },
+    });
+    const route202 = view.areaSlots.find((s) => s.areaKey === "loc:17");
+    expect(route202?.status).toBe("open");
+    expect(route202?.rerolls).toHaveLength(1);
+  });
 });

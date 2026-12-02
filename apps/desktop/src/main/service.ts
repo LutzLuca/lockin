@@ -81,6 +81,7 @@ function liveGameStateFingerprint(state: LiveGameState | null): string {
     warning: state.warning,
     party: state.party,
     battle: state.battle,
+    e4HealingItemCount: state.e4HealingItemCount ?? null,
   });
 }
 

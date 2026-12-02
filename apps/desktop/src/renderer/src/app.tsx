@@ -347,13 +347,15 @@ export function App() {
       api.getSettings(),
       api.checkToolStatus(),
       api.listChallenges(),
+      api.listRulePresets(),
       api.hasDebugTrace(),
-    ]).then(([s, ts, ch, traceAvailable]) => {
+    ]).then(([s, ts, ch, presets, traceAvailable]) => {
       if (cancelled) return;
       setSettings(s);
       setSyncUrlDraft(s.syncServerUrl ?? DEFAULT_SYNC_SERVER_URL);
       setToolStatus(ts);
       setChallenges(ch);
+      setRulePresets(presets);
       setHasTrace((prev) => prev || traceAvailable);
     });
 
