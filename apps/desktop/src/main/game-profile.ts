@@ -4,16 +4,29 @@ import type {
   BagPocketId,
   BagPocketState,
   BossMilestoneDefinition,
+  DecodedPokemonSummary,
+  EditPartyPokemonInput,
+  EditablePartyPokemon,
   ItemCatalogEntry,
   LiveGameState,
   MemoryProfileId,
+  PokemonCatalogItem,
+  PokemonCatalogMove,
+  PokemonCatalogSpecies,
   QuickItemPreset,
+  SpawnPokemonInput,
 } from "@lockin/domain";
 import { Effect } from "effect";
 import type { BizHawkPcBoxesDelta, BizHawkRamSnapshot } from "./bizhawk.ts";
 import type { PcTraceDecision, RamTraceDecision } from "./debug-trace.ts";
-import { FireRedLiveAssembler } from "./gen3/decoder.ts";
-import { loadFireRedRomProfile, type FireRedRomProfile } from "./gen3/firered-profile.ts";
+import { FireRedLiveAssembler, GEN3_PC_BOX_COUNT, GEN3_PC_BOX_SLOTS } from "./gen3/decoder.ts";
+import {
+  FIRERED_MAX_ITEM,
+  FIRERED_MAX_MOVE,
+  FIRERED_MAX_NATIONAL_SPECIES,
+  loadFireRedRomProfile,
+  type FireRedRomProfile,
+} from "./gen3/firered-profile.ts";
 import {
   FIRERED_RARE_CANDY_ID,
   FIRERED_STARTER_RARE_CANDY_QTY,
@@ -25,8 +38,27 @@ import {
   readFireRedItemQuantity,
 } from "./gen3/items.ts";
 import { decodeFireRedBattleStyle, patchFireRedBattleStyle } from "./gen3/options.ts";
+import {
+  buildFireRedHeldItemCatalog,
+  buildFireRedMoveCatalog,
+  buildFireRedSpeciesCatalog,
+  buildGen3PcSpawnPatch,
+  decodeFireRedTrainerInfo,
+  decodeGen3EditablePartyPokemon,
+  encodeGen3BoxedPokemon,
+  findGen3EmptyPcSlot,
+  patchGen3PartySlot,
+  type ActiveTrainerIdentity,
+} from "./gen3/pokemon-codec.ts";
 import { FIRERED_BOSS_MILESTONES, type RomBossMilestoneSpec } from "./gen3/progression.ts";
-import { PlatinumLiveAssembler } from "./gen4/decoder.ts";
+import {
+  GEN4_PC_BOX_COUNT,
+  GEN4_PC_BOX_SLOTS,
+  PLATINUM_MAX_ITEM,
+  PLATINUM_MAX_MOVE,
+  PLATINUM_MAX_SPECIES,
+  PlatinumLiveAssembler,
+} from "./gen4/decoder.ts";
 import {
   PLATINUM_RARE_CANDY_ID,
   PLATINUM_STARTER_RARE_CANDY_QTY,
@@ -39,6 +71,17 @@ import {
 } from "./gen4/items.ts";
 import { decodePlatinumBattleStyle, patchPlatinumBattleStyle } from "./gen4/options.ts";
 import { loadPlatinumRomProfile, type PlatinumRomProfile } from "./gen4/platinum-profile.ts";
+import {
+  buildGen4PcSpawnPatch,
+  buildPlatinumHeldItemCatalog,
+  buildPlatinumMoveCatalog,
+  buildPlatinumSpeciesCatalog,
+  decodeGen4EditablePartyPokemon,
+  decodePlatinumTrainerInfo,
+  encodeGen4BoxedPokemon,
+  findGen4EmptyPcSlot,
+  patchGen4PartySlot,
+} from "./gen4/pokemon-codec.ts";
 import { PLATINUM_BOSS_MILESTONES } from "./gen4/progression.ts";
 import { inspectRomHeader, type RomHeaderInfo } from "./rom.ts";
 import type { SafeRamBytePatch } from "./safe-ram.ts";
@@ -51,9 +94,22 @@ export interface GameRomProfile {
   readonly abilities: readonly string[];
   readonly items: readonly string[];
   readonly moves: readonly string[];
+  readonly movePps?: readonly number[];
   readonly tmHmMoves: readonly number[];
   readonly locations: readonly string[];
   readonly speciesPrimaryTypes: readonly number[];
+  readonly speciesBaseStats?: readonly (readonly [
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+  ])[];
+  readonly speciesGrowthRates?: readonly number[];
+  readonly speciesAbilities?: readonly (readonly [number, number])[];
+  readonly speciesGenderRatios?: readonly number[];
+  readonly speciesBaseFriendship?: readonly number[];
   readonly trainerMaxLevels?: readonly number[];
 }
 
@@ -123,6 +179,42 @@ export interface GameOptionsAdapter {
     optionsBytes: Uint8Array,
     style: GameBattleStyle,
   ): readonly SafeRamBytePatch[];
+}
+
+export interface GamePokemonAdapter {
+  readonly boxCount: number;
+  readonly slotsPerBox: number;
+  readonly maxSpeciesId: number;
+  readonly maxMoveId: number;
+  readonly maxItemId: number;
+  readonly defaultTrainerName: string;
+  decodeTrainerInfo(bytes: Uint8Array): ActiveTrainerIdentity;
+  encodeBoxedSpawn(params: {
+    readonly input: SpawnPokemonInput;
+    readonly trainer: ActiveTrainerIdentity;
+    readonly profile: GameRomProfile | null;
+  }): { readonly bytes: Uint8Array; readonly decoded: DecodedPokemonSummary };
+  findEmptyPcSlot(boxBytes: Uint8Array, preferredSlot?: number | null): number | null;
+  buildPcSpawnPatch(
+    boxBytes: Uint8Array,
+    slotIndex: number,
+    monBytes: Uint8Array,
+  ): readonly SafeRamBytePatch[];
+  decodeEditableParty(
+    partyBytes: Uint8Array,
+    auxCount: number | null,
+    profile: GameRomProfile | null,
+    debugIgnoredKeys: ReadonlySet<string>,
+  ): readonly EditablePartyPokemon[];
+  patchPartySlot(params: {
+    readonly partyBytes: Uint8Array;
+    readonly auxCount: number | null;
+    readonly edit: EditPartyPokemonInput;
+    readonly profile: GameRomProfile | null;
+  }): { readonly patches: readonly SafeRamBytePatch[]; readonly summary: string };
+  buildSpeciesCatalog(profile: GameRomProfile | null): readonly PokemonCatalogSpecies[];
+  buildMoveCatalog(profile: GameRomProfile | null): readonly PokemonCatalogMove[];
+  buildHeldItemCatalog(profile: GameRomProfile | null): readonly PokemonCatalogItem[];
 }
 
 export function encodeOptionsU16Patch(rawU16: number): SafeRamBytePatch {
@@ -298,6 +390,88 @@ export function getGameOptionsAdapter(
 ): GameOptionsAdapter | null {
   if (profileId === "cpud_rev0") return PLATINUM_OPTIONS_ADAPTER;
   if (profileId === "bprd_rev0") return FIRERED_OPTIONS_ADAPTER;
+  return null;
+}
+
+const PLATINUM_POKEMON_ADAPTER: GamePokemonAdapter = {
+  boxCount: GEN4_PC_BOX_COUNT,
+  slotsPerBox: GEN4_PC_BOX_SLOTS,
+  maxSpeciesId: PLATINUM_MAX_SPECIES,
+  maxMoveId: PLATINUM_MAX_MOVE,
+  maxItemId: PLATINUM_MAX_ITEM,
+  defaultTrainerName: "LUCIA",
+  decodeTrainerInfo: decodePlatinumTrainerInfo,
+  encodeBoxedSpawn: ({ input, trainer, profile }) =>
+    encodeGen4BoxedPokemon({
+      input,
+      trainer,
+      profile: isPlatinumProfile(profile) ? profile : null,
+    }),
+  findEmptyPcSlot: findGen4EmptyPcSlot,
+  buildPcSpawnPatch: buildGen4PcSpawnPatch,
+  decodeEditableParty: (partyBytes, _auxCount, profile, debugIgnoredKeys) =>
+    decodeGen4EditablePartyPokemon(
+      partyBytes,
+      isPlatinumProfile(profile) ? profile : null,
+      debugIgnoredKeys,
+    ),
+  patchPartySlot: ({ partyBytes, edit, profile }) =>
+    patchGen4PartySlot({
+      partyBytes,
+      edit,
+      profile: isPlatinumProfile(profile) ? profile : null,
+    }),
+  buildSpeciesCatalog: (profile) =>
+    buildPlatinumSpeciesCatalog(isPlatinumProfile(profile) ? profile : null),
+  buildMoveCatalog: (profile) =>
+    buildPlatinumMoveCatalog(isPlatinumProfile(profile) ? profile : null),
+  buildHeldItemCatalog: (profile) =>
+    buildPlatinumHeldItemCatalog(isPlatinumProfile(profile) ? profile : null),
+};
+
+const FIRERED_POKEMON_ADAPTER: GamePokemonAdapter = {
+  boxCount: GEN3_PC_BOX_COUNT,
+  slotsPerBox: GEN3_PC_BOX_SLOTS,
+  maxSpeciesId: FIRERED_MAX_NATIONAL_SPECIES,
+  maxMoveId: FIRERED_MAX_MOVE,
+  maxItemId: FIRERED_MAX_ITEM,
+  defaultTrainerName: "ROT",
+  decodeTrainerInfo: decodeFireRedTrainerInfo,
+  encodeBoxedSpawn: ({ input, trainer, profile }) =>
+    encodeGen3BoxedPokemon({
+      input,
+      trainer,
+      profile: isFireRedProfile(profile) ? profile : null,
+    }),
+  findEmptyPcSlot: findGen3EmptyPcSlot,
+  buildPcSpawnPatch: buildGen3PcSpawnPatch,
+  decodeEditableParty: (partyBytes, auxCount, profile, debugIgnoredKeys) =>
+    decodeGen3EditablePartyPokemon(
+      partyBytes,
+      auxCount ?? 0,
+      isFireRedProfile(profile) ? profile : null,
+      debugIgnoredKeys,
+    ),
+  patchPartySlot: ({ partyBytes, auxCount, edit, profile }) =>
+    patchGen3PartySlot({
+      partyBytes,
+      partyCount: auxCount ?? 0,
+      edit,
+      profile: isFireRedProfile(profile) ? profile : null,
+    }),
+  buildSpeciesCatalog: (profile) =>
+    buildFireRedSpeciesCatalog(isFireRedProfile(profile) ? profile : null),
+  buildMoveCatalog: (profile) =>
+    buildFireRedMoveCatalog(isFireRedProfile(profile) ? profile : null),
+  buildHeldItemCatalog: (profile) =>
+    buildFireRedHeldItemCatalog(isFireRedProfile(profile) ? profile : null),
+};
+
+export function getGamePokemonAdapter(
+  profileId: MemoryProfileId | null,
+): GamePokemonAdapter | null {
+  if (profileId === "cpud_rev0") return PLATINUM_POKEMON_ADAPTER;
+  if (profileId === "bprd_rev0") return FIRERED_POKEMON_ADAPTER;
   return null;
 }
 

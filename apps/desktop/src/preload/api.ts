@@ -8,18 +8,24 @@ import type {
   ChallengeWithAttempts,
   CreateChallengeInput,
   CreateSyncRoomInput,
+  EditPartyPokemonInput,
   FilePickerKind,
   JoinSyncRoomInput,
   LevelCapOverride,
   LiveBagState,
   LiveGameState,
+  LivePokemonEditorState,
   LiveSessionStatus,
   PlayerCorrectionPayload,
   RomIdentity,
+  SetDebugPokemonIgnoredInput,
   SoulLinkRoomSnapshot,
+  SpawnPokemonInput,
+  SpawnPokemonResult,
   StartSyncRunInput,
   ToolSettings,
   ToolStatus,
+  UndoPokemonEditResult,
   UpdateSyncRulesInput,
 } from "@lockin/domain";
 
@@ -45,6 +51,13 @@ export interface LockinDesktopApi {
   readonly onLiveGameState: (listener: (state: LiveGameState | null) => void) => () => void;
   readonly getLiveBag: () => Promise<LiveBagState>;
   readonly applyBagEdits: (input: ApplyBagEditsInput) => Promise<LiveBagState>;
+  readonly getLivePokemonEditor: () => Promise<LivePokemonEditorState>;
+  readonly spawnPokemon: (input: SpawnPokemonInput) => Promise<SpawnPokemonResult>;
+  readonly editPartyPokemon: (input: EditPartyPokemonInput) => Promise<LivePokemonEditorState>;
+  readonly undoLastPokemonEdit: () => Promise<UndoPokemonEditResult>;
+  readonly setDebugPokemonIgnored: (
+    input: SetDebugPokemonIgnoredInput,
+  ) => Promise<LivePokemonEditorState>;
   readonly getActiveTrackerView: () => Promise<AttemptTrackerView | null>;
   readonly onTrackerView: (listener: (view: AttemptTrackerView | null) => void) => () => void;
   readonly getAttemptTrackerView: (attemptId: string) => Promise<AttemptTrackerView>;

@@ -6,12 +6,14 @@ import {
   type AttemptTrackerView,
   type ChallengeMode,
   type ChallengeWithAttempts,
+  type EditPartyPokemonInput,
   type LevelCapOverride,
   type LiveGameState,
   type LiveSessionStatus,
   type PlayerCorrectionPayload,
   type RomIdentity,
   type SoulLinkRoomSnapshot,
+  type SpawnPokemonInput,
   type ToolSettings,
   type ToolStatus,
 } from "@lockin/domain";
@@ -24,6 +26,7 @@ import {
   resolveLevelCapPresetRule,
 } from "./level-cap-presets.ts";
 import { LiveStatePanel } from "./live-state-panel.tsx";
+import { PokemonEditorDrawer } from "./pokemon-editor-drawer.tsx";
 import { RoomSetupForm } from "./room-setup-form.tsx";
 import { SoulLinkPanel } from "./soul-link-panel.tsx";
 import { TrackerPanel } from "./tracker-panel.tsx";
@@ -65,6 +68,7 @@ export function App() {
   const [workspace, setWorkspace] = useState<Workspace | null>(null);
   const [livePane, setLivePane] = useState<LivePane | null>(null);
   const [bagDrawerOpen, setBagDrawerOpen] = useState(false);
+  const [pokemonDrawerOpen, setPokemonDrawerOpen] = useState(false);
   const [openRoomId, setOpenRoomId] = useState<string | null>(null);
   const [roomSetupChallengeId, setRoomSetupChallengeId] = useState<string | null>(null);
   const [session, setSession] = useState<LiveSessionStatus | null>(null);
@@ -135,6 +139,50 @@ export function App() {
     [api],
   );
 
+  const handleLoadPokemonEditor = useCallback(() => {
+    if (!api) {
+      return Promise.reject(new Error("Desktop preload bridge unavailable."));
+    }
+    return api.getLivePokemonEditor();
+  }, [api]);
+
+  const handleSpawnPokemon = useCallback(
+    (input: SpawnPokemonInput) => {
+      if (!api) {
+        return Promise.reject(new Error("Desktop preload bridge unavailable."));
+      }
+      return api.spawnPokemon(input);
+    },
+    [api],
+  );
+
+  const handleEditPartyPokemon = useCallback(
+    (input: EditPartyPokemonInput) => {
+      if (!api) {
+        return Promise.reject(new Error("Desktop preload bridge unavailable."));
+      }
+      return api.editPartyPokemon(input);
+    },
+    [api],
+  );
+
+  const handleUndoLastPokemonEdit = useCallback(() => {
+    if (!api) {
+      return Promise.reject(new Error("Desktop preload bridge unavailable."));
+    }
+    return api.undoLastPokemonEdit();
+  }, [api]);
+
+  const handleSetDebugPokemonIgnored = useCallback(
+    (instanceKey: string, ignored: boolean) => {
+      if (!api) {
+        return Promise.reject(new Error("Desktop preload bridge unavailable."));
+      }
+      return api.setDebugPokemonIgnored({ instanceKey, ignored });
+    },
+    [api],
+  );
+
   const refreshData = useCallback(async () => {
     if (!api) return;
     const startSyncSeq = syncPushSeq.current;
@@ -165,6 +213,7 @@ export function App() {
       }
       if (next.state === "idle" || next.state === "error") {
         setBagDrawerOpen(false);
+        setPokemonDrawerOpen(false);
       }
       const cpChanged = next.lastCheckpointPath !== lastSeenCheckpointPath.current;
       if (cpChanged) {
@@ -635,19 +684,34 @@ export function App() {
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 {session.memoryProfile && (
-                  <button
-                    type="button"
-                    aria-expanded={bagDrawerOpen}
-                    disabled={session.state !== "connected"}
-                    onClick={() => setBagDrawerOpen((prev) => !prev)}
-                    className={`rounded-lg border px-3 py-1.5 text-xs font-medium disabled:opacity-40 ${
-                      bagDrawerOpen
-                        ? "border-indigo-500/60 bg-indigo-950/60 text-indigo-100"
-                        : "border-indigo-500/35 bg-slate-900 text-indigo-200 hover:bg-indigo-950/40"
-                    }`}
-                  >
-                    {bagDrawerOpen ? "Hide Bag / Cheats" : "Bag / Cheats"}
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      aria-expanded={bagDrawerOpen}
+                      disabled={session.state !== "connected"}
+                      onClick={() => setBagDrawerOpen((prev) => !prev)}
+                      className={`rounded-lg border px-3 py-1.5 text-xs font-medium disabled:opacity-40 ${
+                        bagDrawerOpen
+                          ? "border-indigo-500/60 bg-indigo-950/60 text-indigo-100"
+                          : "border-indigo-500/35 bg-slate-900 text-indigo-200 hover:bg-indigo-950/40"
+                      }`}
+                    >
+                      {bagDrawerOpen ? "Hide Bag / Cheats" : "Bag / Cheats"}
+                    </button>
+                    <button
+                      type="button"
+                      aria-expanded={pokemonDrawerOpen}
+                      disabled={session.state !== "connected"}
+                      onClick={() => setPokemonDrawerOpen((prev) => !prev)}
+                      className={`rounded-lg border px-3 py-1.5 text-xs font-medium disabled:opacity-40 ${
+                        pokemonDrawerOpen
+                          ? "border-emerald-500/60 bg-emerald-950/60 text-emerald-100"
+                          : "border-emerald-500/35 bg-slate-900 text-emerald-200 hover:bg-emerald-950/40"
+                      }`}
+                    >
+                      {pokemonDrawerOpen ? "Hide Pokémon Spawner" : "Pokémon Spawner"}
+                    </button>
+                  </>
                 )}
                 <button
                   type="button"
@@ -709,6 +773,18 @@ export function App() {
                 disabled={Boolean(busy) || session.state !== "connected"}
                 onLoadBag={handleLoadBag}
                 onApplyEdits={handleApplyBagEdits}
+              />
+            )}
+            {pokemonDrawerOpen && session.memoryProfile && (
+              <PokemonEditorDrawer
+                key={liveState?.epoch ?? "init"}
+                scene={liveState?.scene ?? null}
+                disabled={Boolean(busy) || session.state !== "connected"}
+                onLoadEditor={handleLoadPokemonEditor}
+                onSpawnPokemon={handleSpawnPokemon}
+                onEditPartyPokemon={handleEditPartyPokemon}
+                onUndoLastEdit={handleUndoLastPokemonEdit}
+                onSetDebugIgnored={handleSetDebugPokemonIgnored}
               />
             )}
           </section>

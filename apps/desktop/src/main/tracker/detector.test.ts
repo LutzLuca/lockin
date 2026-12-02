@@ -915,4 +915,113 @@ describe("LiveObservationDetector", () => {
     );
     expect(tutorialEvents.some((e) => e.payload.type === "challenge_started")).toBe(false);
   });
+
+  it("cleanly ignores debug-spawned Pokemon across PC, party, faints, wipes, and starter detection, and supports un-ignoring", () => {
+    let seqId = 0;
+    const debugMewtwo = makePartyMon({
+      slot: 0,
+      pid: 0xdeadbeef,
+      speciesId: 150,
+      speciesName: "MEWTU",
+      displayName: "MEWTU",
+      hp: 350,
+      maxHp: 350,
+    });
+    const realStarter = makePartyMon({
+      slot: 1,
+      pid: 0x11112222,
+      speciesId: 4,
+      speciesName: "GLUMANDA",
+      displayName: "GLUMANDA",
+      hp: 20,
+      maxHp: 20,
+    });
+
+    const detector = new LiveObservationDetector([], () => `ev-${++seqId}`, {
+      debugIgnoredPokemon: [
+        { instanceKey: debugMewtwo.instanceKey, identityKey: debugMewtwo.identityKey },
+      ],
+    });
+
+    // Spawning debug Mewtwo in PC before picking starter must not emit events or block starter classification.
+    const boxFrame = detector.observe(
+      makeState({
+        frame: 10,
+        scene: "overworld",
+        hasPokeballs: false,
+        currentBox: 0,
+        boxedCount: 1,
+        boxedPokemon: [
+          {
+            ...debugMewtwo,
+            box: 0,
+            boxName: "BOX 1",
+            slot: 0,
+          },
+        ],
+        party: [realStarter],
+      }),
+    );
+    expect(boxFrame).toHaveLength(1);
+    expect(boxFrame[0]?.payload).toMatchObject({
+      type: "pokemon_obtained",
+      speciesId: 4,
+      originKind: "starter",
+    });
+
+    // Moving debug Mewtwo into party and having it faint must NOT emit pokemon_obtained, pokemon_fainted, or party_wipe_detected.
+    const partyHealthy = detector.observe(
+      makeState({
+        frame: 20,
+        scene: "overworld",
+        hasPokeballs: true,
+        currentBox: 0,
+        boxedCount: 0,
+        boxedPokemon: [],
+        party: [debugMewtwo, realStarter],
+      }),
+    );
+    expect(partyHealthy.every((e) => e.payload.type === "challenge_started")).toBe(true);
+
+    const mewtwoFaints = detector.observe(
+      makeState({
+        frame: 30,
+        scene: "overworld",
+        hasPokeballs: true,
+        currentBox: 0,
+        party: [{ ...debugMewtwo, hp: 0 }, realStarter],
+      }),
+    );
+    expect(mewtwoFaints).toEqual([]);
+
+    // Even if ONLY the debug mon is in party and faints, no party_wipe_detected fires.
+    const debugOnlyFaint = detector.observe(
+      makeState({
+        frame: 40,
+        scene: "overworld",
+        hasPokeballs: true,
+        currentBox: 0,
+        party: [{ ...debugMewtwo, hp: 0 }],
+      }),
+    );
+    expect(debugOnlyFaint).toEqual([]);
+
+    // Un-ignoring debug Mewtwo makes it trackable cleanly on the next observation.
+    detector.removeDebugIgnoredPokemon(debugMewtwo.instanceKey);
+    const trackedAfterUnignore = detector.observe(
+      makeState({
+        frame: 50,
+        scene: "overworld",
+        hasPokeballs: true,
+        currentBox: 0,
+        party: [debugMewtwo, realStarter],
+      }),
+    );
+    expect(trackedAfterUnignore).toHaveLength(1);
+    expect(trackedAfterUnignore[0]?.payload).toMatchObject({
+      type: "pokemon_obtained",
+      instanceKey: debugMewtwo.instanceKey,
+      speciesId: 150,
+    });
+  });
 });

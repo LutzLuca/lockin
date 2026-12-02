@@ -52,6 +52,7 @@ export interface ActiveLiveContext {
   readonly liveState: LiveGameState | null;
   readonly romProfile: GameRomProfile | null;
   readonly activeBattleId: string | null;
+  readonly debugIgnoredInstanceKeys?: ReadonlySet<string> | null;
   readonly resolveAreaName: (areaKey: string) => string | null;
   readonly knownAreas: readonly AreaChoice[];
 }
@@ -123,28 +124,31 @@ function buildTelemetryFromLive(
               })),
           }
         : null,
-    party: live.party.slice(0, 6).map((mon) => {
-      const typeInfo = resolvePrimaryType(
-        mon.speciesId,
-        mon.form,
-        ctx.romProfile?.speciesPrimaryTypes,
-      );
-      return {
-        slot: mon.slot,
-        instanceKey: mon.instanceKey,
-        speciesId: mon.speciesId,
-        speciesName: mon.speciesName,
-        displayName: mon.displayName,
-        level: mon.level,
-        hp: mon.hp,
-        maxHp: mon.maxHp,
-        isShiny: mon.isShiny,
-        isEgg: mon.isEgg,
-        primaryTypeId: typeInfo.typeId,
-        primaryTypeName: typeInfo.typeName,
-        statusConditions: [...mon.statusConditions],
-      };
-    }),
+    party: live.party
+      .filter((mon) => !ctx.debugIgnoredInstanceKeys?.has(mon.instanceKey))
+      .slice(0, 6)
+      .map((mon) => {
+        const typeInfo = resolvePrimaryType(
+          mon.speciesId,
+          mon.form,
+          ctx.romProfile?.speciesPrimaryTypes,
+        );
+        return {
+          slot: mon.slot,
+          instanceKey: mon.instanceKey,
+          speciesId: mon.speciesId,
+          speciesName: mon.speciesName,
+          displayName: mon.displayName,
+          level: mon.level,
+          hp: mon.hp,
+          maxHp: mon.maxHp,
+          isShiny: mon.isShiny,
+          isEgg: mon.isEgg,
+          primaryTypeId: typeInfo.typeId,
+          primaryTypeName: typeInfo.typeName,
+          statusConditions: [...mon.statusConditions],
+        };
+      }),
     updatedAtMs: live.updatedAtMs,
   };
 }
@@ -905,6 +909,9 @@ export class SoulLinkManager {
         localLiveState: isLiveBound ? liveCtx.liveState : null,
         localSpeciesPrimaryTypes: isLiveBound
           ? (liveCtx.romProfile?.speciesPrimaryTypes ?? null)
+          : null,
+        localDebugIgnoredInstanceKeys: isLiveBound
+          ? (liveCtx.debugIgnoredInstanceKeys ?? null)
           : null,
         localTelemetry,
         presences: runtime.presences,

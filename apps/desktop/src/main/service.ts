@@ -15,6 +15,8 @@ import {
   type ChallengeWithAttempts,
   type CreateChallengeInput,
   type CreateSyncRoomInput,
+  type DebugPokemonRecord,
+  type EditPartyPokemonInput,
   type GameSystem,
   type JoinSyncRoomInput,
   type LevelCapOverride,
@@ -22,13 +24,19 @@ import {
   type LiveBagState,
   type LiveGameState,
   type LiveLevelCapView,
+  type LivePokemonEditorState,
   type LiveSessionStatus,
+  type PcBoxOccupancySummary,
   type PlayerCorrectionPayload,
   type RomIdentity,
+  type SetDebugPokemonIgnoredInput,
   type SoulLinkRoomSnapshot,
+  type SpawnPokemonInput,
+  type SpawnPokemonResult,
   type StartSyncRunInput,
   type ToolSettings,
   type ToolStatus,
+  type UndoPokemonEditResult,
   type UpdateSyncRulesInput,
 } from "@lockin/domain";
 import { Effect, Layer, ManagedRuntime } from "effect";
@@ -44,18 +52,40 @@ import {
   getAreaKeyNamespace,
   getGameBagAdapter,
   getGameBossMilestones,
+  getGamePokemonAdapter,
   isTrackableLocationId,
   loadGameRomProfile,
   resolveProfileAreaName,
   type GameBagAdapter,
+  type GamePokemonAdapter,
   type GameRomProfile,
 } from "./game-profile.ts";
 import { detectJavaVersion, runRandomizer } from "./randomizer.ts";
 import { inspectRomFile, inspectRomHeader } from "./rom.ts";
-import { applySafeRegionEdit, type SafeRamRegionReadResult } from "./safe-ram.ts";
+import {
+  applySafeRegionEdit,
+  pcBoxRegionName,
+  undoSafeRegionEdit,
+  type SafeRamBytePatch,
+  type SafeRamRegionName,
+  type SafeRamRegionReadResult,
+} from "./safe-ram.ts";
 import { SoulLinkManager } from "./sync/manager.ts";
 import { LiveObservationDetector, type DetectedEvent } from "./tracker/detector.ts";
 import { projectAttemptState } from "./tracker/projector.ts";
+
+const MAX_POKEMON_UNDO_ENTRIES = 20;
+
+interface PokemonUndoEntry {
+  readonly id: string;
+  readonly region: SafeRamRegionName;
+  readonly expectedEpoch: number;
+  readonly expectedHash: string;
+  readonly undoPatches: readonly SafeRamBytePatch[];
+  readonly summary: string;
+  readonly createdAtMs: number;
+  readonly spawnedDebugRecord?: DebugPokemonRecord;
+}
 
 function liveGameStateFingerprint(state: LiveGameState | null): string {
   if (!state) return "null";
@@ -108,6 +138,9 @@ export class LockinService {
   #sawNonBattleInEpoch = false;
   #battleEntryKey: string | null = null;
   #battleEntryLevels: ReadonlyMap<string, number> | null = null;
+  #activeDebugPokemon: DebugPokemonRecord[] = [];
+  readonly #activeDebugIgnoredKeys = new Set<string>();
+  #pokemonUndoStack: PokemonUndoEntry[] = [];
 
   constructor(dataDir: string) {
     this.#dataDir = dataDir;
@@ -133,6 +166,7 @@ export class LockinService {
           this.#lastStatus.state === "connected"
             ? (this.#activeDetector?.getActiveBattleId() ?? null)
             : null,
+        debugIgnoredInstanceKeys: this.#activeDebugIgnoredKeys,
         resolveAreaName: (areaKey) => resolveProfileAreaName(this.#activeRomProfile, areaKey),
         knownAreas: buildProfileKnownAreas(this.#activeRomProfile),
       }),
@@ -262,7 +296,9 @@ export class LockinService {
       override: this.#activeLevelCapOverride,
       rule,
       ruleSource,
-      party: state?.party ?? [],
+      party: (state?.party ?? []).filter(
+        (mon) => !this.#activeDebugIgnoredKeys.has(mon.instanceKey),
+      ),
       inBattle: state?.battle !== null && state?.battle !== undefined,
       battleTrainerIds,
       battleEntryLevels: this.#battleEntryLevels,
@@ -478,7 +514,7 @@ export class LockinService {
   #enqueueDetectedEvents(
     attemptId: string,
     events: readonly DetectedEvent[],
-    traceRecorder: DebugTraceRecorder,
+    traceRecorder: DebugTraceRecorder | null,
   ): void {
     if (events.length === 0) return;
     const observation = this.#soulLink.getObservationCursorForAttempt(attemptId);
@@ -513,7 +549,7 @@ export class LockinService {
       })
       .catch((err: unknown) => {
         const msg = err instanceof Error ? err.message : String(err);
-        traceRecorder.recordLifecycle("lua_error", { detail: "db_event_append_failed" });
+        traceRecorder?.recordLifecycle("lua_error", { detail: "db_event_append_failed" });
         this.#lastStatus = {
           ...this.#lastStatus,
           errorMessage: `Failed to save tracking event: ${msg}`,
@@ -920,6 +956,9 @@ export class LockinService {
             this.#starterCandyFailedAttempts.clear();
             this.#autoBattleStyle.onSessionEnded();
             this.#activeLevelCapOverride = null;
+            this.#activeDebugPokemon = [];
+            this.#activeDebugIgnoredKeys.clear();
+            this.#pokemonUndoStack = [];
             this.#resetBattleEntryTracking();
             this.#sessionReserved = false;
             this.#publishGameState(null);
@@ -947,6 +986,9 @@ export class LockinService {
           if (snapshot.reason === "restore") {
             this.#starterCandyGrantedInSession.delete(attempt.id);
             this.#starterCandyFailedAttempts.delete(attempt.id);
+            this.#pokemonUndoStack = this.#pokemonUndoStack.filter(
+              (entry) => entry.expectedEpoch === snapshot.epoch,
+            );
           }
           const decoded = assembler.applyRamSnapshot(snapshot);
           if (decoded) {
@@ -1005,7 +1047,11 @@ export class LockinService {
       const installPromise = this.#eventWriteChain
         .catch(() => undefined)
         .then(async () => {
-          const existingEvents = [...(await this.#runDb((db) => db.listAttemptEvents(attempt.id)))];
+          const [existingEvents, savedDebugPokemon] = await Promise.all([
+            this.#runDb((db) => db.listAttemptEvents(attempt.id)),
+            this.#runDb((db) => db.listAttemptDebugPokemon(attempt.id)),
+          ]);
+          const mutableEvents = [...existingEvents];
           if (assembler !== null) {
             const sharedCtx = this.#soulLink.getSharedDupesContextForAttempt(attempt.id);
             const projectedForAttempt =
@@ -1026,9 +1072,10 @@ export class LockinService {
                     primaryPokemonId: slot.primaryPokemonId,
                   }))
               : undefined;
-            detector = new LiveObservationDetector(existingEvents, undefined, {
+            detector = new LiveObservationDetector(mutableEvents, undefined, {
               externalExcludedFamilies: sharedCtx.externalExcludedFamilies,
               disableGrindingSuppression: sharedCtx.boundToSharedDupesRoom,
+              debugIgnoredPokemon: savedDebugPokemon,
               ...(initialSuppressedSlots !== undefined ? { initialSuppressedSlots } : {}),
             });
           }
@@ -1036,7 +1083,7 @@ export class LockinService {
             this.#runDb((db) => db.getAttemptLevelCapOverride(attempt.id)),
             this.#autoBattleStyle.prepareAttemptSession({
               attemptId: attempt.id,
-              isFreshAttempt: attempt.latestCheckpointPath === null && existingEvents.length === 0,
+              isFreshAttempt: attempt.latestCheckpointPath === null && mutableEvents.length === 0,
               defaultEnabled: settings.defaultBattleStyleSet !== false,
             }),
           ]);
@@ -1044,12 +1091,18 @@ export class LockinService {
             this.#localLevelCapRule = settings.levelCapRule ?? LEVEL_CAP_RULE_ADJUSTED_HARDCORE;
           }
           this.#activeLevelCapOverride = savedLevelCapOverride;
+          this.#activeDebugPokemon = [...savedDebugPokemon];
+          this.#activeDebugIgnoredKeys.clear();
+          for (const rec of savedDebugPokemon) {
+            this.#activeDebugIgnoredKeys.add(rec.instanceKey);
+          }
+          this.#pokemonUndoStack = [];
           this.#resetBattleEntryTracking();
           this.#activeSession = session;
           this.#activeAttemptId = attempt.id;
           this.#activeDetector = detector;
           this.#activeRomProfile = loadedProfile;
-          this.#activeEvents = existingEvents;
+          this.#activeEvents = mutableEvents;
           this.#recomputeActiveTrackerView();
           this.#soulLink.notifyLiveStateUpdated(true);
         });
@@ -1071,6 +1124,9 @@ export class LockinService {
         this.#activeEvents = [];
         this.#autoBattleStyle.onSessionEnded();
         this.#activeLevelCapOverride = null;
+        this.#activeDebugPokemon = [];
+        this.#activeDebugIgnoredKeys.clear();
+        this.#pokemonUndoStack = [];
         this.#resetBattleEntryTracking();
         this.#publishTrackerView(null);
       }
@@ -1158,6 +1214,451 @@ export class LockinService {
         this.#starterCandyFailedAttempts.delete(this.#activeAttemptId);
       }
       return this.#buildLiveBagState(bagAdapter, res.after);
+    });
+  }
+
+  #buildBoxOccupancySummaries(adapter: GamePokemonAdapter): readonly PcBoxOccupancySummary[] {
+    const occupiedByBox = Array.from({ length: adapter.boxCount }, () => new Set<number>());
+    const boxNames = Array.from({ length: adapter.boxCount }, (_, i) => `BOX ${i + 1}`);
+    const boxed = this.#lastGameState?.boxedPokemon ?? [];
+    for (const mon of boxed) {
+      if (mon.box >= 0 && mon.box < adapter.boxCount) {
+        occupiedByBox[mon.box]?.add(mon.slot);
+        if (mon.boxName) {
+          boxNames[mon.box] = mon.boxName;
+        }
+      }
+    }
+    return occupiedByBox.map((occupiedSet, boxIndex) => {
+      const occupiedSlots = [...occupiedSet].toSorted((a, b) => a - b);
+      let firstEmptySlot: number | null = null;
+      for (let slot = 0; slot < adapter.slotsPerBox; slot++) {
+        if (!occupiedSet.has(slot)) {
+          firstEmptySlot = slot;
+          break;
+        }
+      }
+      return {
+        boxIndex,
+        name: boxNames[boxIndex] ?? `BOX ${boxIndex + 1}`,
+        occupiedSlots,
+        firstEmptySlot,
+      };
+    });
+  }
+
+  #pruneUndoStackForEpoch(epoch: number): void {
+    this.#pokemonUndoStack = this.#pokemonUndoStack.filter(
+      (entry) => entry.expectedEpoch === epoch,
+    );
+  }
+
+  #pushPokemonUndo(entry: PokemonUndoEntry): void {
+    this.#pokemonUndoStack.push(entry);
+    if (this.#pokemonUndoStack.length > MAX_POKEMON_UNDO_ENTRIES) {
+      this.#pokemonUndoStack.splice(0, this.#pokemonUndoStack.length - MAX_POKEMON_UNDO_ENTRIES);
+    }
+  }
+
+  #buildLivePokemonEditorState(
+    adapter: GamePokemonAdapter,
+    partyRead: SafeRamRegionReadResult,
+  ): LivePokemonEditorState {
+    this.#pruneUndoStackForEpoch(partyRead.epoch);
+    const profile = this.#activeRomProfile;
+    const party = partyRead.bytes
+      ? adapter.decodeEditableParty(
+          partyRead.bytes,
+          partyRead.auxKey,
+          profile,
+          this.#activeDebugIgnoredKeys,
+        )
+      : [];
+    const topUndo = this.#pokemonUndoStack.at(-1) ?? null;
+    return {
+      supported: true,
+      canEdit: partyRead.canEdit,
+      disabledReason: partyRead.reason,
+      boxCount: adapter.boxCount,
+      slotsPerBox: adapter.slotsPerBox,
+      party,
+      boxes: this.#buildBoxOccupancySummaries(adapter),
+      speciesCatalog: adapter.buildSpeciesCatalog(profile),
+      moveCatalog: adapter.buildMoveCatalog(profile),
+      itemCatalog: adapter.buildHeldItemCatalog(profile),
+      pendingUndo: topUndo
+        ? { id: topUndo.id, summary: topUndo.summary, createdAtMs: topUndo.createdAtMs }
+        : null,
+      undoDepth: this.#pokemonUndoStack.length,
+      debugPokemon: [...this.#activeDebugPokemon],
+    };
+  }
+
+  getLivePokemonEditor(): Promise<LivePokemonEditorState> {
+    return this.#serializeRamOp(async () => {
+      const session = this.#activeSession;
+      if (!session || session.status.state !== "connected") {
+        return {
+          supported: false,
+          canEdit: false,
+          disabledReason: "Connect to a live BizHawk session to spawn or edit Pokemon.",
+          boxCount: 0,
+          slotsPerBox: 30,
+          party: [],
+          boxes: [],
+          speciesCatalog: [],
+          moveCatalog: [],
+          itemCatalog: [],
+          pendingUndo: null,
+          undoDepth: 0,
+          debugPokemon: [],
+        };
+      }
+      const adapter = getGamePokemonAdapter(session.status.memoryProfile);
+      if (!adapter) {
+        return {
+          supported: false,
+          canEdit: false,
+          disabledReason: `Pokemon editing currently supports ${SUPPORTED_LIVE_GAMES_LABEL}.`,
+          boxCount: 0,
+          slotsPerBox: 30,
+          party: [],
+          boxes: [],
+          speciesCatalog: [],
+          moveCatalog: [],
+          itemCatalog: [],
+          pendingUndo: null,
+          undoDepth: 0,
+          debugPokemon: [],
+        };
+      }
+      const partyRead = await session.readRegion("party");
+      return this.#buildLivePokemonEditorState(adapter, partyRead);
+    });
+  }
+
+  spawnPokemon(input: SpawnPokemonInput): Promise<SpawnPokemonResult> {
+    return this.#serializeRamOp(async () => {
+      const session = this.#activeSession;
+      const attemptId = this.#activeAttemptId;
+      if (!session || session.status.state !== "connected" || !attemptId) {
+        throw new Error("BizHawk session is not connected.");
+      }
+      const adapter = getGamePokemonAdapter(session.status.memoryProfile);
+      if (!adapter) {
+        throw new Error(`Pokemon spawning currently supports ${SUPPORTED_LIVE_GAMES_LABEL}.`);
+      }
+      if (
+        input.boxIndex !== undefined &&
+        input.boxIndex !== null &&
+        input.boxIndex >= adapter.boxCount
+      ) {
+        throw new Error(
+          `Box ${input.boxIndex + 1} does not exist in this game (max ${adapter.boxCount}).`,
+        );
+      }
+
+      const trainerRead = await session.readRegion("trainer");
+      const fallbackTrainer = {
+        otName: adapter.defaultTrainerName,
+        otGender: 0 as const,
+        tid: this.#lastGameState?.trainer?.tid ?? 0,
+        sid: this.#lastGameState?.trainer?.sid ?? 0,
+      };
+      const trainer = trainerRead.bytes
+        ? adapter.decodeTrainerInfo(trainerRead.bytes)
+        : fallbackTrainer;
+
+      const { bytes: monBytes, decoded } = adapter.encodeBoxedSpawn({
+        input,
+        trainer,
+        profile: this.#activeRomProfile,
+      });
+
+      const ignoreInTracker = input.ignoreInTracker !== false;
+      const debugRecord: DebugPokemonRecord = {
+        instanceKey: decoded.instanceKey,
+        identityKey: decoded.identityKey,
+        speciesId: decoded.speciesId,
+        speciesName: decoded.speciesName,
+        displayName: decoded.displayName,
+        createdAtMs: Date.now(),
+      };
+
+      const candidateBoxes: number[] = [];
+      if (input.boxIndex !== undefined && input.boxIndex !== null) {
+        candidateBoxes.push(input.boxIndex);
+      } else {
+        const summaries = this.#buildBoxOccupancySummaries(adapter);
+        const startBox =
+          this.#lastGameState?.currentBox !== null &&
+          this.#lastGameState?.currentBox !== undefined &&
+          this.#lastGameState.currentBox >= 0 &&
+          this.#lastGameState.currentBox < adapter.boxCount
+            ? this.#lastGameState.currentBox
+            : 0;
+        const likelyOpen: number[] = [];
+        const likelyFull: number[] = [];
+        for (let i = 0; i < adapter.boxCount; i++) {
+          const idx = (startBox + i) % adapter.boxCount;
+          if (summaries[idx]?.firstEmptySlot !== null) {
+            likelyOpen.push(idx);
+          } else {
+            likelyFull.push(idx);
+          }
+        }
+        candidateBoxes.push(...likelyOpen, ...likelyFull);
+      }
+
+      // Pre-register debug ignore before the RAM write so the immediate postWrite PC delta never emits tracker events.
+      const wasAlreadyIgnored = this.#activeDebugIgnoredKeys.has(debugRecord.instanceKey);
+      if (ignoreInTracker && !wasAlreadyIgnored) {
+        this.#activeDebugIgnoredKeys.add(debugRecord.instanceKey);
+        this.#activeDetector?.addDebugIgnoredPokemon(debugRecord);
+      }
+
+      try {
+        const explicitTarget = input.boxIndex !== undefined && input.boxIndex !== null;
+
+        const attemptSpawnInBox = async (
+          candidatePos: number,
+        ): Promise<{
+          readonly boxIdx: number;
+          readonly slotIdx: number;
+          readonly applied: Awaited<ReturnType<typeof applySafeRegionEdit>>;
+        } | null> => {
+          const boxIdx = candidateBoxes[candidatePos];
+          if (boxIdx === undefined) return null;
+          const slotRef: { value: number | null } = { value: null };
+          const res = await applySafeRegionEdit({
+            client: session,
+            region: pcBoxRegionName(boxIdx),
+            computePatches: ({ bytes }) => {
+              slotRef.value = adapter.findEmptyPcSlot(
+                bytes,
+                explicitTarget ? input.slotIndex : null,
+              );
+              if (slotRef.value === null) {
+                if (explicitTarget) {
+                  throw new Error(
+                    input.slotIndex !== undefined && input.slotIndex !== null
+                      ? `PC Box ${boxIdx + 1} Slot ${input.slotIndex + 1} is already occupied.`
+                      : `PC Box ${boxIdx + 1} is full.`,
+                  );
+                }
+                return [];
+              }
+              return adapter.buildPcSpawnPatch(bytes, slotRef.value, monBytes);
+            },
+          });
+          if (res.changed && slotRef.value !== null) {
+            return { boxIdx, slotIdx: slotRef.value, applied: res };
+          }
+          return attemptSpawnInBox(candidatePos + 1);
+        };
+
+        const spawnOutcome = await attemptSpawnInBox(0);
+        const afterHash = spawnOutcome?.applied.after.regionHash ?? null;
+        if (!spawnOutcome || !afterHash) {
+          throw new Error("All PC boxes are full. Free a PC box slot before spawning.");
+        }
+        const { boxIdx: chosenBox, slotIdx: chosenSlot, applied } = spawnOutcome;
+
+        if (ignoreInTracker) {
+          await this.#runDb((db) => db.upsertAttemptDebugPokemon(attemptId, debugRecord));
+          this.#activeDebugPokemon = [
+            debugRecord,
+            ...this.#activeDebugPokemon.filter((r) => r.instanceKey !== debugRecord.instanceKey),
+          ];
+        }
+
+        const summary = `Spawned ${decoded.displayName} (Lv.${input.level}) into Box ${chosenBox + 1} Slot ${chosenSlot + 1}`;
+        this.#pushPokemonUndo({
+          id: randomUUID(),
+          region: pcBoxRegionName(chosenBox),
+          expectedEpoch: applied.after.epoch,
+          expectedHash: afterHash,
+          undoPatches: applied.undoPatches,
+          summary,
+          createdAtMs: Date.now(),
+          ...(ignoreInTracker ? { spawnedDebugRecord: debugRecord } : {}),
+        });
+
+        const partyRead = await session.readRegion("party");
+        return {
+          state: this.#buildLivePokemonEditorState(adapter, partyRead),
+          spawned: {
+            boxIndex: chosenBox,
+            slotIndex: chosenSlot,
+            displayName: decoded.displayName,
+            instanceKey: decoded.instanceKey,
+          },
+        };
+      } catch (err) {
+        if (ignoreInTracker && !wasAlreadyIgnored) {
+          this.#activeDebugIgnoredKeys.delete(debugRecord.instanceKey);
+          const remainingIds = new Set(this.#activeDebugPokemon.map((r) => r.identityKey));
+          this.#activeDetector?.removeDebugIgnoredPokemon(debugRecord.instanceKey, remainingIds);
+        }
+        throw err;
+      }
+    });
+  }
+
+  editPartyPokemon(input: EditPartyPokemonInput): Promise<LivePokemonEditorState> {
+    return this.#serializeRamOp(async () => {
+      const session = this.#activeSession;
+      if (!session || session.status.state !== "connected") {
+        throw new Error("BizHawk session is not connected.");
+      }
+      const adapter = getGamePokemonAdapter(session.status.memoryProfile);
+      if (!adapter) {
+        throw new Error(`Pokemon editing currently supports ${SUPPORTED_LIVE_GAMES_LABEL}.`);
+      }
+
+      let summary = `Edited Party Slot ${input.slot + 1}`;
+      const res = await applySafeRegionEdit({
+        client: session,
+        region: "party",
+        computePatches: ({ bytes, auxKey }) => {
+          const patched = adapter.patchPartySlot({
+            partyBytes: bytes,
+            auxCount: auxKey,
+            edit: input,
+            profile: this.#activeRomProfile,
+          });
+          summary = patched.summary;
+          return patched.patches;
+        },
+      });
+
+      if (res.changed && res.after.regionHash) {
+        this.#pushPokemonUndo({
+          id: randomUUID(),
+          region: "party",
+          expectedEpoch: res.after.epoch,
+          expectedHash: res.after.regionHash,
+          undoPatches: res.undoPatches,
+          summary,
+          createdAtMs: Date.now(),
+        });
+      }
+
+      return this.#buildLivePokemonEditorState(adapter, res.after);
+    });
+  }
+
+  undoLastPokemonEdit(): Promise<UndoPokemonEditResult> {
+    return this.#serializeRamOp(async () => {
+      const session = this.#activeSession;
+      const attemptId = this.#activeAttemptId;
+      if (!session || session.status.state !== "connected") {
+        throw new Error("BizHawk session is not connected.");
+      }
+      const adapter = getGamePokemonAdapter(session.status.memoryProfile);
+      if (!adapter) {
+        throw new Error(`Pokemon editing currently supports ${SUPPORTED_LIVE_GAMES_LABEL}.`);
+      }
+      const top = this.#pokemonUndoStack.at(-1);
+      if (!top) {
+        throw new Error("No recent Pokemon edit is available to undo.");
+      }
+
+      let afterRead: SafeRamRegionReadResult;
+      try {
+        afterRead = await undoSafeRegionEdit({
+          client: session,
+          region: top.region,
+          expectedEpoch: top.expectedEpoch,
+          expectedHash: top.expectedHash,
+          undoPatches: top.undoPatches,
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg.includes("Savestate changed") || msg.includes("Game memory changed")) {
+          // Drop stale CAS entry so the user is not blocked behind an edit whose memory moved on.
+          this.#pokemonUndoStack.pop();
+          throw new Error(`Undo blocked to protect your current game state (${msg}).`, {
+            cause: err,
+          });
+        }
+        throw err;
+      }
+
+      this.#pokemonUndoStack.pop();
+      if (top.spawnedDebugRecord && attemptId) {
+        const key = top.spawnedDebugRecord.instanceKey;
+        await this.#runDb((db) => db.deleteAttemptDebugPokemon(attemptId, key));
+        this.#activeDebugPokemon = this.#activeDebugPokemon.filter((r) => r.instanceKey !== key);
+        this.#activeDebugIgnoredKeys.delete(key);
+        const remainingIds = new Set(this.#activeDebugPokemon.map((r) => r.identityKey));
+        this.#activeDetector?.removeDebugIgnoredPokemon(key, remainingIds);
+      }
+
+      const partyRead = top.region === "party" ? afterRead : await session.readRegion("party");
+      return {
+        state: this.#buildLivePokemonEditorState(adapter, partyRead),
+        undoneSummary: top.summary,
+      };
+    });
+  }
+
+  setDebugPokemonIgnored(input: SetDebugPokemonIgnoredInput): Promise<LivePokemonEditorState> {
+    return this.#serializeRamOp(async () => {
+      const session = this.#activeSession;
+      const attemptId = this.#activeAttemptId;
+      if (!session || session.status.state !== "connected" || !attemptId) {
+        throw new Error("BizHawk session is not connected.");
+      }
+      const adapter = getGamePokemonAdapter(session.status.memoryProfile);
+      if (!adapter) {
+        throw new Error(`Pokemon editing currently supports ${SUPPORTED_LIVE_GAMES_LABEL}.`);
+      }
+
+      if (!input.ignored) {
+        await this.#runDb((db) => db.deleteAttemptDebugPokemon(attemptId, input.instanceKey));
+        this.#activeDebugPokemon = this.#activeDebugPokemon.filter(
+          (r) => r.instanceKey !== input.instanceKey,
+        );
+        this.#activeDebugIgnoredKeys.delete(input.instanceKey);
+        const remainingIds = new Set(this.#activeDebugPokemon.map((r) => r.identityKey));
+        this.#activeDetector?.removeDebugIgnoredPokemon(input.instanceKey, remainingIds);
+
+        if (this.#activeDetector && this.#lastGameState) {
+          this.#enqueueDetectedEvents(
+            attemptId,
+            this.#activeDetector.observe(this.#lastGameState),
+            this.#debugTrace,
+          );
+        }
+      } else {
+        const liveMon =
+          this.#lastGameState?.party.find((m) => m.instanceKey === input.instanceKey) ??
+          this.#lastGameState?.boxedPokemon.find((m) => m.instanceKey === input.instanceKey);
+        if (!liveMon) {
+          throw new Error("Pokemon not found in live party or PC boxes.");
+        }
+        const rec: DebugPokemonRecord = {
+          instanceKey: liveMon.instanceKey,
+          identityKey: liveMon.identityKey,
+          speciesId: liveMon.speciesId,
+          speciesName: liveMon.speciesName,
+          displayName: liveMon.displayName,
+          createdAtMs: Date.now(),
+        };
+        await this.#runDb((db) => db.upsertAttemptDebugPokemon(attemptId, rec));
+        this.#activeDebugPokemon = [
+          rec,
+          ...this.#activeDebugPokemon.filter((r) => r.instanceKey !== rec.instanceKey),
+        ];
+        this.#activeDebugIgnoredKeys.add(rec.instanceKey);
+        this.#activeDetector?.addDebugIgnoredPokemon(rec);
+      }
+
+      this.#recomputeActiveTrackerView();
+      this.#soulLink.notifyLiveStateUpdated(true);
+      const partyRead = await session.readRegion("party");
+      return this.#buildLivePokemonEditorState(adapter, partyRead);
     });
   }
 
@@ -1289,6 +1790,9 @@ export class LockinService {
       this.#starterCandyFailedAttempts.clear();
       this.#autoBattleStyle.onSessionEnded();
       this.#activeLevelCapOverride = null;
+      this.#activeDebugPokemon = [];
+      this.#activeDebugIgnoredKeys.clear();
+      this.#pokemonUndoStack = [];
       this.#resetBattleEntryTracking();
       this.#sessionReserved = false;
       this.#publishGameState(null);

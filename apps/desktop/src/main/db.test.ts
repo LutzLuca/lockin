@@ -155,6 +155,20 @@ describe("LockinDb (Effect SqlSchema)", () => {
         expect(loaded).toHaveLength(2);
         expect(loaded[0]?.payload.type).toBe("challenge_started");
         expect(loaded[1]?.payload.type).toBe("player_correction");
+
+        yield* db.upsertAttemptDebugPokemon("att-1", {
+          instanceKey: "deadbeef:00010002:std",
+          identityKey: "deadbeef:00010002",
+          speciesId: 150,
+          speciesName: "MEWTU",
+          displayName: "MEWTU",
+          createdAtMs: now + 3000,
+        });
+        const debugMons = yield* db.listAttemptDebugPokemon("att-1");
+        expect(debugMons).toHaveLength(1);
+        expect(debugMons[0]?.instanceKey).toBe("deadbeef:00010002:std");
+        yield* db.deleteAttemptDebugPokemon("att-1", "deadbeef:00010002:std");
+        expect(yield* db.listAttemptDebugPokemon("att-1")).toHaveLength(0);
       }).pipe(Effect.provide(TestDbLayer)),
   );
 });

@@ -2155,4 +2155,101 @@ describe("projectSoulLinkState", () => {
       ),
     ).toBe(false);
   });
+
+  it("ignores debug-spawned local party Pokemon under Primary Type Clause and party link checks", () => {
+    const room = makeRoom({ sharedDupesClause: true, primaryTypeClause: true });
+    const members = makeMembers(["alice", "Alice"], ["bob", "Bob"]);
+    const bindings = makeBindings(["alice", "att-a"], ["bob", "att-b"]);
+    const logEntries: RoomLogEntry[] = [
+      makeAttemptLogEntry({
+        serverSeq: 1,
+        entryId: "e-a-starter",
+        memberId: "alice",
+        attemptId: "att-a",
+        clientSeq: 1,
+        observedServerSeq: 0,
+        payload: makeStarterPayload("a-chimchar", 390, "Chimchar"),
+      }),
+      makeAttemptLogEntry({
+        serverSeq: 2,
+        entryId: "e-b-starter",
+        memberId: "bob",
+        attemptId: "att-b",
+        clientSeq: 1,
+        observedServerSeq: 1,
+        payload: makeStarterPayload("b-piplup", 393, "Piplup"),
+      }),
+    ];
+
+    const speciesPrimaryTypes = Array.from({ length: 494 }, () => 0);
+    speciesPrimaryTypes[390] = 10; // Fire
+    speciesPrimaryTypes[393] = 11; // Water
+    speciesPrimaryTypes[130] = 11; // Water (debug Gyarados sharing Bob's Water primary type!)
+
+    const projected = projectSoulLinkState({
+      room,
+      runNumber: 1,
+      localMemberId: "alice",
+      members,
+      bindings,
+      logEntries,
+      localLiveState: makeLiveStateWithParty([
+        {
+          slot: 0,
+          instanceKey: "a-chimchar:1:0",
+          speciesId: 390,
+          speciesName: "Chimchar",
+          displayName: "Chimchar",
+        },
+        {
+          slot: 1,
+          instanceKey: "debug-gyarados:1:std",
+          speciesId: 130,
+          speciesName: "Gyarados",
+          displayName: "DebugGyarados",
+        },
+      ]),
+      localSpeciesPrimaryTypes: speciesPrimaryTypes,
+      localDebugIgnoredInstanceKeys: new Set(["debug-gyarados:1:std"]),
+      presences: new Map([
+        [
+          "bob",
+          {
+            memberId: "bob",
+            connected: true,
+            telemetry: {
+              runNumber: 1,
+              attemptId: "att-b",
+              scene: "overworld",
+              areaKey: "loc:16",
+              areaName: "Route 201",
+              badgeCount: 0,
+              battle: null,
+              party: [
+                {
+                  slot: 0,
+                  instanceKey: "b-piplup:1:0",
+                  speciesId: 393,
+                  speciesName: "Piplup",
+                  displayName: "Piplup",
+                  level: 5,
+                  hp: 20,
+                  maxHp: 20,
+                  isShiny: false,
+                  isEgg: false,
+                  primaryTypeId: 11,
+                  primaryTypeName: "Water",
+                  statusConditions: [],
+                },
+              ],
+              updatedAtMs: 5000,
+            },
+          },
+        ],
+      ]),
+    });
+
+    expect(projected.warnings.filter((w) => w.code === "primary_type_conflict")).toEqual([]);
+    expect(projected.warnings.filter((w) => w.code === "party_link_mismatch")).toEqual([]);
+  });
 });

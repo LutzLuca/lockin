@@ -164,11 +164,16 @@ export function decodeGen3RomText(bytes: Uint8Array): string {
   return text.trim();
 }
 
-export function encodeGen3String(text: string, maxLen: number): Uint8Array {
+export function encodeGen3String(
+  text: string,
+  maxLen: number,
+  requireTerminator = true,
+): Uint8Array {
   const bytes = new Uint8Array(maxLen).fill(GEN3_TERMINATOR);
+  const limit = requireTerminator ? Math.max(0, bytes.length - 1) : bytes.length;
   let index = 0;
   for (const character of text) {
-    if (index >= bytes.length - 1) break;
+    if (index >= limit) break;
     bytes[index++] = characterBytes.get(character) ?? 0xac;
   }
   return bytes;

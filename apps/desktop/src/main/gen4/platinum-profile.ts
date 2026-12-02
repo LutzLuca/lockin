@@ -17,11 +17,24 @@ export interface PlatinumRomProfile {
   readonly abilities: readonly string[];
   readonly items: readonly string[];
   readonly moves: readonly string[];
+  readonly movePps?: readonly number[];
   readonly tmHmMoves: readonly number[];
   readonly locations: readonly string[];
   readonly specialLocations: readonly string[];
   readonly eventLocations: readonly string[];
   readonly speciesPrimaryTypes: readonly number[];
+  readonly speciesBaseStats?: readonly (readonly [
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+  ])[];
+  readonly speciesGrowthRates?: readonly number[];
+  readonly speciesAbilities?: readonly (readonly [number, number])[];
+  readonly speciesGenderRatios?: readonly number[];
+  readonly speciesBaseFriendship?: readonly number[];
   readonly trainerMaxLevels?: readonly number[];
 }
 
@@ -388,6 +401,11 @@ export function derivePlatinumRomProfile(rom: Buffer): PlatinumRomProfile {
   }
 
   let speciesPrimaryTypes: number[] = [];
+  let speciesBaseStats: (readonly [number, number, number, number, number, number])[] = [];
+  let speciesGrowthRates: number[] = [];
+  let speciesAbilities: (readonly [number, number])[] = [];
+  let speciesGenderRatios: number[] = [];
+  let speciesBaseFriendship: number[] = [];
   const personalNarc = files.get("poketool/personal/pl_personal.narc");
   if (personalNarc) {
     try {
@@ -395,8 +413,49 @@ export function derivePlatinumRomProfile(rom: Buffer): PlatinumRomProfile {
       speciesPrimaryTypes = personalMembers.map((entry) =>
         entry.length > 6 ? (entry[6] ?? -1) : -1,
       );
+      speciesBaseStats = personalMembers.map((entry) =>
+        entry.length >= 6
+          ? [
+              entry[0] ?? 0,
+              entry[1] ?? 0,
+              entry[2] ?? 0,
+              entry[4] ?? 0,
+              entry[5] ?? 0,
+              entry[3] ?? 0,
+            ]
+          : [0, 0, 0, 0, 0, 0],
+      );
+      speciesGenderRatios = personalMembers.map((entry) =>
+        entry.length > 0x10 ? (entry[0x10] ?? 0xff) : 0xff,
+      );
+      speciesBaseFriendship = personalMembers.map((entry) =>
+        entry.length > 0x12 ? (entry[0x12] ?? 70) : 70,
+      );
+      speciesGrowthRates = personalMembers.map((entry) =>
+        entry.length > 0x13 ? (entry[0x13] ?? 0) : 0,
+      );
+      speciesAbilities = personalMembers.map((entry) =>
+        entry.length > 0x17 ? [entry[0x16] ?? 0, entry[0x17] ?? 0] : [0, 0],
+      );
     } catch {
       speciesPrimaryTypes = [];
+      speciesBaseStats = [];
+      speciesGrowthRates = [];
+      speciesAbilities = [];
+      speciesGenderRatios = [];
+      speciesBaseFriendship = [];
+    }
+  }
+
+  let movePps: number[] = [];
+  const wazaNarc =
+    files.get("poketool/waza/pl_waza_tbl.narc") ?? files.get("poketool/waza/waza_tbl.narc");
+  if (wazaNarc) {
+    try {
+      const wazaMembers = parseNarcMembers(wazaNarc);
+      movePps = wazaMembers.map((entry) => (entry.length > 6 ? (entry[6] ?? 0) : 0));
+    } catch {
+      movePps = [];
     }
   }
 
@@ -437,11 +496,17 @@ export function derivePlatinumRomProfile(rom: Buffer): PlatinumRomProfile {
     abilities,
     items,
     moves,
+    movePps,
     tmHmMoves,
     locations,
     specialLocations,
     eventLocations,
     speciesPrimaryTypes,
+    speciesBaseStats,
+    speciesGrowthRates,
+    speciesAbilities,
+    speciesGenderRatios,
+    speciesBaseFriendship,
     trainerMaxLevels,
   };
 }

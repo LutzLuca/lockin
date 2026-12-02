@@ -1,7 +1,42 @@
 import { Schema } from "effect";
 
-export const SafeRamRegionNameSchema = Schema.Literals(["bag", "options"]);
+export const PC_BOX_REGION_NAMES = [
+  "pc_box_0",
+  "pc_box_1",
+  "pc_box_2",
+  "pc_box_3",
+  "pc_box_4",
+  "pc_box_5",
+  "pc_box_6",
+  "pc_box_7",
+  "pc_box_8",
+  "pc_box_9",
+  "pc_box_10",
+  "pc_box_11",
+  "pc_box_12",
+  "pc_box_13",
+  "pc_box_14",
+  "pc_box_15",
+  "pc_box_16",
+  "pc_box_17",
+] as const;
+
+export const SafeRamRegionNameSchema = Schema.Literals([
+  "bag",
+  "options",
+  "trainer",
+  "party",
+  ...PC_BOX_REGION_NAMES,
+]);
 export type SafeRamRegionName = Schema.Schema.Type<typeof SafeRamRegionNameSchema>;
+
+export function pcBoxRegionName(boxIndex: number): SafeRamRegionName {
+  const name = Number.isInteger(boxIndex) ? PC_BOX_REGION_NAMES[boxIndex] : undefined;
+  if (!name) {
+    throw new Error(`Invalid PC box index: ${boxIndex}`);
+  }
+  return name;
+}
 
 export interface SafeRamBytePatch {
   readonly offset: number;
@@ -170,4 +205,22 @@ export async function applySafeRegionEdit(params: {
   });
   verifyAppliedPatches(after.bytes, patches, params.region);
   return { before, after, changed: true, undoPatches };
+}
+
+export async function undoSafeRegionEdit(params: {
+  readonly client: SafeRamRegionClient;
+  readonly region: SafeRamRegionName;
+  readonly expectedEpoch: number;
+  readonly expectedHash: string;
+  readonly undoPatches: readonly SafeRamBytePatch[];
+}): Promise<SafeRamRegionReadResult> {
+  validateNonOverlappingPatches(params.undoPatches);
+  const after = await params.client.writeRegion({
+    region: params.region,
+    expectedEpoch: params.expectedEpoch,
+    expectedHash: params.expectedHash,
+    patches: params.undoPatches,
+  });
+  verifyAppliedPatches(after.bytes, params.undoPatches, params.region);
+  return after;
 }

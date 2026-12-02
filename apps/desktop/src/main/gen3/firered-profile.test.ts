@@ -13,6 +13,7 @@ const MOVE_NAMES = 0x4200;
 const ABILITY_NAMES = 0x5500;
 const NATIONAL_DEX = 0x6000;
 const ITEMS = 0x10000;
+const BATTLE_MOVES = 0x13800;
 const TM_HM_MOVES = 0x15000;
 const MAP_GROUPS = 0x20000;
 const SHARED_MAPS = 0x200b0;
@@ -45,6 +46,7 @@ function makeRom(): Buffer {
   pointer(0x1bc, SPECIES_INFO);
   pointer(0x1c0, ABILITY_NAMES);
   pointer(0x1c8, ITEMS);
+  pointer(0x1cc, BATTLE_MOVES);
   pointer(0x0431b0, NATIONAL_DEX);
   pointer(0x125adc, TM_HM_MOVES);
   pointer(0x05526c, MAP_GROUPS);
@@ -163,11 +165,20 @@ describe("deriveFireRedRomProfile", () => {
       rom.writeUInt16LE(internal + 135, NATIONAL_DEX + (internal - 1) * 2);
     }
     const info = SPECIES_INFO + 277 * 28;
+    rom[info + 0x00] = 40; // HP
+    rom[info + 0x01] = 45; // Atk
+    rom[info + 0x02] = 35; // Def
+    rom[info + 0x03] = 70; // Spe
+    rom[info + 0x04] = 65; // SpA
+    rom[info + 0x05] = 55; // SpD
     rom[info + 0x06] = 14;
     rom[info + 0x07] = 10;
     rom[info + 0x10] = 31;
+    rom[info + 0x12] = 70;
+    rom[info + 0x13] = 3; // Medium Slow
     rom[info + 0x16] = 65;
     rom[info + 0x17] = 77;
+    rom[BATTLE_MOVES + 354 * 12 + 0x04] = 5;
 
     const profile = deriveFireRedRomProfile(rom);
     expect(profile).toMatchObject({ profileId: "bprd_rev0", gameCode: "BPRD", revision: 0 });
@@ -187,6 +198,10 @@ describe("deriveFireRedRomProfile", () => {
     expect(profile.speciesAbilities[252]).toEqual([65, 77]);
     expect(profile.speciesGenderRatios[0]).toBe(0xff);
     expect(profile.speciesGenderRatios[252]).toBe(31);
+    expect(profile.speciesBaseStats?.[252]).toEqual([40, 45, 35, 65, 55, 70]);
+    expect(profile.speciesGrowthRates?.[252]).toBe(3);
+    expect(profile.speciesBaseFriendship?.[252]).toBe(70);
+    expect(profile.movePps?.[354]).toBe(5);
   });
 
   it("extracts localized names and randomized TM and HM moves from the ROM tables", () => {

@@ -74,8 +74,12 @@ return function(host)
   local BPRD_OPTIONS_SB2_OFFSET = 0x14
   local BPRD_OPTIONS_BYTE_SIZE = 2
   local BPRD_BATTLE_STYLE_MASK = 0x0200
+  local BPRD_TRAINER_BYTE_SIZE = 14
+  local BPRD_STORED_MON_SIZE = 80
+  local BPRD_PARTY_MON_SIZE = 100
   local BPRD_BOX_SIZE = 2400
   local BPRD_BOX_COUNT = 14
+  local BPRD_ALL_ZERO_STORED_MON = string.rep("\0", 80)
   local BPRD_BOX_NAMES_OFFSET = 0x8344
   local BPRD_BOX_NAMES_SIZE = 14 * 9
 
@@ -849,6 +853,39 @@ return function(host)
     return saveLayout, true, nil
   end
 
+  local function readBinU16(bin, offset0)
+    local b1, b2 = string.byte(bin, offset0 + 1, offset0 + 2)
+    return b1 + b2 * 256
+  end
+
+  local function readBinU32(bin, offset0)
+    local b1, b2, b3, b4 = string.byte(bin, offset0 + 1, offset0 + 4)
+    return b1 + b2 * 256 + b3 * 65536 + b4 * 16777216
+  end
+
+  local function isGen3StoredSlotEmpty(slotBin)
+    if #slotBin ~= BPRD_STORED_MON_SIZE then
+      return false
+    end
+    if slotBin == BPRD_ALL_ZERO_STORED_MON then
+      return true
+    end
+    local flags = string.byte(slotBin, 0x14) or 0
+    return (math.floor(flags / 2) % 2) == 0
+      and readBinU32(slotBin, 0x00) == 0
+      and readBinU32(slotBin, 0x04) == 0
+      and readBinU16(slotBin, 0x1C) == 0
+  end
+
+  local function isValidGen3StoredHeader(slotBin)
+    if #slotBin < BPRD_STORED_MON_SIZE then
+      return false
+    end
+    local flags = string.byte(slotBin, 0x14) or 0
+    -- Require hasSpecies (bit 1), reject isBadEgg (bit 0) and unknown upper bits (>= 8).
+    return flags < 8 and (flags % 2) == 0 and (math.floor(flags / 2) % 2) == 1
+  end
+
   local regions = {
     bag = {
       actionLabel = "editing the Bag",
@@ -924,7 +961,130 @@ return function(host)
         return true, nil
       end,
     },
+    trainer = {
+      actionLabel = "reading Trainer identity",
+      size = BPRD_TRAINER_BYTE_SIZE,
+      read = function(saveLayout)
+        local bin = gReadBytes(saveLayout.sb2, BPRD_TRAINER_BYTE_SIZE)
+        local hash = gHashRegion(saveLayout.sb2, BPRD_TRAINER_BYTE_SIZE)
+        return bin, (hash ~= "" and hash or nil), nil
+      end,
+      validateWrite = function()
+        return false, "Trainer identity region is read-only."
+      end,
+      write = function()
+        return false, "Trainer identity region is read-only."
+      end,
+    },
+    party = {
+      actionLabel = "editing the Party",
+      size = BPRD_PARTY_BUFFER_SIZE,
+      read = function()
+        local partyCount = gr8(BPRD_PLAYER_PARTY_COUNT) or 0
+        if partyCount > 6 then
+          partyCount = 0
+        end
+        local bin = gReadBytes(BPRD_PLAYER_PARTY, BPRD_PARTY_BUFFER_SIZE)
+        local rawHash = gHashRegion(BPRD_PLAYER_PARTY, BPRD_PARTY_BUFFER_SIZE)
+        local hash = rawHash ~= "" and (rawHash .. "_" .. tostring(partyCount)) or nil
+        return bin, hash, partyCount
+      end,
+      validateWrite = function(_, patches)
+        if #patches ~= 1 then
+          return false, "Party edits must patch exactly one slot at a time."
+        end
+        local partyCount = gr8(BPRD_PLAYER_PARTY_COUNT) or 0
+        if partyCount < 1 or partyCount > 6 then
+          return false, "Party is empty or unreadable."
+        end
+        local patch = patches[1]
+        if
+          #patch.bytes ~= BPRD_PARTY_MON_SIZE
+          or (patch.offset % BPRD_PARTY_MON_SIZE) ~= 0
+          or (patch.offset / BPRD_PARTY_MON_SIZE) >= partyCount
+        then
+          return false, "Rejected out-of-bounds or misaligned Party slot patch."
+        end
+        local bytes = patch.bytes
+        if not isValidGen3StoredHeader(bytes) then
+          return false, "Rejected invalid Gen III Party Pokemon header flags."
+        end
+        local status = readBinU32(bytes, 0x50)
+        local level = string.byte(bytes, 0x55) or 0
+        local hp = readBinU16(bytes, 0x56)
+        local maxHp = readBinU16(bytes, 0x58)
+        if status >= 0x1000 or level < 1 or level > 100 or maxHp < 1 or maxHp > 999 or hp > maxHp then
+          return false, "Rejected invalid Gen III Party Pokemon tail stats."
+        end
+        return true, nil
+      end,
+      write = function(_, patches)
+        local patch = patches[1]
+        if not gWriteBytes(BPRD_PLAYER_PARTY + patch.offset, patch.bytes) then
+          return false, "Failed writing Party memory."
+        end
+        return true, nil
+      end,
+      postWrite = function(frame)
+        pollFrame(frame, "edge")
+      end,
+    },
   }
+
+  local function makePcBoxRegion(boxIdx)
+    return {
+      actionLabel = "editing PC Box " .. tostring(boxIdx + 1),
+      size = BPRD_BOX_SIZE,
+      read = function(saveLayout)
+        local boxAddr = saveLayout.pc + 4 + boxIdx * BPRD_BOX_SIZE
+        local bin = gReadBytes(boxAddr, BPRD_BOX_SIZE)
+        local hash = gHashRegion(boxAddr, BPRD_BOX_SIZE)
+        return bin, (hash ~= "" and hash or nil), boxIdx
+      end,
+      validateWrite = function(_, patches, currentBin)
+        if #patches ~= 1 then
+          return false, "PC box writes must patch exactly one slot at a time."
+        end
+        local patch = patches[1]
+        if
+          #patch.bytes ~= BPRD_STORED_MON_SIZE
+          or (patch.offset % BPRD_STORED_MON_SIZE) ~= 0
+          or (patch.offset + BPRD_STORED_MON_SIZE) > BPRD_BOX_SIZE
+        then
+          return false, "Rejected out-of-bounds or misaligned PC box slot patch."
+        end
+        local curSlot = currentBin:sub(patch.offset + 1, patch.offset + BPRD_STORED_MON_SIZE)
+        local curEmpty = isGen3StoredSlotEmpty(curSlot)
+        local newEmpty = isGen3StoredSlotEmpty(patch.bytes)
+        if not curEmpty and not newEmpty then
+          return false, "Cannot overwrite an occupied PC box slot."
+        end
+        if not newEmpty and not isValidGen3StoredHeader(patch.bytes) then
+          return false, "Rejected invalid Gen III boxed Pokemon header flags."
+        end
+        return true, nil
+      end,
+      write = function(saveLayout, patches)
+        local patch = patches[1]
+        local slotAddr = saveLayout.pc + 4 + boxIdx * BPRD_BOX_SIZE + patch.offset
+        if not gWriteBytes(slotAddr, patch.bytes) then
+          return false, "Failed writing PC Box memory."
+        end
+        return true, nil
+      end,
+      postWrite = function(frame)
+        local liveSave = validateSaveData()
+        if liveSave then
+          sendPcBoxesIfNeeded(liveSave, frame, true)
+        end
+      end,
+    }
+  end
+
+  local pcBoxRegions = {}
+  for boxIdx = 0, BPRD_BOX_COUNT - 1 do
+    pcBoxRegions["pc_box_" .. tostring(boxIdx)] = makePcBoxRegion(boxIdx)
+  end
 
   return {
     id = "bprd_rev0",
@@ -951,7 +1111,7 @@ return function(host)
     end,
     resolveSafeWriteContext = resolveSafeWriteContext,
     resolveRegion = function(name)
-      return regions[name]
+      return regions[name] or pcBoxRegions[name]
     end,
   }
 end

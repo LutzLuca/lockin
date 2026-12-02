@@ -19,6 +19,7 @@ import {
   type AttemptStatus,
   type ChallengeRecord,
   type ChallengeWithAttempts,
+  type DebugPokemonRecord,
   type LevelCapOverride,
   type LevelCapRule,
   type MemberRunBinding,
@@ -176,6 +177,15 @@ const PendingSyncJoinRowSchema = Schema.Struct({
   createdAtMs: Schema.Number,
 });
 export type PendingSyncJoinRecord = Schema.Schema.Type<typeof PendingSyncJoinRowSchema>;
+
+const DebugPokemonRowSchema = Schema.Struct({
+  instanceKey: Schema.String,
+  identityKey: Schema.String,
+  speciesId: Schema.Number,
+  speciesName: Schema.String,
+  displayName: Schema.String,
+  createdAtMs: Schema.Number,
+});
 
 const encodeEventPayloadJson = Schema.encodeSync(Schema.fromJsonString(AttemptEventPayloadSchema));
 const encodeRoomLogPayloadJson = Schema.encodeSync(Schema.fromJsonString(RoomLogPayloadSchema));
@@ -627,6 +637,23 @@ const makeLockinDb = Effect.gen(function* () {
     `,
   });
 
+  const selectAttemptDebugPokemon = SqlSchema.findAll({
+    Request: Schema.String,
+    Result: DebugPokemonRowSchema,
+    execute: (attemptId) => sql`
+      SELECT
+        instance_key AS instanceKey,
+        identity_key AS identityKey,
+        species_id AS speciesId,
+        species_name AS speciesName,
+        display_name AS displayName,
+        created_at_ms AS createdAtMs
+      FROM attempt_debug_pokemon
+      WHERE attempt_id = ${attemptId}
+      ORDER BY created_at_ms DESC
+    `,
+  });
+
   const initSchema = Effect.gen(function* () {
     yield* sql`PRAGMA foreign_keys = ON`;
     yield* sql`PRAGMA busy_timeout = 5000`;
@@ -768,6 +795,18 @@ const makeLockinDb = Effect.gen(function* () {
         member_token TEXT NOT NULL,
         created_at_ms INTEGER NOT NULL,
         PRIMARY KEY (challenge_id, server_url, room_code)
+      )
+    `;
+    yield* sql`
+      CREATE TABLE IF NOT EXISTS attempt_debug_pokemon (
+        attempt_id TEXT NOT NULL REFERENCES attempts(id) ON DELETE CASCADE,
+        instance_key TEXT NOT NULL,
+        identity_key TEXT NOT NULL,
+        species_id INTEGER NOT NULL,
+        species_name TEXT NOT NULL,
+        display_name TEXT NOT NULL,
+        created_at_ms INTEGER NOT NULL,
+        PRIMARY KEY (attempt_id, instance_key)
       )
     `;
   });
@@ -1249,6 +1288,33 @@ const makeLockinDb = Effect.gen(function* () {
           ON CONFLICT(key) DO UPDATE SET value = excluded.value
         `.pipe(Effect.asVoid);
 
+  const upsertAttemptDebugPokemon = (attemptId: string, record: DebugPokemonRecord) =>
+    sql`
+      INSERT INTO attempt_debug_pokemon (
+        attempt_id, instance_key, identity_key, species_id, species_name, display_name, created_at_ms
+      ) VALUES (
+        ${attemptId},
+        ${record.instanceKey},
+        ${record.identityKey},
+        ${record.speciesId},
+        ${record.speciesName},
+        ${record.displayName},
+        ${record.createdAtMs}
+      )
+      ON CONFLICT(attempt_id, instance_key) DO UPDATE SET
+        identity_key = excluded.identity_key,
+        species_id = excluded.species_id,
+        species_name = excluded.species_name,
+        display_name = excluded.display_name,
+        created_at_ms = excluded.created_at_ms
+    `.pipe(Effect.asVoid);
+
+  const deleteAttemptDebugPokemon = (attemptId: string, instanceKey: string) =>
+    sql`
+      DELETE FROM attempt_debug_pokemon
+      WHERE attempt_id = ${attemptId} AND instance_key = ${instanceKey}
+    `.pipe(Effect.asVoid);
+
   return {
     initSchema,
     getToolSettings,
@@ -1294,6 +1360,9 @@ const makeLockinDb = Effect.gen(function* () {
     markBattleStyleSetApplied,
     getAttemptLevelCapOverride,
     setAttemptLevelCapOverride,
+    listAttemptDebugPokemon: (attemptId: string) => selectAttemptDebugPokemon(attemptId),
+    upsertAttemptDebugPokemon,
+    deleteAttemptDebugPokemon,
   } as const;
 });
 

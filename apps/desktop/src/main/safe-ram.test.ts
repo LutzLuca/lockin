@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest";
 import {
   applySafeRegionEdit,
   buildUndoPatches,
+  pcBoxRegionName,
   serializeRegionReadCommand,
   serializeRegionWriteCommand,
+  undoSafeRegionEdit,
   type SafeRamRegionClient,
   type SafeRamRegionReadResult,
   type SafeRamWriteParams,
@@ -214,5 +216,98 @@ describe("safe-ram region serialization, undo patches, and edit pipeline", () =>
     });
     expect(res.before.bytes).toEqual(Buffer.from([0x01, 0x00]));
     expect(res.undoPatches).toEqual([{ offset: 0, bytes: Uint8Array.from([0x01, 0x00]) }]);
+  });
+
+  it("supports party/pc_box region names and executes CAS-guarded undoSafeRegionEdit", async () => {
+    expect(pcBoxRegionName(0)).toBe("pc_box_0");
+    expect(pcBoxRegionName(17)).toBe("pc_box_17");
+    expect(() => pcBoxRegionName(-1)).toThrow(/Invalid PC box/);
+    expect(() => pcBoxRegionName(18)).toThrow(/Invalid PC box/);
+
+    let ram = Buffer.from([0x00, 0x00, 0x00, 0x00]);
+    let epoch = 4;
+    let hash = "h_initial";
+    const client: SafeRamRegionClient = {
+      readRegion: (region) =>
+        Promise.resolve({
+          region,
+          epoch,
+          regionHash: hash,
+          auxKey: null,
+          canEdit: true,
+          reason: null,
+          bytes: Buffer.from(ram),
+        }),
+      writeRegion: (params) => {
+        if (params.expectedEpoch !== epoch) {
+          return Promise.reject(new Error("Savestate changed before edit applied."));
+        }
+        if (params.expectedHash !== hash) {
+          return Promise.reject(new Error("Game memory changed before edit applied."));
+        }
+        const next = Buffer.from(ram);
+        for (const p of params.patches) {
+          next.set(p.bytes, p.offset);
+        }
+        ram = next;
+        hash = `h_${ram.toString("hex")}`;
+        return Promise.resolve({
+          region: params.region,
+          epoch,
+          regionHash: hash,
+          auxKey: null,
+          canEdit: true,
+          reason: null,
+          bytes: Buffer.from(ram),
+        });
+      },
+    };
+
+    const editRes = await applySafeRegionEdit({
+      client,
+      region: "pc_box_0",
+      computePatches: () => [{ offset: 1, bytes: Uint8Array.from([0xaa, 0xbb]) }],
+    });
+    expect(ram).toEqual(Buffer.from([0x00, 0xaa, 0xbb, 0x00]));
+    expect(editRes.after.regionHash).toBe("h_00aabb00");
+
+    // Undo succeeds when epoch and post-edit hash still match
+    const undoRes = await undoSafeRegionEdit({
+      client,
+      region: "pc_box_0",
+      expectedEpoch: editRes.after.epoch,
+      expectedHash: editRes.after.regionHash ?? "",
+      undoPatches: editRes.undoPatches,
+    });
+    expect(ram).toEqual(Buffer.from([0x00, 0x00, 0x00, 0x00]));
+    expect(undoRes.regionHash).toBe("h_00000000");
+
+    // Re-applying undo fails CAS because hash changed
+    await expect(
+      undoSafeRegionEdit({
+        client,
+        region: "pc_box_0",
+        expectedEpoch: editRes.after.epoch,
+        expectedHash: editRes.after.regionHash ?? "",
+        undoPatches: editRes.undoPatches,
+      }),
+    ).rejects.toThrow(/Game memory changed/);
+
+    // Epoch jump (savestate load) also blocks undo
+    const editRes2 = await applySafeRegionEdit({
+      client,
+      region: "party",
+      computePatches: () => [{ offset: 0, bytes: Uint8Array.from([0x11]) }],
+    });
+    epoch = 5;
+    await expect(
+      undoSafeRegionEdit({
+        client,
+        region: "party",
+        expectedEpoch: editRes2.after.epoch,
+        expectedHash: editRes2.after.regionHash ?? "",
+        undoPatches: editRes2.undoPatches,
+      }),
+    ).rejects.toThrow(/Savestate changed/);
   });
 });

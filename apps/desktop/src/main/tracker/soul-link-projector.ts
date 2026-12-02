@@ -48,6 +48,7 @@ export interface ProjectSoulLinkHistoryInput {
 export interface ProjectSoulLinkLiveInput {
   readonly localLiveState?: LiveGameState | null;
   readonly localSpeciesPrimaryTypes?: readonly number[] | null;
+  readonly localDebugIgnoredInstanceKeys?: ReadonlySet<string> | null;
   readonly localTelemetry?: MemberTelemetry | null;
   readonly presences?: ReadonlyMap<string, MemberPresence>;
   readonly activeBattleId?: string | null;
@@ -1651,8 +1652,13 @@ export function projectSoulLinkWithLive(
       if (member.memberId === history.localMemberId) {
         const liveState = live.localLiveState;
         if (boundAtt && liveState && liveState.warning === null) {
+          const localTrackedByInstance = new Map(
+            (finalTrackers.get(member.memberId)?.view.pokemon ?? []).map((p) => [p.instanceKey, p]),
+          );
           for (const mon of liveState.party) {
             if (mon.isEgg) continue;
+            if (live.localDebugIgnoredInstanceKeys?.has(mon.instanceKey)) continue;
+            if (localTrackedByInstance.get(mon.instanceKey)?.status === "ignored") continue;
             const resolved = resolvePrimaryType(
               mon.speciesId,
               mon.form,
@@ -1686,8 +1692,12 @@ export function projectSoulLinkWithLive(
         primaryTypeCoveragePartial = true;
         continue;
       }
+      const remoteTrackedByInstance = new Map(
+        (finalTrackers.get(member.memberId)?.view.pokemon ?? []).map((p) => [p.instanceKey, p]),
+      );
       for (const mon of presence.telemetry.party) {
         if (mon.isEgg) continue;
+        if (remoteTrackedByInstance.get(mon.instanceKey)?.status === "ignored") continue;
         if (mon.primaryTypeId === null || !mon.primaryTypeName) {
           primaryTypeCoveragePartial = true;
           continue;

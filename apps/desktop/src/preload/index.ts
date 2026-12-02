@@ -6,13 +6,16 @@ import type {
   BindSyncAttemptInput,
   CreateChallengeInput,
   CreateSyncRoomInput,
+  EditPartyPokemonInput,
   FilePickerKind,
   JoinSyncRoomInput,
   LevelCapOverride,
   LiveGameState,
   LiveSessionStatus,
   PlayerCorrectionPayload,
+  SetDebugPokemonIgnoredInput,
   SoulLinkRoomSnapshot,
+  SpawnPokemonInput,
   StartSyncRunInput,
   ToolSettings,
   UpdateSyncRulesInput,
@@ -60,6 +63,13 @@ const api: LockinDesktopApi = {
   },
   getLiveBag: () => ipcRenderer.invoke("lockin:getLiveBag"),
   applyBagEdits: (input: ApplyBagEditsInput) => ipcRenderer.invoke("lockin:applyBagEdits", input),
+  getLivePokemonEditor: () => ipcRenderer.invoke("lockin:getLivePokemonEditor"),
+  spawnPokemon: (input: SpawnPokemonInput) => ipcRenderer.invoke("lockin:spawnPokemon", input),
+  editPartyPokemon: (input: EditPartyPokemonInput) =>
+    ipcRenderer.invoke("lockin:editPartyPokemon", input),
+  undoLastPokemonEdit: () => ipcRenderer.invoke("lockin:undoLastPokemonEdit"),
+  setDebugPokemonIgnored: (input: SetDebugPokemonIgnoredInput) =>
+    ipcRenderer.invoke("lockin:setDebugPokemonIgnored", input),
   getActiveTrackerView: () => ipcRenderer.invoke("lockin:getActiveTrackerView"),
   onTrackerView: (listener: (view: AttemptTrackerView | null) => void) => {
     const handler = (_event: Electron.IpcRendererEvent, view: AttemptTrackerView | null) => {
