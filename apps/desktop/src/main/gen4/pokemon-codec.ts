@@ -19,6 +19,7 @@ import {
   generatePokemonPid,
   getNatureIdFromPid,
   getNatureInfo,
+  statSpreadEqual,
   validateEvSpread,
   validateIvSpread,
   type BaseStatTuple,
@@ -590,12 +591,15 @@ export function patchGen4PartySlot(params: {
   const form = (blockB[0x18] ?? 0) >>> 3;
   const actions: string[] = [];
 
+  const curHeldItemId = viewA.getUint16(0x02, true);
   if (edit.heldItemId !== undefined) {
     if (edit.heldItemId < 0 || edit.heldItemId > PLATINUM_MAX_ITEM) {
       throw new Error(`Invalid Platinum item ID: ${edit.heldItemId}`);
     }
-    viewA.setUint16(0x02, edit.heldItemId, true);
-    actions.push("held item");
+    if (edit.heldItemId !== curHeldItemId) {
+      viewA.setUint16(0x02, edit.heldItemId, true);
+      actions.push("held item");
+    }
   }
 
   const curIvWord = viewB.getUint32(0x10, true);
@@ -613,23 +617,27 @@ export function patchGen4PartySlot(params: {
 
   if (edit.ivs) {
     validateIvSpread(edit.ivs);
-    ivs = edit.ivs;
-    viewB.setUint32(0x10, packGen4Ivs(ivs, false, isNicknamed), true);
-    statsDirty = true;
-    actions.push("IVs");
+    if (!statSpreadEqual(edit.ivs, ivs)) {
+      ivs = edit.ivs;
+      viewB.setUint32(0x10, packGen4Ivs(ivs, false, isNicknamed), true);
+      statsDirty = true;
+      actions.push("IVs");
+    }
   }
 
   if (edit.evs) {
     validateEvSpread(edit.evs);
-    evs = edit.evs;
-    blockA[0x10] = evs.hp;
-    blockA[0x11] = evs.atk;
-    blockA[0x12] = evs.def;
-    blockA[0x13] = evs.spe;
-    blockA[0x14] = evs.spa;
-    blockA[0x15] = evs.spd;
-    statsDirty = true;
-    actions.push("EVs");
+    if (!statSpreadEqual(edit.evs, evs)) {
+      evs = edit.evs;
+      blockA[0x10] = evs.hp;
+      blockA[0x11] = evs.atk;
+      blockA[0x12] = evs.def;
+      blockA[0x13] = evs.spe;
+      blockA[0x14] = evs.spa;
+      blockA[0x15] = evs.spd;
+      statsDirty = true;
+      actions.push("EVs");
+    }
   }
 
   let level = decoded.level;
@@ -642,18 +650,21 @@ export function patchGen4PartySlot(params: {
     actions.push(`Lv.${level}`);
   }
 
-  if (edit.moves) {
-    const prevMoves = [
-      viewB.getUint16(0, true),
-      viewB.getUint16(2, true),
-      viewB.getUint16(4, true),
-      viewB.getUint16(6, true),
-    ];
+  const prevMoves = [
+    viewB.getUint16(0, true),
+    viewB.getUint16(2, true),
+    viewB.getUint16(4, true),
+    viewB.getUint16(6, true),
+  ];
+  const normalizedMoves = edit.moves ? normalizeMoves(edit.moves, PLATINUM_MAX_MOVE, false) : null;
+  const movesChanged =
+    normalizedMoves !== null && normalizedMoves.some((moveId, i) => moveId !== prevMoves[i]);
+
+  if (normalizedMoves && movesChanged) {
     const prevPps = [blockB[8] ?? 0, blockB[9] ?? 0, blockB[10] ?? 0, blockB[11] ?? 0];
     const prevUps = [blockB[12] ?? 0, blockB[13] ?? 0, blockB[14] ?? 0, blockB[15] ?? 0];
-    const normalized = normalizeMoves(edit.moves, PLATINUM_MAX_MOVE, false);
     for (let i = 0; i < 4; i++) {
-      const moveId = normalized[i] ?? 0;
+      const moveId = normalizedMoves[i] ?? 0;
       viewB.setUint16(i * 2, moveId, true);
       if (moveId === 0) {
         blockB[0x08 + i] = 0;
@@ -672,6 +683,7 @@ export function patchGen4PartySlot(params: {
     }
     actions.push("moves");
   } else if (edit.heal || edit.restoreMovePp) {
+    let ppChanged = false;
     for (let i = 0; i < 4; i++) {
       const moveId = viewB.getUint16(i * 2, true);
       if (moveId === 0) {
@@ -679,9 +691,13 @@ export function patchGen4PartySlot(params: {
         continue;
       }
       const ppUps = blockB[0x0c + i] ?? 0;
-      blockB[0x08 + i] = calculateMoveMaxPp(getMoveBasePp(moveId, profile), ppUps);
+      const maxPp = calculateMoveMaxPp(getMoveBasePp(moveId, profile), ppUps);
+      if ((blockB[0x08 + i] ?? 0) !== maxPp) {
+        blockB[0x08 + i] = maxPp;
+        ppChanged = true;
+      }
     }
-    if (edit.restoreMovePp && !edit.heal) {
+    if (edit.restoreMovePp && !edit.heal && ppChanged) {
       actions.push("PP");
     }
   }

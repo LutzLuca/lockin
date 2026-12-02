@@ -19,6 +19,7 @@ import {
   generatePokemonPid,
   getNatureIdFromPid,
   getNatureInfo,
+  statSpreadEqual,
   validateEvSpread,
   validateIvSpread,
   type BaseStatTuple,
@@ -478,12 +479,15 @@ export function patchGen3PartySlot(params: {
   const speciesId = mapGen3InternalSpeciesToNational(internalSpeciesId, profile);
   const actions: string[] = [];
 
+  const curHeldItemId = viewG.getUint16(0x02, true);
   if (edit.heldItemId !== undefined) {
     if (edit.heldItemId < 0 || edit.heldItemId > FIRERED_MAX_ITEM) {
       throw new Error(`Invalid FireRed item ID: ${edit.heldItemId}`);
     }
-    viewG.setUint16(0x02, edit.heldItemId, true);
-    actions.push("held item");
+    if (edit.heldItemId !== curHeldItemId) {
+      viewG.setUint16(0x02, edit.heldItemId, true);
+      actions.push("held item");
+    }
   }
 
   const curIvWord = viewM.getUint32(0x04, true);
@@ -501,23 +505,27 @@ export function patchGen3PartySlot(params: {
 
   if (edit.ivs) {
     validateIvSpread(edit.ivs);
-    ivs = edit.ivs;
-    viewM.setUint32(0x04, packGen3Ivs(ivs, false, abilityBit), true);
-    statsDirty = true;
-    actions.push("IVs");
+    if (!statSpreadEqual(edit.ivs, ivs)) {
+      ivs = edit.ivs;
+      viewM.setUint32(0x04, packGen3Ivs(ivs, false, abilityBit), true);
+      statsDirty = true;
+      actions.push("IVs");
+    }
   }
 
   if (edit.evs) {
     validateEvSpread(edit.evs);
-    evs = edit.evs;
-    blockE[0x00] = evs.hp;
-    blockE[0x01] = evs.atk;
-    blockE[0x02] = evs.def;
-    blockE[0x03] = evs.spe;
-    blockE[0x04] = evs.spa;
-    blockE[0x05] = evs.spd;
-    statsDirty = true;
-    actions.push("EVs");
+    if (!statSpreadEqual(edit.evs, evs)) {
+      evs = edit.evs;
+      blockE[0x00] = evs.hp;
+      blockE[0x01] = evs.atk;
+      blockE[0x02] = evs.def;
+      blockE[0x03] = evs.spe;
+      blockE[0x04] = evs.spa;
+      blockE[0x05] = evs.spd;
+      statsDirty = true;
+      actions.push("EVs");
+    }
   }
 
   let level = decoded.level;
@@ -531,13 +539,17 @@ export function patchGen3PartySlot(params: {
   }
 
   let ppBonuses = blockG[0x08] ?? 0;
-  if (edit.moves) {
-    const prevMoves = [
-      viewA.getUint16(0, true),
-      viewA.getUint16(2, true),
-      viewA.getUint16(4, true),
-      viewA.getUint16(6, true),
-    ];
+  const prevMoves = [
+    viewA.getUint16(0, true),
+    viewA.getUint16(2, true),
+    viewA.getUint16(4, true),
+    viewA.getUint16(6, true),
+  ];
+  const normalizedMoves = edit.moves ? normalizeMoves(edit.moves, FIRERED_MAX_MOVE, false) : null;
+  const movesChanged =
+    normalizedMoves !== null && normalizedMoves.some((moveId, i) => moveId !== prevMoves[i]);
+
+  if (normalizedMoves && movesChanged) {
     const prevPps = [blockA[8] ?? 0, blockA[9] ?? 0, blockA[10] ?? 0, blockA[11] ?? 0];
     const prevUps = [
       ppBonuses & 3,
@@ -545,10 +557,9 @@ export function patchGen3PartySlot(params: {
       (ppBonuses >>> 4) & 3,
       (ppBonuses >>> 6) & 3,
     ];
-    const normalized = normalizeMoves(edit.moves, FIRERED_MAX_MOVE, false);
     let nextPpBonuses = 0;
     for (let i = 0; i < 4; i++) {
-      const moveId = normalized[i] ?? 0;
+      const moveId = normalizedMoves[i] ?? 0;
       viewA.setUint16(i * 2, moveId, true);
       if (moveId === 0) {
         blockA[8 + i] = 0;
@@ -568,6 +579,7 @@ export function patchGen3PartySlot(params: {
     blockG[0x08] = ppBonuses;
     actions.push("moves");
   } else if (edit.heal || edit.restoreMovePp) {
+    let ppChanged = false;
     for (let i = 0; i < 4; i++) {
       const moveId = viewA.getUint16(i * 2, true);
       if (moveId === 0) {
@@ -575,9 +587,13 @@ export function patchGen3PartySlot(params: {
         continue;
       }
       const ppUps = (ppBonuses >>> (i * 2)) & 3;
-      blockA[8 + i] = calculateMoveMaxPp(getMoveBasePp(moveId, profile), ppUps);
+      const maxPp = calculateMoveMaxPp(getMoveBasePp(moveId, profile), ppUps);
+      if ((blockA[8 + i] ?? 0) !== maxPp) {
+        blockA[8 + i] = maxPp;
+        ppChanged = true;
+      }
     }
-    if (edit.restoreMovePp && !edit.heal) {
+    if (edit.restoreMovePp && !edit.heal && ppChanged) {
       actions.push("PP");
     }
   }

@@ -376,4 +376,60 @@ describe("gen4 pokemon-codec (.pk4 spawner & party editor)", () => {
       spd: 70,
     });
   });
+
+  it("ignores unchanged fields on single-field edits so stats/EXP are preserved and Undo summaries stay accurate", () => {
+    const profile = makeProfile();
+    const ledianBytes = Buffer.from(LIVE_CPUD_LEDIAN_HEX, "hex");
+    const partyBuf = new Uint8Array(GEN4_PARTY_STRUCT_SIZE);
+    const hdr = new DataView(partyBuf.buffer);
+    hdr.setUint32(0, 6, true);
+    hdr.setUint32(4, 1, true);
+    partyBuf.set(ledianBytes, 8);
+
+    const before = decodeGen4EditablePartyPokemon(partyBuf, profile, new Set())[0];
+    if (!before) throw new Error("Expected decoded party mon");
+
+    const origMoves = before.moves.map((m) => m.moveId).filter((id) => id > 0);
+    const res = patchGen4PartySlot({
+      partyBytes: partyBuf,
+      edit: {
+        slot: 0,
+        level: before.level,
+        heldItemId: 234,
+        moves: origMoves,
+        ivs: before.ivs,
+        evs: before.evs,
+      },
+      profile,
+    });
+
+    expect(res.patches).toHaveLength(1);
+    expect(res.summary).toContain("held item");
+    expect(res.summary).not.toContain("IVs");
+    expect(res.summary).not.toContain("EVs");
+    expect(res.summary).not.toContain("moves");
+
+    const updated = Uint8Array.from(partyBuf);
+    const patch = res.patches[0];
+    if (!patch) throw new Error("Expected patch");
+    updated.set(patch.bytes, patch.offset);
+    const after = decodeGen4EditablePartyPokemon(updated, profile, new Set())[0];
+    expect(after?.heldItemId).toBe(234);
+    expect(after?.stats).toEqual(before.stats);
+    expect(after?.exp).toBe(before.exp);
+
+    const noop = patchGen4PartySlot({
+      partyBytes: updated,
+      edit: {
+        slot: 0,
+        level: before.level,
+        heldItemId: 234,
+        moves: origMoves,
+        ivs: before.ivs,
+        evs: before.evs,
+      },
+      profile,
+    });
+    expect(noop.patches).toHaveLength(0);
+  });
 });

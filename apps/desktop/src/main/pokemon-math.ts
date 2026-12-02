@@ -173,6 +173,17 @@ export function validateEvSpread(evs: PokemonStatBlock): void {
   }
 }
 
+export function statSpreadEqual(a: PokemonStatBlock, b: PokemonStatBlock): boolean {
+  return (
+    a.hp === b.hp &&
+    a.atk === b.atk &&
+    a.def === b.def &&
+    a.spa === b.spa &&
+    a.spd === b.spd &&
+    a.spe === b.spe
+  );
+}
+
 function applyNatureModifier(raw: number, statAxisIndex: number, natureId: number): number {
   const inc = Math.floor(natureId / 5);
   const dec = natureId % 5;

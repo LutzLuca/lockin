@@ -75,8 +75,44 @@ function sumEvs(evs: PokemonEvSpread): number {
   return evs.hp + evs.atk + evs.def + evs.spa + evs.spd + evs.spe;
 }
 
+function spreadEqual(
+  a: PokemonIvSpread | PokemonEvSpread,
+  b: PokemonIvSpread | PokemonEvSpread,
+): boolean {
+  return (
+    a.hp === b.hp &&
+    a.atk === b.atk &&
+    a.def === b.def &&
+    a.spa === b.spa &&
+    a.spd === b.spd &&
+    a.spe === b.spe
+  );
+}
+
+function getNormalizedPartyMoves(mon: EditablePartyPokemon): readonly number[] {
+  return mon.moves.map((m) => m.moveId).filter((id) => id > 0);
+}
+
+function movesEqual(a: readonly number[], b: readonly number[]): boolean {
+  return a.length === b.length && a.every((id, idx) => id === b[idx]);
+}
+
+function hasMonChangedSinceBaseline(
+  live: EditablePartyPokemon,
+  baseline: EditablePartyPokemon,
+): boolean {
+  return (
+    live.level !== baseline.level ||
+    live.heldItemId !== baseline.heldItemId ||
+    !movesEqual(getNormalizedPartyMoves(live), getNormalizedPartyMoves(baseline)) ||
+    !spreadEqual(live.ivs, baseline.ivs) ||
+    !spreadEqual(live.evs, baseline.evs)
+  );
+}
+
 interface PartyEditDraft {
   readonly expectedInstanceKey: string;
+  readonly baseline: EditablePartyPokemon;
   readonly level: string;
   readonly heldItemId: number;
   readonly moves: readonly [number, number, number, number];
@@ -88,6 +124,7 @@ interface PartyEditDraft {
 function makeDraftFromPartyMon(mon: EditablePartyPokemon): PartyEditDraft {
   return {
     expectedInstanceKey: mon.instanceKey,
+    baseline: mon,
     level: String(mon.level),
     heldItemId: mon.heldItemId,
     moves: [
@@ -231,6 +268,7 @@ export const PokemonEditorDrawer = memo(function PokemonEditorDrawer({
     () => editor?.speciesCatalog.find((s) => s.speciesId === effectiveSpeciesId) ?? null,
     [editor, effectiveSpeciesId],
   );
+  const effectiveAbilitySlot: 0 | 1 = selectedSpecies?.abilities[1] ? abilitySlot : 0;
 
   const filterMoves = useCallback(
     (query: string, selectedIds: readonly number[]) => {
@@ -341,7 +379,7 @@ export const PokemonEditorDrawer = memo(function PokemonEditorDrawer({
         nickname: nickname.trim() ? nickname.trim() : null,
         shiny,
         natureId,
-        abilitySlot,
+        abilitySlot: effectiveAbilitySlot,
         heldItemId: spawnHeldItemId,
         ...(nonZeroMoves.length > 0 ? { moves: nonZeroMoves } : {}),
         ivs: spawnIvs,
@@ -405,18 +443,45 @@ export const PokemonEditorDrawer = memo(function PokemonEditorDrawer({
       setStatusMessage({ tone: "err", text: "Select at least one move." });
       return;
     }
+
+    const base = partyDraft.baseline;
+    const levelChanged = level !== base.level;
+    const heldItemChanged = partyDraft.heldItemId !== base.heldItemId;
+    const movesChanged = !movesEqual(moves, getNormalizedPartyMoves(base));
+    const ivsChanged = !spreadEqual(partyDraft.ivs, base.ivs);
+    const evsChanged = !spreadEqual(partyDraft.evs, base.evs);
+    const liveMon = editor?.party.find((p) => p.instanceKey === partyDraft.expectedInstanceKey);
+    const ppNeedsRestore =
+      !alsoHeal &&
+      !movesChanged &&
+      partyDraft.restoreMovePp &&
+      (liveMon ?? base).moves.some((m) => m.moveId > 0 && m.pp < m.maxPp);
+
+    if (
+      !alsoHeal &&
+      !levelChanged &&
+      !heldItemChanged &&
+      !movesChanged &&
+      !ivsChanged &&
+      !evsChanged &&
+      !ppNeedsRestore
+    ) {
+      setStatusMessage({ tone: "ok", text: "No changes to apply." });
+      return;
+    }
+
     setSaving(true);
     setStatusMessage(null);
     try {
       const next = await onEditPartyPokemon({
         slot,
         expectedInstanceKey: partyDraft.expectedInstanceKey,
-        level,
-        heldItemId: partyDraft.heldItemId,
-        moves,
-        restoreMovePp: partyDraft.restoreMovePp,
-        ivs: partyDraft.ivs,
-        evs: partyDraft.evs,
+        ...(levelChanged ? { level } : {}),
+        ...(heldItemChanged ? { heldItemId: partyDraft.heldItemId } : {}),
+        ...(movesChanged ? { moves, restoreMovePp: partyDraft.restoreMovePp } : {}),
+        ...(ppNeedsRestore ? { restoreMovePp: true } : {}),
+        ...(ivsChanged ? { ivs: partyDraft.ivs } : {}),
+        ...(evsChanged ? { evs: partyDraft.evs } : {}),
         ...(alsoHeal ? { heal: true } : {}),
       });
       setEditor(next);
@@ -673,7 +738,7 @@ export const PokemonEditorDrawer = memo(function PokemonEditorDrawer({
                   </span>
                   <select
                     aria-label="Ability"
-                    value={abilitySlot}
+                    value={effectiveAbilitySlot}
                     onChange={(e) => setAbilitySlot(e.target.value === "1" ? 1 : 0)}
                     className="rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-white"
                   >
@@ -1013,6 +1078,21 @@ export const PokemonEditorDrawer = memo(function PokemonEditorDrawer({
                       {partyDraft !== null &&
                         partyDraft.expectedInstanceKey === mon.instanceKey && (
                           <div className="mt-2 flex flex-col gap-2 border-t border-slate-800 pt-2">
+                            {hasMonChangedSinceBaseline(mon, partyDraft.baseline) && (
+                              <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-amber-500/40 bg-amber-950/35 px-2 py-1 text-[11px] text-amber-200">
+                                <span>
+                                  This Pokémon changed in-game since you opened Edit. Only fields
+                                  you change here will be written.
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => setPartyDraft(makeDraftFromPartyMon(mon))}
+                                  className="rounded border border-amber-400/50 bg-amber-900/50 px-2 py-0.5 text-[10px] font-medium text-amber-100 hover:bg-amber-800/60"
+                                >
+                                  Reload from game
+                                </button>
+                              </div>
+                            )}
                             <div className="grid gap-2 sm:grid-cols-3">
                               <label className="flex flex-col gap-1">
                                 <span className="text-[10px] font-medium uppercase tracking-wider text-slate-400">

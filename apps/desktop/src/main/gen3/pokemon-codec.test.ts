@@ -368,4 +368,73 @@ describe("gen3 pokemon-codec (.pk3 spawner & party editor)", () => {
       }),
     ).toThrow(/Egg/);
   });
+
+  it("ignores unchanged fields on single-field edits so stats/EXP are preserved and Undo summaries stay accurate", () => {
+    const profile = makeProfile();
+    const { bytes: boxed } = encodeGen3BoxedPokemon({
+      input: {
+        speciesId: 6,
+        level: 36,
+        moves: [33],
+        heldItemId: 0,
+        ivs: { hp: 10, atk: 12, def: 14, spa: 16, spd: 18, spe: 20 },
+        evs: { hp: 4, atk: 8, def: 0, spa: 0, spd: 0, spe: 0 },
+      },
+      trainer: { otName: "ROT", otGender: 0, tid: 100, sid: 200 },
+      profile,
+      pidSeed: 99,
+    });
+    const partyBuf = new Uint8Array(GEN3_PARTY_BUFFER_SIZE);
+    partyBuf.set(boxMonToPartyMon(boxed, 36, 55, 110), 0);
+
+    const before = decodeGen3EditablePartyPokemon(partyBuf, 1, profile, new Set())[0];
+    if (!before) throw new Error("Expected decoded party mon");
+
+    // Pass unchanged IVs, EVs, moves, level, plus one changed heldItemId
+    const res = patchGen3PartySlot({
+      partyBytes: partyBuf,
+      partyCount: 1,
+      edit: {
+        slot: 0,
+        level: before.level,
+        heldItemId: 200,
+        moves: [33],
+        ivs: before.ivs,
+        evs: before.evs,
+      },
+      profile,
+    });
+
+    expect(res.patches).toHaveLength(1);
+    expect(res.summary).toContain("held item");
+    expect(res.summary).not.toContain("IVs");
+    expect(res.summary).not.toContain("EVs");
+    expect(res.summary).not.toContain("moves");
+
+    const updated = Uint8Array.from(partyBuf);
+    const patch = res.patches[0];
+    if (!patch) throw new Error("Expected patch");
+    updated.set(patch.bytes, patch.offset);
+    const after = decodeGen3EditablePartyPokemon(updated, 1, profile, new Set())[0];
+    expect(after?.heldItemId).toBe(200);
+    expect(after?.stats.hp).toBe(55);
+    expect(after?.stats.maxHp).toBe(110);
+    expect(after?.exp).toBe(before.exp);
+
+    // Repeating the exact same edit yields zero patches
+    const noop = patchGen3PartySlot({
+      partyBytes: updated,
+      partyCount: 1,
+      edit: {
+        slot: 0,
+        level: before.level,
+        heldItemId: 200,
+        moves: [33],
+        ivs: before.ivs,
+        evs: before.evs,
+      },
+      profile,
+    });
+    expect(noop.patches).toHaveLength(0);
+  });
 });
