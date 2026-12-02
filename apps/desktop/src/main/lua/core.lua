@@ -286,7 +286,8 @@ local function sendRegionData(reqId, regionName, dataBin, regionHash, auxKey, ca
   )
 end
 
-local function sendRegionError(reqId, regionName, message)
+local function sendRegionError(reqId, regionName, message, code)
+  local codeField = code and (',"code":"' .. escapeJson(code) .. '"') or ""
   sendJson(
     '{"type":"region_error","reqId":"'
       .. escapeJson(reqId)
@@ -294,7 +295,9 @@ local function sendRegionError(reqId, regionName, message)
       .. escapeJson(regionName or "")
       .. '","message":"'
       .. escapeJson(message)
-      .. '"}'
+      .. '"'
+      .. codeField
+      .. "}"
   )
 end
 
@@ -344,7 +347,7 @@ local function handleWriteRegion(payload)
   local sep3 = sep2 and payload:find("|", sep2 + 1, true) or nil
   local sep4 = sep3 and payload:find("|", sep3 + 1, true) or nil
   if not sep2 or not sep3 or not sep4 then
-    sendRegionError(reqId, "", "Malformed region write command.")
+    sendRegionError(reqId, "", "Malformed region write command.", "pre_write_rejected")
     return
   end
   local regionName = payload:sub(sep1 + 1, sep2 - 1)
@@ -354,18 +357,23 @@ local function handleWriteRegion(payload)
 
   local region = resolveProfileRegion(regionName)
   if not region then
-    sendRegionError(reqId, regionName, "RAM region '" .. regionName .. "' is not supported for this ROM.")
+    sendRegionError(
+      reqId,
+      regionName,
+      "RAM region '" .. regionName .. "' is not supported for this ROM.",
+      "pre_write_rejected"
+    )
     return
   end
 
   local saveLayout, canEdit, reason = activeProfile.resolveSafeWriteContext(region.actionLabel)
   if not saveLayout or not canEdit then
-    sendRegionError(reqId, regionName, reason or ("Cannot edit " .. regionName .. " right now."))
+    sendRegionError(reqId, regionName, reason or ("Cannot edit " .. regionName .. " right now."), "uneditable")
     return
   end
 
   if expectedEpoch == nil or expectedEpoch ~= epoch then
-    sendRegionError(reqId, regionName, "Savestate changed before edit applied. Refresh and retry.")
+    sendRegionError(reqId, regionName, "Savestate changed before edit applied. Refresh and retry.", "cas_conflict")
     return
   end
 
@@ -378,7 +386,7 @@ local function handleWriteRegion(payload)
     or currentBin == nil
     or #currentBin ~= region.size
   then
-    sendRegionError(reqId, regionName, "Game memory changed before edit applied. Refresh and retry.")
+    sendRegionError(reqId, regionName, "Game memory changed before edit applied. Refresh and retry.", "cas_conflict")
     return
   end
 
@@ -386,20 +394,20 @@ local function handleWriteRegion(payload)
   if rest ~= "" then
     for segment in (rest .. "|"):gmatch("([^|]*)|") do
       if segment == "" then
-        sendRegionError(reqId, regionName, "Malformed empty patch segment.")
+        sendRegionError(reqId, regionName, "Malformed empty patch segment.", "pre_write_rejected")
         return
       end
       local offStr, b64Str = segment:match("^(%d+):([A-Za-z0-9+/=]+)$")
       local offset = offStr and tonumber(offStr) or nil
       local bytes = b64Str and base64Decode(b64Str) or nil
       if not offset or not bytes or #bytes == 0 or offset < 0 or (offset + #bytes) > region.size then
-        sendRegionError(reqId, regionName, "Rejected out-of-bounds or malformed region patch.")
+        sendRegionError(reqId, regionName, "Rejected out-of-bounds or malformed region patch.", "pre_write_rejected")
         return
       end
       for i = 1, #patches do
         local prev = patches[i]
         if offset < (prev.offset + #prev.bytes) and prev.offset < (offset + #bytes) then
-          sendRegionError(reqId, regionName, "Rejected overlapping region patches.")
+          sendRegionError(reqId, regionName, "Rejected overlapping region patches.", "pre_write_rejected")
           return
         end
       end
@@ -415,14 +423,14 @@ local function handleWriteRegion(payload)
   if region.validateWrite then
     local okValid, validErr = region.validateWrite(saveLayout, patches, currentBin)
     if not okValid then
-      sendRegionError(reqId, regionName, validErr or ("Rejected invalid " .. regionName .. " write."))
+      sendRegionError(reqId, regionName, validErr or ("Rejected invalid " .. regionName .. " write."), "pre_write_rejected")
       return
     end
   end
 
   local okWrite, writeErr = region.write(saveLayout, patches)
   if not okWrite then
-    sendRegionError(reqId, regionName, writeErr or ("Failed writing " .. regionName .. " memory."))
+    sendRegionError(reqId, regionName, writeErr or ("Failed writing " .. regionName .. " memory."), "uncertain_write")
     return
   end
 
@@ -432,18 +440,18 @@ local function handleWriteRegion(payload)
 
   local freshLayout, freshCanEdit, freshReason = activeProfile.resolveSafeWriteContext(region.actionLabel)
   if not freshLayout then
-    sendRegionError(reqId, regionName, freshReason or ("Failed verifying " .. regionName .. " write."))
+    sendRegionError(reqId, regionName, freshReason or ("Failed verifying " .. regionName .. " write."), "uncertain_write")
     return
   end
   local nextBin, nextHash, nextAuxKey = region.read(freshLayout)
   if not nextBin or #nextBin ~= region.size then
-    sendRegionError(reqId, regionName, "Failed reading back " .. regionName .. " memory after write.")
+    sendRegionError(reqId, regionName, "Failed reading back " .. regionName .. " memory after write.", "uncertain_write")
     return
   end
   for i = 1, #patches do
     local patch = patches[i]
     if nextBin:sub(patch.offset + 1, patch.offset + #patch.bytes) ~= patch.bytes then
-      sendRegionError(reqId, regionName, "RAM write to " .. regionName .. " did not take effect.")
+      sendRegionError(reqId, regionName, "RAM write to " .. regionName .. " did not take effect.", "uncertain_write")
       return
     end
   end

@@ -9,6 +9,7 @@ import {
   CreateChallengeInputSchema,
   CreateSyncRoomInputSchema,
   DeleteRulePresetInputSchema,
+  EditPartyPokemonInputSchema,
   FilePickerKindSchema,
   JoinSyncRoomInputSchema,
   LeaveSyncRoomInputSchema,
@@ -16,6 +17,8 @@ import {
   SaveRulePresetInputSchema,
   SetAttemptLevelCapOverrideInputSchema,
   SetAttemptStatusInputSchema,
+  SetDebugPokemonIgnoredInputSchema,
+  SpawnPokemonInputSchema,
   StartSyncRunInputSchema,
   ToolSettingsSchema,
   UpdateChallengeRulesInputSchema,
@@ -111,6 +114,9 @@ const decodeSetAttemptLevelCapOverride = Schema.decodeUnknownSync(
 );
 const decodeApplyPlayerCorrection = Schema.decodeUnknownSync(ApplyPlayerCorrectionInputSchema);
 const decodeApplyBagEdits = Schema.decodeUnknownSync(ApplyBagEditsInputSchema);
+const decodeSpawnPokemon = Schema.decodeUnknownSync(SpawnPokemonInputSchema);
+const decodeEditPartyPokemon = Schema.decodeUnknownSync(EditPartyPokemonInputSchema);
+const decodeSetDebugPokemonIgnored = Schema.decodeUnknownSync(SetDebugPokemonIgnoredInputSchema);
 const decodeCreateSyncRoom = Schema.decodeUnknownSync(CreateSyncRoomInputSchema);
 const decodeJoinSyncRoom = Schema.decodeUnknownSync(JoinSyncRoomInputSchema);
 const decodeLeaveSyncRoom = Schema.decodeUnknownSync(LeaveSyncRoomInputSchema);
@@ -193,6 +199,17 @@ function registerIpcHandlers(): void {
   handleIpc("lockin:getLiveBag", () => getService().getLiveBag());
   handleIpc("lockin:applyBagEdits", (_event, rawInput: unknown) =>
     getService().applyBagEdits(decodeApplyBagEdits(rawInput)),
+  );
+  handleIpc("lockin:getLivePokemonEditor", () => getService().getLivePokemonEditor());
+  handleIpc("lockin:spawnPokemon", (_event, rawInput: unknown) =>
+    getService().spawnPokemon(decodeSpawnPokemon(rawInput)),
+  );
+  handleIpc("lockin:editPartyPokemon", (_event, rawInput: unknown) =>
+    getService().editPartyPokemon(decodeEditPartyPokemon(rawInput)),
+  );
+  handleIpc("lockin:undoLastPokemonEdit", () => getService().undoLastPokemonEdit());
+  handleIpc("lockin:setDebugPokemonIgnored", (_event, rawInput: unknown) =>
+    getService().setDebugPokemonIgnored(decodeSetDebugPokemonIgnored(rawInput)),
   );
   handleIpc("lockin:getActiveTrackerView", () => getService().getActiveTrackerView());
   handleIpc("lockin:getAttemptTrackerView", (_event, rawAttemptId: unknown) =>

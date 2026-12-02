@@ -20,6 +20,7 @@ export const FIRERED_MAPSEC_NONE = 0xc5;
 const ROM_BASE_ADDRESS = 0x08000000;
 const SPECIES_NAME_LENGTH = 11;
 const SPECIES_INFO_SIZE = 28;
+const BATTLE_MOVE_SIZE = 12;
 const MOVE_NAME_LENGTH = 13;
 const ABILITY_NAME_LENGTH = 13;
 const ITEM_SIZE = 44;
@@ -44,9 +45,20 @@ export interface FireRedRomProfile {
   readonly speciesPrimaryTypes: readonly number[];
   readonly speciesAbilities: readonly (readonly [number, number])[];
   readonly speciesGenderRatios: readonly number[];
+  readonly speciesBaseStats?: readonly (readonly [
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+  ])[];
+  readonly speciesGrowthRates?: readonly number[];
+  readonly speciesBaseFriendship?: readonly number[];
   readonly abilities: readonly string[];
   readonly items: readonly string[];
   readonly moves: readonly string[];
+  readonly movePps?: readonly number[];
   readonly tmHmMoves: readonly number[];
   readonly locations: readonly string[];
   readonly mapLocations: Readonly<Record<number, number>>;
@@ -107,6 +119,12 @@ export function deriveFireRedRomProfile(rom: Buffer): FireRedRomProfile {
     0, 0,
   ]);
   const speciesGenderRatios = Array.from({ length: nationalCount }, () => 0xff);
+  const speciesBaseStats = Array.from(
+    { length: nationalCount },
+    (): readonly [number, number, number, number, number, number] => [0, 0, 0, 0, 0, 0],
+  );
+  const speciesGrowthRates = Array.from({ length: nationalCount }, () => 0);
+  const speciesBaseFriendship = Array.from({ length: nationalCount }, () => 70);
 
   for (let internal = 1; internal <= FIRERED_MAX_INTERNAL_SPECIES; internal++) {
     // The Dex table omits species 0 and assigns the unused Unown slots numbers above 386.
@@ -118,8 +136,18 @@ export function deriveFireRedRomProfile(rom: Buffer): FireRedRomProfile {
       speciesNamesTable.subarray(nameStart, nameStart + SPECIES_NAME_LENGTH),
     );
     const infoStart = internal * SPECIES_INFO_SIZE;
+    speciesBaseStats[national] = [
+      speciesInfo.readUInt8(infoStart + 0x00),
+      speciesInfo.readUInt8(infoStart + 0x01),
+      speciesInfo.readUInt8(infoStart + 0x02),
+      speciesInfo.readUInt8(infoStart + 0x04),
+      speciesInfo.readUInt8(infoStart + 0x05),
+      speciesInfo.readUInt8(infoStart + 0x03),
+    ];
     speciesPrimaryTypes[national] = speciesInfo.readUInt8(infoStart + 0x06);
     speciesGenderRatios[national] = speciesInfo.readUInt8(infoStart + 0x10);
+    speciesBaseFriendship[national] = speciesInfo.readUInt8(infoStart + 0x12);
+    speciesGrowthRates[national] = speciesInfo.readUInt8(infoStart + 0x13);
     speciesAbilities[national] = [
       speciesInfo.readUInt8(infoStart + 0x16),
       speciesInfo.readUInt8(infoStart + 0x17),
@@ -130,6 +158,16 @@ export function deriveFireRedRomProfile(rom: Buffer): FireRedRomProfile {
     readTable(0x148, (FIRERED_MAX_MOVE + 1) * MOVE_NAME_LENGTH, "move names"),
     MOVE_NAME_LENGTH,
   );
+  const movePps = Array.from({ length: FIRERED_MAX_MOVE + 1 }, () => 0);
+  if (0x1cc + 4 <= rom.length) {
+    const battleMovesOffset = rom.readUInt32LE(0x1cc) - ROM_BASE_ADDRESS;
+    const battleMovesSize = (FIRERED_MAX_MOVE + 1) * BATTLE_MOVE_SIZE;
+    if (battleMovesOffset >= 0 && battleMovesOffset + battleMovesSize <= rom.length) {
+      for (let moveId = 1; moveId <= FIRERED_MAX_MOVE; moveId++) {
+        movePps[moveId] = rom.readUInt8(battleMovesOffset + moveId * BATTLE_MOVE_SIZE + 0x04);
+      }
+    }
+  }
   const abilities = readNames(
     readTable(0x1c0, (FIRERED_MAX_ABILITY + 1) * ABILITY_NAME_LENGTH, "ability names"),
     ABILITY_NAME_LENGTH,
@@ -212,9 +250,13 @@ export function deriveFireRedRomProfile(rom: Buffer): FireRedRomProfile {
     speciesPrimaryTypes,
     speciesAbilities,
     speciesGenderRatios,
+    speciesBaseStats,
+    speciesGrowthRates,
+    speciesBaseFriendship,
     abilities,
     items,
     moves,
+    movePps,
     tmHmMoves,
     locations,
     mapLocations,

@@ -16,22 +16,28 @@ import {
   type ChallengeWithAttempts,
   type CreateChallengeInput,
   type CreateSyncRoomInput,
+  type EditPartyPokemonInput,
   type GameSystem,
   type JoinSyncRoomInput,
   type LevelCapOverride,
   type LiveBagState,
   type LiveGameState,
   type LiveLevelCapView,
+  type LivePokemonEditorState,
   type LiveSessionStatus,
   type PlayerCorrectionPayload,
   type RomIdentity,
   type RulePresetRecord,
   type RunRules,
   type SaveRulePresetInput,
+  type SetDebugPokemonIgnoredInput,
   type SoulLinkRoomSnapshot,
+  type SpawnPokemonInput,
+  type SpawnPokemonResult,
   type StartSyncRunInput,
   type ToolSettings,
   type ToolStatus,
+  type UndoPokemonEditResult,
   type UpdateChallengeRulesInput,
   type UpdateSyncRulesInput,
 } from "@lockin/domain";
@@ -54,6 +60,7 @@ import {
   type GameBagAdapter,
   type GameRomProfile,
 } from "./game-profile.ts";
+import { PokemonEditorController } from "./pokemon-editor-controller.ts";
 import { detectJavaVersion, runRandomizer } from "./randomizer.ts";
 import { inspectRomFile, inspectRomHeader } from "./rom.ts";
 import { applySafeRegionEdit, type SafeRamRegionReadResult } from "./safe-ram.ts";
@@ -104,6 +111,7 @@ export class LockinService {
   readonly #starterCandyFailedAttempts = new Set<string>();
   readonly #starterCandyInFlight = new Set<string>();
   readonly #autoBattleStyle: AutoBattleStyleController;
+  readonly #pokemonEditor: PokemonEditorController;
   readonly #soulLink: SoulLinkManager;
   #activeChallengeId: string | null = null;
   #activeAttemptInitialRules: RunRules = DEFAULT_RUN_RULES;
@@ -128,6 +136,36 @@ export class LockinService {
         this.#runDb((db) => db.markBattleStyleSetApplied(attemptId, atMs)),
       enqueueRamOp: (fn) => this.#serializeRamOp(fn),
     });
+    this.#pokemonEditor = new PokemonEditorController({
+      enqueueRamOp: (fn) => this.#serializeRamOp(fn),
+      getSessionContext: () => {
+        const session = this.#activeSession;
+        const attemptId = this.#activeAttemptId;
+        if (!session || !attemptId) return null;
+        return {
+          attemptId,
+          memoryProfile: session.status.memoryProfile,
+          connected: session.status.state === "connected",
+          ramClient: session,
+          romProfile: this.#activeRomProfile,
+          liveState: this.#lastGameState,
+          detector: this.#activeDetector,
+        };
+      },
+      upsertDebugPokemon: (attemptId, record) =>
+        this.#runDb((db) => db.upsertAttemptDebugPokemon(attemptId, record)),
+      deleteDebugPokemon: (attemptId, instanceKey) =>
+        this.#runDb((db) => db.deleteAttemptDebugPokemon(attemptId, instanceKey)),
+      ignoreTrackedSpawnIfRecorded: (attemptId, instanceKey) =>
+        this.#ignoreTrackedSpawnIfRecorded(attemptId, instanceKey),
+      onDetectedEvents: (attemptId, events) => {
+        this.#enqueueDetectedEvents(attemptId, events, this.#debugTrace);
+      },
+      onDebugIgnoreChanged: () => {
+        this.#recomputeActiveTrackerView();
+        this.#soulLink.notifyLiveStateUpdated(true);
+      },
+    });
     this.#soulLink = new SoulLinkManager({
       runDb: (fn) => this.#runDb(fn),
       getActiveLiveContext: () => ({
@@ -142,6 +180,7 @@ export class LockinService {
           this.#lastStatus.state === "connected"
             ? (this.#lastTrackerView?.levelCap?.violations.map((v) => v.instanceKey) ?? [])
             : [],
+        debugIgnoredInstanceKeys: this.#pokemonEditor.debugIgnoredInstanceKeys,
         resolveAreaName: (areaKey) => resolveProfileAreaName(this.#activeRomProfile, areaKey),
         knownAreas: buildProfileKnownAreas(this.#activeRomProfile),
       }),
@@ -333,7 +372,9 @@ export class LockinService {
       override: this.#activeLevelCapOverride,
       rule,
       ruleSource,
-      party: state?.party ?? [],
+      party: (state?.party ?? []).filter(
+        (mon) => !this.#pokemonEditor.debugIgnoredInstanceKeys.has(mon.instanceKey),
+      ),
       inBattle: state?.battle !== null && state?.battle !== undefined,
       battleTrainerIds,
       battleEntryLevels: this.#battleEntryLevels,
@@ -376,6 +417,7 @@ export class LockinService {
       ...projectAttemptState(this.#activeAttemptId, this.#activeEvents, {
         rules: this.#activeAttemptInitialRules,
         liveState: this.#lastGameState,
+        debugIgnoredInstanceKeys: this.#pokemonEditor.debugIgnoredInstanceKeys,
         resolveAreaName: (areaKey) => resolveProfileAreaName(profile, areaKey),
         areaKeyNamespace: getAreaKeyNamespace(profile?.profileId ?? null),
         isTrackableLocationId: (locId) => isTrackableLocationId(locId, profile?.profileId ?? null),
@@ -434,6 +476,7 @@ export class LockinService {
         projectAttemptState(attemptId, this.#activeEvents, {
           rules: this.#activeAttemptInitialRules,
           liveState: this.#lastGameState,
+          debugIgnoredInstanceKeys: this.#pokemonEditor.debugIgnoredInstanceKeys,
           resolveAreaName: (areaKey) => resolveProfileAreaName(this.#activeRomProfile, areaKey),
           knownAreas: buildProfileKnownAreas(this.#activeRomProfile),
         })
@@ -552,7 +595,7 @@ export class LockinService {
   #enqueueDetectedEvents(
     attemptId: string,
     events: readonly DetectedEvent[],
-    traceRecorder: DebugTraceRecorder,
+    traceRecorder: DebugTraceRecorder | null,
   ): void {
     if (events.length === 0) return;
     const observation = this.#soulLink.getObservationCursorForAttempt(attemptId);
@@ -587,7 +630,7 @@ export class LockinService {
       })
       .catch((err: unknown) => {
         const msg = err instanceof Error ? err.message : String(err);
-        traceRecorder.recordLifecycle("lua_error", { detail: "db_event_append_failed" });
+        traceRecorder?.recordLifecycle("lua_error", { detail: "db_event_append_failed" });
         this.#lastStatus = {
           ...this.#lastStatus,
           errorMessage: `Failed to save tracking event: ${msg}`,
@@ -1050,6 +1093,7 @@ export class LockinService {
             this.#starterCandyFailedAttempts.clear();
             this.#autoBattleStyle.onSessionEnded();
             this.#activeLevelCapOverride = null;
+            this.#pokemonEditor.onSessionEnded();
             this.#resetBattleEntryTracking();
             this.#sessionReserved = false;
             this.#publishGameState(null);
@@ -1077,6 +1121,7 @@ export class LockinService {
           if (snapshot.reason === "restore") {
             this.#starterCandyGrantedInSession.delete(attempt.id);
             this.#starterCandyFailedAttempts.delete(attempt.id);
+            this.#pokemonEditor.onEpochRestored(snapshot.epoch);
           }
           const decoded = assembler.applyRamSnapshot(snapshot);
           if (decoded) {
@@ -1135,7 +1180,11 @@ export class LockinService {
       const installPromise = this.#eventWriteChain
         .catch(() => undefined)
         .then(async () => {
-          const existingEvents = [...(await this.#runDb((db) => db.listAttemptEvents(attempt.id)))];
+          const [existingEvents, savedDebugPokemon] = await Promise.all([
+            this.#runDb((db) => db.listAttemptEvents(attempt.id)),
+            this.#runDb((db) => db.listAttemptDebugPokemon(attempt.id)),
+          ]);
+          const mutableEvents = [...existingEvents];
           if (assembler !== null) {
             const sharedCtx = this.#soulLink.getSharedDupesContextForAttempt(attempt.id);
             const projectedForAttempt =
@@ -1156,9 +1205,10 @@ export class LockinService {
                     primaryPokemonId: slot.primaryPokemonId,
                   }))
               : undefined;
-            detector = new LiveObservationDetector(existingEvents, undefined, {
+            detector = new LiveObservationDetector(mutableEvents, undefined, {
               externalExcludedFamilies: sharedCtx.externalExcludedFamilies,
               disableGrindingSuppression: sharedCtx.boundToSharedDupesRoom,
+              debugIgnoredPokemon: savedDebugPokemon,
               ...(initialSuppressedSlots !== undefined ? { initialSuppressedSlots } : {}),
             });
           }
@@ -1178,12 +1228,13 @@ export class LockinService {
           this.#activeChallengeId = attempt.challengeId;
           this.#activeAttemptInitialRules = attempt.initialRules;
           this.#activeLevelCapOverride = savedLevelCapOverride;
+          this.#pokemonEditor.prepareAttemptSession(savedDebugPokemon);
           this.#resetBattleEntryTracking();
           this.#activeSession = session;
           this.#activeAttemptId = attempt.id;
           this.#activeDetector = detector;
           this.#activeRomProfile = loadedProfile;
-          this.#activeEvents = existingEvents;
+          this.#activeEvents = mutableEvents;
           this.#recomputeActiveTrackerView();
           this.#soulLink.notifyLiveStateUpdated(true);
         });
@@ -1207,6 +1258,7 @@ export class LockinService {
         this.#activeEvents = [];
         this.#autoBattleStyle.onSessionEnded();
         this.#activeLevelCapOverride = null;
+        this.#pokemonEditor.onSessionEnded();
         this.#resetBattleEntryTracking();
         this.#publishTrackerView(null);
       }
@@ -1295,6 +1347,51 @@ export class LockinService {
       }
       return this.#buildLiveBagState(bagAdapter, res.after);
     });
+  }
+
+  async #ignoreTrackedSpawnIfRecorded(attemptId: string, instanceKey: string): Promise<void> {
+    await this.#eventWriteChain.catch(() => undefined);
+    const trackedEvent = this.#activeEvents.find(
+      (ev) => ev.payload.type === "pokemon_obtained" && ev.payload.instanceKey === instanceKey,
+    );
+    if (!trackedEvent || trackedEvent.payload.type !== "pokemon_obtained") {
+      return;
+    }
+    const trackedPokemonId = trackedEvent.payload.pokemonId;
+    const alreadyIgnored =
+      this.#lastTrackerView?.pokemon.find((p) => p.pokemonId === trackedPokemonId)?.status ===
+      "ignored";
+    if (!alreadyIgnored) {
+      await this.appendPlayerCorrection(attemptId, {
+        type: "player_correction",
+        action: "classify_pokemon",
+        pokemonId: trackedPokemonId,
+        slotKind: "gift",
+        areaKey: null,
+        areaName: null,
+        ignore: true,
+      });
+    }
+  }
+
+  getLivePokemonEditor(): Promise<LivePokemonEditorState> {
+    return this.#pokemonEditor.getLivePokemonEditor();
+  }
+
+  spawnPokemon(input: SpawnPokemonInput): Promise<SpawnPokemonResult> {
+    return this.#pokemonEditor.spawnPokemon(input);
+  }
+
+  editPartyPokemon(input: EditPartyPokemonInput): Promise<LivePokemonEditorState> {
+    return this.#pokemonEditor.editPartyPokemon(input);
+  }
+
+  undoLastPokemonEdit(): Promise<UndoPokemonEditResult> {
+    return this.#pokemonEditor.undoLastPokemonEdit();
+  }
+
+  setDebugPokemonIgnored(input: SetDebugPokemonIgnoredInput): Promise<LivePokemonEditorState> {
+    return this.#pokemonEditor.setDebugPokemonIgnored(input);
   }
 
   #maybeAutoGrantStarterRareCandies(attemptId: string, state: LiveGameState): void {
@@ -1427,6 +1524,7 @@ export class LockinService {
       this.#starterCandyFailedAttempts.clear();
       this.#autoBattleStyle.onSessionEnded();
       this.#activeLevelCapOverride = null;
+      this.#pokemonEditor.onSessionEnded();
       this.#resetBattleEntryTracking();
       this.#sessionReserved = false;
       this.#publishGameState(null);

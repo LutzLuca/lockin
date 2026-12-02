@@ -238,6 +238,9 @@ export class LiveObservationDetector {
   readonly #knownByInstance = new Map<string, KnownPokemon>();
   readonly #knownByIdentity = new Map<string, KnownPokemon[]>();
   readonly #knownByPokemonId = new Map<string, KnownPokemon>();
+  readonly #ignoredPokemonIds = new Set<string>();
+  readonly #debugIgnoredInstanceKeys = new Set<string>();
+  readonly #debugIgnoredIdentityKeys = new Set<string>();
   readonly #nonShinyOwnersByAreaKind = new Map<string, Set<string>>();
   readonly #forcedSuppressedAreaKinds = new Set<string>();
   readonly #ownedFamilies = new Set<number>();
@@ -260,6 +263,10 @@ export class LiveObservationDetector {
     options: {
       readonly externalExcludedFamilies?: ReadonlySet<number>;
       readonly disableGrindingSuppression?: boolean;
+      readonly debugIgnoredPokemon?: readonly {
+        readonly instanceKey: string;
+        readonly identityKey: string;
+      }[];
       readonly initialSuppressedSlots?: readonly {
         readonly areaKindKey: string;
         readonly primaryPokemonId: string | null;
@@ -268,6 +275,12 @@ export class LiveObservationDetector {
   ) {
     this.#nextId = nextId;
     this.#disableGrindingSuppression = options.disableGrindingSuppression ?? false;
+    if (options.debugIgnoredPokemon) {
+      for (const entry of options.debugIgnoredPokemon) {
+        this.#debugIgnoredInstanceKeys.add(entry.instanceKey);
+        this.#debugIgnoredIdentityKeys.add(entry.identityKey);
+      }
+    }
     if (options.externalExcludedFamilies) {
       for (const rootId of options.externalExcludedFamilies) {
         if (rootId > 0) this.#externalExcludedFamilies.add(rootId);
@@ -323,6 +336,44 @@ export class LiveObservationDetector {
 
   applyPlayerCorrection(payload: PlayerCorrectionPayload): void {
     this.#applyHistoricalEvent(payload);
+  }
+
+  /** Clears cached party HP transition baseline before an intentional RAM undo so restoring 0 HP cannot fabricate a faint/wipe. */
+  clearPartyHpBaseline(): void {
+    this.#lastHpByPokemonId.clear();
+  }
+
+  addDebugIgnoredPokemon(entry: {
+    readonly instanceKey: string;
+    readonly identityKey: string;
+  }): void {
+    this.#debugIgnoredInstanceKeys.add(entry.instanceKey);
+    this.#debugIgnoredIdentityKeys.add(entry.identityKey);
+  }
+
+  removeDebugIgnoredPokemon(
+    instanceKey: string,
+    remainingIdentityKeys?: ReadonlySet<string>,
+  ): void {
+    this.#debugIgnoredInstanceKeys.delete(instanceKey);
+    const identityKey = instanceKey.split(":").slice(0, 2).join(":");
+    if (!remainingIdentityKeys || !remainingIdentityKeys.has(identityKey)) {
+      this.#debugIgnoredIdentityKeys.delete(identityKey);
+    }
+  }
+
+  isDebugIgnored(
+    mon: Pick<DecodedPokemonSummary, "instanceKey" | "identityKey" | "speciesId">,
+  ): boolean {
+    if (this.#debugIgnoredInstanceKeys.has(mon.instanceKey)) return true;
+    // Also suppress Shedinja split if its parent Nincada was a debug-spawned Pokemon.
+    if (
+      mon.speciesId === SHEDINJA_SPECIES_ID &&
+      this.#debugIgnoredIdentityKeys.has(mon.identityKey)
+    ) {
+      return true;
+    }
+    return false;
   }
 
   #registerKnown(mon: KnownPokemon): void {
@@ -443,12 +494,15 @@ export class LiveObservationDetector {
           }
         } else if (payload.action === "classify_pokemon") {
           this.#removePokemonFromAreaKindOwners(payload.pokemonId);
-          if (
-            !payload.ignore &&
-            payload.areaKey &&
-            (payload.slotKind === "wild" || payload.slotKind === "static")
-          ) {
-            this.#addAreaKindOwner(`${payload.areaKey}:${payload.slotKind}`, payload.pokemonId);
+          if (payload.ignore) {
+            this.#ignoredPokemonIds.add(payload.pokemonId);
+            this.#rebuildOwnedFamilies();
+          } else {
+            this.#ignoredPokemonIds.delete(payload.pokemonId);
+            this.#rebuildOwnedFamilies();
+            if (payload.areaKey && (payload.slotKind === "wild" || payload.slotKind === "static")) {
+              this.#addAreaKindOwner(`${payload.areaKey}:${payload.slotKind}`, payload.pokemonId);
+            }
           }
         }
         return;
@@ -458,6 +512,15 @@ export class LiveObservationDetector {
       case "e4_item_used": {
         return;
       }
+    }
+  }
+
+  #rebuildOwnedFamilies(): void {
+    this.#ownedFamilies.clear();
+    for (const mon of this.#knownByPokemonId.values()) {
+      if (this.#ignoredPokemonIds.has(mon.pokemonId)) continue;
+      const root = getSpeciesFamilyRoot(mon.speciesId);
+      if (root > 0) this.#ownedFamilies.add(root);
     }
   }
 
@@ -723,8 +786,8 @@ export class LiveObservationDetector {
     } else if (
       this.#knownByInstance.size === 0 &&
       state.currentBox !== null &&
-      state.party.length === 1 &&
-      state.boxedCount === 0 &&
+      state.party.filter((p) => !this.isDebugIgnored(p)).length === 1 &&
+      state.boxedPokemon.filter((b) => !this.isDebugIgnored(b)).length === 0 &&
       !this.#challengeStarted &&
       (state.trainer?.badgeCount ?? 0) === 0 &&
       state.scene === "overworld" &&
@@ -967,6 +1030,7 @@ export class LiveObservationDetector {
         readonly level: number;
       }[] = [];
       for (const mon of state.party) {
+        if (this.isDebugIgnored(mon)) continue;
         const known = this.#processObservedMon(
           mon,
           state,
@@ -981,6 +1045,7 @@ export class LiveObservationDetector {
 
       if (state.currentBox !== null) {
         for (const mon of state.boxedPokemon) {
+          if (this.isDebugIgnored(mon)) continue;
           this.#processObservedMon(
             mon,
             state,
@@ -994,7 +1059,9 @@ export class LiveObservationDetector {
       }
 
       let faintedThisFrame = false;
-      const nonEggParty = currentPartyRefs.filter((item) => !item.known.isEgg);
+      const nonEggParty = currentPartyRefs.filter(
+        (item) => !item.known.isEgg && !this.#ignoredPokemonIds.has(item.known.pokemonId),
+      );
       for (const { known, hp, level } of nonEggParty) {
         const prevHp = this.#lastHpByPokemonId.get(known.pokemonId);
         if (!isEpochBaseline && prevHp !== undefined && prevHp > 0 && hp === 0) {

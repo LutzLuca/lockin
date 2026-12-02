@@ -54,6 +54,7 @@ export interface ProjectSoulLinkHistoryInput {
 export interface ProjectSoulLinkLiveInput {
   readonly localLiveState?: LiveGameState | null;
   readonly localSpeciesPrimaryTypes?: readonly number[] | null;
+  readonly localDebugIgnoredInstanceKeys?: ReadonlySet<string> | null;
   readonly localTelemetry?: MemberTelemetry | null;
   readonly presences?: ReadonlyMap<string, MemberPresence>;
   readonly activeBattleId?: string | null;
@@ -133,7 +134,10 @@ export interface PreparedSoulLinkHistory {
   readonly brokenGroupInfo: ReadonlyMap<string, BrokenGroupInfo>;
   readonly activeDeathEventIds: readonly string[];
   readonly sharedFamilyOwners: ReadonlyMap<number, readonly string[]>;
-  readonly projectLocalWithLive: (liveState: LiveGameState | null) => AttemptTrackerView | null;
+  readonly projectLocalWithLive: (
+    liveState: LiveGameState | null,
+    debugIgnoredInstanceKeys?: ReadonlySet<string> | null,
+  ) => AttemptTrackerView | null;
 }
 
 function pokemonRefKey(memberId: string, attemptId: string, pokemonId: string): string {
@@ -1346,7 +1350,10 @@ export function prepareSoulLinkHistory(
     localServerSeqById,
   );
 
-  const projectLocalWithLive = (liveState: LiveGameState | null): AttemptTrackerView | null => {
+  const projectLocalWithLive = (
+    liveState: LiveGameState | null,
+    debugIgnoredInstanceKeys?: ReadonlySet<string> | null,
+  ): AttemptTrackerView | null => {
     if (!localAttemptId) return null;
     if (!liveState) {
       return baseTrackers.get(input.localMemberId)?.view ?? null;
@@ -1356,6 +1363,7 @@ export function prepareSoulLinkHistory(
       getRulesAtEvent: localRulesLookup,
       liveRules: currentRoomRules,
       liveState,
+      ...(debugIgnoredInstanceKeys ? { debugIgnoredInstanceKeys } : {}),
       ...(input.resolveAreaName ? { resolveAreaName: input.resolveAreaName } : {}),
       ...(input.areaKeyNamespace !== undefined ? { areaKeyNamespace: input.areaKeyNamespace } : {}),
       ...(input.isTrackableLocationId
@@ -1397,7 +1405,10 @@ export function projectSoulLinkWithLive(
   >(history.baseTrackers);
   const localAttempt = history.boundAttemptByMember.get(history.localMemberId);
   if (localAttempt && live.localLiveState) {
-    const localWithLive = history.projectLocalWithLive(live.localLiveState);
+    const localWithLive = history.projectLocalWithLive(
+      live.localLiveState,
+      live.localDebugIgnoredInstanceKeys,
+    );
     if (localWithLive) {
       finalTrackers.set(history.localMemberId, {
         attemptId: localAttempt,
@@ -1734,8 +1745,13 @@ export function projectSoulLinkWithLive(
       if (member.memberId === history.localMemberId) {
         const liveState = live.localLiveState;
         if (boundAtt && liveState && liveState.warning === null) {
+          const localTrackedByInstance = new Map(
+            (finalTrackers.get(member.memberId)?.view.pokemon ?? []).map((p) => [p.instanceKey, p]),
+          );
           for (const mon of liveState.party) {
             if (mon.isEgg) continue;
+            if (live.localDebugIgnoredInstanceKeys?.has(mon.instanceKey)) continue;
+            if (localTrackedByInstance.get(mon.instanceKey)?.status === "ignored") continue;
             const resolved = resolvePrimaryType(
               mon.speciesId,
               mon.form,
@@ -1769,8 +1785,12 @@ export function projectSoulLinkWithLive(
         primaryTypeCoveragePartial = true;
         continue;
       }
+      const remoteTrackedByInstance = new Map(
+        (finalTrackers.get(member.memberId)?.view.pokemon ?? []).map((p) => [p.instanceKey, p]),
+      );
       for (const mon of presence.telemetry.party) {
         if (mon.isEgg) continue;
+        if (remoteTrackedByInstance.get(mon.instanceKey)?.status === "ignored") continue;
         if (mon.primaryTypeId === null || !mon.primaryTypeName) {
           primaryTypeCoveragePartial = true;
           continue;
@@ -1908,6 +1928,12 @@ export function projectSoulLinkWithLive(
         : null;
       const legis = party.filter((p) => {
         if (p.isEgg) return false;
+        if (
+          member.memberId === history.localMemberId &&
+          live.localDebugIgnoredInstanceKeys?.has(p.instanceKey)
+        ) {
+          return false;
+        }
         const tracked = trackedByInstance?.get(p.instanceKey);
         if (tracked && tracked.status === "ignored") return false;
         return isLegendaryOrMythical(p.speciesId);

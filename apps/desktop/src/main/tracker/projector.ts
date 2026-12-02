@@ -171,6 +171,7 @@ export interface ProjectAttemptOptions {
   readonly getRulesAtEvent?: (event: AttemptEventRecord) => RunRules | null;
   readonly liveRules?: RunRules | null;
   readonly liveState?: LiveGameState | null;
+  readonly debugIgnoredInstanceKeys?: ReadonlySet<string> | null;
   readonly resolveAreaName?: (areaKey: string) => string | null;
   readonly areaKeyNamespace?: string | null;
   readonly isTrackableLocationId?: (locationId: number) => boolean;
@@ -1502,6 +1503,7 @@ export function projectAttemptState(
     const trackedByInstance = new Map(pokemonViews.map((m) => [m.instanceKey, m]));
     const activePartyNonEgg = liveState.party.filter((p) => {
       if (p.isEgg) return false;
+      if (options.debugIgnoredInstanceKeys?.has(p.instanceKey)) return false;
       const tracked = trackedByInstance.get(p.instanceKey);
       return !tracked || tracked.status !== "ignored";
     });

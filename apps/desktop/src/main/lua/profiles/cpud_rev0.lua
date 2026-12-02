@@ -29,6 +29,21 @@ return function(host)
   local CPUD_BAG_BYTE_SIZE = 0x770
   local CPUD_OPTIONS_BYTE_SIZE = 2
   local CPUD_BATTLE_STYLE_MASK = 0x0040
+  local CPUD_TRAINER_BYTE_SIZE = 28
+  local CPUD_FULL_SAVE_REQUIRED_OFFSET = 0x0C
+  local CPUD_STORED_MON_SIZE = 136
+  local CPUD_PARTY_MON_SIZE = 236
+  local CPUD_ALL_ZERO_STORED_MON = string.rep("\0", 136)
+  -- Native Platinum empty PC slot (PID=0, flags=0, checksum=0, encrypted zero body).
+  local CPUD_NATIVE_EMPTY_PC_SLOT = (
+    "000000000000000000007ee97152b031428ecce2c5afdb6733fc2cef5efcc5ca"
+    .. "d6eb3d99bc7aa7cbd65d7891a6278d619216b8cf5d3780307c40fb481332e7fe"
+    .. "a3df693d9e63291d8dea9662689297a3491c036eaa3189aac5d3eac3d982c6e0"
+    .. "5c943b4e5f5a2824b3fbe1bf8e7b7f00c44048c8d1bfb6383b9023fb237d34be"
+    .. "00da6a70c5df84ba"
+  ):gsub("..", function(hex)
+    return string.char(tonumber(hex, 16))
+  end)
   local BAG_MEDICINE_OFFSET = 0x51C
   local BAG_MEDICINE_SLOTS = 40
   local BAG_BERRIES_OFFSET = 0x5BC
@@ -912,6 +927,28 @@ return function(host)
     return saveLayout, true, nil
   end
 
+  local function readBinU16(bin, offset0)
+    local b1, b2 = string.byte(bin, offset0 + 1, offset0 + 2)
+    return b1 + b2 * 256
+  end
+
+  local function readBinU32(bin, offset0)
+    local b1, b2, b3, b4 = string.byte(bin, offset0 + 1, offset0 + 4)
+    return b1 + b2 * 256 + b3 * 65536 + b4 * 16777216
+  end
+
+  local function isGen4StoredSlotEmpty(slotBin)
+    return slotBin == CPUD_ALL_ZERO_STORED_MON or slotBin == CPUD_NATIVE_EMPTY_PC_SLOT
+  end
+
+  local function isValidGen4Header(slotBin)
+    if #slotBin < CPUD_STORED_MON_SIZE then
+      return false
+    end
+    local flags = readBinU16(slotBin, 4)
+    return flags <= 3
+  end
+
   local regions = {
     bag = {
       actionLabel = "editing the Bag",
@@ -983,7 +1020,124 @@ return function(host)
         return true, nil
       end,
     },
+    trainer = {
+      actionLabel = "reading Trainer identity",
+      size = CPUD_TRAINER_BYTE_SIZE,
+      read = function(saveLayout)
+        local trainerAddr = saveLayout.options + 0x04
+        local bin = readBytes(trainerAddr, CPUD_TRAINER_BYTE_SIZE)
+        local hash = hashRegion(trainerAddr, CPUD_TRAINER_BYTE_SIZE)
+        return bin, (hash ~= "" and hash or nil), nil
+      end,
+      validateWrite = function()
+        return false, "Trainer identity region is read-only."
+      end,
+      write = function()
+        return false, "Trainer identity region is read-only."
+      end,
+    },
+    party = {
+      actionLabel = "editing the Party",
+      size = PARTY_STRUCT_SIZE,
+      read = function(saveLayout)
+        local bin = readBytes(saveLayout.party, PARTY_STRUCT_SIZE)
+        local hash = hashRegion(saveLayout.party, PARTY_STRUCT_SIZE)
+        local count = r32(saveLayout.party + 4) or 0
+        return bin, (hash ~= "" and hash or nil), count
+      end,
+      validateWrite = function(_, patches, currentBin)
+        if #patches ~= 1 then
+          return false, "Party edits must patch exactly one slot at a time."
+        end
+        local capacity = readBinU32(currentBin, 0)
+        local count = readBinU32(currentBin, 4)
+        if capacity ~= 6 or count < 1 or count > 6 then
+          return false, "Party is empty or unreadable."
+        end
+        local patch = patches[1]
+        if
+          #patch.bytes ~= CPUD_PARTY_MON_SIZE
+          or patch.offset < 8
+          or ((patch.offset - 8) % CPUD_PARTY_MON_SIZE) ~= 0
+          or ((patch.offset - 8) / CPUD_PARTY_MON_SIZE) >= count
+        then
+          return false, "Rejected out-of-bounds or misaligned Party slot patch."
+        end
+        if not isValidGen4Header(patch.bytes) then
+          return false, "Rejected invalid Gen IV Party Pokemon header flags."
+        end
+        return true, nil
+      end,
+      write = function(saveLayout, patches)
+        local patch = patches[1]
+        if not writeBytes(saveLayout.party + patch.offset, patch.bytes) then
+          return false, "Failed writing Party memory."
+        end
+        return true, nil
+      end,
+      postWrite = function(frame)
+        pollFrame(frame, "edge")
+      end,
+    },
   }
+
+  local function makePcBoxRegion(boxIdx)
+    return {
+      actionLabel = "editing PC Box " .. tostring(boxIdx + 1),
+      size = BOX_SIZE,
+      read = function(saveLayout)
+        local boxAddr = saveLayout.pc + 4 + boxIdx * BOX_SIZE
+        local bin = readBytes(boxAddr, BOX_SIZE)
+        local hash = hashRegion(boxAddr, BOX_SIZE)
+        return bin, (hash ~= "" and hash or nil), boxIdx
+      end,
+      validateWrite = function(_, patches, currentBin)
+        if #patches ~= 1 then
+          return false, "PC box writes must patch exactly one slot at a time."
+        end
+        local patch = patches[1]
+        if
+          #patch.bytes ~= CPUD_STORED_MON_SIZE
+          or (patch.offset % CPUD_STORED_MON_SIZE) ~= 0
+          or (patch.offset + CPUD_STORED_MON_SIZE) > BOX_SIZE
+        then
+          return false, "Rejected out-of-bounds or misaligned PC box slot patch."
+        end
+        local curSlot = currentBin:sub(patch.offset + 1, patch.offset + CPUD_STORED_MON_SIZE)
+        local curEmpty = isGen4StoredSlotEmpty(curSlot)
+        local newEmpty = isGen4StoredSlotEmpty(patch.bytes)
+        if not curEmpty and not newEmpty then
+          return false, "Cannot overwrite an occupied PC box slot."
+        end
+        if not newEmpty and not isValidGen4Header(patch.bytes) then
+          return false, "Rejected invalid Gen IV boxed Pokemon header flags."
+        end
+        return true, nil
+      end,
+      write = function(saveLayout, patches)
+        local patch = patches[1]
+        local slotAddr = saveLayout.pc + 4 + boxIdx * BOX_SIZE + patch.offset
+        if not writeBytes(slotAddr, patch.bytes) then
+          return false, "Failed writing PC Box memory."
+        end
+        -- Match SaveData_SetFullSaveRequired() in pokeplatinum so in-game Save flushes Block 1 (PC Boxes) to flash.
+        writeBytes(saveLayout.save + CPUD_FULL_SAVE_REQUIRED_OFFSET, "\1\0\0\0")
+        return true, nil
+      end,
+      postWrite = function(frame)
+        local saveAddr = r32(CPUD_SAVE_PTR)
+        local liveSave = validateSaveData(saveAddr)
+        if liveSave then
+          sendPcBoxesIfNeeded(liveSave, frame, true)
+        end
+      end,
+    }
+  end
+
+  local pcBoxRegions = {}
+  for boxIdx = 0, BOX_COUNT - 1 do
+    pcBoxRegions["pc_box_" .. tostring(boxIdx)] = makePcBoxRegion(boxIdx)
+  end
 
   return {
     id = "cpud_rev0",
@@ -1009,7 +1163,7 @@ return function(host)
     end,
     resolveSafeWriteContext = resolveSafeWriteContext,
     resolveRegion = function(name)
-      return regions[name]
+      return regions[name] or pcBoxRegions[name]
     end,
   }
 end

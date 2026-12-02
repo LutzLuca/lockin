@@ -100,6 +100,31 @@ export function mapGen3InternalSpeciesToNational(
   return 0;
 }
 
+export function mapGen3NationalSpeciesToInternal(
+  nationalSpeciesId: number,
+  profile?: FireRedRomProfile | null,
+): number {
+  if (
+    !Number.isInteger(nationalSpeciesId) ||
+    nationalSpeciesId < 1 ||
+    nationalSpeciesId > FIRERED_MAX_NATIONAL_SPECIES
+  ) {
+    return 0;
+  }
+  if (profile && profile.internalToNationalSpecies.length > 1) {
+    for (let internal = 1; internal < profile.internalToNationalSpecies.length; internal++) {
+      if (profile.internalToNationalSpecies[internal] === nationalSpeciesId) {
+        return internal;
+      }
+    }
+  }
+  if (nationalSpeciesId <= 251) {
+    return nationalSpeciesId;
+  }
+  const idx = HOENN_INTERNAL_TO_NATIONAL.indexOf(nationalSpeciesId);
+  return idx >= 0 ? 277 + idx : 0;
+}
+
 export function gen3Crypt(data: Uint8Array, pid: number, otId: number): Uint8Array {
   if (data.length !== 48) {
     throw new Error("Gen III encrypted substructure block must be 48 bytes.");

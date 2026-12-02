@@ -187,6 +187,20 @@ describe("LockinDb (Effect SqlSchema)", () => {
 
         yield* db.deleteRulePreset("preset-1");
         expect(yield* db.listRulePresets()).toHaveLength(0);
+
+        yield* db.upsertAttemptDebugPokemon("att-1", {
+          instanceKey: "deadbeef:00010002:std",
+          identityKey: "deadbeef:00010002",
+          speciesId: 150,
+          speciesName: "MEWTU",
+          displayName: "MEWTU",
+          createdAtMs: now + 3200,
+        });
+        const debugMons = yield* db.listAttemptDebugPokemon("att-1");
+        expect(debugMons).toHaveLength(1);
+        expect(debugMons[0]?.instanceKey).toBe("deadbeef:00010002:std");
+        yield* db.deleteAttemptDebugPokemon("att-1", "deadbeef:00010002:std");
+        expect(yield* db.listAttemptDebugPokemon("att-1")).toHaveLength(0);
       }).pipe(Effect.provide(TestDbLayer)),
   );
 });

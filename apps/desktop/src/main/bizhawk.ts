@@ -13,7 +13,10 @@ import bridgeCoreLua from "./lua/core.lua?raw";
 import bprdRev0ProfileLua from "./lua/profiles/bprd_rev0.lua?raw";
 import cpudRev0ProfileLua from "./lua/profiles/cpud_rev0.lua?raw";
 import {
+  SafeRamError,
+  SafeRamErrorCodeSchema,
   SafeRamRegionNameSchema,
+  formatSafeRamRegionLabel,
   serializeRegionReadCommand,
   serializeRegionWriteCommand,
   type SafeRamRegionClient,
@@ -233,6 +236,7 @@ const BridgeRegionError = Schema.Struct({
   reqId: Schema.String,
   region: Schema.optional(Schema.String),
   message: Schema.String,
+  code: Schema.optional(SafeRamErrorCodeSchema),
 });
 
 export const BizHawkBridgeMessage = Schema.Union([
@@ -969,6 +973,7 @@ export class BizHawkSession implements SafeRamRegionClient {
     string,
     {
       readonly region: SafeRamRegionName;
+      readonly kind: "read" | "write";
       readonly resolve: (result: SafeRamRegionReadResult) => void;
       readonly reject: (err: Error) => void;
       readonly timer: NodeJS.Timeout;
@@ -1009,15 +1014,18 @@ export class BizHawkSession implements SafeRamRegionClient {
   ): Promise<SafeRamRegionReadResult> {
     const socket = this.#socket;
     if (!socket || socket.destroyed || this.#status.state !== "connected") {
-      return Promise.reject(new Error("BizHawk bridge is not connected."));
+      return Promise.reject(
+        new SafeRamError("pre_write_rejected", "BizHawk bridge is not connected."),
+      );
     }
     const reqId = `reg_${++this.#regionReqSeq}`;
-    const label = region === "bag" ? "Bag" : "Options";
+    const label = formatSafeRamRegionLabel(region);
     return new Promise<SafeRamRegionReadResult>((resolve, reject) => {
       const timer = setTimeout(() => {
         if (this.#pendingRegionReqs.delete(reqId)) {
           reject(
-            new Error(
+            new SafeRamError(
+              kind === "write" ? "uncertain_write" : "pre_write_rejected",
               kind === "write"
                 ? `${label} write timed out (emulator may be paused) — outcome unknown; unpause and refresh before retrying.`
                 : `${label} read timed out waiting for BizHawk (make sure emulation is not paused).`,
@@ -1025,13 +1033,17 @@ export class BizHawkSession implements SafeRamRegionClient {
           );
         }
       }, 6_000);
-      this.#pendingRegionReqs.set(reqId, { region, resolve, reject, timer });
+      this.#pendingRegionReqs.set(reqId, { region, kind, resolve, reject, timer });
       try {
         this.#sendCommand(buildCommand(reqId));
       } catch (err) {
         clearTimeout(timer);
         this.#pendingRegionReqs.delete(reqId);
-        reject(err instanceof Error ? err : new Error(String(err)));
+        reject(
+          new SafeRamError("pre_write_rejected", err instanceof Error ? err.message : String(err), {
+            cause: err,
+          }),
+        );
       }
     });
   }
@@ -1512,7 +1524,10 @@ export class BizHawkSession implements SafeRamRegionClient {
         clearTimeout(pending.timer);
         if (msg.region !== pending.region) {
           pending.reject(
-            new Error(`Mismatched region response: expected ${pending.region}, got ${msg.region}.`),
+            new SafeRamError(
+              pending.kind === "write" ? "uncertain_write" : "pre_write_rejected",
+              `Mismatched region response: expected ${pending.region}, got ${msg.region}.`,
+            ),
           );
           return;
         }
@@ -1532,7 +1547,9 @@ export class BizHawkSession implements SafeRamRegionClient {
         if (!pending) return;
         this.#pendingRegionReqs.delete(msg.reqId);
         clearTimeout(pending.timer);
-        pending.reject(new Error(msg.message));
+        const code =
+          msg.code ?? (pending.kind === "write" ? "uncertain_write" : "pre_write_rejected");
+        pending.reject(new SafeRamError(code, msg.message));
         return;
       }
       case "flushed":
@@ -1601,7 +1618,13 @@ export class BizHawkSession implements SafeRamRegionClient {
     for (const [reqId, pendingRegion] of this.#pendingRegionReqs) {
       clearTimeout(pendingRegion.timer);
       this.#pendingRegionReqs.delete(reqId);
-      pendingRegion.reject(error);
+      pendingRegion.reject(
+        new SafeRamError(
+          pendingRegion.kind === "write" ? "uncertain_write" : "pre_write_rejected",
+          error.message,
+          { cause: error },
+        ),
+      );
     }
     if (!this.#pendingCheckpoint) return;
     clearTimeout(this.#pendingCheckpoint.timer);

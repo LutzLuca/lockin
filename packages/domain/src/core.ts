@@ -174,6 +174,202 @@ export interface LiveBagState {
   readonly quickPresets: readonly QuickItemPreset[];
 }
 
+export const PokemonIvSpreadSchema = Schema.Struct({
+  hp: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(31)),
+  atk: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(31)),
+  def: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(31)),
+  spa: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(31)),
+  spd: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(31)),
+  spe: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(31)),
+});
+export type PokemonIvSpread = Schema.Schema.Type<typeof PokemonIvSpreadSchema>;
+
+export const PokemonEvSpreadSchema = Schema.Struct({
+  hp: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(255)),
+  atk: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(255)),
+  def: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(255)),
+  spa: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(255)),
+  spd: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(255)),
+  spe: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(255)),
+});
+export type PokemonEvSpread = Schema.Schema.Type<typeof PokemonEvSpreadSchema>;
+
+export const SpawnPokemonInputSchema = Schema.Struct({
+  speciesId: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(493)),
+  level: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(100)),
+  nickname: Schema.optionalKey(Schema.NullOr(Schema.String.check(Schema.isMaxLength(12)))),
+  shiny: Schema.optionalKey(Schema.Boolean),
+  natureId: Schema.optionalKey(
+    Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(24)),
+  ),
+  abilitySlot: Schema.optionalKey(Schema.Literals([0, 1])),
+  heldItemId: Schema.optionalKey(
+    Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(999)),
+  ),
+  moves: Schema.optionalKey(
+    Schema.Array(
+      Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(999)),
+    ).check(Schema.isMaxLength(4)),
+  ),
+  ivs: Schema.optionalKey(PokemonIvSpreadSchema),
+  evs: Schema.optionalKey(PokemonEvSpreadSchema),
+  boxIndex: Schema.optionalKey(
+    Schema.NullOr(
+      Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(17)),
+    ),
+  ),
+  slotIndex: Schema.optionalKey(
+    Schema.NullOr(
+      Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(29)),
+    ),
+  ),
+  ignoreInTracker: Schema.optionalKey(Schema.Boolean),
+});
+export type SpawnPokemonInput = Schema.Schema.Type<typeof SpawnPokemonInputSchema>;
+
+export const EditPartyPokemonInputSchema = Schema.Struct({
+  slot: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(5)),
+  expectedInstanceKey: Schema.optionalKey(NonEmptyStringSchema.check(Schema.isMaxLength(128))),
+  heal: Schema.optionalKey(Schema.Boolean),
+  level: Schema.optionalKey(
+    Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(100)),
+  ),
+  moves: Schema.optionalKey(
+    Schema.Array(
+      Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(999)),
+    ).check(Schema.isMinLength(1), Schema.isMaxLength(4)),
+  ),
+  restoreMovePp: Schema.optionalKey(Schema.Boolean),
+  heldItemId: Schema.optionalKey(
+    Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(999)),
+  ),
+  ivs: Schema.optionalKey(PokemonIvSpreadSchema),
+  evs: Schema.optionalKey(PokemonEvSpreadSchema),
+});
+export type EditPartyPokemonInput = Schema.Schema.Type<typeof EditPartyPokemonInputSchema>;
+
+export const SetDebugPokemonIgnoredInputSchema = Schema.Struct({
+  instanceKey: NonEmptyStringSchema.check(Schema.isMaxLength(128)),
+  ignored: Schema.Boolean,
+});
+export type SetDebugPokemonIgnoredInput = Schema.Schema.Type<
+  typeof SetDebugPokemonIgnoredInputSchema
+>;
+
+export interface EditablePartyMove {
+  readonly moveId: number;
+  readonly name: string;
+  readonly pp: number;
+  readonly maxPp: number;
+  readonly ppUps: number;
+}
+
+export interface EditablePartyStats {
+  readonly hp: number;
+  readonly maxHp: number;
+  readonly atk: number;
+  readonly def: number;
+  readonly spa: number;
+  readonly spd: number;
+  readonly spe: number;
+}
+
+export interface EditablePartyPokemon {
+  readonly slot: number;
+  readonly instanceKey: string;
+  readonly speciesId: number;
+  readonly speciesName: string;
+  readonly displayName: string;
+  readonly nickname: string;
+  readonly isEgg: boolean;
+  readonly isShiny: boolean;
+  readonly natureId: number;
+  readonly natureName: string;
+  readonly level: number;
+  readonly exp: number;
+  readonly abilityId: number;
+  readonly abilityName: string | null;
+  readonly heldItemId: number;
+  readonly heldItemName: string | null;
+  readonly statusRaw: number;
+  readonly statusConditions: readonly PokemonStatusCondition[];
+  readonly stats: EditablePartyStats;
+  readonly ivs: PokemonIvSpread;
+  readonly evs: PokemonEvSpread;
+  readonly moves: readonly EditablePartyMove[];
+  readonly isDebugIgnored: boolean;
+}
+
+export interface PokemonCatalogSpecies {
+  readonly speciesId: number;
+  readonly name: string;
+  readonly abilities: readonly [string | null, string | null];
+}
+
+export interface PokemonCatalogMove {
+  readonly moveId: number;
+  readonly name: string;
+  readonly basePp: number;
+}
+
+export interface PokemonCatalogItem {
+  readonly itemId: number;
+  readonly name: string;
+}
+
+export interface PcBoxOccupancySummary {
+  readonly boxIndex: number;
+  readonly name: string;
+  readonly occupiedSlots: readonly number[];
+  readonly firstEmptySlot: number | null;
+}
+
+export interface PokemonEditorUndoSummary {
+  readonly id: string;
+  readonly summary: string;
+  readonly createdAtMs: number;
+}
+
+export interface DebugPokemonRecord {
+  readonly instanceKey: string;
+  readonly identityKey: string;
+  readonly speciesId: number;
+  readonly speciesName: string;
+  readonly displayName: string;
+  readonly createdAtMs: number;
+}
+
+export interface LivePokemonEditorState {
+  readonly supported: boolean;
+  readonly canEdit: boolean;
+  readonly disabledReason: string | null;
+  readonly boxCount: number;
+  readonly slotsPerBox: number;
+  readonly party: readonly EditablePartyPokemon[];
+  readonly boxes: readonly PcBoxOccupancySummary[];
+  readonly speciesCatalog: readonly PokemonCatalogSpecies[];
+  readonly moveCatalog: readonly PokemonCatalogMove[];
+  readonly itemCatalog: readonly PokemonCatalogItem[];
+  readonly pendingUndo: PokemonEditorUndoSummary | null;
+  readonly undoDepth: number;
+  readonly debugPokemon: readonly DebugPokemonRecord[];
+}
+
+export interface SpawnPokemonResult {
+  readonly state: LivePokemonEditorState;
+  readonly spawned: {
+    readonly boxIndex: number;
+    readonly slotIndex: number;
+    readonly displayName: string;
+    readonly instanceKey: string;
+  };
+}
+
+export interface UndoPokemonEditResult {
+  readonly state: LivePokemonEditorState;
+  readonly undoneSummary: string;
+}
+
 export interface RomIdentity {
   readonly system: GameSystem;
   readonly gameId: GameId;
