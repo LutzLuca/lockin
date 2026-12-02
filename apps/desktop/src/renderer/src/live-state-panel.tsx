@@ -2,6 +2,7 @@ import type {
   BattleKind,
   BattleOutcome,
   DecodedPartyPokemon,
+  GameId,
   LevelCapOverride,
   LiveEncounterHint,
   LiveGameState,
@@ -10,8 +11,10 @@ import type {
   PokemonStatusCondition,
   RunRules,
   SoulLinkWarning,
+  SpriteStyle,
 } from "@lockin/domain";
 import { memo, useState } from "react";
+import { PokemonSprite } from "./components/pokemon-sprite.tsx";
 
 const STATUS_LABELS: Readonly<Record<PokemonStatusCondition, { label: string; tone: string }>> = {
   sleep: { label: "SLP", tone: "bg-slate-700 text-slate-200" },
@@ -66,6 +69,8 @@ function PokemonCard({
   linkedDeadLabel = null,
   partyMismatchReason = null,
   badge,
+  spriteStyle = "gen5-animated",
+  gameId = null,
 }: {
   readonly mon: DecodedPartyPokemon;
   readonly highlight?: boolean;
@@ -79,6 +84,8 @@ function PokemonCard({
     | undefined;
   readonly partyMismatchReason?: string | null | undefined;
   readonly badge?: { readonly label: string; readonly tone: string } | null | undefined;
+  readonly spriteStyle?: SpriteStyle | undefined;
+  readonly gameId?: GameId | null | undefined;
 }) {
   const pct =
     mon.maxHp > 0 ? Math.max(0, Math.min(100, Math.round((mon.hp / mon.maxHp) * 100))) : 0;
@@ -107,54 +114,67 @@ function PokemonCard({
       }`}
     >
       <div className="flex items-start justify-between gap-2">
-        <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span
-              className={`truncate text-sm font-semibold ${
-                isHardDead ? "text-rose-200 line-through" : "text-white"
-              }`}
-            >
-              {mon.displayName}
-            </span>
-            {genderGlyph(mon.gender) && !mon.isEgg && (
+        <div className="flex min-w-0 items-center gap-2">
+          <PokemonSprite
+            speciesId={mon.speciesId}
+            speciesName={mon.speciesName}
+            isShiny={mon.isShiny}
+            isEgg={mon.isEgg}
+            mode="animated"
+            spriteStyle={spriteStyle}
+            gameId={gameId}
+            size={compact ? 44 : 52}
+            className={isHardDead || fainted ? "opacity-50 grayscale" : ""}
+          />
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-1.5">
               <span
-                className={`text-xs ${mon.gender === "male" ? "text-sky-400" : "text-pink-400"}`}
+                className={`truncate text-sm font-semibold ${
+                  isHardDead ? "text-rose-200 line-through" : "text-white"
+                }`}
               >
-                {genderGlyph(mon.gender)}
+                {mon.displayName}
               </span>
-            )}
-            {mon.isShiny && (
-              <span className="rounded bg-amber-500/20 px-1 py-0.5 text-[10px] font-semibold text-amber-300">
-                ★ SHINY
-              </span>
-            )}
-            {mon.isEgg && (
-              <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300">
-                EGG
-              </span>
-            )}
-            {highlight && (
-              <span className="rounded bg-sky-500/20 px-1.5 py-0.5 text-[10px] font-medium text-sky-300">
-                Active
-              </span>
-            )}
-            {badge && (
-              <span
-                className={`rounded border px-1.5 py-0.5 text-[10px] font-medium ${badge.tone}`}
-              >
-                {badge.label}
-              </span>
-            )}
-            {hasPartyMismatch && partyMismatchReason && (
-              <span
-                title={partyMismatchReason}
-                className="rounded border border-amber-500/45 bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-200"
-              >
-                LINK MISMATCH
-              </span>
-            )}
+              {genderGlyph(mon.gender) && !mon.isEgg && (
+                <span
+                  className={`text-xs ${mon.gender === "male" ? "text-sky-400" : "text-pink-400"}`}
+                >
+                  {genderGlyph(mon.gender)}
+                </span>
+              )}
+              {mon.isShiny && (
+                <span className="rounded bg-amber-500/20 px-1 py-0.5 text-[10px] font-semibold text-amber-300">
+                  ★ SHINY
+                </span>
+              )}
+              {mon.isEgg && (
+                <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300">
+                  EGG
+                </span>
+              )}
+              {highlight && (
+                <span className="rounded bg-sky-500/20 px-1.5 py-0.5 text-[10px] font-medium text-sky-300">
+                  Active
+                </span>
+              )}
+              {badge && (
+                <span
+                  className={`rounded border px-1.5 py-0.5 text-[10px] font-medium ${badge.tone}`}
+                >
+                  {badge.label}
+                </span>
+              )}
+              {hasPartyMismatch && partyMismatchReason && (
+                <span
+                  title={partyMismatchReason}
+                  className="rounded border border-amber-500/45 bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-200"
+                >
+                  LINK MISMATCH
+                </span>
+              )}
+            </div>
+            {showSpeciesSub && <div className="text-[11px] text-slate-400">{mon.speciesName}</div>}
           </div>
-          {showSpeciesSub && <div className="text-[11px] text-slate-400">{mon.speciesName}</div>}
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
           {markedDead && (
@@ -238,6 +258,8 @@ export const LiveStatePanel = memo(function LiveStatePanel({
   partyMismatchesByInstance,
   partyLinkWarnings,
   hideUnseenTrainerPokemon = true,
+  spriteStyle = "gen5-animated",
+  gameId = null,
 }: {
   readonly sessionState: LiveSessionStatus["state"];
   readonly hasMemoryProfile: boolean;
@@ -259,6 +281,8 @@ export const LiveStatePanel = memo(function LiveStatePanel({
   readonly partyMismatchesByInstance?: ReadonlyMap<string, string> | undefined;
   readonly partyLinkWarnings?: readonly SoulLinkWarning[] | undefined;
   readonly hideUnseenTrainerPokemon?: boolean | undefined;
+  readonly spriteStyle?: SpriteStyle | undefined;
+  readonly gameId?: GameId | null | undefined;
 }) {
   const [overrideOpen, setOverrideOpen] = useState(false);
   const [customCapDraft, setCustomCapDraft] = useState("");
@@ -553,6 +577,8 @@ export const LiveStatePanel = memo(function LiveStatePanel({
                     highlight={isActiveEnemy}
                     compact
                     badge={badge}
+                    spriteStyle={spriteStyle}
+                    gameId={gameId}
                   />
                 );
               })}
@@ -787,6 +813,8 @@ export const LiveStatePanel = memo(function LiveStatePanel({
                     markedDead={deadInstanceKeys?.has(mon.instanceKey) ?? false}
                     linkedDeadLabel={linkedDeadLabelsByInstance?.get(mon.instanceKey) ?? null}
                     partyMismatchReason={partyMismatchesByInstance?.get(mon.instanceKey) ?? null}
+                    spriteStyle={spriteStyle}
+                    gameId={gameId}
                     badge={
                       capViolation
                         ? {

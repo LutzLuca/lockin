@@ -1,0 +1,239 @@
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  SpriteCache,
+  buildUpstreamSpriteCandidates,
+  detectImageContentType,
+  parsePokemonSpriteUrl,
+} from "./sprite-cache.ts";
+
+// Minimal structurally valid 1x1 GIF89a (6B header + 7B LSD + trailer 0x3B)
+const VALID_GIF = Uint8Array.from([
+  0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x3b,
+]);
+// Minimal structurally valid PNG (8B sig + 25B IHDR chunk + 12B IEND chunk)
+const VALID_PNG = Uint8Array.from([
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+  0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
+  0x89, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+]);
+
+const tempDirs: string[] = [];
+
+afterEach(async () => {
+  const dirs = tempDirs.splice(0, tempDirs.length);
+  await Promise.all(dirs.map((dir) => rm(dir, { recursive: true, force: true })));
+});
+
+async function makeTempDir(): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), "lockin-sprites-"));
+  tempDirs.push(dir);
+  return dir;
+}
+
+describe("sprite-cache", () => {
+  it("strictly validates lockin-sprite:// URLs and rejects traversal or invalid species", () => {
+    expect(parsePokemonSpriteUrl("lockin-sprite://pokemon/gen5-ani/171.gif")).toEqual({
+      variant: "gen5-ani",
+      shiny: false,
+      speciesId: 171,
+    });
+    expect(parsePokemonSpriteUrl("lockin-sprite://pokemon/gen5-ani/shiny/250.gif")).toEqual({
+      variant: "gen5-ani",
+      shiny: true,
+      speciesId: 250,
+    });
+    // Mini icons normalize shiny -> false so they share the single PokeAPI icon cache entry.
+    expect(parsePokemonSpriteUrl("lockin-sprite://pokemon/icon/shiny/25.png")).toEqual({
+      variant: "icon",
+      shiny: false,
+      speciesId: 25,
+    });
+
+    expect(parsePokemonSpriteUrl("lockin-sprite://pokemon/gen5-ani/171.png")).toBeNull();
+    expect(parsePokemonSpriteUrl("lockin-sprite://pokemon/gen5/171.gif")).toBeNull();
+    expect(parsePokemonSpriteUrl("lockin-sprite://pokemon/gen5/0.png")).toBeNull();
+    expect(parsePokemonSpriteUrl("lockin-sprite://pokemon/gen5/9999.png")).toBeNull();
+    expect(parsePokemonSpriteUrl("lockin-sprite://pokemon/../../etc/passwd")).toBeNull();
+    expect(parsePokemonSpriteUrl("https://example.com/pokemon/gen5/25.png")).toBeNull();
+  });
+
+  it("builds ordered upstream fallback candidates for randomized/cross-gen species", () => {
+    const frlgHoenn = buildUpstreamSpriteCandidates({
+      variant: "frlg",
+      shiny: true,
+      speciesId: 252,
+    });
+    expect(frlgHoenn.map((c) => c.url)).toEqual([
+      "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/versions/generation-iii/firered-leafgreen/shiny/252.png",
+      "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/versions/generation-iii/emerald/shiny/252.png",
+      "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/versions/generation-v/black-white/shiny/252.png",
+      "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/shiny/252.png",
+    ]);
+  });
+
+  it("detects PNG/GIF magic bytes and rejects HTML/corrupt responses", () => {
+    expect(detectImageContentType(VALID_GIF)).toBe("image/gif");
+    expect(detectImageContentType(VALID_PNG)).toBe("image/png");
+    expect(detectImageContentType(new TextEncoder().encode("<html>404</html>"))).toBeNull();
+  });
+
+  it("caches fetched sprites to disk, deduplicates concurrent fetches, and falls back when a variant 404s", async () => {
+    const dir = await makeTempDir();
+    let fetchCount = 0;
+    const cache = new SpriteCache(dir, {
+      fetchImpl: async (url) => {
+        fetchCount += 1;
+        if (url.includes("/animated/")) {
+          return new Response("Not Found", { status: 404 });
+        }
+        return new Response(Buffer.from(VALID_PNG), { status: 200 });
+      },
+    });
+
+    // Two concurrent requests for a post-Gen-5 species (no animated GIF -> falls back to static PNG)
+    const [res1, res2] = await Promise.all([
+      cache.handleRequest(new Request("lockin-sprite://pokemon/gen5-ani/700.gif")),
+      cache.handleRequest(new Request("lockin-sprite://pokemon/gen5-ani/700.gif")),
+    ]);
+
+    expect(res1.status).toBe(200);
+    expect(res1.headers.get("Content-Type")).toBe("image/png");
+    expect(res2.status).toBe(200);
+    expect(fetchCount).toBe(2); // 1 miss on animated GIF + 1 hit on gen5 static PNG (deduped!)
+
+    // A fresh SpriteCache instance on the same directory serves directly from disk with 0 network calls!
+    let offlineFetchCount = 0;
+    const offlineCache = new SpriteCache(dir, {
+      fetchImpl: () => {
+        offlineFetchCount += 1;
+        return Promise.reject(new Error("offline"));
+      },
+    });
+    const res3 = await offlineCache.handleRequest(
+      new Request("lockin-sprite://pokemon/gen5-ani/700.gif"),
+    );
+    expect(res3.status).toBe(200);
+    expect(res3.headers.get("Content-Type")).toBe("image/png");
+    expect(offlineFetchCount).toBe(0);
+  });
+
+  it("applies failure cooldown when offline and recovers once cooldown expires", async () => {
+    const dir = await makeTempDir();
+    let nowMs = 1_000;
+    let attempts = 0;
+    let online = false;
+
+    const cache = new SpriteCache(dir, {
+      now: () => nowMs,
+      fetchImpl: async () => {
+        attempts += 1;
+        if (!online) throw new Error("network down");
+        return new Response(Buffer.from(VALID_GIF), { status: 200 });
+      },
+    });
+
+    const miss1 = await cache.handleRequest(
+      new Request("lockin-sprite://pokemon/gen5-ani/250.gif"),
+    );
+    expect(miss1.status).toBe(404);
+    const attemptsAfterMiss1 = attempts;
+    expect(attemptsAfterMiss1).toBeGreaterThan(0);
+
+    // Within 30s cooldown: returns 404 immediately without retrying upstream
+    nowMs += 5_000;
+    const miss2 = await cache.handleRequest(
+      new Request("lockin-sprite://pokemon/gen5-ani/250.gif"),
+    );
+    expect(miss2.status).toBe(404);
+    expect(attempts).toBe(attemptsAfterMiss1);
+
+    // After cooldown expires and network returns: succeeds and caches!
+    nowMs += 35_000;
+    online = true;
+    const hit = await cache.handleRequest(new Request("lockin-sprite://pokemon/gen5-ani/250.gif"));
+    expect(hit.status).toBe(200);
+    expect(hit.headers.get("Content-Type")).toBe("image/gif");
+  });
+
+  it("does not permanently cache PNG fallback when animated GIF fails with transient 503", async () => {
+    const dir = await makeTempDir();
+    let gifDown = true;
+    const cache = new SpriteCache(dir, {
+      fetchImpl: async (url) => {
+        if (url.includes("/animated/")) {
+          return gifDown
+            ? new Response("Service Unavailable", { status: 503 })
+            : new Response(Buffer.from(VALID_GIF), { status: 200 });
+        }
+        return new Response(Buffer.from(VALID_PNG), { status: 200 });
+      },
+    });
+
+    // Transient 503 on GIF -> serves ephemeral PNG fallback with no-store
+    const fallback = await cache.handleRequest(
+      new Request("lockin-sprite://pokemon/gen5-ani/25.gif"),
+    );
+    expect(fallback.status).toBe(200);
+    expect(fallback.headers.get("Content-Type")).toBe("image/png");
+    expect(fallback.headers.get("Cache-Control")).toBe("no-store");
+
+    // Once GIF recovers, fresh cache instance must fetch and cache the real GIF
+    gifDown = false;
+    const recoveredCache = new SpriteCache(dir, {
+      fetchImpl: async (url) => {
+        if (url.includes("/animated/")) {
+          return new Response(Buffer.from(VALID_GIF), { status: 200 });
+        }
+        return new Response("Unexpected fallback", { status: 500 });
+      },
+    });
+    const gifRes = await recoveredCache.handleRequest(
+      new Request("lockin-sprite://pokemon/gen5-ani/25.gif"),
+    );
+    expect(gifRes.status).toBe(200);
+    expect(gifRes.headers.get("Content-Type")).toBe("image/gif");
+    expect(gifRes.headers.get("Cache-Control")).toContain("immutable");
+  });
+
+  it("repairs truncated cached PNGs, serves sprites even if cache dir is unwritable, and uses Sword/Shield Gen 8 icon path", async () => {
+    // Gen 8 icon fallback path check
+    const iconCandidates = buildUpstreamSpriteCandidates({
+      variant: "icon",
+      shiny: false,
+      speciesId: 810,
+    });
+    expect(iconCandidates[1]?.url).toBe(
+      "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/versions/generation-viii/sword-shield/icons/810.png",
+    );
+
+    // Truncated 8-byte PNG signature must be rejected and repaired from upstream
+    const dir = await makeTempDir();
+    const corruptPath = join(dir, "pokemon", "gen5", "normal", "171.png");
+    await mkdir(join(dir, "pokemon", "gen5", "normal"), { recursive: true });
+    await writeFile(corruptPath, VALID_PNG.subarray(0, 8));
+
+    const repairCache = new SpriteCache(dir, {
+      fetchImpl: async () => new Response(Buffer.from(VALID_PNG), { status: 200 }),
+    });
+    const repaired = await repairCache.handleRequest(
+      new Request("lockin-sprite://pokemon/gen5/171.png"),
+    );
+    expect(repaired.status).toBe(200);
+    expect(new Uint8Array(await repaired.arrayBuffer())).toEqual(VALID_PNG);
+
+    // Unwritable cacheDir (blocked by a regular file) must still serve the downloaded sprite
+    const blockerFile = join(dir, "not-a-directory");
+    await writeFile(blockerFile, "block");
+    const unwritableCache = new SpriteCache(blockerFile, {
+      fetchImpl: async () => new Response(Buffer.from(VALID_GIF), { status: 200 }),
+    });
+    const res = await unwritableCache.handleRequest(
+      new Request("lockin-sprite://pokemon/gen5-ani/250.gif"),
+    );
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Content-Type")).toBe("image/gif");
+  });
+});

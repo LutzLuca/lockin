@@ -23,6 +23,7 @@ describe("LockinDb (Effect SqlSchema)", () => {
           javaPath: "java",
           syncServerUrl: "http://127.0.0.1:8787",
           hideUnseenTrainerPokemon: true,
+          spriteStyle: "gen5-animated",
         });
 
         const saved = yield* db.saveToolSettings({
@@ -30,9 +31,11 @@ describe("LockinDb (Effect SqlSchema)", () => {
           randomizerJarPath: "C:\\Tools\\PokeRandoZX.jar",
           javaPath: "java",
           hideUnseenTrainerPokemon: false,
+          spriteStyle: "game-native",
         });
         expect(saved.bizhawkPath).toBe("C:\\BizHawk\\EmuHawk.exe");
         expect(saved.hideUnseenTrainerPokemon).toBe(false);
+        expect(saved.spriteStyle).toBe("game-native");
 
         expect(yield* db.hasBattleStyleSetApplied("att-1")).toBe(false);
         yield* db.markBattleStyleSetApplied("att-1", 1_700_000_000_000);

@@ -13,6 +13,7 @@ import {
   RoomLogPayloadSchema,
   RunRulesSchema,
   SoulLinkRulesSchema,
+  SpriteStyleSchema,
   normalizeRunRules,
   type AttemptEventPayload,
   type AttemptEventRecord,
@@ -30,6 +31,7 @@ import {
   type RunRules,
   type SoulLinkBattleGraceRecord,
   type SoulLinkRules,
+  type SpriteStyle,
   type ToolSettings,
 } from "@lockin/domain";
 import { Context, Effect, Layer, Option, Schema } from "effect";
@@ -285,6 +287,7 @@ export interface NewAttemptPayload {
 const decodeLevelCapOverrideJson = Schema.decodeUnknownOption(
   Schema.fromJsonString(LevelCapOverrideSchema),
 );
+const decodeSpriteStyle = Schema.decodeUnknownOption(SpriteStyleSchema);
 
 const makeLockinDb = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
@@ -299,7 +302,8 @@ const makeLockinDb = Effect.gen(function* () {
         'randomizerJarPath',
         'javaPath',
         'syncServerUrl',
-        'hideUnseenTrainerPokemon'
+        'hideUnseenTrainerPokemon',
+        'spriteStyle'
       )
     `,
   });
@@ -934,12 +938,17 @@ const makeLockinDb = Effect.gen(function* () {
   const getToolSettings = selectToolSettings(undefined).pipe(
     Effect.map((rows): ToolSettings => {
       const map = new Map(rows.map((r) => [r.key, r.value]));
+      const rawSpriteStyle = map.get("spriteStyle");
+      const spriteStyle: SpriteStyle = rawSpriteStyle
+        ? Option.getOrElse(decodeSpriteStyle(rawSpriteStyle), () => "gen5-animated" as const)
+        : "gen5-animated";
       return {
         bizhawkPath: map.get("bizhawkPath") ?? null,
         randomizerJarPath: map.get("randomizerJarPath") ?? null,
         javaPath: map.get("javaPath") ?? "java",
         syncServerUrl: map.get("syncServerUrl") ?? DEFAULT_SYNC_SERVER_URL,
         hideUnseenTrainerPokemon: map.get("hideUnseenTrainerPokemon") !== "false",
+        spriteStyle,
       };
     }),
   );
@@ -961,6 +970,7 @@ const makeLockinDb = Effect.gen(function* () {
             "hideUnseenTrainerPokemon",
             settings.hideUnseenTrainerPokemon === false ? "false" : "true",
           ],
+          ["spriteStyle", settings.spriteStyle ?? "gen5-animated"],
         ];
         for (const [key, value] of entries) {
           if (value === null || value.trim().length === 0) {

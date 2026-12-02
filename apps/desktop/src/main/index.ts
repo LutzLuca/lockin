@@ -26,8 +26,21 @@ import {
   type FilePickerKind,
 } from "@lockin/domain";
 import { Schema } from "effect";
-import { app, BrowserWindow, dialog, ipcMain, type IpcMainInvokeEvent } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, protocol, type IpcMainInvokeEvent } from "electron";
 import { LockinService } from "./service.ts";
+import { LOCKIN_SPRITE_SCHEME, SpriteCache } from "./sprite-cache.ts";
+
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: LOCKIN_SPRITE_SCHEME,
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      corsEnabled: true,
+    },
+  },
+]);
 
 let mainWindow: BrowserWindow | null = null;
 let service: LockinService | null = null;
@@ -317,6 +330,8 @@ void app
   .whenReady()
   .then(async () => {
     const dataDir = process.env["LOCKIN_DATA_DIR"] ?? join(app.getPath("userData"), "data");
+    const spriteCache = new SpriteCache(join(dataDir, "sprite-cache"));
+    protocol.handle(LOCKIN_SPRITE_SCHEME, (request) => spriteCache.handleRequest(request));
     service = new LockinService(dataDir);
     await service.init();
 

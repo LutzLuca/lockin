@@ -81,12 +81,16 @@ export type SetAttemptLevelCapOverrideInput = Schema.Schema.Type<
   typeof SetAttemptLevelCapOverrideInputSchema
 >;
 
+export const SpriteStyleSchema = Schema.Literals(["gen5-animated", "gen5-static", "game-native"]);
+export type SpriteStyle = Schema.Schema.Type<typeof SpriteStyleSchema>;
+
 export const ToolSettingsSchema = Schema.Struct({
   bizhawkPath: Schema.NullOr(Schema.String),
   randomizerJarPath: Schema.NullOr(Schema.String),
   javaPath: Schema.String,
   syncServerUrl: Schema.optionalKey(Schema.String),
   hideUnseenTrainerPokemon: Schema.optionalKey(Schema.Boolean),
+  spriteStyle: Schema.optionalKey(SpriteStyleSchema),
 });
 export type ToolSettings = Schema.Schema.Type<typeof ToolSettingsSchema>;
 
