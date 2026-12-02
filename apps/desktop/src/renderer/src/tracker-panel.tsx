@@ -4,13 +4,23 @@ import {
   type AreaSlotStatus,
   type AreaSlotView,
   type AttemptTrackerView,
-  type EncounterTrackKind,
   type PlayerCorrectionPayload,
   type SlotKind,
   type SoulLinkPokemonEffectiveStatus,
   type TrackedPokemonView,
 } from "@lockin/domain";
 import { useState } from "react";
+import {
+  CLASSIFY_KIND_OPTIONS,
+  ENCOUNTER_KIND_LABELS,
+  deriveDefaultAreaKey,
+  deriveDefaultSlotKind,
+  extractLocKeyPrefix,
+  formatLineage,
+  formatLocationBadge,
+  formatSlotBadge,
+  getMetAreaChoice,
+} from "./hooks/tracker-helpers.ts";
 
 type TrackerTab = "roster" | "areas" | "graveyard";
 
@@ -20,109 +30,6 @@ const SLOT_STATUS_STYLES: Readonly<Record<AreaSlotStatus, { label: string; badge
   failed: { label: "Failed", badge: "bg-rose-500/15 text-rose-300 border-rose-500/30" },
   ignored: { label: "Ignored", badge: "bg-slate-800 text-slate-400 border-slate-700" },
 };
-
-const ENCOUNTER_KIND_LABELS: Readonly<Record<EncounterTrackKind, string>> = {
-  wild: "Wild",
-  static: "Static",
-  safari: "Safari",
-  roaming: "Roaming",
-};
-
-const CLASSIFY_KIND_OPTIONS: readonly { readonly value: SlotKind; readonly label: string }[] = [
-  { value: "wild", label: "Wild" },
-  { value: "static", label: "Static" },
-  { value: "gift", label: "Gift" },
-  { value: "egg", label: "Egg" },
-  { value: "fossil", label: "Fossil" },
-  { value: "starter", label: "Starter" },
-  { value: "shiny_standalone", label: "Shiny" },
-];
-
-function formatLineage(mon: TrackedPokemonView): string {
-  if (mon.speciesHistory.length <= 1) {
-    return mon.currentSpeciesName;
-  }
-  return mon.speciesHistory.map((step) => step.speciesName).join(" → ");
-}
-
-function formatSlotBadge(mon: TrackedPokemonView): string {
-  if (mon.status === "ignored") return "Ignored";
-  if (mon.unresolved) return "Unresolved";
-  if (!mon.assignedSlot) return "Unassigned";
-  if (mon.assignedSlot.slotKind === "starter") return "Starter";
-  if (mon.assignedSlot.slotKind === "shiny_standalone") return "Shiny Standalone";
-  const kindLabel =
-    mon.assignedSlot.slotKind.charAt(0).toUpperCase() + mon.assignedSlot.slotKind.slice(1);
-  const altSuffix = mon.assignedSlot.isAlternative ? " (Alt)" : "";
-  return `${mon.assignedSlot.areaName} • ${kindLabel}${altSuffix}`;
-}
-
-function formatLocationBadge(mon: TrackedPokemonView): string | null {
-  if (mon.location === "party") {
-    return mon.partySlot !== null ? `Party #${mon.partySlot + 1}` : "Party";
-  }
-  if (mon.location === "boxed") {
-    return mon.boxName ?? "Boxed";
-  }
-  if (mon.location === "missing") {
-    return "Not in save";
-  }
-  return null;
-}
-
-function deriveDefaultSlotKind(mon: TrackedPokemonView): SlotKind {
-  if (
-    mon.assignedSlot &&
-    (mon.assignedSlot.slotKind === "starter" ||
-      mon.assignedSlot.slotKind === "wild" ||
-      mon.assignedSlot.slotKind === "static" ||
-      mon.assignedSlot.slotKind === "gift" ||
-      mon.assignedSlot.slotKind === "egg" ||
-      mon.assignedSlot.slotKind === "fossil" ||
-      mon.assignedSlot.slotKind === "shiny_standalone")
-  ) {
-    return mon.assignedSlot.slotKind;
-  }
-  if (mon.isEgg) return "egg";
-  if (mon.isShiny) return "shiny_standalone";
-  return "gift";
-}
-
-function extractLocKeyPrefix(
-  mon: TrackedPokemonView,
-  availableAreas: readonly AreaChoice[],
-): string {
-  const fromMon = mon.areaKey?.match(/^([a-z0-9_]+:)?loc:/)?.[0];
-  if (fromMon) return fromMon;
-  const fromAssigned = mon.assignedSlot?.areaKey.match(/^([a-z0-9_]+:)?loc:/)?.[0];
-  if (fromAssigned) return fromAssigned;
-  for (const area of availableAreas) {
-    const match = area.areaKey.match(/^([a-z0-9_]+:)?loc:/)?.[0];
-    if (match) return match;
-  }
-  return "loc:";
-}
-
-function getMetAreaChoice(mon: TrackedPokemonView, locPrefix: string): AreaChoice | null {
-  if (mon.isEgg && mon.eggLocationId > 0 && mon.eggLocationId < 2000) {
-    const areaKey = `${locPrefix}${mon.eggLocationId}`;
-    const name = mon.eggLocationName?.trim();
-    return { areaKey, areaName: name && name.length > 0 ? name : areaKey };
-  }
-  if (!mon.isEgg && mon.metLocationId > 0 && mon.metLocationId < 2000) {
-    const areaKey = `${locPrefix}${mon.metLocationId}`;
-    const name = mon.metLocationName.trim();
-    return { areaKey, areaName: name.length > 0 ? name : areaKey };
-  }
-  return null;
-}
-
-function deriveDefaultAreaKey(mon: TrackedPokemonView, locPrefix: string): string {
-  if (!mon.unresolved && mon.assignedSlot && mon.assignedSlot.slotKind !== "starter") {
-    return mon.assignedSlot.areaKey;
-  }
-  return mon.areaKey ?? getMetAreaChoice(mon, locPrefix)?.areaKey ?? "";
-}
 
 function PokemonRow({
   mon,

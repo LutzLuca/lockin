@@ -1,36 +1,17 @@
 import {
-  DEFAULT_RUN_RULES,
   DEFAULT_SYNC_SERVER_URL,
   formatGameDisplayName,
   type AttemptStatus,
-  type AttemptTrackerView,
-  type ChallengeMode,
-  type ChallengeWithAttempts,
-  type EditPartyPokemonInput,
-  type LevelCapOverride,
-  type LiveGameState,
-  type LiveSessionStatus,
-  type PlayerCorrectionPayload,
-  type RomIdentity,
-  type RulePresetRecord,
-  type RunRules,
-  type SaveRulePresetInput,
-  type SoulLinkRoomSnapshot,
-  type SpawnPokemonInput,
-  type ToolSettings,
-  type ToolStatus,
+  type SpriteStyle,
 } from "@lockin/domain";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BagEditorDrawer } from "./bag-editor-drawer.tsx";
+import { useLockinApp } from "./hooks/use-lockin-app.ts";
 import { LiveStatePanel } from "./live-state-panel.tsx";
 import { PokemonEditorDrawer } from "./pokemon-editor-drawer.tsx";
 import { RoomSetupForm } from "./room-setup-form.tsx";
 import { RulesModal, RulesSummaryBar } from "./rules-modal.tsx";
 import { SoulLinkPanel } from "./soul-link-panel.tsx";
 import { TrackerPanel } from "./tracker-panel.tsx";
-
-type Workspace = "live" | "challenges" | "setup" | "room" | "inspection";
-type LivePane = "soul-link" | "tracker";
 
 const workspaceButtonClass = (selected: boolean) =>
   `rounded-md px-2.5 py-1 text-xs font-medium ${
@@ -49,382 +30,98 @@ function formatTime(ms: number | null): string {
 }
 
 export function App() {
-  const api = window.lockin;
-  const [settings, setSettings] = useState<ToolSettings>({
-    bizhawkPath: null,
-    randomizerJarPath: null,
-    javaPath: "java",
-    syncServerUrl: DEFAULT_SYNC_SERVER_URL,
-    hideUnseenTrainerPokemon: true,
-  });
-  const [syncUrlDraft, setSyncUrlDraft] = useState(DEFAULT_SYNC_SERVER_URL);
-  const [toolStatus, setToolStatus] = useState<ToolStatus | null>(null);
-  const [challenges, setChallenges] = useState<readonly ChallengeWithAttempts[]>([]);
-  const [rulePresets, setRulePresets] = useState<readonly RulePresetRecord[]>([]);
-  const [syncRooms, setSyncRooms] = useState<readonly SoulLinkRoomSnapshot[]>([]);
-  const [workspace, setWorkspace] = useState<Workspace | null>(null);
-  const [livePane, setLivePane] = useState<LivePane | null>(null);
-  const [bagDrawerOpen, setBagDrawerOpen] = useState(false);
-  const [pokemonDrawerOpen, setPokemonDrawerOpen] = useState(false);
-  const [openRoomId, setOpenRoomId] = useState<string | null>(null);
-  const [roomSetupChallengeId, setRoomSetupChallengeId] = useState<string | null>(null);
-  const [session, setSession] = useState<LiveSessionStatus | null>(null);
-  const [liveState, setLiveState] = useState<LiveGameState | null>(null);
-  const [activeTracker, setActiveTracker] = useState<AttemptTrackerView | null>(null);
-  const [inspectedTracker, setInspectedTracker] = useState<{
-    readonly label: string;
-    readonly view: AttemptTrackerView;
-  } | null>(null);
-  const [hasTrace, setHasTrace] = useState(false);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [busy, setBusy] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const {
+    bridgeAvailable,
+    settings,
+    syncUrlDraft,
+    setSyncUrlDraft,
+    toolStatus,
+    challenges,
+    rulePresets,
+    bagDrawerOpen,
+    setBagDrawerOpen,
+    pokemonDrawerOpen,
+    setPokemonDrawerOpen,
+    setOpenRoomId,
+    roomSetupChallengeId,
+    setRoomSetupChallengeId,
+    session,
+    liveState,
+    activeTracker,
+    inspectedTracker,
+    hasTrace,
+    notice,
+    setNotice,
+    busy,
+    error,
+    newName,
+    setNewName,
+    newMode,
+    setNewMode,
+    newRomInfo,
+    newPresetPath,
+    newRules,
+    setNewRules,
+    newRulesModalOpen,
+    setNewRulesModalOpen,
+    editingChallengeRulesId,
+    setEditingChallengeRulesId,
+    randomizeFirst,
+    setRandomizeFirst,
+    activeRunning,
+    activeSessionRoom,
+    activeLocalLinkedStatus,
+    partyMismatchesByInstance,
+    partyLinkWarnings,
+    deadInstanceKeys,
+    linkedDeadLabelsByInstance,
+    canSaveCheckpoint,
+    inspectedIsActive,
+    syncRoomByChallengeId,
+    otherRoom,
+    workspaces,
+    currentWorkspace,
+    currentLivePane,
+    toolsMissing,
+    selectWorkspace,
+    selectLivePane,
+    openRoom,
+    handleSetLevelCapOverride,
+    handleLoadBag,
+    handleApplyBagEdits,
+    handleSetE4ItemsUsed,
+    handleSaveRulePreset,
+    handleDeleteRulePreset,
+    handleLoadPokemonEditor,
+    handleSpawnPokemon,
+    handleEditPartyPokemon,
+    handleUndoLastPokemonEdit,
+    handleSetDebugPokemonIgnored,
+    handlePickTool,
+    handleSaveSettingsPatch,
+    handlePickRom,
+    handlePickPreset,
+    handleCreateChallenge,
+    handleExportTrace,
+    handleInspectAttempt,
+    handleCloseInspection,
+    handleApplyCorrection,
+    handleSaveCheckpoint,
+    handleCloseSession,
+    handleCreateAttempt,
+    handleSetAttemptStatus,
+    handleLaunchAttempt,
+    handleUpdateChallengeRules,
+    handleCreateSyncRoom,
+    handleJoinSyncRoom,
+    handleBindSyncAttempt,
+    handleStartSyncRun,
+    handleUpdateSyncRules,
+    handleApplySoulLinkOverride,
+    handleLeaveSyncRoom,
+  } = useLockinApp();
 
-  const [newName, setNewName] = useState("");
-  const [newMode, setNewMode] = useState<ChallengeMode>("soul_link");
-  const [newRomPath, setNewRomPath] = useState("");
-  const [newRomInfo, setNewRomInfo] = useState<RomIdentity | null>(null);
-  const [newPresetPath, setNewPresetPath] = useState<string | null>(null);
-  const [newRules, setNewRules] = useState<RunRules>(() => ({ ...DEFAULT_RUN_RULES }));
-  const [newRulesModalOpen, setNewRulesModalOpen] = useState(false);
-  const [editingChallengeRulesId, setEditingChallengeRulesId] = useState<string | null>(null);
-  const [randomizeFirst, setRandomizeFirst] = useState(true);
-
-  const romInspectSeq = useRef(0);
-  const inspectReqSeq = useRef(0);
-  const lastSeenCheckpointPath = useRef<string | null>(null);
-  const receivedSessionPush = useRef(false);
-  const receivedLivePush = useRef(false);
-  const receivedTrackerPush = useRef(false);
-  const receivedSyncPush = useRef(false);
-  const syncPushSeq = useRef(0);
-  const prevActiveAttemptRef = useRef<string | null>(null);
-  const inspectedAttemptIdRef = useRef<string | null>(null);
-
-  useEffect(() => {
-    inspectedAttemptIdRef.current = inspectedTracker?.view.attemptId ?? null;
-  }, [inspectedTracker]);
-
-  const activeSessionAttemptId = session?.attemptId ?? null;
-  const handleSetLevelCapOverride = useCallback(
-    async (override: LevelCapOverride | null) => {
-      if (!api || !activeSessionAttemptId) return;
-      setBusy("Updating level cap...");
-      setError(null);
-      try {
-        await api.setAttemptLevelCapOverride(activeSessionAttemptId, override);
-      } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
-      } finally {
-        setBusy(null);
-      }
-    },
-    [api, activeSessionAttemptId],
-  );
-
-  const handleLoadBag = useCallback(() => {
-    if (!api) {
-      return Promise.reject(new Error("Desktop preload bridge unavailable."));
-    }
-    return api.getLiveBag();
-  }, [api]);
-
-  const handleApplyBagEdits = useCallback(
-    (edits: readonly { readonly itemId: number; readonly quantity: number }[]) => {
-      if (!api) {
-        return Promise.reject(new Error("Desktop preload bridge unavailable."));
-      }
-      return api.applyBagEdits({ edits });
-    },
-    [api],
-  );
-
-  const handleSetE4ItemsUsed = useCallback(
-    async (count: number) => {
-      if (!api || !activeSessionAttemptId) return;
-      setError(null);
-      try {
-        await api.applyPlayerCorrection(activeSessionAttemptId, {
-          type: "player_correction",
-          action: "set_e4_items_used",
-          count,
-        });
-      } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
-      }
-    },
-    [api, activeSessionAttemptId],
-  );
-
-  const handleSaveRulePreset = useCallback(
-    async (input: SaveRulePresetInput): Promise<RulePresetRecord | null> => {
-      if (!api) return null;
-      setError(null);
-      try {
-        const saved = await api.saveRulePreset(input);
-        const list = await api.listRulePresets();
-        setRulePresets(list);
-        return saved;
-      } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
-        return null;
-      }
-    },
-    [api],
-  );
-
-  const handleDeleteRulePreset = useCallback(
-    async (id: string): Promise<boolean> => {
-      if (!api) return false;
-      setError(null);
-      try {
-        await api.deleteRulePreset(id);
-        const list = await api.listRulePresets();
-        setRulePresets(list);
-        return true;
-      } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
-        return false;
-      }
-    },
-    [api],
-  );
-
-  const handleLoadPokemonEditor = useCallback(() => {
-    if (!api) {
-      return Promise.reject(new Error("Desktop preload bridge unavailable."));
-    }
-    return api.getLivePokemonEditor();
-  }, [api]);
-
-  const handleSpawnPokemon = useCallback(
-    (input: SpawnPokemonInput) => {
-      if (!api) {
-        return Promise.reject(new Error("Desktop preload bridge unavailable."));
-      }
-      return api.spawnPokemon(input);
-    },
-    [api],
-  );
-
-  const handleEditPartyPokemon = useCallback(
-    (input: EditPartyPokemonInput) => {
-      if (!api) {
-        return Promise.reject(new Error("Desktop preload bridge unavailable."));
-      }
-      return api.editPartyPokemon(input);
-    },
-    [api],
-  );
-
-  const handleUndoLastPokemonEdit = useCallback(() => {
-    if (!api) {
-      return Promise.reject(new Error("Desktop preload bridge unavailable."));
-    }
-    return api.undoLastPokemonEdit();
-  }, [api]);
-
-  const handleSetDebugPokemonIgnored = useCallback(
-    (instanceKey: string, ignored: boolean) => {
-      if (!api) {
-        return Promise.reject(new Error("Desktop preload bridge unavailable."));
-      }
-      return api.setDebugPokemonIgnored({ instanceKey, ignored });
-    },
-    [api],
-  );
-
-  const refreshData = useCallback(async () => {
-    if (!api) return;
-    const startSyncSeq = syncPushSeq.current;
-    const [s, ts, ch, presets, rooms] = await Promise.all([
-      api.getSettings(),
-      api.checkToolStatus(),
-      api.listChallenges(),
-      api.listRulePresets(),
-      api.listSyncRooms(),
-    ]);
-    setSettings(s);
-    setSyncUrlDraft(s.syncServerUrl ?? DEFAULT_SYNC_SERVER_URL);
-    setToolStatus(ts);
-    setChallenges(ch);
-    setRulePresets(presets);
-    if (syncPushSeq.current === startSyncSeq) {
-      setSyncRooms(rooms);
-    }
-  }, [api]);
-
-  useEffect(() => {
-    if (!api) return undefined;
-    let cancelled = false;
-
-    const unsub = api.onSessionStatus((next) => {
-      receivedSessionPush.current = true;
-      setSession(next);
-      if (next.state !== "idle") {
-        setHasTrace(true);
-      }
-      if (next.state === "idle" || next.state === "error") {
-        setBagDrawerOpen(false);
-        setPokemonDrawerOpen(false);
-      }
-      const cpChanged = next.lastCheckpointPath !== lastSeenCheckpointPath.current;
-      if (cpChanged) {
-        lastSeenCheckpointPath.current = next.lastCheckpointPath;
-      }
-      if (next.state === "idle" || cpChanged) {
-        void api.listChallenges().then((list) => {
-          if (!cancelled) setChallenges(list);
-        });
-      }
-    });
-
-    const unsubLive = api.onLiveGameState((nextLive) => {
-      receivedLivePush.current = true;
-      setLiveState(nextLive);
-    });
-
-    const unsubTracker = api.onTrackerView((nextTracker) => {
-      receivedTrackerPush.current = true;
-      const prevAttemptId = prevActiveAttemptRef.current;
-      const nextAttemptId = nextTracker?.attemptId ?? null;
-      prevActiveAttemptRef.current = nextAttemptId;
-      setActiveTracker(nextTracker);
-
-      if (nextAttemptId) {
-        // Clear any stale offline snapshot for the now-active attempt.
-        setInspectedTracker((prev) =>
-          prev && prev.view.attemptId === nextAttemptId ? null : prev,
-        );
-      } else if (prevAttemptId && inspectedAttemptIdRef.current === prevAttemptId) {
-        // Refresh an open offline inspection if its session just ended.
-        const reqSeq = ++inspectReqSeq.current;
-        void api
-          .getAttemptTrackerView(prevAttemptId)
-          .then((fresh) => {
-            if (!cancelled && inspectReqSeq.current === reqSeq) {
-              setInspectedTracker((curr) =>
-                curr && curr.view.attemptId === prevAttemptId ? { ...curr, view: fresh } : curr,
-              );
-            }
-          })
-          .catch(() => undefined);
-      }
-    });
-
-    const unsubSync = api.onSyncRooms((nextRooms) => {
-      receivedSyncPush.current = true;
-      syncPushSeq.current += 1;
-      setSyncRooms(nextRooms);
-    });
-
-    void api.getSessionStatus().then((initialSess) => {
-      if (!cancelled && !receivedSessionPush.current) {
-        lastSeenCheckpointPath.current = initialSess.lastCheckpointPath;
-        setSession(initialSess);
-      }
-    });
-
-    void api.getLiveGameState().then((initialLive) => {
-      if (!cancelled && !receivedLivePush.current) {
-        setLiveState(initialLive);
-      }
-    });
-
-    void api.getActiveTrackerView().then((initialTracker) => {
-      if (!cancelled && !receivedTrackerPush.current) {
-        setActiveTracker(initialTracker);
-      }
-    });
-
-    void api.listSyncRooms().then((initialRooms) => {
-      if (!cancelled && !receivedSyncPush.current) {
-        setSyncRooms(initialRooms);
-      }
-    });
-
-    void Promise.all([
-      api.getSettings(),
-      api.checkToolStatus(),
-      api.listChallenges(),
-      api.listRulePresets(),
-      api.hasDebugTrace(),
-    ]).then(([s, ts, ch, presets, traceAvailable]) => {
-      if (cancelled) return;
-      setSettings(s);
-      setSyncUrlDraft(s.syncServerUrl ?? DEFAULT_SYNC_SERVER_URL);
-      setToolStatus(ts);
-      setChallenges(ch);
-      setRulePresets(presets);
-      setHasTrace((prev) => prev || traceAvailable);
-    });
-
-    return () => {
-      cancelled = true;
-      unsub();
-      unsubLive();
-      unsubTracker();
-      unsubSync();
-    };
-  }, [api]);
-
-  const activeRunning = Boolean(session && session.state !== "idle" && session.state !== "error");
-  const activeChallengeId = activeRunning ? (session?.challengeId ?? null) : null;
-  const activeAttemptId = activeRunning ? (session?.attemptId ?? null) : null;
-  const activeSessionRoom = useMemo(
-    () =>
-      activeChallengeId
-        ? (syncRooms.find((r) => r.challengeId === activeChallengeId) ?? null)
-        : null,
-    [activeChallengeId, syncRooms],
-  );
-  const activeLocalLinkedStatus = useMemo(
-    () => activeSessionRoom?.projected.members.find((m) => m.isLocal)?.pokemonEffectiveStatus,
-    [activeSessionRoom],
-  );
-  const activeRoomBoundToAttempt = useMemo(() => {
-    if (!activeSessionRoom || !activeAttemptId) return null;
-    const localMember = activeSessionRoom.projected.members.find((m) => m.isLocal);
-    return localMember?.boundAttemptId === activeAttemptId ? activeSessionRoom : null;
-  }, [activeSessionRoom, activeAttemptId]);
-  const partyMismatchesByInstance = useMemo(() => {
-    const record = activeRoomBoundToAttempt?.projected.members.find(
-      (m) => m.isLocal,
-    )?.partyMismatchByInstanceKey;
-    if (!record) return undefined;
-    const map = new Map(Object.entries(record));
-    return map.size > 0 ? map : undefined;
-  }, [activeRoomBoundToAttempt]);
-  const partyLinkWarnings = useMemo(() => {
-    const warnings = activeRoomBoundToAttempt?.projected.warnings.filter(
-      (w) => w.code === "party_link_mismatch" || w.code === "party_location_conflict",
-    );
-    return warnings && warnings.length > 0 ? warnings : undefined;
-  }, [activeRoomBoundToAttempt]);
-  const deadInstanceKeys = useMemo(() => {
-    if (!activeTracker) return undefined;
-    return new Set(
-      activeTracker.pokemon.filter((m) => m.status === "dead").map((m) => m.instanceKey),
-    );
-  }, [activeTracker]);
-  const linkedDeadLabelsByInstance = useMemo(() => {
-    const map = new Map<string, "LINKED DEAD" | "RETIRE AFTER BATTLE" | "LINK BROKEN">();
-    if (activeTracker && activeLocalLinkedStatus) {
-      for (const mon of activeTracker.pokemon) {
-        const eff = activeLocalLinkedStatus[mon.pokemonId];
-        if (eff === "linked_dead") {
-          map.set(mon.instanceKey, "LINKED DEAD");
-        } else if (eff === "linked_dead_grace") {
-          map.set(mon.instanceKey, "RETIRE AFTER BATTLE");
-        } else if (eff === "link_broken") {
-          map.set(mon.instanceKey, "LINK BROKEN");
-        }
-      }
-    }
-    return map.size > 0 ? map : undefined;
-  }, [activeTracker, activeLocalLinkedStatus]);
-
-  if (!api) {
+  if (!bridgeAvailable) {
     return (
       <main className="mx-auto max-w-2xl p-8 text-slate-300">
         <h1 className="text-xl font-semibold text-white">Lockin</h1>
@@ -432,177 +129,6 @@ export function App() {
       </main>
     );
   }
-
-  const runAction = async (label: string, fn: () => Promise<void>): Promise<boolean> => {
-    setBusy(label);
-    setError(null);
-    try {
-      await fn();
-      await refreshData();
-      return true;
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-      return false;
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  const handlePickTool = async (field: "bizhawkPath" | "randomizerJarPath") => {
-    const picked = await api.pickFile(field === "bizhawkPath" ? "bizhawk" : "randomizer");
-    if (!picked) return;
-    await runAction("Saving tool path...", async () => {
-      await api.saveSettings({ ...settings, [field]: picked });
-    });
-  };
-
-  const handlePickRom = async () => {
-    const picked = await api.pickFile("rom");
-    if (!picked) return;
-    const seq = ++romInspectSeq.current;
-    setNewRomPath(picked);
-    setNewRomInfo(null);
-    setError(null);
-    try {
-      const info = await api.inspectRom(picked);
-      if (romInspectSeq.current !== seq) return;
-      setNewRomInfo(info);
-      setNewName((prev) =>
-        prev.trim() ? prev : formatGameDisplayName(info.gameId, info.language),
-      );
-    } catch (err) {
-      if (romInspectSeq.current !== seq) return;
-      setNewRomInfo(null);
-      setError(err instanceof Error ? err.message : String(err));
-    }
-  };
-
-  const handlePickPreset = async () => {
-    const picked = await api.pickFile("preset");
-    if (picked) setNewPresetPath(picked);
-  };
-
-  const handleCreateChallenge = async () => {
-    if (!newRomPath || !newRomInfo || !newName.trim()) return;
-    await runAction("Preparing challenge & Attempt #1...", async () => {
-      await api.createChallenge({
-        name: newName,
-        mode: newMode,
-        romPath: newRomPath,
-        presetPath: newPresetPath,
-        randomizeFirstAttempt: randomizeFirst && Boolean(newPresetPath),
-        rules: newRules,
-      });
-      setNewName("");
-      setNewRomPath("");
-      setNewRomInfo(null);
-      setNewPresetPath(null);
-      setNewRules({ ...DEFAULT_RUN_RULES });
-    });
-  };
-
-  const handleExportTrace = async () => {
-    setError(null);
-    setNotice(null);
-    try {
-      const savedPath = await api.exportDebugTrace();
-      if (savedPath) {
-        setNotice(`Exported debug trace to ${savedPath}`);
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
-  };
-
-  const selectWorkspace = (next: Workspace) => {
-    setWorkspace(next);
-    window.scrollTo(0, 0);
-  };
-
-  const selectLivePane = (next: LivePane) => {
-    setLivePane(next);
-    selectWorkspace("live");
-  };
-
-  const openRoom = (room: SoulLinkRoomSnapshot) => {
-    setOpenRoomId(room.roomId);
-    if (activeRunning && room.challengeId === session?.challengeId) {
-      selectLivePane("soul-link");
-    } else {
-      selectWorkspace("room");
-    }
-  };
-
-  const handleInspectAttempt = async (attemptId: string, label: string) => {
-    setError(null);
-    if (activeRunning && activeTracker?.attemptId === attemptId) {
-      inspectReqSeq.current += 1;
-      setInspectedTracker(null);
-      selectLivePane("tracker");
-      return;
-    }
-    const reqSeq = ++inspectReqSeq.current;
-    try {
-      const view = await api.getAttemptTrackerView(attemptId);
-      if (inspectReqSeq.current !== reqSeq) return;
-      setInspectedTracker({ label, view });
-      selectWorkspace("inspection");
-    } catch (err) {
-      if (inspectReqSeq.current !== reqSeq) return;
-      setError(err instanceof Error ? err.message : String(err));
-    }
-  };
-
-  const handleApplyCorrection = async (attemptId: string, payload: PlayerCorrectionPayload) => {
-    setError(null);
-    try {
-      const updated = await api.applyPlayerCorrection(attemptId, payload);
-      // Active session updates arrive exclusively via onTrackerView; only update matching offline inspection here.
-      setInspectedTracker((prev) =>
-        prev && prev.view.attemptId === attemptId ? { ...prev, view: updated } : prev,
-      );
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      setError(msg);
-      throw err;
-    }
-  };
-
-  const canSaveCheckpoint = Boolean(
-    session && session.state === "connected" && !session.restoreFailed && !busy,
-  );
-  const inspectedIsActive = Boolean(
-    activeRunning &&
-    activeTracker &&
-    inspectedTracker &&
-    inspectedTracker.view.attemptId === activeTracker.attemptId,
-  );
-
-  const syncRoomByChallengeId = new Map(syncRooms.map((r) => [r.challengeId, r]));
-  const explicitlySelectedRoom = openRoomId
-    ? (syncRooms.find((r) => r.roomId === openRoomId) ?? null)
-    : null;
-  const otherRoom =
-    explicitlySelectedRoom?.roomId === activeSessionRoom?.roomId ? null : explicitlySelectedRoom;
-  const workspaces = [
-    { id: "live", label: "Live Run", available: activeRunning },
-    { id: "challenges", label: "Challenges", available: true },
-    { id: "room", label: "Open Room", available: Boolean(otherRoom) },
-    {
-      id: "inspection",
-      label: "Inspected Attempt",
-      available: Boolean(inspectedTracker && !inspectedIsActive),
-    },
-    { id: "setup", label: "Setup", available: true },
-  ] as const;
-  const currentWorkspace = workspaces.some((item) => item.id === workspace && item.available)
-    ? workspace
-    : activeRunning
-      ? "live"
-      : "challenges";
-  const currentLivePane =
-    activeSessionRoom && (!activeTracker || livePane !== "tracker") ? "soul-link" : "tracker";
-  const toolsMissing = toolStatus && (!toolStatus.bizhawkOk || !toolStatus.javaOk);
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100">
@@ -773,11 +299,7 @@ export function App() {
                 <button
                   type="button"
                   disabled={!canSaveCheckpoint}
-                  onClick={() =>
-                    void runAction("Saving checkpoint...", async () => {
-                      await api.saveCheckpoint();
-                    })
-                  }
+                  onClick={() => void handleSaveCheckpoint()}
                   className="rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-700 disabled:opacity-40"
                 >
                   Save Checkpoint
@@ -785,11 +307,7 @@ export function App() {
                 <button
                   type="button"
                   disabled={!canSaveCheckpoint}
-                  onClick={() =>
-                    void runAction("Saving & closing BizHawk...", async () => {
-                      await api.closeSession(true);
-                    })
-                  }
+                  onClick={() => void handleCloseSession(true)}
                   className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-40"
                 >
                   Save &amp; Close
@@ -797,11 +315,7 @@ export function App() {
                 <button
                   type="button"
                   disabled={Boolean(busy)}
-                  onClick={() =>
-                    void runAction("Closing BizHawk without saving...", async () => {
-                      await api.closeSession(false);
-                    })
-                  }
+                  onClick={() => void handleCloseSession(false)}
                   className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-300 hover:bg-slate-800 disabled:opacity-40"
                 >
                   Close Without Saving
@@ -825,6 +339,8 @@ export function App() {
               partyMismatchesByInstance={partyMismatchesByInstance}
               partyLinkWarnings={partyLinkWarnings}
               hideUnseenTrainerPokemon={settings.hideUnseenTrainerPokemon ?? true}
+              spriteStyle={settings.spriteStyle ?? "gen5-animated"}
+              gameId={challenges.find((c) => c.id === session.challengeId)?.gameId ?? null}
             />
             {bagDrawerOpen && session.memoryProfile && (
               <BagEditorDrawer
@@ -872,42 +388,18 @@ export function App() {
                 onSaveRulePreset={handleSaveRulePreset}
                 onDeleteRulePreset={handleDeleteRulePreset}
                 onBindAttempt={(runNumber, attemptId) =>
-                  runAction("Binding attempt to Soul Link run...", async () => {
-                    await api.bindSyncAttempt({ roomId: room.roomId, runNumber, attemptId });
-                  })
+                  handleBindSyncAttempt(room.roomId, runNumber, attemptId)
                 }
                 onStartRun={(expectedActiveRunNumber, boundAttemptId) =>
-                  runAction("Starting new Soul Link run...", async () => {
-                    await api.startSyncRun({
-                      roomId: room.roomId,
-                      expectedActiveRunNumber,
-                      boundAttemptId,
-                    });
-                  })
+                  handleStartSyncRun(room.roomId, expectedActiveRunNumber, boundAttemptId)
                 }
                 onUpdateRules={(rules, applyMode) =>
-                  runAction("Updating Soul Link rules...", async () => {
-                    await api.updateSyncRules({ roomId: room.roomId, rules, applyMode });
-                  })
+                  handleUpdateSyncRules(room.roomId, rules, applyMode)
                 }
                 onApplyOverride={(runNumber, override) =>
-                  runAction("Updating Soul Link pair...", async () => {
-                    await api.applySoulLinkOverride({
-                      roomId: room.roomId,
-                      runNumber,
-                      override,
-                    });
-                  })
+                  handleApplySoulLinkOverride(room.roomId, runNumber, override)
                 }
-                onLeaveRoom={(forceLocal) =>
-                  runAction(
-                    forceLocal ? "Removing Soul Link room locally..." : "Leaving Soul Link room...",
-                    async () => {
-                      await api.leaveSyncRoom(room.roomId, forceLocal);
-                      setOpenRoomId((id) => (id === room.roomId ? null : id));
-                    },
-                  )
-                }
+                onLeaveRoom={(forceLocal) => handleLeaveSyncRoom(room.roomId, forceLocal)}
                 onClose={
                   isActiveRoom
                     ? undefined
@@ -943,11 +435,7 @@ export function App() {
               onCorrect={(payload) =>
                 handleApplyCorrection(inspectedTracker.view.attemptId, payload)
               }
-              onClose={() => {
-                inspectReqSeq.current += 1;
-                setInspectedTracker(null);
-                selectWorkspace("challenges");
-              }}
+              onClose={handleCloseInspection}
             />
           </div>
         )}
@@ -1042,11 +530,8 @@ export function App() {
               type="button"
               disabled={Boolean(busy)}
               onClick={() =>
-                void runAction("Saving sync server URL...", async () => {
-                  await api.saveSettings({
-                    ...settings,
-                    syncServerUrl: syncUrlDraft.trim() || DEFAULT_SYNC_SERVER_URL,
-                  });
+                void handleSaveSettingsPatch("Saving sync server URL...", {
+                  syncServerUrl: syncUrlDraft.trim() || DEFAULT_SYNC_SERVER_URL,
                 })
               }
               className="rounded bg-slate-800 px-3 py-1 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-40"
@@ -1065,16 +550,40 @@ export function App() {
               disabled={Boolean(busy)}
               checked={settings.hideUnseenTrainerPokemon ?? true}
               onChange={(e) =>
-                void runAction("Saving battle overlay preference...", async () => {
-                  await api.saveSettings({
-                    ...settings,
-                    hideUnseenTrainerPokemon: e.target.checked,
-                  });
+                void handleSaveSettingsPatch("Saving battle overlay preference...", {
+                  hideUnseenTrainerPokemon: e.target.checked,
                 })
               }
             />
             Hide unseen trainer Pokémon in battle overlay (show &ldquo;?&rdquo; until sent out)
           </label>
+
+          <div className="mt-3 flex flex-wrap items-center gap-2 rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2 text-xs text-slate-300">
+            <label htmlFor="sprite-style-select" className="font-semibold text-slate-300">
+              Pokémon Sprite Style
+            </label>
+            <select
+              id="sprite-style-select"
+              disabled={Boolean(busy)}
+              value={settings.spriteStyle ?? "gen5-animated"}
+              onChange={(e) => {
+                const value = e.target.value;
+                const nextStyle: SpriteStyle =
+                  value === "gen5-static" || value === "game-native" ? value : "gen5-animated";
+                void handleSaveSettingsPatch("Saving sprite style...", {
+                  spriteStyle: nextStyle,
+                });
+              }}
+              className="rounded border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-white disabled:opacity-40"
+            >
+              <option value="gen5-animated">Gen 5 Animated (Active Party &amp; Battle)</option>
+              <option value="gen5-static">Gen 5 Static (Low CPU)</option>
+              <option value="game-native">Game-Native Static (FireRed / Emerald / Platinum)</option>
+            </select>
+            <span className="text-[11px] text-slate-500">
+              Cached locally on disk after first view
+            </span>
+          </div>
         </section>
 
         <section
@@ -1229,11 +738,7 @@ export function App() {
                         <button
                           type="button"
                           disabled={Boolean(busy)}
-                          onClick={() =>
-                            void runAction("Generating fresh randomized attempt...", async () => {
-                              await api.createAttempt(ch.id, Boolean(ch.presetPath));
-                            })
-                          }
+                          onClick={() => void handleCreateAttempt(ch.id, Boolean(ch.presetPath))}
                           className="rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-40"
                         >
                           + New Attempt {ch.presetPath ? "(Fresh Seed)" : ""}
@@ -1251,20 +756,8 @@ export function App() {
                         busy={Boolean(busy)}
                         onSaveRulePreset={handleSaveRulePreset}
                         onDeleteRulePreset={handleDeleteRulePreset}
-                        onCreate={(input) =>
-                          runAction("Creating Soul Link room...", async () => {
-                            const createdRoom = await api.createSyncRoom(input);
-                            setRoomSetupChallengeId(null);
-                            openRoom(createdRoom);
-                          })
-                        }
-                        onJoin={(input) =>
-                          runAction("Joining Soul Link room...", async () => {
-                            const joinedRoom = await api.joinSyncRoom(input);
-                            setRoomSetupChallengeId(null);
-                            openRoom(joinedRoom);
-                          })
-                        }
+                        onCreate={handleCreateSyncRoom}
+                        onJoin={handleJoinSyncRoom}
                       />
                     )}
 
@@ -1288,9 +781,7 @@ export function App() {
                                   const v = e.target.value;
                                   const nextStatus: AttemptStatus =
                                     v === "completed" || v === "failed" ? v : "active";
-                                  void runAction("Updating attempt status...", async () => {
-                                    await api.setAttemptStatus(att.id, nextStatus);
-                                  });
+                                  void handleSetAttemptStatus(att.id, nextStatus);
                                 }}
                                 className="rounded border border-slate-700 bg-slate-800 px-1.5 py-0.5 text-[11px] text-slate-200 disabled:opacity-40"
                               >
@@ -1326,14 +817,7 @@ export function App() {
                               <button
                                 type="button"
                                 disabled={Boolean(busy) || activeRunning || !toolStatus?.bizhawkOk}
-                                onClick={() =>
-                                  void runAction("Launching BizHawk...", async () => {
-                                    await api.launchAttempt(att.id);
-                                    setLivePane(null);
-                                    setWorkspace(null);
-                                    window.scrollTo(0, 0);
-                                  })
-                                }
+                                onClick={() => void handleLaunchAttempt(att.id)}
                                 className="rounded bg-emerald-600 px-3 py-1 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-40"
                               >
                                 {isThisRunning
@@ -1391,17 +875,12 @@ export function App() {
               onSavePreset={handleSaveRulePreset}
               onDeletePreset={handleDeleteRulePreset}
               onApply={async (rules, applyMode) => {
-                const ok = await runAction("Updating challenge rules...", async () => {
-                  await api.updateChallengeRules({
-                    challengeId: ch.id,
-                    rules,
-                    applyMode,
-                    attemptId: activeAttemptForCh,
-                  });
+                await handleUpdateChallengeRules({
+                  challengeId: ch.id,
+                  rules,
+                  applyMode,
+                  attemptId: activeAttemptForCh,
                 });
-                if (ok) {
-                  setEditingChallengeRulesId(null);
-                }
               }}
               onClose={() => setEditingChallengeRulesId(null)}
             />
