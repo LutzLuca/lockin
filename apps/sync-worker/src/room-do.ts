@@ -3,8 +3,10 @@ import {
   CreateRoomRequestSchema,
   JoinRoomRequestSchema,
   MAX_WS_PAYLOAD_BYTES,
+  MemberLobbyReadinessSchema,
   SYNC_PROTOCOL_VERSION,
   SyncClientMessageSchema,
+  type MemberLobbyReadiness,
   type MemberLobbyState,
   type MemberPresence,
   type MemberTelemetry,
@@ -25,12 +27,16 @@ interface SocketAttachment {
   readonly authenticated: boolean;
   readonly memberId: string | null;
   readonly connectedAtMs: number;
+  readonly lobbyReadiness?: MemberLobbyReadiness | null;
+  readonly lobbyReadyRevision?: number | null;
 }
 
 const SocketAttachmentSchema = Schema.Struct({
   authenticated: Schema.Boolean,
   memberId: Schema.NullOr(Schema.String),
   connectedAtMs: Schema.Number,
+  lobbyReadiness: Schema.optionalKey(Schema.NullOr(MemberLobbyReadinessSchema)),
+  lobbyReadyRevision: Schema.optionalKey(Schema.NullOr(Schema.Number)),
 });
 
 const decodeCreateRoomRequest = Schema.decodeUnknownSync(CreateRoomRequestSchema);
@@ -90,13 +96,21 @@ export class SoulLinkRoom extends DurableObject<unknown> {
     }
   }
 
-  #getAuthenticatedSockets(): { readonly ws: WebSocket; readonly memberId: string }[] {
-    const result: { readonly ws: WebSocket; readonly memberId: string }[] = [];
+  #getAuthenticatedSockets(): {
+    readonly ws: WebSocket;
+    readonly memberId: string;
+    readonly att: SocketAttachment;
+  }[] {
+    const result: {
+      readonly ws: WebSocket;
+      readonly memberId: string;
+      readonly att: SocketAttachment;
+    }[] = [];
     for (const ws of this.ctx.getWebSockets()) {
       if (ws.readyState !== WebSocket.OPEN) continue;
       const att = readSocketAttachment(ws);
       if (att?.authenticated && att.memberId) {
-        result.push({ ws, memberId: att.memberId });
+        result.push({ ws, memberId: att.memberId, att });
       }
     }
     return result;
@@ -524,6 +538,15 @@ export class SoulLinkRoom extends DurableObject<unknown> {
         } else {
           this.#lobbyStateByMember.set(senderMemberId, message.lobbyState);
         }
+        // Persist lobby readiness on the socket attachment so Durable Object hibernation
+        // never wipes verified readiness between presence_update and promote_room.
+        ws.serializeAttachment({
+          authenticated: true,
+          memberId: senderMemberId,
+          connectedAtMs: att.connectedAtMs,
+          lobbyReadiness: message.lobbyState?.readiness ?? null,
+          lobbyReadyRevision: message.lobbyState?.readySetupRevision ?? null,
+        } satisfies SocketAttachment);
         this.#broadcastAuthenticated(
           {
             type: "presence_broadcast",
@@ -595,20 +618,21 @@ export class SoulLinkRoom extends DurableObject<unknown> {
       }
 
       case "promote_room": {
-        const connectedMembers = new Set(
-          this.#getAuthenticatedSockets().map((entry) => entry.memberId),
-        );
-        const verifiedReadyMemberIds: string[] = [];
-        for (const memberId of connectedMembers) {
-          const lobby = this.#lobbyStateByMember.get(memberId);
-          if (
-            lobby &&
-            lobby.readiness === "ready" &&
-            lobby.readySetupRevision === message.expectedSetupRevision
-          ) {
-            verifiedReadyMemberIds.push(memberId);
+        const authSockets = this.#getAuthenticatedSockets();
+        const readyMembers = new Set<string>();
+        for (const { memberId, att: sockAtt } of authSockets) {
+          const memLobby = this.#lobbyStateByMember.get(memberId);
+          const ready =
+            memLobby !== undefined
+              ? memLobby.readiness === "ready" &&
+                memLobby.readySetupRevision === message.expectedSetupRevision
+              : sockAtt.lobbyReadiness === "ready" &&
+                sockAtt.lobbyReadyRevision === message.expectedSetupRevision;
+          if (ready) {
+            readyMembers.add(memberId);
           }
         }
+        const verifiedReadyMemberIds = [...readyMembers];
 
         const res = this.#engine.promoteRoom({
           entryId: message.entryId,

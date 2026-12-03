@@ -327,6 +327,8 @@ export class SoulLinkManager {
   readonly #provisioningRooms = new Set<string>();
   readonly #listeners = new Set<(rooms: readonly SoulLinkRoomSnapshot[]) => void>();
   #lobbyEnv: LocalLobbyEnvironment | null = null;
+  #lobbyEnvSeq = 0;
+  #lobbyEnvAppliedSeq = 0;
   #lastSnapshots: readonly SoulLinkRoomSnapshot[] = [];
   #lastLiveRecomputeKey = "";
   #recomputeInFlight: Promise<void> | null = null;
@@ -379,11 +381,16 @@ export class SoulLinkManager {
     return this.#lastSnapshots;
   }
 
-  async #refreshLobbyEnvironmentCache(): Promise<void> {
+  async #refreshLobbyEnvironmentCache(rethrow = false): Promise<void> {
+    const seq = ++this.#lobbyEnvSeq;
     try {
-      this.#lobbyEnv = await this.#getLocalLobbyEnvironment();
-    } catch {
-      // Keep previous cached lobby environment if check temporarily fails.
+      const next = await this.#getLocalLobbyEnvironment();
+      if (seq >= this.#lobbyEnvAppliedSeq) {
+        this.#lobbyEnvAppliedSeq = seq;
+        this.#lobbyEnv = next;
+      }
+    } catch (err) {
+      if (rethrow) throw err;
     }
   }
 
@@ -790,7 +797,7 @@ export class SoulLinkManager {
 
   promoteRoom(input: PromoteSyncRoomInput): Promise<SoulLinkRoomSnapshot> {
     return this.#mutateRoom(input.roomId, async (rt, room) => {
-      this.#lobbyEnv = await this.#getLocalLobbyEnvironment();
+      await this.#refreshLobbyEnvironmentCache(true);
       const check = evaluateLocalLobbyState(room, this.#lobbyEnv);
       if (check.lobbyState?.readiness !== "ready") {
         await this.recomputeAllSnapshots();
@@ -799,6 +806,11 @@ export class SoulLinkManager {
             "Your local ROM or tool setup is no longer ready. Check Setup or ROM Library.",
         );
       }
+      // Publish host's verified lobby readiness immediately before promote_room (strictly FIFO on WS).
+      rt.localLobbyState = check.lobbyState;
+      rt.localMatchedRomPath = check.matchedRomPath;
+      rt.localLobbyStateKey = JSON.stringify(check.lobbyState);
+      rt.connection.publishPresence(null, check.lobbyState, true);
       await rt.connection.promoteRoom(input.expectedSetupRevision);
     });
   }
@@ -855,7 +867,7 @@ export class SoulLinkManager {
       catchUpCompleted: false,
       hasPublishedTelemetry: false,
       localLobbyState: initialLobby.lobbyState,
-      localLobbyStateKey: JSON.stringify(initialLobby.lobbyState),
+      localLobbyStateKey: "",
       localMatchedRomPath: initialLobby.matchedRomPath,
       localProvisioning: false,
       localProvisioningError: null,
@@ -1009,6 +1021,7 @@ export class SoulLinkManager {
               presences.clear();
               runtime.hasPublishedTelemetry = false;
               runtime.catchUpCompleted = false;
+              runtime.localLobbyStateKey = "";
             }
             this.#scheduleRecompute();
           },
@@ -1237,25 +1250,28 @@ export class SoulLinkManager {
 
     const { room, localBindingAttemptId, prepared } = historyCache;
 
-    // Recompute local lobby readiness & matched ROM path; publish immediately if changed.
+    // Recompute local lobby readiness & matched ROM path; only advance localLobbyStateKey
+    // when we actually publish over an open caught-up connection so updates are never dropped.
     const evaluatedLobby = evaluateLocalLobbyState(room, this.#lobbyEnv);
     const nextLobbyKey = JSON.stringify(evaluatedLobby.lobbyState);
     runtime.localLobbyState = evaluatedLobby.lobbyState;
     runtime.localMatchedRomPath = evaluatedLobby.matchedRomPath;
-    if (nextLobbyKey !== runtime.localLobbyStateKey) {
+    if (
+      nextLobbyKey !== runtime.localLobbyStateKey &&
+      runtime.connectionState === "connected" &&
+      runtime.catchUpCompleted
+    ) {
       runtime.localLobbyStateKey = nextLobbyKey;
-      if (runtime.connectionState === "connected" && runtime.catchUpCompleted) {
-        const isLiveBoundNow = Boolean(
-          room.phase === "active" &&
-          liveCtx.attemptId &&
-          localBindingAttemptId &&
-          localBindingAttemptId === liveCtx.attemptId,
-        );
-        const telemetry = isLiveBoundNow
-          ? buildTelemetryFromLive(liveCtx, room.activeRunNumber)
-          : null;
-        runtime.connection.publishPresence(telemetry, runtime.localLobbyState, true);
-      }
+      const isLiveBoundNow = Boolean(
+        room.phase === "active" &&
+        liveCtx.attemptId &&
+        localBindingAttemptId &&
+        localBindingAttemptId === liveCtx.attemptId,
+      );
+      const telemetry = isLiveBoundNow
+        ? buildTelemetryFromLive(liveCtx, room.activeRunNumber)
+        : null;
+      runtime.connection.publishPresence(telemetry, runtime.localLobbyState, true);
     }
 
     const isLiveBound = Boolean(
