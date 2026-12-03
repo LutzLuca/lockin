@@ -1,6 +1,6 @@
 import {
   formatFailedEncounterReason,
-  type AttemptRecord,
+  type RomLibraryEntry,
   type RuleApplyMode,
   type RulePresetRecord,
   type SaveRulePresetInput,
@@ -11,9 +11,11 @@ import {
   type SoulLinkRoomSnapshot,
   type SoulLinkRules,
   type SyncConnectionState,
+  type UpdateRoomSetupInput,
 } from "@lockin/domain";
 import { useState } from "react";
 import { RulesModal, RulesSummaryBar } from "./rules-modal.tsx";
+import { SoulLinkLobby } from "./soul-link-lobby.tsx";
 
 const CONNECTION_STYLES: Readonly<Record<SyncConnectionState, { label: string; dot: string }>> = {
   connected: { label: "Connected", dot: "bg-emerald-400" },
@@ -442,35 +444,48 @@ function createCustomGroupId(): string {
 
 export function SoulLinkPanel({
   snapshot,
-  localAttempts,
+  romLibrary,
   rulePresets,
   busy,
+  canLaunch,
   onSaveRulePreset,
   onDeleteRulePreset,
-  onBindAttempt,
-  onStartRun,
+  onUpdateSetup,
+  onAttachPreset,
+  onPromoteRoom,
+  onKickMember,
+  onVoteNextRun,
+  onRetryProvisioning,
+  onLaunchAttempt,
   onUpdateRules,
   onApplyOverride,
   onLeaveRoom,
+  onAddRomToLibrary,
+  onOpenSetup,
   onClose,
 }: {
   readonly snapshot: SoulLinkRoomSnapshot;
-  readonly localAttempts: readonly AttemptRecord[];
+  readonly romLibrary: readonly RomLibraryEntry[];
   readonly rulePresets: readonly RulePresetRecord[];
   readonly busy: boolean;
+  readonly canLaunch: boolean;
   readonly onSaveRulePreset: (input: SaveRulePresetInput) => Promise<RulePresetRecord | null>;
   readonly onDeleteRulePreset: (id: string) => Promise<boolean>;
-  readonly onBindAttempt: (runNumber: number, attemptId: string) => Promise<boolean>;
-  readonly onStartRun: (
-    expectedActiveRunNumber: number,
-    boundAttemptId: string | null,
-  ) => Promise<boolean>;
+  readonly onUpdateSetup: (input: UpdateRoomSetupInput) => Promise<boolean>;
+  readonly onAttachPreset: () => Promise<boolean>;
+  readonly onPromoteRoom: (expectedSetupRevision: number) => Promise<boolean>;
+  readonly onKickMember: (targetMemberId: string) => Promise<boolean>;
+  readonly onVoteNextRun: (expectedActiveRunNumber: number, ready: boolean) => Promise<boolean>;
+  readonly onRetryProvisioning: () => Promise<boolean>;
+  readonly onLaunchAttempt: (attemptId: string) => Promise<boolean>;
   readonly onUpdateRules: (rules: SoulLinkRules, applyMode: RuleApplyMode) => Promise<boolean>;
   readonly onApplyOverride: (
     runNumber: number,
     override: SoulLinkOverridePayload,
   ) => Promise<boolean>;
   readonly onLeaveRoom: (forceLocal?: boolean) => Promise<boolean>;
+  readonly onAddRomToLibrary: () => Promise<RomLibraryEntry | null>;
+  readonly onOpenSetup: () => void;
   readonly onClose?: (() => void) | undefined;
 }) {
   const [copied, setCopied] = useState(false);
@@ -481,6 +496,27 @@ export function SoulLinkPanel({
   const [customLabel, setCustomLabel] = useState("");
   const [customMonId, setCustomMonId] = useState("");
 
+  if (snapshot.phase !== "active") {
+    return (
+      <SoulLinkLobby
+        snapshot={snapshot}
+        romLibrary={romLibrary}
+        rulePresets={rulePresets}
+        busy={busy}
+        onSaveRulePreset={onSaveRulePreset}
+        onDeleteRulePreset={onDeleteRulePreset}
+        onUpdateSetup={onUpdateSetup}
+        onAttachPreset={onAttachPreset}
+        onPromoteRoom={onPromoteRoom}
+        onKickMember={onKickMember}
+        onLeaveRoom={onLeaveRoom}
+        onAddRomToLibrary={onAddRomToLibrary}
+        onOpenSetup={onOpenSetup}
+        onClose={onClose}
+      />
+    );
+  }
+
   const connStyle = CONNECTION_STYLES[snapshot.connectionState];
   const isOffline = snapshot.connectionState !== "connected";
   const projected = snapshot.projected;
@@ -488,6 +524,14 @@ export function SoulLinkPanel({
   const localMember = projected.members.find((m) => m.isLocal);
   const localUnignoredMons =
     localMember?.tracker?.pokemon.filter((m) => m.status !== "ignored") ?? [];
+  const nextRunVoteSet = new Set(snapshot.nextRunVotes);
+  const localVotedNextRun = nextRunVoteSet.has(snapshot.localMemberId);
+  const votedNames = activeMembers
+    .filter((m) => nextRunVoteSet.has(m.memberId))
+    .map((m) => m.displayName);
+  const waitingVoteNames = activeMembers
+    .filter((m) => !nextRunVoteSet.has(m.memberId))
+    .map((m) => m.displayName);
 
   const activePairs = projected.groups.filter(
     (group) => group.status === "linked" || group.status === "waiting_partner",
@@ -564,33 +608,34 @@ export function SoulLinkPanel({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {localAttempts.length > 0 && (
-            <select
-              aria-label="Bound local attempt"
-              disabled={busy || isOffline}
-              value={localMember?.boundAttemptId ?? ""}
-              onChange={(e) => {
-                if (e.target.value) {
-                  void onBindAttempt(snapshot.activeRunNumber, e.target.value);
+          {canLaunch && localMember?.boundAttemptId && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                if (localMember.boundAttemptId) {
+                  void onLaunchAttempt(localMember.boundAttemptId);
                 }
               }}
-              className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-200 disabled:opacity-40"
+              className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-40"
             >
-              <option value="">Bind local attempt…</option>
-              {localAttempts.map((att) => (
-                <option key={att.id} value={att.id}>
-                  Local Attempt #{att.attemptNumber} ({att.status})
-                </option>
-              ))}
-            </select>
+              Play Run #{snapshot.activeRunNumber}
+            </button>
           )}
           <button
             type="button"
+            aria-pressed={localVotedNextRun}
             disabled={busy || isOffline}
-            onClick={() => void onStartRun(snapshot.activeRunNumber, null)}
-            className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-40"
+            onClick={() => void onVoteNextRun(snapshot.activeRunNumber, !localVotedNextRun)}
+            className={`rounded-lg border px-3 py-1.5 text-xs font-medium disabled:opacity-40 ${
+              localVotedNextRun
+                ? "border-amber-500/50 bg-amber-950/50 text-amber-200 hover:bg-amber-900/50"
+                : "border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700"
+            }`}
           >
-            + Start Run #{snapshot.activeRunNumber + 1}
+            {localVotedNextRun
+              ? `Cancel Run #${snapshot.activeRunNumber + 1} Vote (${votedNames.length}/${activeMembers.length})`
+              : `Vote Run #${snapshot.activeRunNumber + 1} (${votedNames.length}/${activeMembers.length})`}
           </button>
           {confirmLeave ? (
             <div className="flex items-center gap-1">
@@ -634,6 +679,44 @@ export function SoulLinkPanel({
           )}
         </div>
       </div>
+
+      {snapshot.localProvisioning && (
+        <div className="mt-2 rounded-lg border border-sky-500/40 bg-sky-950/35 px-3 py-2 text-xs text-sky-200">
+          Provisioning Run #{snapshot.activeRunNumber} locally
+          {snapshot.setup.preset ? " (generating fresh randomized seed)" : ""}…
+        </div>
+      )}
+
+      {snapshot.localProvisioningError && (
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rose-500/40 bg-rose-950/40 px-3 py-2 text-xs text-rose-200">
+          <span>Provisioning failed: {snapshot.localProvisioningError}</span>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void onAddRomToLibrary()}
+              className="rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-200 hover:bg-slate-800"
+            >
+              Add ROM
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void onRetryProvisioning()}
+              className="rounded bg-rose-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-rose-500"
+            >
+              Retry
+            </button>
+          </div>
+        </div>
+      )}
+
+      {votedNames.length > 0 && (
+        <div className="mt-2 rounded-lg border border-amber-500/35 bg-amber-950/25 px-3 py-1.5 text-xs text-amber-200">
+          Run #{snapshot.activeRunNumber + 1} vote: {votedNames.join(", ")} ready
+          {waitingVoteNames.length > 0 ? ` — waiting for ${waitingVoteNames.join(", ")}` : ""}.
+        </div>
+      )}
 
       <div className="mt-2 flex flex-col gap-1.5">
         <RulesSummaryBar
@@ -757,8 +840,8 @@ export function SoulLinkPanel({
         )}
         {projected.groups.length === 0 ? (
           <p className="text-xs text-slate-500">
-            No linked encounters recorded in Run #{snapshot.activeRunNumber} yet. Bind your active
-            attempt and start playing to auto-link Starter &amp; Route encounters.
+            No linked encounters recorded in Run #{snapshot.activeRunNumber} yet. Launch Run #
+            {snapshot.activeRunNumber} to auto-link Starter &amp; Route encounters.
           </p>
         ) : (
           <div className="flex flex-col gap-1">

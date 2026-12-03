@@ -4,11 +4,11 @@ import {
   type AttemptStatus,
   type SpriteStyle,
 } from "@lockin/domain";
+import { useState } from "react";
 import { BagEditorDrawer } from "./bag-editor-drawer.tsx";
 import { useLockinApp } from "./hooks/use-lockin-app.ts";
 import { LiveStatePanel } from "./live-state-panel.tsx";
 import { PokemonEditorDrawer } from "./pokemon-editor-drawer.tsx";
-import { RoomSetupForm } from "./room-setup-form.tsx";
 import { RulesModal, RulesSummaryBar } from "./rules-modal.tsx";
 import { SoulLinkPanel } from "./soul-link-panel.tsx";
 import { TrackerPanel } from "./tracker-panel.tsx";
@@ -36,15 +36,15 @@ export function App() {
     syncUrlDraft,
     setSyncUrlDraft,
     toolStatus,
+    romLibrary,
     challenges,
     rulePresets,
+    unlinkedRooms,
     bagDrawerOpen,
     setBagDrawerOpen,
     pokemonDrawerOpen,
     setPokemonDrawerOpen,
     setOpenRoomId,
-    roomSetupChallengeId,
-    setRoomSetupChallengeId,
     session,
     liveState,
     activeTracker,
@@ -56,9 +56,8 @@ export function App() {
     error,
     newName,
     setNewName,
-    newMode,
-    setNewMode,
-    newRomInfo,
+    selectedLibraryRomId,
+    selectedLibraryRom,
     newPresetPath,
     newRules,
     setNewRules,
@@ -99,7 +98,11 @@ export function App() {
     handleSetDebugPokemonIgnored,
     handlePickTool,
     handleSaveSettingsPatch,
-    handlePickRom,
+    handleAddRomToLibrary,
+    handleScanRomFolder,
+    handleRemoveRomFromLibrary,
+    handleSelectLibraryRom,
+    handleAddAndSelectRomForChallenge,
     handlePickPreset,
     handleCreateChallenge,
     handleExportTrace,
@@ -114,12 +117,49 @@ export function App() {
     handleUpdateChallengeRules,
     handleCreateSyncRoom,
     handleJoinSyncRoom,
-    handleBindSyncAttempt,
-    handleStartSyncRun,
+    handleUpdateRoomSetup,
+    handlePickAndAttachRoomPreset,
+    handlePromoteSyncRoom,
+    handleKickSyncMember,
+    handleVoteNextRun,
+    handleRetryRoomProvisioning,
     handleUpdateSyncRules,
     handleApplySoulLinkOverride,
     handleLeaveSyncRoom,
   } = useLockinApp();
+
+  const [lobbyActionTab, setLobbyActionTab] = useState<"closed" | "create" | "join">("closed");
+  const [lobbyDisplayName, setLobbyDisplayName] = useState("");
+  const [lobbyRoomName, setLobbyRoomName] = useState("");
+  const [lobbyRoomCode, setLobbyRoomCode] = useState("");
+
+  const availableLibraryRoms = romLibrary.filter((r) => r.available && r.memoryProfile !== null);
+
+  const handleSubmitLobbyEntry = async () => {
+    const trimmedName = lobbyDisplayName.trim();
+    if (!trimmedName) return;
+    if (lobbyActionTab === "create") {
+      if (!lobbyRoomName.trim()) return;
+      const ok = await handleCreateSyncRoom({
+        roomName: lobbyRoomName.trim(),
+        displayName: trimmedName,
+      });
+      if (ok) {
+        setLobbyRoomName("");
+        setLobbyActionTab("closed");
+      }
+    } else if (lobbyActionTab === "join") {
+      if (!lobbyRoomCode.trim()) return;
+      const ok = await handleJoinSyncRoom({
+        roomCode: lobbyRoomCode.trim(),
+        displayName: trimmedName,
+      });
+      if (ok) {
+        setLobbyRoomCode("");
+        setLobbyActionTab("closed");
+      }
+    }
+  };
 
   if (!bridgeAvailable) {
     return (
@@ -380,19 +420,25 @@ export function App() {
               }
             >
               <SoulLinkPanel
-                key={`${room.roomId}:${room.activeRunNumber}`}
+                key={`${room.roomId}:${room.phase}:${room.activeRunNumber}`}
                 snapshot={room}
-                localAttempts={challenges.find((c) => c.id === room.challengeId)?.attempts ?? []}
+                romLibrary={romLibrary}
                 rulePresets={rulePresets}
                 busy={Boolean(busy)}
+                canLaunch={!activeRunning && Boolean(toolStatus?.bizhawkOk)}
                 onSaveRulePreset={handleSaveRulePreset}
                 onDeleteRulePreset={handleDeleteRulePreset}
-                onBindAttempt={(runNumber, attemptId) =>
-                  handleBindSyncAttempt(room.roomId, runNumber, attemptId)
+                onUpdateSetup={handleUpdateRoomSetup}
+                onAttachPreset={() => handlePickAndAttachRoomPreset(room)}
+                onPromoteRoom={(expectedSetupRevision) =>
+                  handlePromoteSyncRoom(room.roomId, expectedSetupRevision)
                 }
-                onStartRun={(expectedActiveRunNumber, boundAttemptId) =>
-                  handleStartSyncRun(room.roomId, expectedActiveRunNumber, boundAttemptId)
+                onKickMember={(targetMemberId) => handleKickSyncMember(room.roomId, targetMemberId)}
+                onVoteNextRun={(expectedActiveRunNumber, ready) =>
+                  handleVoteNextRun(room.roomId, expectedActiveRunNumber, ready)
                 }
+                onRetryProvisioning={() => handleRetryRoomProvisioning(room.roomId)}
+                onLaunchAttempt={handleLaunchAttempt}
                 onUpdateRules={(rules, applyMode) =>
                   handleUpdateSyncRules(room.roomId, rules, applyMode)
                 }
@@ -400,6 +446,8 @@ export function App() {
                   handleApplySoulLinkOverride(room.roomId, runNumber, override)
                 }
                 onLeaveRoom={(forceLocal) => handleLeaveSyncRoom(room.roomId, forceLocal)}
+                onAddRomToLibrary={handleAddRomToLibrary}
+                onOpenSetup={() => selectWorkspace("setup")}
                 onClose={
                   isActiveRoom
                     ? undefined
@@ -584,73 +632,273 @@ export function App() {
               Cached locally on disk after first view
             </span>
           </div>
+
+          <div className="mt-4 border-t border-slate-800 pt-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                  ROM Library ({romLibrary.length})
+                </h3>
+                <p className="mt-0.5 text-[11px] text-slate-500">
+                  Indexed in place. Used for Solo runs and automatic Soul Link lobby matching.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={Boolean(busy)}
+                  onClick={() => void handleAddRomToLibrary()}
+                  className="rounded bg-sky-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-500 disabled:opacity-40"
+                >
+                  + Add ROM
+                </button>
+                <button
+                  type="button"
+                  disabled={Boolean(busy)}
+                  onClick={() => void handleScanRomFolder()}
+                  className="rounded bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-40"
+                >
+                  Scan Folder
+                </button>
+              </div>
+            </div>
+            {romLibrary.length === 0 ? (
+              <p className="mt-2 rounded-lg border border-dashed border-slate-800 px-3 py-2 text-xs text-slate-500">
+                No ROMs added yet. Click &ldquo;+ Add ROM&rdquo; or &ldquo;Scan Folder&rdquo; to
+                index supported ROMs.
+              </p>
+            ) : (
+              <div className="mt-2 flex flex-col gap-1.5">
+                {romLibrary.map((entry) => (
+                  <div
+                    key={entry.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-semibold text-white">
+                          {formatGameDisplayName(entry.gameId, entry.language)}
+                        </span>
+                        <span className="font-mono text-[11px] text-slate-400">
+                          [{entry.gameCode}] Rev {entry.revision} • {entry.system.toUpperCase()}
+                        </span>
+                        <span
+                          className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                            entry.available
+                              ? "bg-emerald-500/15 text-emerald-300"
+                              : "bg-rose-500/15 text-rose-300"
+                          }`}
+                        >
+                          {entry.available ? "Available" : "Missing"}
+                        </span>
+                      </div>
+                      <p className="mt-0.5 truncate font-mono text-[11px] text-slate-500">
+                        {entry.filePath}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={Boolean(busy)}
+                      onClick={() => void handleRemoveRomFromLibrary(entry.id)}
+                      className="rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-400 hover:text-rose-300 disabled:opacity-40"
+                    >
+                      Remove
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         </section>
 
         <section
           hidden={currentWorkspace !== "challenges"}
           className="rounded-xl border border-slate-800 bg-slate-900/60 p-3"
         >
-          <h2 className="text-sm font-semibold uppercase tracking-wider text-slate-400">
-            Challenges &amp; Attempts
-          </h2>
-          <details className="mt-2 rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold uppercase tracking-wider text-slate-400">
+              Challenges &amp; Soul Link Lobbies
+            </h2>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                aria-pressed={lobbyActionTab === "create"}
+                onClick={() =>
+                  setLobbyActionTab((prev) => (prev === "create" ? "closed" : "create"))
+                }
+                className="rounded-lg border border-indigo-500/40 bg-indigo-950/50 px-3 py-1.5 text-xs font-medium text-indigo-200 hover:bg-indigo-900/50"
+              >
+                + Create Soul Link Lobby
+              </button>
+              <button
+                type="button"
+                aria-pressed={lobbyActionTab === "join"}
+                onClick={() => setLobbyActionTab((prev) => (prev === "join" ? "closed" : "join"))}
+                className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
+              >
+                Join by Code
+              </button>
+            </div>
+          </div>
+
+          {lobbyActionTab !== "closed" && (
+            <div className="mt-2.5 flex flex-wrap items-center gap-2 rounded-lg border border-indigo-500/35 bg-indigo-950/20 p-2.5 text-xs">
+              <input
+                type="text"
+                value={lobbyDisplayName}
+                onChange={(e) => setLobbyDisplayName(e.target.value)}
+                placeholder="Your player name"
+                className="rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white placeholder:text-slate-500"
+              />
+              {lobbyActionTab === "create" ? (
+                <input
+                  type="text"
+                  value={lobbyRoomName}
+                  onChange={(e) => setLobbyRoomName(e.target.value)}
+                  placeholder="Room name (e.g. Platinum Duo)"
+                  className="min-w-48 flex-1 rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white placeholder:text-slate-500"
+                />
+              ) : (
+                <input
+                  type="text"
+                  value={lobbyRoomCode}
+                  onChange={(e) => setLobbyRoomCode(e.target.value)}
+                  placeholder="Invite code (e.g. K7P9M-2XQ4V)"
+                  className="min-w-48 flex-1 rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-xs uppercase text-white placeholder:text-slate-500"
+                />
+              )}
+              <button
+                type="button"
+                disabled={
+                  Boolean(busy) ||
+                  !lobbyDisplayName.trim() ||
+                  (lobbyActionTab === "create" ? !lobbyRoomName.trim() : !lobbyRoomCode.trim())
+                }
+                onClick={() => void handleSubmitLobbyEntry()}
+                className="rounded bg-indigo-600 px-3 py-1.5 font-semibold text-white hover:bg-indigo-500 disabled:opacity-40"
+              >
+                {lobbyActionTab === "create" ? "Create Lobby" : "Join Lobby"}
+              </button>
+              <button
+                type="button"
+                onClick={() => setLobbyActionTab("closed")}
+                className="rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-400 hover:text-white"
+              >
+                Cancel
+              </button>
+            </div>
+          )}
+
+          {unlinkedRooms.length > 0 && (
+            <div className="mt-2.5 flex flex-col gap-2">
+              {unlinkedRooms.map((room) => {
+                const activeCount = room.projected.members.filter(
+                  (m) => m.leftAtMs === null,
+                ).length;
+                return (
+                  <div
+                    key={room.roomId}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-500/35 bg-indigo-950/20 px-3 py-2 text-xs"
+                  >
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-semibold text-white">{room.roomName}</span>
+                      <span className="rounded bg-indigo-500/20 px-1.5 py-0.5 font-mono text-[11px] text-indigo-200">
+                        {room.roomCode}
+                      </span>
+                      <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[11px] text-slate-300">
+                        {room.phase === "closed"
+                          ? "Closed"
+                          : room.phase === "lobby"
+                            ? `Lobby • ${activeCount} player${activeCount === 1 ? "" : "s"}`
+                            : `Provisioning Run #${room.activeRunNumber}`}
+                      </span>
+                      {room.setup.gameLabel && (
+                        <span className="text-slate-400">{room.setup.gameLabel}</span>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => openRoom(room)}
+                      className="rounded bg-indigo-600 px-3 py-1 text-xs font-medium text-white hover:bg-indigo-500"
+                    >
+                      Open Lobby
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          <details className="mt-2.5 rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2">
             <summary className="cursor-pointer text-xs font-semibold text-slate-200">
-              New Challenge
+              New Solo Challenge
             </summary>
             <div className="mt-3 grid gap-4 md:grid-cols-2">
-              <div className="flex flex-col gap-3">
-                <div className="flex gap-2">
+              <div className="flex flex-col gap-2.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    aria-label="Select ROM from library"
+                    value={selectedLibraryRomId}
+                    onChange={(e) => handleSelectLibraryRom(e.target.value)}
+                    className="min-w-52 flex-1 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 text-xs text-white"
+                  >
+                    <option value="">
+                      {availableLibraryRoms.length > 0
+                        ? "Choose ROM from Library…"
+                        : "No ROMs in Library yet"}
+                    </option>
+                    {availableLibraryRoms.map((entry) => (
+                      <option key={entry.id} value={entry.id}>
+                        {formatGameDisplayName(entry.gameId, entry.language)} [{entry.gameCode}]
+                      </option>
+                    ))}
+                  </select>
                   <button
                     type="button"
-                    onClick={() => void handlePickRom()}
-                    className="rounded-lg bg-sky-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-sky-500"
+                    disabled={Boolean(busy)}
+                    onClick={() => void handleAddAndSelectRomForChallenge()}
+                    className="rounded-lg bg-sky-600 px-3 py-2 text-xs font-medium text-white hover:bg-sky-500 disabled:opacity-40"
                   >
-                    Choose Clean ROM (.gba / .nds)
+                    + Add ROM
                   </button>
+                </div>
+                <div className="flex items-center gap-2">
                   <button
                     type="button"
                     onClick={() => void handlePickPreset()}
-                    className="rounded-lg bg-slate-800 px-3.5 py-2 text-xs font-medium text-slate-200 hover:bg-slate-700"
+                    className="rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
                   >
                     Choose .rnqs Preset (Optional)
                   </button>
+                  {newPresetPath && (
+                    <p className="truncate font-mono text-xs text-slate-400">{newPresetPath}</p>
+                  )}
                 </div>
-                {newRomInfo && (
+                {selectedLibraryRom && (
                   <div className="rounded-lg border border-emerald-500/30 bg-emerald-950/20 px-3 py-2 text-xs">
                     <div className="font-semibold text-emerald-300">
-                      {formatGameDisplayName(newRomInfo.gameId, newRomInfo.language)}
+                      {formatGameDisplayName(
+                        selectedLibraryRom.gameId,
+                        selectedLibraryRom.language,
+                      )}
                     </div>
                     <div className="mt-0.5 font-mono text-slate-400">
-                      Code: {newRomInfo.gameCode} • Rev {newRomInfo.revision} •{" "}
-                      {newRomInfo.system.toUpperCase()} • SHA256 {newRomInfo.sha256.slice(0, 12)}…
+                      Code: {selectedLibraryRom.gameCode} • Rev {selectedLibraryRom.revision} •{" "}
+                      {selectedLibraryRom.system.toUpperCase()} • SHA256{" "}
+                      {selectedLibraryRom.sha256.slice(0, 12)}…
                     </div>
                   </div>
-                )}
-                {newPresetPath && (
-                  <p className="truncate font-mono text-xs text-slate-400">
-                    Preset: {newPresetPath}
-                  </p>
                 )}
               </div>
 
               <div className="flex flex-col gap-3">
-                <div className="flex gap-2">
-                  <input
-                    type="text"
-                    value={newName}
-                    onChange={(e) => setNewName(e.target.value)}
-                    placeholder="Challenge name (e.g. Jaullink)"
-                    className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white placeholder:text-slate-500"
-                  />
-                  <select
-                    value={newMode}
-                    onChange={(e) => setNewMode(e.target.value === "solo" ? "solo" : "soul_link")}
-                    className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
-                  >
-                    <option value="soul_link">Soul Link</option>
-                    <option value="solo">Solo</option>
-                  </select>
-                </div>
+                <input
+                  type="text"
+                  value={newName}
+                  onChange={(e) => setNewName(e.target.value)}
+                  placeholder="Solo challenge name (e.g. Platinum Hardcore)"
+                  className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white placeholder:text-slate-500"
+                />
                 <div className="flex items-center justify-between gap-3">
                   <label className="flex items-center gap-2 text-xs text-slate-300">
                     <input
@@ -663,16 +911,16 @@ export function App() {
                   </label>
                   <button
                     type="button"
-                    disabled={!newRomInfo || !newName.trim() || Boolean(busy)}
+                    disabled={!selectedLibraryRom || !newName.trim() || Boolean(busy)}
                     onClick={() => void handleCreateChallenge()}
                     className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-40"
                   >
-                    Create Challenge
+                    Create Solo Challenge
                   </button>
                 </div>
                 <RulesSummaryBar
                   rules={newRules}
-                  includeSoulLink={newMode === "soul_link"}
+                  includeSoulLink={false}
                   disabled={Boolean(busy)}
                   onConfigure={() => setNewRulesModalOpen(true)}
                 />
@@ -681,14 +929,12 @@ export function App() {
           </details>
           {challenges.length === 0 ? (
             <p className="mt-3 text-sm text-slate-500">
-              No challenges yet. Open New Challenge to choose a ROM.
+              No challenges yet. Create a Soul Link Lobby above or open New Solo Challenge.
             </p>
           ) : (
             <div className="mt-3 flex flex-col gap-4">
               {challenges.map((ch) => {
                 const room = syncRoomByChallengeId.get(ch.id);
-                const latestAttempt = ch.attempts[0] ?? null;
-                const isRoomSetupOpen = roomSetupChallengeId === ch.id;
                 return (
                   <div
                     key={ch.id}
@@ -707,22 +953,13 @@ export function App() {
                         </div>
                       </div>
                       <div className="flex flex-wrap items-center gap-2">
-                        {ch.mode === "soul_link" && room && (
+                        {room && (
                           <button
                             type="button"
                             onClick={() => openRoom(room)}
                             className="rounded-lg border border-indigo-500/40 bg-indigo-950/40 px-3 py-1.5 text-xs font-medium text-indigo-200 hover:bg-indigo-900/50"
                           >
                             Soul Link: {room.roomCode} ({room.connectionState})
-                          </button>
-                        )}
-                        {ch.mode === "soul_link" && !room && (
-                          <button
-                            type="button"
-                            onClick={() => setRoomSetupChallengeId(isRoomSetupOpen ? null : ch.id)}
-                            className="rounded-lg border border-indigo-500/40 bg-indigo-950/40 px-3 py-1.5 text-xs font-medium text-indigo-200 hover:bg-indigo-900/50"
-                          >
-                            {isRoomSetupOpen ? "Cancel Room" : "Create / Join Room"}
                           </button>
                         )}
                         {(!room || ch.mode === "solo") && (
@@ -735,31 +972,18 @@ export function App() {
                             Rules
                           </button>
                         )}
-                        <button
-                          type="button"
-                          disabled={Boolean(busy)}
-                          onClick={() => void handleCreateAttempt(ch.id, Boolean(ch.presetPath))}
-                          className="rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-40"
-                        >
-                          + New Attempt {ch.presetPath ? "(Fresh Seed)" : ""}
-                        </button>
+                        {!room && (
+                          <button
+                            type="button"
+                            disabled={Boolean(busy)}
+                            onClick={() => void handleCreateAttempt(ch.id, Boolean(ch.presetPath))}
+                            className="rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-40"
+                          >
+                            + New Attempt {ch.presetPath ? "(Fresh Seed)" : ""}
+                          </button>
+                        )}
                       </div>
                     </div>
-
-                    {ch.mode === "soul_link" && !room && isRoomSetupOpen && (
-                      <RoomSetupForm
-                        challengeId={ch.id}
-                        defaultRoomName={ch.name}
-                        initialRules={ch.rules}
-                        latestAttemptId={latestAttempt?.id ?? null}
-                        rulePresets={rulePresets}
-                        busy={Boolean(busy)}
-                        onSaveRulePreset={handleSaveRulePreset}
-                        onDeleteRulePreset={handleDeleteRulePreset}
-                        onCreate={handleCreateSyncRoom}
-                        onJoin={handleJoinSyncRoom}
-                      />
-                    )}
 
                     <div className="mt-3 flex flex-col gap-2">
                       {ch.attempts.map((att) => {
@@ -841,8 +1065,8 @@ export function App() {
 
       {newRulesModalOpen && (
         <RulesModal
-          title="New Challenge Rules"
-          mode={newMode}
+          title="New Solo Challenge Rules"
+          mode="solo"
           initialRules={newRules}
           presets={rulePresets}
           busy={Boolean(busy)}

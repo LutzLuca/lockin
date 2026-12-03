@@ -4,7 +4,6 @@ import {
   formatGameDisplayName,
   type AttemptStatus,
   type AttemptTrackerView,
-  type ChallengeMode,
   type ChallengeWithAttempts,
   type CreateSyncRoomInput,
   type EditPartyPokemonInput,
@@ -13,7 +12,7 @@ import {
   type LiveGameState,
   type LiveSessionStatus,
   type PlayerCorrectionPayload,
-  type RomIdentity,
+  type RomLibraryEntry,
   type RuleApplyMode,
   type RulePresetRecord,
   type RunRules,
@@ -24,6 +23,7 @@ import {
   type SpawnPokemonInput,
   type ToolSettings,
   type ToolStatus,
+  type UpdateRoomSetupInput,
 } from "@lockin/domain";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
@@ -42,6 +42,7 @@ export function useLockinApp() {
   });
   const [syncUrlDraft, setSyncUrlDraft] = useState(DEFAULT_SYNC_SERVER_URL);
   const [toolStatus, setToolStatus] = useState<ToolStatus | null>(null);
+  const [romLibrary, setRomLibrary] = useState<readonly RomLibraryEntry[]>([]);
   const [challenges, setChallenges] = useState<readonly ChallengeWithAttempts[]>([]);
   const [rulePresets, setRulePresets] = useState<readonly RulePresetRecord[]>([]);
   const [syncRooms, setSyncRooms] = useState<readonly SoulLinkRoomSnapshot[]>([]);
@@ -50,7 +51,6 @@ export function useLockinApp() {
   const [bagDrawerOpen, setBagDrawerOpen] = useState(false);
   const [pokemonDrawerOpen, setPokemonDrawerOpen] = useState(false);
   const [openRoomId, setOpenRoomId] = useState<string | null>(null);
-  const [roomSetupChallengeId, setRoomSetupChallengeId] = useState<string | null>(null);
   const [session, setSession] = useState<LiveSessionStatus | null>(null);
   const [liveState, setLiveState] = useState<LiveGameState | null>(null);
   const [activeTracker, setActiveTracker] = useState<AttemptTrackerView | null>(null);
@@ -64,18 +64,16 @@ export function useLockinApp() {
   const [error, setError] = useState<string | null>(null);
 
   const [newName, setNewName] = useState("");
-  const [newMode, setNewMode] = useState<ChallengeMode>("soul_link");
-  const [newRomPath, setNewRomPath] = useState("");
-  const [newRomInfo, setNewRomInfo] = useState<RomIdentity | null>(null);
+  const [selectedLibraryRomId, setSelectedLibraryRomId] = useState<string>("");
   const [newPresetPath, setNewPresetPath] = useState<string | null>(null);
   const [newRules, setNewRules] = useState<RunRules>(() => ({ ...DEFAULT_RUN_RULES }));
   const [newRulesModalOpen, setNewRulesModalOpen] = useState(false);
   const [editingChallengeRulesId, setEditingChallengeRulesId] = useState<string | null>(null);
   const [randomizeFirst, setRandomizeFirst] = useState(true);
 
-  const romInspectSeq = useRef(0);
   const inspectReqSeq = useRef(0);
   const lastSeenCheckpointPath = useRef<string | null>(null);
+  const lastSyncProvisionKey = useRef<string>("");
   const receivedSessionPush = useRef(false);
   const receivedLivePush = useRef(false);
   const receivedTrackerPush = useRef(false);
@@ -93,9 +91,10 @@ export function useLockinApp() {
   const refreshData = useCallback(async () => {
     if (!api) return;
     const startSyncSeq = syncPushSeq.current;
-    const [s, ts, ch, presets, rooms] = await Promise.all([
+    const [s, ts, roms, ch, presets, rooms] = await Promise.all([
       api.getSettings(),
       api.checkToolStatus(),
+      api.listRomLibrary(),
       api.listChallenges(),
       api.listRulePresets(),
       api.listSyncRooms(),
@@ -103,6 +102,7 @@ export function useLockinApp() {
     setSettings(s);
     setSyncUrlDraft(s.syncServerUrl ?? DEFAULT_SYNC_SERVER_URL);
     setToolStatus(ts);
+    setRomLibrary(roms);
     setChallenges(ch);
     setRulePresets(presets);
     if (syncPushSeq.current === startSyncSeq) {
@@ -188,6 +188,18 @@ export function useLockinApp() {
       receivedSyncPush.current = true;
       syncPushSeq.current += 1;
       setSyncRooms(nextRooms);
+      const provisionKey = nextRooms
+        .map(
+          (r) =>
+            `${r.roomId}:${r.challengeId ?? ""}:${r.activeRunNumber}:${r.projected.members.find((m) => m.isLocal)?.boundAttemptId ?? ""}`,
+        )
+        .join("|");
+      if (provisionKey !== lastSyncProvisionKey.current) {
+        lastSyncProvisionKey.current = provisionKey;
+        void api.listChallenges().then((list) => {
+          if (!cancelled) setChallenges(list);
+        });
+      }
     });
 
     void api.getSessionStatus().then((initialSess) => {
@@ -218,14 +230,16 @@ export function useLockinApp() {
     void Promise.all([
       api.getSettings(),
       api.checkToolStatus(),
+      api.listRomLibrary(),
       api.listChallenges(),
       api.listRulePresets(),
       api.hasDebugTrace(),
-    ]).then(([s, ts, ch, presets, traceAvailable]) => {
+    ]).then(([s, ts, roms, ch, presets, traceAvailable]) => {
       if (cancelled) return;
       setSettings(s);
       setSyncUrlDraft(s.syncServerUrl ?? DEFAULT_SYNC_SERVER_URL);
       setToolStatus(ts);
+      setRomLibrary(roms);
       setChallenges(ch);
       setRulePresets(presets);
       setHasTrace((prev) => prev || traceAvailable);
@@ -458,27 +472,74 @@ export function useLockinApp() {
     [api, runAction, settings],
   );
 
-  const handlePickRom = useCallback(async () => {
-    if (!api) return;
+  const handleAddRomToLibrary = useCallback(async (): Promise<RomLibraryEntry | null> => {
+    if (!api) return null;
     const picked = await api.pickFile("rom");
-    if (!picked) return;
-    const seq = ++romInspectSeq.current;
-    setNewRomPath(picked);
-    setNewRomInfo(null);
-    setError(null);
-    try {
-      const info = await api.inspectRom(picked);
-      if (romInspectSeq.current !== seq) return;
-      setNewRomInfo(info);
-      setNewName((prev) =>
-        prev.trim() ? prev : formatGameDisplayName(info.gameId, info.language),
+    if (!picked) return null;
+    const result: { entry: RomLibraryEntry | null } = { entry: null };
+    const ok = await runAction("Adding ROM to library...", async () => {
+      result.entry = await api.addRomToLibrary(picked);
+    });
+    if (ok && result.entry) {
+      setNotice(
+        `Added ${formatGameDisplayName(result.entry.gameId, result.entry.language)} [${result.entry.gameCode}] to ROM Library.`,
       );
-    } catch (err) {
-      if (romInspectSeq.current !== seq) return;
-      setNewRomInfo(null);
-      setError(err instanceof Error ? err.message : String(err));
+      return result.entry;
     }
-  }, [api]);
+    return null;
+  }, [api, runAction]);
+
+  const handleScanRomFolder = useCallback(async () => {
+    if (!api) return;
+    const picked = await api.pickFile("rom_folder");
+    if (!picked) return;
+    const result: { summary: string | null } = { summary: null };
+    const ok = await runAction("Scanning folder for supported ROMs...", async () => {
+      const res = await api.scanRomFolderToLibrary(picked);
+      const parts: string[] = [];
+      if (res.added > 0) parts.push(`${res.added} added`);
+      if (res.updated > 0) parts.push(`${res.updated} updated`);
+      if (res.skippedUnsupported > 0) parts.push(`${res.skippedUnsupported} unsupported skipped`);
+      result.summary =
+        parts.length > 0 ? `ROM scan complete: ${parts.join(", ")}.` : "No ROMs found.";
+    });
+    if (ok && result.summary) {
+      setNotice(result.summary);
+    }
+  }, [api, runAction]);
+
+  const handleRemoveRomFromLibrary = useCallback(
+    (id: string) => {
+      if (!api) return Promise.resolve(false);
+      return runAction("Removing ROM from library...", async () => {
+        await api.removeRomFromLibrary(id);
+        setSelectedLibraryRomId((curr) => (curr === id ? "" : curr));
+      });
+    },
+    [api, runAction],
+  );
+
+  const handleAddAndSelectRomForChallenge = useCallback(async () => {
+    const added = await handleAddRomToLibrary();
+    if (!added) return;
+    setSelectedLibraryRomId(added.id);
+    setNewName((prev) =>
+      prev.trim() ? prev : formatGameDisplayName(added.gameId, added.language),
+    );
+  }, [handleAddRomToLibrary]);
+
+  const handleSelectLibraryRom = useCallback(
+    (id: string) => {
+      setSelectedLibraryRomId(id);
+      const entry = romLibrary.find((r) => r.id === id);
+      if (entry) {
+        setNewName((prev) =>
+          prev.trim() ? prev : formatGameDisplayName(entry.gameId, entry.language),
+        );
+      }
+    },
+    [romLibrary],
+  );
 
   const handlePickPreset = useCallback(async () => {
     if (!api) return;
@@ -486,34 +547,31 @@ export function useLockinApp() {
     if (picked) setNewPresetPath(picked);
   }, [api]);
 
+  const selectedLibraryRom = useMemo(
+    () =>
+      romLibrary.find(
+        (r) => r.id === selectedLibraryRomId && r.available && r.memoryProfile !== null,
+      ) ?? null,
+    [romLibrary, selectedLibraryRomId],
+  );
+
   const handleCreateChallenge = useCallback(async () => {
-    if (!api || !newRomPath || !newRomInfo || !newName.trim()) return;
-    await runAction("Preparing challenge & Attempt #1...", async () => {
+    if (!api || !selectedLibraryRom || !newName.trim()) return;
+    await runAction("Preparing Solo challenge & Attempt #1...", async () => {
       await api.createChallenge({
         name: newName,
-        mode: newMode,
-        romPath: newRomPath,
+        mode: "solo",
+        romPath: selectedLibraryRom.filePath,
         presetPath: newPresetPath,
         randomizeFirstAttempt: randomizeFirst && Boolean(newPresetPath),
         rules: newRules,
       });
       setNewName("");
-      setNewRomPath("");
-      setNewRomInfo(null);
+      setSelectedLibraryRomId("");
       setNewPresetPath(null);
       setNewRules({ ...DEFAULT_RUN_RULES });
     });
-  }, [
-    api,
-    newMode,
-    newName,
-    newPresetPath,
-    newRomInfo,
-    newRomPath,
-    newRules,
-    randomizeFirst,
-    runAction,
-  ]);
+  }, [api, newName, newPresetPath, newRules, randomizeFirst, runAction, selectedLibraryRom]);
 
   const handleExportTrace = useCallback(async () => {
     if (!api) return;
@@ -652,9 +710,8 @@ export function useLockinApp() {
   const handleCreateSyncRoom = useCallback(
     (input: CreateSyncRoomInput) => {
       if (!api) return Promise.resolve(false);
-      return runAction("Creating Soul Link room...", async () => {
+      return runAction("Creating Soul Link lobby...", async () => {
         const createdRoom = await api.createSyncRoom(input);
-        setRoomSetupChallengeId(null);
         openRoom(createdRoom);
       });
     },
@@ -664,30 +721,80 @@ export function useLockinApp() {
   const handleJoinSyncRoom = useCallback(
     (input: JoinSyncRoomInput) => {
       if (!api) return Promise.resolve(false);
-      return runAction("Joining Soul Link room...", async () => {
+      return runAction("Joining Soul Link lobby...", async () => {
         const joinedRoom = await api.joinSyncRoom(input);
-        setRoomSetupChallengeId(null);
         openRoom(joinedRoom);
       });
     },
     [api, openRoom, runAction],
   );
 
-  const handleBindSyncAttempt = useCallback(
-    (roomId: string, runNumber: number, attemptId: string) => {
+  const handleUpdateRoomSetup = useCallback(
+    (input: UpdateRoomSetupInput) => {
       if (!api) return Promise.resolve(false);
-      return runAction("Binding attempt to Soul Link run...", async () => {
-        await api.bindSyncAttempt({ roomId, runNumber, attemptId });
+      return runAction("Updating lobby setup...", async () => {
+        await api.updateRoomSetup(input);
       });
     },
     [api, runAction],
   );
 
-  const handleStartSyncRun = useCallback(
-    (roomId: string, expectedActiveRunNumber: number, boundAttemptId: string | null) => {
+  const handlePickAndAttachRoomPreset = useCallback(
+    async (room: SoulLinkRoomSnapshot) => {
+      if (!api) return false;
+      const picked = await api.pickFile("preset");
+      if (!picked) return false;
+      return runAction("Attaching .rnqs preset to lobby...", async () => {
+        await api.updateRoomSetup({
+          roomId: room.roomId,
+          expectedSetupRevision: room.setup.setupRevision,
+          presetPath: picked,
+        });
+      });
+    },
+    [api, runAction],
+  );
+
+  const handlePromoteSyncRoom = useCallback(
+    (roomId: string, expectedSetupRevision: number) => {
       if (!api) return Promise.resolve(false);
-      return runAction("Starting new Soul Link run...", async () => {
-        await api.startSyncRun({ roomId, expectedActiveRunNumber, boundAttemptId });
+      return runAction("Starting Soul Link & provisioning Run #1...", async () => {
+        await api.promoteSyncRoom({ roomId, expectedSetupRevision });
+      });
+    },
+    [api, runAction],
+  );
+
+  const handleKickSyncMember = useCallback(
+    (roomId: string, targetMemberId: string) => {
+      if (!api) return Promise.resolve(false);
+      return runAction("Removing player from room...", async () => {
+        await api.kickSyncMember({ roomId, targetMemberId });
+      });
+    },
+    [api, runAction],
+  );
+
+  const handleVoteNextRun = useCallback(
+    (roomId: string, expectedActiveRunNumber: number, ready: boolean) => {
+      if (!api) return Promise.resolve(false);
+      return runAction(
+        ready
+          ? `Voting to start Run #${expectedActiveRunNumber + 1}...`
+          : "Canceling next-run vote...",
+        async () => {
+          await api.voteNextRun({ roomId, expectedActiveRunNumber, ready });
+        },
+      );
+    },
+    [api, runAction],
+  );
+
+  const handleRetryRoomProvisioning = useCallback(
+    (roomId: string) => {
+      if (!api) return Promise.resolve(false);
+      return runAction("Retrying local run provisioning...", async () => {
+        await api.retryRoomProvisioning(roomId);
       });
     },
     [api, runAction],
@@ -736,8 +843,17 @@ export function useLockinApp() {
     inspectedTracker &&
     inspectedTracker.view.attemptId === activeTracker.attemptId,
   );
-  const syncRoomByChallengeId = useMemo(
-    () => new Map(syncRooms.map((r) => [r.challengeId, r])),
+  const syncRoomByChallengeId = useMemo(() => {
+    const map = new Map<string, SoulLinkRoomSnapshot>();
+    for (const r of syncRooms) {
+      if (r.challengeId) {
+        map.set(r.challengeId, r);
+      }
+    }
+    return map;
+  }, [syncRooms]);
+  const unlinkedRooms = useMemo(
+    () => syncRooms.filter((r) => r.phase !== "active" || r.challengeId === null),
     [syncRooms],
   );
   const explicitlySelectedRoom = openRoomId
@@ -773,17 +889,17 @@ export function useLockinApp() {
     syncUrlDraft,
     setSyncUrlDraft,
     toolStatus,
+    romLibrary,
     challenges,
     rulePresets,
     syncRooms,
+    unlinkedRooms,
     bagDrawerOpen,
     setBagDrawerOpen,
     pokemonDrawerOpen,
     setPokemonDrawerOpen,
     openRoomId,
     setOpenRoomId,
-    roomSetupChallengeId,
-    setRoomSetupChallengeId,
     session,
     liveState,
     activeTracker,
@@ -797,10 +913,10 @@ export function useLockinApp() {
     setError,
     newName,
     setNewName,
-    newMode,
-    setNewMode,
-    newRomInfo,
+    selectedLibraryRomId,
+    selectedLibraryRom,
     newPresetPath,
+    setNewPresetPath,
     newRules,
     setNewRules,
     newRulesModalOpen,
@@ -840,7 +956,11 @@ export function useLockinApp() {
     handleSetDebugPokemonIgnored,
     handlePickTool,
     handleSaveSettingsPatch,
-    handlePickRom,
+    handleAddRomToLibrary,
+    handleScanRomFolder,
+    handleRemoveRomFromLibrary,
+    handleSelectLibraryRom,
+    handleAddAndSelectRomForChallenge,
     handlePickPreset,
     handleCreateChallenge,
     handleExportTrace,
@@ -855,8 +975,12 @@ export function useLockinApp() {
     handleUpdateChallengeRules,
     handleCreateSyncRoom,
     handleJoinSyncRoom,
-    handleBindSyncAttempt,
-    handleStartSyncRun,
+    handleUpdateRoomSetup,
+    handlePickAndAttachRoomPreset,
+    handlePromoteSyncRoom,
+    handleKickSyncMember,
+    handleVoteNextRun,
+    handleRetryRoomProvisioning,
     handleUpdateSyncRules,
     handleApplySoulLinkOverride,
     handleLeaveSyncRoom,
