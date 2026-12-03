@@ -23,6 +23,32 @@ export function resolvePokemonSpriteVariant(params: {
   return "gen5";
 }
 
+const POKEAPI_SPRITES_BASE =
+  "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon";
+
+function buildBrowserPreviewSpriteUrl(
+  variant: "gen5-ani" | "gen5" | "frlg" | "emerald" | "platinum" | "icon",
+  speciesId: number,
+  isShiny: boolean,
+): string {
+  const shinyPath = isShiny && variant !== "icon" ? "shiny/" : "";
+  switch (variant) {
+    case "gen5-ani":
+      return `${POKEAPI_SPRITES_BASE}/versions/generation-v/black-white/animated/${shinyPath}${speciesId}.gif`;
+    case "gen5":
+      return `${POKEAPI_SPRITES_BASE}/versions/generation-v/black-white/${shinyPath}${speciesId}.png`;
+    case "frlg":
+      return `${POKEAPI_SPRITES_BASE}/versions/generation-iii/firered-leafgreen/${shinyPath}${speciesId}.png`;
+    case "emerald":
+      return `${POKEAPI_SPRITES_BASE}/versions/generation-iii/emerald/${shinyPath}${speciesId}.png`;
+    case "platinum":
+      return `${POKEAPI_SPRITES_BASE}/versions/generation-iv/platinum/${shinyPath}${speciesId}.png`;
+    case "icon":
+    default:
+      return `${POKEAPI_SPRITES_BASE}/versions/generation-vii/icons/${speciesId}.png`;
+  }
+}
+
 export function buildPokemonSpriteUrl(params: {
   readonly speciesId: number;
   readonly isShiny?: boolean | undefined;
@@ -35,6 +61,13 @@ export function buildPokemonSpriteUrl(params: {
     return null;
   }
   const variant = resolvePokemonSpriteVariant({ mode, spriteStyle, gameId });
+  if (
+    import.meta.env.DEV &&
+    typeof window !== "undefined" &&
+    window.lockin?.platform === "browser-preview"
+  ) {
+    return buildBrowserPreviewSpriteUrl(variant, speciesId, isShiny);
+  }
   const ext = variant === "gen5-ani" ? "gif" : "png";
   const shinySegment = isShiny && variant !== "icon" ? "shiny/" : "";
   return `lockin-sprite://pokemon/${variant}/${shinySegment}${speciesId}.${ext}`;

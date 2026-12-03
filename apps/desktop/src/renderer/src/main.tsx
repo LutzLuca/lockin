@@ -3,13 +3,22 @@ import { createRoot } from "react-dom/client";
 import { App } from "./app.tsx";
 import "./index.css";
 
-const rootElement = document.getElementById("root");
-if (!rootElement) {
-  throw new Error("Root element #root not found");
+async function mountApp(): Promise<void> {
+  if (import.meta.env.DEV && !window.lockin) {
+    const { installPreviewBridgeIfNeeded } = await import("./dev/preview-bridge.ts");
+    installPreviewBridgeIfNeeded();
+  }
+
+  const rootElement = document.getElementById("root");
+  if (!rootElement) {
+    throw new Error("Root element #root not found");
+  }
+
+  createRoot(rootElement).render(
+    <StrictMode>
+      <App />
+    </StrictMode>,
+  );
 }
 
-createRoot(rootElement).render(
-  <StrictMode>
-    <App />
-  </StrictMode>,
-);
+void mountApp();
