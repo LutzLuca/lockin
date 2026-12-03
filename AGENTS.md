@@ -30,7 +30,7 @@ Before calling a change done, check which boundaries apply:
 - **Domain contracts (`packages/domain`).** Shared types and Effect `Schema` definitions live here so desktop main, preload, renderer, and sync-worker stay in lockstep.
 - **IPC surface (`apps/desktop/src/main/index.ts`, `src/preload/api.ts`, `src/preload/index.ts`).** Every renderer-callable method validates inputs with Effect `Schema` in `index.ts` and checks `assertTrustedSender`.
 - **Emulator bridge (`apps/desktop/src/main/lua/core.lua`, `src/main/lua/profiles/*.lua`, `src/main/bizhawk.ts`, `src/main/safe-ram.ts`).** Protocol changes must handle framing, timeouts, disconnects, and `epoch` resets cleanly.
-- **Sync backwards compatibility (`packages/domain/src/sync.ts`, `apps/sync-worker/src/room-storage.ts`, `apps/desktop/src/main/db.ts`).** New room rule fields must be optional on wire/storage and preserved if an older client omits them on update.
+- **Protocol & schema evolution (`packages/domain/src/sync.ts`, `apps/sync-worker/src/room-storage.ts`, `apps/desktop/src/main/db.ts`).** Lockin is currently a local-only, pre-release project: breaking backwards compatibility on sync protocols, room contracts, or internal schemas is totally fine when it yields a cleaner long-term structure (just bump `SYNC_PROTOCOL_VERSION` and keep desktop + worker contracts in lockstep). Never mutate the developer's live `%APPDATA%\@lockin\desktop\data` database during development or testing.
 - **Reversibility.** Automatic tracker or Soul Link outcomes need an inline correction path; destructive or risky live-RAM mutations need safe bounds and/or undo.
 
 ## Where code lives
