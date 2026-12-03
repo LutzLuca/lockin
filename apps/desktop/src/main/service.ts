@@ -362,6 +362,7 @@ export class LockinService {
       progress,
       override: this.#activeLevelCapOverride,
       rule,
+      scope: resolved.rules.levelCapScope,
       ruleSource,
       party: (state?.party ?? []).filter(
         (mon) => !this.#pokemonEditor.debugIgnoredInstanceKeys.has(mon.instanceKey),

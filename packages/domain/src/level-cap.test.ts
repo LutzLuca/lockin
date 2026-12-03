@@ -420,4 +420,54 @@ describe("Level cap evaluator and progression resolver", () => {
     expect(clearedWithoutOptional.allMilestonesCleared).toBe(true);
     expect(clearedWithoutOptional.capLevel).toBeNull();
   });
+
+  it("supports gyms_and_league scope by skipping rival and evil-team boss caps while keeping gyms and league", () => {
+    const view = resolveLiveLevelCapView({
+      milestones: SAMPLE_MILESTONES,
+      progress: { badges: 0, bossProgressMask: 0 },
+      override: null,
+      rule: LEVEL_CAP_RULE_ADJUSTED_HARDCORE,
+      scope: "gyms_and_league",
+      party: [makeMon(0, "Chimchar", 14)],
+      ruleSource: "local",
+      inBattle: false,
+    });
+
+    // Rival Route 203 (Lv 9) is skipped -> auto cap starts directly at Roark (Gym 1, Lv 14)
+    expect(view.milestoneId).toBe("gym_1");
+    expect(view.capLevel).toBe(14);
+    expect(view.violations).toEqual([]);
+    expect(
+      view.milestones.every((m) => m.kind === "gym" || m.kind === "e4" || m.kind === "champion"),
+    ).toBe(true);
+    expect(view.milestones.map((m) => m.id)).toEqual(["gym_1", "gym_5", "e4_1", "champ"]);
+
+    // After all gyms are cleared, progression continues to Elite Four #1 (skipping Cyrus / Spear Pillar)
+    const afterGyms = resolveLiveLevelCapView({
+      milestones: SAMPLE_MILESTONES,
+      progress: { badges: (1 << 0) | (1 << 3), bossProgressMask: 0 },
+      override: null,
+      rule: LEVEL_CAP_RULE_ADJUSTED_HARDCORE,
+      scope: "gyms_and_league",
+      party: [makeMon(0, "Infernape", 53)],
+      ruleSource: "local",
+      inBattle: false,
+    });
+    expect(afterGyms.milestoneId).toBe("e4_1");
+    expect(afterGyms.capLevel).toBe(53);
+
+    // An override pinned to a non-gym boss clears automatically when switching to gyms_and_league
+    const clearedOverride = resolveLiveLevelCapView({
+      milestones: SAMPLE_MILESTONES,
+      progress: { badges: 0, bossProgressMask: 0 },
+      override: { kind: "milestone", milestoneId: "rival_1" },
+      rule: LEVEL_CAP_RULE_ADJUSTED_HARDCORE,
+      scope: "gyms_and_league",
+      party: [makeMon(0, "Chimchar", 12)],
+      ruleSource: "local",
+      inBattle: false,
+    });
+    expect(clearedOverride.override).toBeNull();
+    expect(clearedOverride.milestoneId).toBe("gym_1");
+  });
 });

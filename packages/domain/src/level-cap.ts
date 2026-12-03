@@ -6,7 +6,12 @@ import type {
   LevelCapViolation,
   LiveLevelCapView,
 } from "./core.ts";
-import { formatLevelCapRuleLabel, levelCapRulesEqual, type LevelCapRule } from "./rules.ts";
+import {
+  formatLevelCapRuleLabel,
+  levelCapRulesEqual,
+  type LevelCapRule,
+  type LevelCapScope,
+} from "./rules.ts";
 
 export { formatLevelCapRuleLabel, levelCapRulesEqual };
 
@@ -134,11 +139,22 @@ export function evaluatePartyLevelCap(
   }
 }
 
+export function filterMilestonesForScope(
+  milestones: readonly BossMilestoneDefinition[],
+  scope: LevelCapScope = "all_major",
+): readonly BossMilestoneDefinition[] {
+  if (scope === "gyms_and_league") {
+    return milestones.filter((m) => m.kind === "gym" || m.kind === "e4" || m.kind === "champion");
+  }
+  return milestones;
+}
+
 export function resolveLiveLevelCapView(params: {
   readonly milestones: readonly BossMilestoneDefinition[];
   readonly progress: LiveBossProgress | null;
   readonly override: LevelCapOverride | null;
   readonly rule: LevelCapRule;
+  readonly scope?: LevelCapScope;
   readonly ruleSource: "local" | "room";
   readonly party: readonly DecodedPartyPokemon[];
   readonly inBattle: boolean;
@@ -146,16 +162,18 @@ export function resolveLiveLevelCapView(params: {
   readonly battleEntryLevels?: ReadonlyMap<string, number> | null;
 }): LiveLevelCapView {
   const {
-    milestones,
+    milestones: allMilestones,
     progress,
     override,
     rule,
+    scope = "all_major",
     ruleSource,
     party,
     inBattle,
     battleTrainerIds = null,
     battleEntryLevels = null,
   } = params;
+  const milestones = filterMilestonesForScope(allMilestones, scope);
 
   const choices: LevelCapMilestoneChoice[] = milestones.map((m) => ({
     id: m.id,

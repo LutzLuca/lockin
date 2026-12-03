@@ -76,6 +76,9 @@ export type DupesMode = Schema.Schema.Type<typeof DupesModeSchema>;
 export const ShinyClauseSchema = Schema.Literals(["off", "route_alternative", "joker"]);
 export type ShinyClause = Schema.Schema.Type<typeof ShinyClauseSchema>;
 
+export const LevelCapScopeSchema = Schema.Literals(["all_major", "gyms_and_league"]);
+export type LevelCapScope = Schema.Schema.Type<typeof LevelCapScopeSchema>;
+
 export const InBattleItemsRuleSchema = Schema.Literals(["none", "mirror_opponent", "unlimited"]);
 export type InBattleItemsRule = Schema.Schema.Type<typeof InBattleItemsRuleSchema>;
 
@@ -95,6 +98,7 @@ export const RunRulesSchema = Schema.Struct({
   ),
   shinyClause: ShinyClauseSchema,
   levelCapRule: LevelCapRuleSchema,
+  levelCapScope: LevelCapScopeSchema,
   battleStyleSet: Schema.Boolean,
   inBattleItems: InBattleItemsRuleSchema,
   eliteFourOutOfBattleItemCap: Schema.NullOr(
@@ -125,6 +129,7 @@ export const PartialRunRulesSchema = Schema.Struct({
   ),
   shinyClause: Schema.optionalKey(ShinyClauseSchema),
   levelCapRule: Schema.optionalKey(LevelCapRuleSchema),
+  levelCapScope: Schema.optionalKey(LevelCapScopeSchema),
   battleStyleSet: Schema.optionalKey(Schema.Boolean),
   inBattleItems: Schema.optionalKey(InBattleItemsRuleSchema),
   eliteFourOutOfBattleItemCap: Schema.optionalKey(
@@ -151,6 +156,7 @@ export const DEFAULT_RUN_RULES: RunRules = {
   maxFossils: 1,
   shinyClause: "joker",
   levelCapRule: LEVEL_CAP_RULE_ADJUSTED_HARDCORE,
+  levelCapScope: "all_major",
   battleStyleSet: true,
   inBattleItems: "mirror_opponent",
   eliteFourOutOfBattleItemCap: 15,
@@ -176,6 +182,7 @@ export function normalizeRunRules(partial?: Partial<RunRules> | null): RunRules 
       partial.maxFossils !== undefined ? partial.maxFossils : DEFAULT_RUN_RULES.maxFossils,
     shinyClause: partial.shinyClause ?? DEFAULT_RUN_RULES.shinyClause,
     levelCapRule: partial.levelCapRule ?? DEFAULT_RUN_RULES.levelCapRule,
+    levelCapScope: partial.levelCapScope ?? DEFAULT_RUN_RULES.levelCapScope,
     battleStyleSet: partial.battleStyleSet ?? DEFAULT_RUN_RULES.battleStyleSet,
     inBattleItems: partial.inBattleItems ?? DEFAULT_RUN_RULES.inBattleItems,
     eliteFourOutOfBattleItemCap:
@@ -208,7 +215,8 @@ export function formatRunRulesSummaryParts(
   }
 
   if (r.levelCapRule.kind !== "none") {
-    parts.push(`Cap: ${formatLevelCapRuleLabel(r.levelCapRule)}`);
+    const scopeSuffix = r.levelCapScope === "gyms_and_league" ? " (Gyms)" : "";
+    parts.push(`Cap: ${formatLevelCapRuleLabel(r.levelCapRule)}${scopeSuffix}`);
   } else {
     parts.push("No Cap");
   }

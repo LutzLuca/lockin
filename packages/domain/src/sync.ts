@@ -15,6 +15,7 @@ import {
   DupesModeSchema,
   InBattleItemsRuleSchema,
   LevelCapRuleSchema,
+  LevelCapScopeSchema,
   NonEmptyStringSchema,
   RuleApplyModeSchema,
   ShinyClauseSchema,
@@ -57,6 +58,7 @@ export const SoulLinkRulesSchema = Schema.Struct({
   shinyClause: Schema.optionalKey(ShinyClauseSchema),
   starterRareCandies: Schema.optionalKey(Schema.Boolean),
   levelCapRule: Schema.optionalKey(LevelCapRuleSchema),
+  levelCapScope: Schema.optionalKey(LevelCapScopeSchema),
   battleStyleSet: Schema.optionalKey(Schema.Boolean),
   inBattleItems: Schema.optionalKey(InBattleItemsRuleSchema),
   eliteFourOutOfBattleItemCap: Schema.optionalKey(

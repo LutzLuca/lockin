@@ -5,6 +5,7 @@ import {
   type DupesMode,
   type InBattleItemsRule,
   type LevelCapRule,
+  type LevelCapScope,
   type RuleApplyMode,
   type RulePresetRecord,
   type RunRules,
@@ -446,6 +447,34 @@ export function RulesModal({
                 ))}
               </select>
             </div>
+
+            {draft.levelCapRule.kind !== "none" && (
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="font-medium text-slate-200">Level Cap Milestones</div>
+                  <div className="text-[11px] text-slate-500">
+                    Choose whether Rivals &amp; Evil Team bosses enforce intermediate caps.
+                  </div>
+                </div>
+                <select
+                  aria-label="Level cap milestones"
+                  value={draft.levelCapScope}
+                  onChange={(e) => {
+                    const next: LevelCapScope =
+                      e.target.value === "gyms_and_league" ? "gyms_and_league" : "all_major";
+                    updateDraft("levelCapScope", next);
+                  }}
+                  className="rounded border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs text-white"
+                >
+                  <option value="all_major">
+                    All Major Fights (Gyms, Rivals, Bosses &amp; League)
+                  </option>
+                  <option value="gyms_and_league">
+                    Gyms &amp; League Only (Arenas + E4/Champ)
+                  </option>
+                </select>
+              </div>
+            )}
 
             <label className="flex items-center gap-2 text-slate-200">
               <input
