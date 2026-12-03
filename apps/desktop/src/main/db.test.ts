@@ -1,7 +1,7 @@
 import { SqliteClient } from "@effect/sql-sqlite-node";
 import { describe, expect, it } from "@effect/vitest";
 import { DEFAULT_RUN_RULES } from "@lockin/domain";
-import { Effect, Layer } from "effect";
+import { Effect, Exit, Layer } from "effect";
 import { LockinDb } from "./db.ts";
 
 const TestDbLayer = LockinDb.layer.pipe(
@@ -194,6 +194,42 @@ describe("LockinDb (Effect SqlSchema)", () => {
         expect(debugMons[0]?.instanceKey).toBe("deadbeef:00010002:std");
         yield* db.deleteAttemptDebugPokemon("att-1", "deadbeef:00010002:std");
         expect(yield* db.listAttemptDebugPokemon("att-1")).toHaveLength(0);
+
+        // Linking a new challenge to a missing sync room must fail atomically without creating orphan rows.
+        const orphanExit = yield* Effect.exit(
+          db.createChallengeWithFirstAttempt(
+            {
+              id: "ch-orphan",
+              name: "Orphan",
+              mode: "soul_link",
+              gameId: "firered",
+              gameCode: "BPRD",
+              system: "gba",
+              language: "de",
+              baseRomPath: "C:\\ROMs\\firered.gba",
+              baseRomSha256: "abc123",
+              presetPath: null,
+              rules: { ...DEFAULT_RUN_RULES },
+              createdAtMs: now,
+              updatedAtMs: now,
+            },
+            {
+              id: "att-orphan",
+              challengeId: "ch-orphan",
+              status: "active",
+              attemptDir: "C:\\Data\\ch-orphan\\att-1",
+              romPath: "C:\\Data\\ch-orphan\\att-1\\rom.gba",
+              romSha256: "abc123",
+              randomized: false,
+              randomizerSeed: null,
+              createdAtMs: now,
+              updatedAtMs: now,
+            },
+            { linkSyncRoomId: "non-existent-room" },
+          ),
+        );
+        expect(Exit.isFailure(orphanExit)).toBe(true);
+        expect(yield* db.getChallengeById("ch-orphan")).toBeNull();
       }).pipe(Effect.provide(TestDbLayer)),
   );
 });

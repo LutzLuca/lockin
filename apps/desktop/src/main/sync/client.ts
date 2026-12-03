@@ -180,6 +180,7 @@ export interface RoomConnectionCallbacks {
     readonly bindings: readonly MemberRunBinding[];
   }) => Promise<void>;
   readonly onApplyLogEntries: (entries: readonly RoomLogEntry[]) => Promise<ApplyLogEntriesResult>;
+  readonly onCatchUpStarted?: () => void;
   readonly onCatchUpFinished: () => Promise<void>;
   readonly onPushAck: (params: {
     readonly runNumber: number;
@@ -659,6 +660,7 @@ export class SoulLinkRoomConnection {
           if (!this.#isActiveGeneration(gen)) return;
           if (applied.hasGap) {
             this.#catchingUp = true;
+            this.#callbacks.onCatchUpStarted?.();
             this.#send({ type: "sync_pull", sinceServerSeq: applied.appliedServerSeq });
           } else if (applied.localBindingUpdated) {
             this.notifyLocalEventsAppended();

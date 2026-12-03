@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { copyFile, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, open, rm, stat, writeFile } from "node:fs/promises";
 import { basename, extname, join } from "node:path";
 import { SqliteClient } from "@effect/sql-sqlite-node";
 import {
@@ -837,33 +837,46 @@ export class LockinService {
   }
 
   async #readPresetFileForSetup(presetPath: string): Promise<RoomPresetPayload> {
-    const info = await stat(presetPath);
-    if (!info.isFile()) {
-      throw new Error("Selected .rnqs preset path is not a file.");
+    const fh = await open(presetPath, "r");
+    try {
+      const info = await fh.stat();
+      if (!info.isFile()) {
+        throw new Error("Selected .rnqs preset path is not a file.");
+      }
+      if (info.size === 0) {
+        throw new Error("Selected .rnqs preset file is empty.");
+      }
+      if (info.size > MAX_PRESET_DECODED_BYTES) {
+        throw new Error(
+          `Randomizer preset file is too large (${info.size} bytes; max ${MAX_PRESET_DECODED_BYTES} bytes).`,
+        );
+      }
+      const maxBuf = Buffer.alloc(MAX_PRESET_DECODED_BYTES + 1);
+      const readAll = async (offset: number): Promise<number> => {
+        if (offset >= maxBuf.length) return offset;
+        const { bytesRead } = await fh.read(maxBuf, offset, maxBuf.length - offset, offset);
+        if (bytesRead === 0) return offset;
+        return readAll(offset + bytesRead);
+      };
+      const totalRead = await readAll(0);
+      if (totalRead === 0) {
+        throw new Error("Selected .rnqs preset file is empty.");
+      }
+      if (totalRead > MAX_PRESET_DECODED_BYTES) {
+        throw new Error(
+          `Randomizer preset file exceeds maximum size of ${MAX_PRESET_DECODED_BYTES} bytes.`,
+        );
+      }
+      const bytes = maxBuf.subarray(0, totalRead);
+      const sha256 = createHash("sha256").update(bytes).digest("hex");
+      return {
+        fileName: basename(presetPath),
+        sha256,
+        bytesBase64: bytes.toString("base64"),
+      };
+    } finally {
+      await fh.close();
     }
-    if (info.size === 0) {
-      throw new Error("Selected .rnqs preset file is empty.");
-    }
-    if (info.size > MAX_PRESET_DECODED_BYTES) {
-      throw new Error(
-        `Randomizer preset file is too large (${info.size} bytes; max ${MAX_PRESET_DECODED_BYTES} bytes).`,
-      );
-    }
-    const bytes = await readFile(presetPath);
-    if (bytes.byteLength === 0) {
-      throw new Error("Selected .rnqs preset file is empty.");
-    }
-    if (bytes.byteLength > MAX_PRESET_DECODED_BYTES) {
-      throw new Error(
-        `Randomizer preset file is too large (${bytes.byteLength} bytes; max ${MAX_PRESET_DECODED_BYTES} bytes).`,
-      );
-    }
-    const sha256 = createHash("sha256").update(bytes).digest("hex");
-    return {
-      fileName: basename(presetPath),
-      sha256,
-      bytesBase64: bytes.toString("base64"),
-    };
   }
 
   async #provisionRoomRun(
@@ -928,19 +941,21 @@ export class LockinService {
       throw new Error(`Linked challenge not found: ${challengeId}`);
     }
 
-    // If the original base ROM was moved or deleted, recover it automatically from ROM Library.
+    // If the original base ROM was moved or deleted, recover an exact SHA-256 match from ROM Library.
     const currentBaseOk = await this.inspectRom(challenge.baseRomPath)
       .then((info) => info.sha256 === challenge.baseRomSha256)
       .catch(() => false);
     if (!currentBaseOk) {
       const romLibrary = await this.listRomLibrary();
-      const relocated = matchRomInLibrary(romLibrary, {
-        gameId: challenge.gameId,
-        preferredSha256: challenge.baseRomSha256,
-      });
+      const relocated = romLibrary.find(
+        (entry) =>
+          entry.available &&
+          entry.memoryProfile !== null &&
+          entry.sha256 === challenge.baseRomSha256,
+      );
       if (!relocated) {
         throw new Error(
-          `Base ROM at "${challenge.baseRomPath}" is unavailable and no matching ROM was found in ROM Library. Add it and click Retry.`,
+          `Base ROM at "${challenge.baseRomPath}" is unavailable or modified and no exact SHA-256 match was found in ROM Library. Re-add the original ROM and click Retry.`,
         );
       }
       await this.#runDb((db) =>

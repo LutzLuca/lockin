@@ -100,9 +100,9 @@ export async function refreshRomLibrary(
       }
     }),
   );
-  const remainingIds = new Set((await store.listRecords()).map((r) => r.id));
+  const remainingKeys = new Set((await store.listRecords()).map((r) => `${r.id}\0${r.filePath}`));
   return entries
-    .filter((entry) => remainingIds.has(entry.id))
+    .filter((entry) => remainingKeys.has(`${entry.id}\0${entry.filePath}`))
     .toSorted((a, b) => {
       if (a.available !== b.available) return a.available ? -1 : 1;
       return a.gameId.localeCompare(b.gameId) || a.filePath.localeCompare(b.filePath);

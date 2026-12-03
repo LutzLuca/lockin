@@ -790,7 +790,7 @@ export class SoulLinkManager {
 
   promoteRoom(input: PromoteSyncRoomInput): Promise<SoulLinkRoomSnapshot> {
     return this.#mutateRoom(input.roomId, async (rt, room) => {
-      await this.#refreshLobbyEnvironmentCache();
+      this.#lobbyEnv = await this.#getLocalLobbyEnvironment();
       const check = evaluateLocalLobbyState(room, this.#lobbyEnv);
       if (check.lobbyState?.readiness !== "ready") {
         await this.recomputeAllSnapshots();
@@ -942,6 +942,9 @@ export class SoulLinkManager {
             runtime.historyVersion += 1;
             this.#scheduleRecompute();
             return res;
+          },
+          onCatchUpStarted: () => {
+            runtime.catchUpCompleted = false;
           },
           onCatchUpFinished: async () => {
             runtime.failedProvisionKeys.clear();

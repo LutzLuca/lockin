@@ -59,7 +59,7 @@ function makeMemoryStore(): RomLibraryStore {
     },
     updateRecordIfExists: async (row) => {
       for (const [key, value] of rows.entries()) {
-        if (value.id === row.id) {
+        if (value.id === row.id && value.filePath === row.filePath) {
           rows.set(key, row);
           return;
         }

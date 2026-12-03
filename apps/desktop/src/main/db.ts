@@ -1193,7 +1193,12 @@ const makeLockinDb = Effect.gen(function* () {
         if (options?.linkSyncRoomId) {
           const roomOpt = yield* selectSyncRoomById(options.linkSyncRoomId);
           const room = Option.getOrNull(roomOpt);
-          if (room?.challengeId) {
+          if (!room) {
+            return yield* Effect.fail(
+              new Error(`Sync room ${options.linkSyncRoomId} no longer exists.`),
+            );
+          }
+          if (room.challengeId) {
             return yield* Effect.fail(
               new Error(`Sync room ${options.linkSyncRoomId} is already linked to a challenge.`),
             );
@@ -1749,7 +1754,7 @@ const makeLockinDb = Effect.gen(function* () {
           revision = ${row.revision},
           language = ${row.language},
           updated_at_ms = ${row.updatedAtMs}
-      WHERE id = ${row.id}
+      WHERE id = ${row.id} AND file_path = ${row.filePath}
     `.pipe(Effect.asVoid);
 
   const deleteRomLibraryRecord = (id: string) =>
