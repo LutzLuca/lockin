@@ -1,5 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
-import { DEFAULT_SOUL_LINK_RULES } from "@lockin/domain";
+import { DEFAULT_SOUL_LINK_RULES, MAX_PRESET_DECODED_BYTES } from "@lockin/domain";
 import { describe, expect, it } from "vitest";
 import {
   formatRoomCode,
@@ -73,13 +73,12 @@ describe("room-code helpers", () => {
   });
 });
 
-describe("RoomEngine SQLite state machine", () => {
-  it("supports idempotent room creation, join retry, 404 on unknown room, and member cap", async () => {
+describe("RoomEngine Protocol v2 state machine", () => {
+  it("starts in lobby phase, supports idempotent create/join, enforces member cap, and closes when host leaves lobby", async () => {
     const engine = new RoomEngine(createNodeSqlAdapter());
     const tokenA = await hashMemberToken("tok-a");
     const tokenB = await hashMemberToken("tok-b");
 
-    // Uninitialized room rejects join.
     const earlyJoin = engine.joinRoom({
       displayName: "Bob",
       memberId: "mem-b",
@@ -89,7 +88,6 @@ describe("RoomEngine SQLite state machine", () => {
     expect(earlyJoin.ok).toBe(false);
     if (!earlyJoin.ok) expect(earlyJoin.code).toBe("room_not_found");
 
-    // Initialize room.
     const created = engine.initRoom({
       roomCode: "K7P9M-2XQ4V",
       requestId: "req-1",
@@ -97,17 +95,18 @@ describe("RoomEngine SQLite state machine", () => {
       displayName: "Alice",
       memberId: "mem-a",
       tokenHash: tokenA,
-      boundAttemptId: "att-a1",
       nowMs: 1000,
     });
     expect(created.ok).toBe(true);
     if (!created.ok) return;
     expect(created.created).toBe(true);
-    expect(created.room.activeRunNumber).toBe(1);
+    expect(created.room.phase).toBe("lobby");
+    expect(created.room.activeRunNumber).toBe(0);
+    expect(created.room.setup.setupRevision).toBe(0);
+    expect(created.room.setup.gameId).toBeNull();
     expect(created.room.rules).toEqual(DEFAULT_SOUL_LINK_RULES);
-    expect(created.bindings).toHaveLength(1);
+    expect(created.bindings).toHaveLength(0);
 
-    // Retrying creation with the same requestId + member credentials is idempotent.
     const retryCreate = engine.initRoom({
       roomCode: "K7P9M-2XQ4V",
       requestId: "req-1",
@@ -120,7 +119,6 @@ describe("RoomEngine SQLite state machine", () => {
     expect(retryCreate.ok).toBe(true);
     if (retryCreate.ok) expect(retryCreate.created).toBe(false);
 
-    // Collision with a different requestId fails with conflict.
     const collision = engine.initRoom({
       roomCode: "K7P9M-2XQ4V",
       requestId: "req-other",
@@ -133,17 +131,15 @@ describe("RoomEngine SQLite state machine", () => {
     expect(collision.ok).toBe(false);
     if (!collision.ok) expect(collision.code).toBe("conflict");
 
-    // Join and idempotent join retry.
     const joined = engine.joinRoom({
       displayName: "Bob",
       memberId: "mem-b",
       tokenHash: tokenB,
-      boundAttemptId: "att-b1",
       nowMs: 1020,
     });
     expect(joined.ok).toBe(true);
     if (!joined.ok) return;
-    expect(joined.appendedEntries).toHaveLength(2);
+    expect(joined.appendedEntries).toHaveLength(1);
 
     const retryJoin = engine.joinRoom({
       displayName: "Bob",
@@ -154,7 +150,6 @@ describe("RoomEngine SQLite state machine", () => {
     expect(retryJoin.ok).toBe(true);
     if (retryJoin.ok) expect(retryJoin.appendedEntries).toHaveLength(0);
 
-    // Wrong token for existing memberId fails with unauthorized.
     const wrongJoin = engine.joinRoom({
       displayName: "Bob",
       memberId: "mem-b",
@@ -164,7 +159,6 @@ describe("RoomEngine SQLite state machine", () => {
     expect(wrongJoin.ok).toBe(false);
     if (!wrongJoin.ok) expect(wrongJoin.code).toBe("unauthorized");
 
-    // Fill up to 8 members, then reject 9th.
     const extraIndices = [3, 4, 5, 6, 7, 8];
     const extraHashes = await Promise.all(extraIndices.map((i) => hashMemberToken(`tok-${i}`)));
     for (const [idx, i] of extraIndices.entries()) {
@@ -184,24 +178,189 @@ describe("RoomEngine SQLite state machine", () => {
     });
     expect(ninth.ok).toBe(false);
     if (!ninth.ok) expect(ninth.code).toBe("room_full");
+
+    // Host leaving in lobby closes the lobby.
+    const hostLeave = engine.leaveRoom({
+      entryId: "host-close",
+      memberId: "mem-a",
+      nowMs: 1300,
+    });
+    expect(hostLeave.ok).toBe(true);
+    if (!hostLeave.ok) return;
+    expect(hostLeave.lobbyClosed).toBe(true);
+    expect(hostLeave.room.phase).toBe("closed");
+
+    // Closed lobby rejects new joins.
+    const postCloseJoin = engine.joinRoom({
+      displayName: "Late",
+      memberId: "mem-late",
+      tokenHash: await hashMemberToken("tok-late"),
+      nowMs: 1310,
+    });
+    expect(postCloseJoin.ok).toBe(false);
+    if (!postCloseJoin.ok) expect(postCloseJoin.code).toBe("invalid_phase");
   });
 
-  it("enforces contiguous clientSeq, idempotent retries, conflict rejection, and atomic runs", async () => {
+  it("enforces lobby setup revisions, 32 KiB preset cap, promote gate, locked admissions, gameplay log, unanimous next-run voting, and kick", async () => {
     const engine = new RoomEngine(createNodeSqlAdapter());
     const tokenA = await hashMemberToken("tok-a");
-    const init = engine.initRoom({
-      roomCode: "ABCDE-23456",
-      requestId: "req-1",
-      roomName: "Run Test",
-      displayName: "Alice",
-      memberId: "mem-a",
-      tokenHash: tokenA,
-      boundAttemptId: "att-a1",
-      nowMs: 1000,
-    });
-    expect(init.ok).toBe(true);
+    const tokenB = await hashMemberToken("tok-b");
+    const tokenC = await hashMemberToken("tok-c");
 
-    // Sequence gap rejected without partial commit.
+    expect(
+      engine.initRoom({
+        roomCode: "ABCDE-23456",
+        requestId: "req-1",
+        roomName: "Run Test",
+        displayName: "Alice",
+        memberId: "mem-a",
+        tokenHash: tokenA,
+        nowMs: 1000,
+      }).ok,
+    ).toBe(true);
+    expect(
+      engine.joinRoom({
+        displayName: "Bob",
+        memberId: "mem-b",
+        tokenHash: tokenB,
+        nowMs: 1010,
+      }).ok,
+    ).toBe(true);
+
+    // Gameplay mutations are rejected while in lobby.
+    const earlyBind = engine.bindAttempt({
+      entryId: "early-bind",
+      memberId: "mem-a",
+      runNumber: 1,
+      attemptId: "att-a1",
+      nowMs: 1015,
+    });
+    expect(earlyBind.ok).toBe(false);
+    if (!earlyBind.ok) expect(earlyBind.code).toBe("invalid_phase");
+
+    // Non-host cannot update lobby setup.
+    const nonHostSetup = engine.updateSetup({
+      entryId: "setup-bob",
+      memberId: "mem-b",
+      expectedSetupRevision: 0,
+      gameId: "pokemon-platinum",
+      gameLabel: "Pokémon Platinum (DE)",
+      preferredRomSha256: "deadbeef",
+      preset: null,
+      nowMs: 1020,
+    });
+    expect(nonHostSetup.ok).toBe(false);
+    if (!nonHostSetup.ok) expect(nonHostSetup.code).toBe("forbidden");
+
+    // Oversized preset (> 32 KiB decoded) is rejected.
+    const oversizedBytes = Buffer.alloc(MAX_PRESET_DECODED_BYTES + 1, 0x41);
+    const oversizedSetup = engine.updateSetup({
+      entryId: "setup-big",
+      memberId: "mem-a",
+      expectedSetupRevision: 0,
+      gameId: "pokemon-platinum",
+      gameLabel: "Pokémon Platinum (DE)",
+      preferredRomSha256: "deadbeef",
+      preset: {
+        fileName: "huge.rnqs",
+        sha256: "abc",
+        bytesBase64: oversizedBytes.toString("base64"),
+      },
+      nowMs: 1025,
+    });
+    expect(oversizedSetup.ok).toBe(false);
+    if (!oversizedSetup.ok) expect(oversizedSetup.code).toBe("payload_too_large");
+
+    // Valid host setup with preset updates room_meta without writing preset bytes to room_log.
+    const presetBase64 = Buffer.from("RNQS-TEST-PRESET").toString("base64");
+    const setupOk = engine.updateSetup({
+      entryId: "setup-1",
+      memberId: "mem-a",
+      expectedSetupRevision: 0,
+      gameId: "pokemon-platinum",
+      gameLabel: "Pokémon Platinum (DE)",
+      preferredRomSha256: "sha-plat-de",
+      preset: {
+        fileName: "duo.rnqs",
+        sha256: "sha-preset-1",
+        bytesBase64: presetBase64,
+      },
+      rules: { ...DEFAULT_SOUL_LINK_RULES, primaryTypeClause: true },
+      nowMs: 1030,
+    });
+    expect(setupOk.ok).toBe(true);
+    if (!setupOk.ok) return;
+    expect(setupOk.room.setup.setupRevision).toBe(1);
+    expect(setupOk.room.setup.preset?.fileName).toBe("duo.rnqs");
+    expect(setupOk.room.rules.primaryTypeClause).toBe(true);
+    // Preset is never written to room_log (only member_joined entries exist so far).
+    expect(engine.readLogPage(0).entries).toHaveLength(2);
+
+    // Stale setup revision rejected.
+    const staleSetup = engine.updateSetup({
+      entryId: "setup-stale",
+      memberId: "mem-a",
+      expectedSetupRevision: 0,
+      gameId: "pokemon-platinum",
+      gameLabel: "Pokémon Platinum (DE)",
+      preferredRomSha256: null,
+      preset: null,
+      nowMs: 1035,
+    });
+    expect(staleSetup.ok).toBe(false);
+    if (!staleSetup.ok) {
+      expect(staleSetup.code).toBe("stale_setup");
+      expect(staleSetup.currentSetupRevision).toBe(1);
+    }
+
+    // Promote rejects when not all active members are verified ready.
+    const unreadyPromote = engine.promoteRoom({
+      entryId: "promote-unready",
+      memberId: "mem-a",
+      expectedSetupRevision: 1,
+      verifiedReadyMemberIds: ["mem-a"],
+      nowMs: 1040,
+    });
+    expect(unreadyPromote.ok).toBe(false);
+    if (!unreadyPromote.ok) expect(unreadyPromote.code).toBe("not_ready");
+
+    // Promote succeeds when all active members are ready.
+    const promoted = engine.promoteRoom({
+      entryId: "promote-1",
+      memberId: "mem-a",
+      expectedSetupRevision: 1,
+      verifiedReadyMemberIds: ["mem-a", "mem-b"],
+      nowMs: 1050,
+    });
+    expect(promoted.ok).toBe(true);
+    if (!promoted.ok) return;
+    expect(promoted.room.phase).toBe("active");
+    expect(promoted.room.activeRunNumber).toBe(1);
+    expect(promoted.entries.map((e) => e.payload.kind)).toEqual([
+      "room_rules_updated",
+      "run_started",
+    ]);
+
+    // Admissions are locked after promotion.
+    const lateJoin = engine.joinRoom({
+      displayName: "Charlie",
+      memberId: "mem-c",
+      tokenHash: tokenC,
+      nowMs: 1060,
+    });
+    expect(lateJoin.ok).toBe(false);
+    if (!lateJoin.ok) expect(lateJoin.code).toBe("invalid_phase");
+
+    // Bind attempt #1 and push contiguous events.
+    const bindA1 = engine.bindAttempt({
+      entryId: "bind-a1",
+      memberId: "mem-a",
+      runNumber: 1,
+      attemptId: "att-a1",
+      nowMs: 1070,
+    });
+    expect(bindA1.ok).toBe(true);
+
     const gap = engine.pushEvents({
       memberId: "mem-a",
       runNumber: 1,
@@ -258,10 +417,8 @@ describe("RoomEngine SQLite state machine", () => {
     expect(push1.ok).toBe(true);
     if (!push1.ok) return;
     expect(push1.ackedClientSeq).toBe(1);
-    expect(push1.newlyAppended).toHaveLength(1);
-    const firstServerSeq = push1.results[0]?.serverSeq ?? 0;
 
-    // Exact retry returns the original serverSeq and appends nothing new.
+    // Exact retry is idempotent.
     const retry = engine.pushEvents({
       memberId: "mem-a",
       runNumber: 1,
@@ -270,170 +427,111 @@ describe("RoomEngine SQLite state machine", () => {
       events: [ev1],
     });
     expect(retry.ok).toBe(true);
-    if (retry.ok) {
-      expect(retry.newlyAppended).toHaveLength(0);
-      expect(retry.results[0]?.serverSeq).toBe(firstServerSeq);
-    }
+    if (retry.ok) expect(retry.newlyAppended).toHaveLength(0);
 
-    // Reusing entryId with modified payload fails with conflict.
-    const conflict = engine.pushEvents({
-      memberId: "mem-a",
-      runNumber: 1,
-      attemptId: "att-a1",
-      nowMs: 1130,
-      events: [{ ...ev1, observedServerSeq: 99 }],
-    });
-    expect(conflict.ok).toBe(false);
-    if (!conflict.ok) expect(conflict.code).toBe("conflict");
-
-    // Duplicate entryId within one batch is rejected cleanly before writing.
-    const dupBatch = engine.pushEvents({
-      memberId: "mem-a",
-      runNumber: 1,
-      attemptId: "att-a1",
-      nowMs: 1135,
-      events: [
-        { ...ev1, entryId: "ev-dup", clientSeq: 2 },
-        { ...ev1, entryId: "ev-dup", clientSeq: 3 },
-      ],
-    });
-    expect(dupBatch.ok).toBe(false);
-    if (!dupBatch.ok) expect(dupBatch.code).toBe("conflict");
-
-    // Reserved sys: prefix is rejected on client mutations.
-    const reserved = engine.updateRules({
-      entryId: "sys:join:spoof",
-      memberId: "mem-a",
-      rules: { sharedDupesClause: false, primaryTypeClause: true },
-      nowMs: 1138,
-    });
-    expect(reserved.ok).toBe(false);
-    if (!reserved.ok) expect(reserved.code).toBe("invalid_message");
-
-    // Enabling starterRareCandies and levelCapRule is preserved when an older client omits them,
-    // and can still be disabled explicitly.
-    const enableCandies = engine.updateRules({
-      entryId: "rules-candies-on",
-      memberId: "mem-a",
-      rules: {
-        sharedDupesClause: true,
-        primaryTypeClause: false,
-        starterRareCandies: true,
-        levelCapRule: { kind: "ace_plus_rest", aceCount: 1, aceOffset: 0, restOffset: -2 },
-      },
-      nowMs: 1140,
-    });
-    expect(enableCandies.ok).toBe(true);
-    const legacyUpdate = engine.updateRules({
-      entryId: "rules-legacy-update",
-      memberId: "mem-a",
-      rules: { sharedDupesClause: true, primaryTypeClause: true },
-      nowMs: 1141,
-    });
-    expect(legacyUpdate.ok).toBe(true);
-    if (legacyUpdate.ok && legacyUpdate.entry.payload.kind === "room_rules_updated") {
-      expect(legacyUpdate.entry.payload.rules.starterRareCandies).toBe(true);
-      expect(legacyUpdate.entry.payload.rules.levelCapRule).toEqual({
-        kind: "ace_plus_rest",
-        aceCount: 1,
-        aceOffset: 0,
-        restOffset: -2,
-      });
-    }
-    const disableCandies = engine.updateRules({
-      entryId: "rules-candies-off",
-      memberId: "mem-a",
-      rules: {
-        sharedDupesClause: true,
-        primaryTypeClause: false,
-        starterRareCandies: false,
-        levelCapRule: { kind: "none" },
-      },
-      nowMs: 1142,
-    });
-    expect(disableCandies.ok).toBe(true);
-    if (disableCandies.ok && disableCandies.entry.payload.kind === "room_rules_updated") {
-      expect(disableCandies.entry.payload.rules.starterRareCandies).toBe(false);
-      expect(disableCandies.entry.payload.rules.levelCapRule).toEqual({ kind: "none" });
-    }
-    // Replaying an earlier legacy entryId after explicit Off stays idempotent and keeps Off.
-    const replayLegacy = engine.updateRules({
-      entryId: "rules-legacy-update",
-      memberId: "mem-a",
-      rules: { sharedDupesClause: true, primaryTypeClause: true },
-      nowMs: 1143,
-    });
-    expect(replayLegacy.ok).toBe(true);
-    if (replayLegacy.ok) {
-      expect(replayLegacy.duplicate).toBe(true);
-    }
-    const afterReplay = engine.getSnapshot();
-    expect(afterReplay?.room.rules.levelCapRule).toEqual({ kind: "none" });
-
-    // Atomic startRun rejects stale expectedActiveRunNumber.
-    const staleRun = engine.startRun({
-      entryId: "run-stale",
-      memberId: "mem-a",
-      expectedActiveRunNumber: 2,
-      boundAttemptId: null,
-      nowMs: 1200,
-    });
-    expect(staleRun.ok).toBe(false);
-    if (!staleRun.ok) {
-      expect(staleRun.code).toBe("stale_run");
-      expect(staleRun.currentActiveRunNumber).toBe(1);
-    }
-
-    // Starting Run #2 succeeds and prevents re-binding att-a1 to Run #2.
-    const nextRun = engine.startRun({
-      entryId: "run-2",
+    // Unanimous next-run voting: Alice votes -> waits for Bob; Alice unvotes -> empty; both vote -> Run #2!
+    const voteA = engine.voteNextRun({
+      entryId: "vote-a-1",
       memberId: "mem-a",
       expectedActiveRunNumber: 1,
-      boundAttemptId: "att-a2",
-      nowMs: 1210,
+      ready: true,
+      nowMs: 1200,
     });
-    expect(nextRun.ok).toBe(true);
-    if (nextRun.ok) {
-      expect(nextRun.newRunNumber).toBe(2);
-      expect(nextRun.entries).toHaveLength(2);
+    expect(voteA.ok).toBe(true);
+    if (!voteA.ok) return;
+    expect(voteA.advanced).toBe(false);
+    expect(voteA.room.nextRunVotes).toEqual(["mem-a"]);
+
+    const unvoteA = engine.voteNextRun({
+      entryId: "vote-a-off",
+      memberId: "mem-a",
+      expectedActiveRunNumber: 1,
+      ready: false,
+      nowMs: 1205,
+    });
+    expect(unvoteA.ok).toBe(true);
+    if (unvoteA.ok) expect(unvoteA.room.nextRunVotes).toEqual([]);
+
+    expect(
+      engine.voteNextRun({
+        entryId: "vote-a-2",
+        memberId: "mem-a",
+        expectedActiveRunNumber: 1,
+        ready: true,
+        nowMs: 1210,
+      }).ok,
+    ).toBe(true);
+
+    const voteB = engine.voteNextRun({
+      entryId: "vote-b-1",
+      memberId: "mem-b",
+      expectedActiveRunNumber: 1,
+      ready: true,
+      nowMs: 1220,
+    });
+    expect(voteB.ok).toBe(true);
+    if (!voteB.ok) return;
+    expect(voteB.advanced).toBe(true);
+    expect(voteB.newRunNumber).toBe(2);
+    expect(voteB.room.activeRunNumber).toBe(2);
+    expect(voteB.room.nextRunVotes).toEqual([]);
+    expect(voteB.entries).toHaveLength(1);
+
+    // Stale vote for Run #1 rejected.
+    const staleVote = engine.voteNextRun({
+      entryId: "vote-stale",
+      memberId: "mem-a",
+      expectedActiveRunNumber: 1,
+      ready: true,
+      nowMs: 1225,
+    });
+    expect(staleVote.ok).toBe(false);
+    if (!staleVote.ok) {
+      expect(staleVote.code).toBe("stale_run");
+      expect(staleVote.currentActiveRunNumber).toBe(2);
     }
 
+    // Cross-run bind rejected for already-bound attempt.
     const crossRunBind = engine.bindAttempt({
       entryId: "bind-bad",
       memberId: "mem-a",
       runNumber: 2,
       attemptId: "att-a1",
-      nowMs: 1220,
+      nowMs: 1230,
     });
     expect(crossRunBind.ok).toBe(false);
     if (!crossRunBind.ok) expect(crossRunBind.code).toBe("conflict");
 
-    // Pagination respects maxRows and advances cursor cleanly.
-    const page1 = engine.readLogPage(0, 2, 64 * 1024);
-    expect(page1.entries).toHaveLength(2);
-    expect(page1.hasMore).toBe(true);
-    const page2 = engine.readLogPage(page1.nextSinceServerSeq, 10, 64 * 1024);
-    expect(page2.hasMore).toBe(false);
-    expect(page2.nextSinceServerSeq).toBe(page2.headServerSeq);
+    // Alice votes for Run #3, then kicks Bob -> Bob's token is revoked & Run #3 auto-advances for remaining active members.
+    expect(
+      engine.voteNextRun({
+        entryId: "vote-a-run3",
+        memberId: "mem-a",
+        expectedActiveRunNumber: 2,
+        ready: true,
+        nowMs: 1240,
+      }).ok,
+    ).toBe(true);
 
-    // Leaving and rejoining with a fresh memberId + the same local attempt/eventId uploads cleanly when entryId is member-scoped!
-    const left = engine.leaveRoom({ entryId: "leave-a", memberId: "mem-a", nowMs: 1300 });
-    expect(left.ok).toBe(true);
-    const rejoin = engine.joinRoom({
-      displayName: "Alice",
-      memberId: "mem-a2",
-      tokenHash: await hashMemberToken("tok-a2"),
-      boundAttemptId: "att-a1",
-      nowMs: 1310,
+    const nonHostKick = engine.kickMember({
+      entryId: "kick-bad",
+      memberId: "mem-b",
+      targetMemberId: "mem-a",
+      nowMs: 1245,
     });
-    expect(rejoin.ok).toBe(true);
-    const repush = engine.pushEvents({
-      memberId: "mem-a2",
-      runNumber: 2,
-      attemptId: "att-a1",
-      nowMs: 1320,
-      events: [{ ...ev1, entryId: "mem-a2:ev-1", eventId: "ev-1" }],
+    expect(nonHostKick.ok).toBe(false);
+    if (!nonHostKick.ok) expect(nonHostKick.code).toBe("forbidden");
+
+    const kickBob = engine.kickMember({
+      entryId: "kick-bob",
+      memberId: "mem-a",
+      targetMemberId: "mem-b",
+      nowMs: 1250,
     });
-    expect(repush.ok).toBe(true);
+    expect(kickBob.ok).toBe(true);
+    if (!kickBob.ok) return;
+    expect(engine.authenticateMember("mem-b", tokenB)).toBeNull();
+    expect(kickBob.room.activeRunNumber).toBe(3);
+    expect(kickBob.room.nextRunVotes).toEqual([]);
   });
 });

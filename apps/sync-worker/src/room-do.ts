@@ -5,6 +5,7 @@ import {
   MAX_WS_PAYLOAD_BYTES,
   SYNC_PROTOCOL_VERSION,
   SyncClientMessageSchema,
+  type MemberLobbyState,
   type MemberPresence,
   type MemberTelemetry,
   type RoomJoinResponse,
@@ -73,6 +74,7 @@ function readSocketAttachment(ws: WebSocket): SocketAttachment | null {
 export class SoulLinkRoom extends DurableObject<unknown> {
   readonly #engine: RoomEngine;
   readonly #telemetryByMember = new Map<string, MemberTelemetry>();
+  readonly #lobbyStateByMember = new Map<string, MemberLobbyState>();
   #hibernationRecoveryPending = true;
 
   constructor(ctx: DurableObjectState, env: unknown) {
@@ -138,6 +140,7 @@ export class SoulLinkRoom extends DurableObject<unknown> {
           memberId: m.memberId,
           connected,
           telemetry: connected ? (this.#telemetryByMember.get(m.memberId) ?? null) : null,
+          lobbyState: connected ? (this.#lobbyStateByMember.get(m.memberId) ?? null) : null,
         };
       });
   }
@@ -210,7 +213,6 @@ export class SoulLinkRoom extends DurableObject<unknown> {
         memberId: parsed.memberId,
         tokenHash,
         ...(parsed.rules !== undefined ? { rules: parsed.rules } : {}),
-        ...(parsed.boundAttemptId !== undefined ? { boundAttemptId: parsed.boundAttemptId } : {}),
         nowMs: Date.now(),
       });
       if (!result.ok) {
@@ -246,7 +248,6 @@ export class SoulLinkRoom extends DurableObject<unknown> {
         displayName: parsed.displayName,
         memberId: parsed.memberId,
         tokenHash,
-        ...(parsed.boundAttemptId !== undefined ? { boundAttemptId: parsed.boundAttemptId } : {}),
         nowMs: Date.now(),
       });
       if (!result.ok) {
@@ -255,12 +256,18 @@ export class SoulLinkRoom extends DurableObject<unknown> {
             ? 404
             : result.code === "unauthorized"
               ? 401
-              : result.code === "room_full"
+              : result.code === "room_full" || result.code === "invalid_phase"
                 ? 409
                 : 400;
         return jsonResponse({ code: result.code, message: result.message }, status);
       }
       if (result.appendedEntries.length > 0) {
+        this.#broadcastAuthenticated({
+          type: "room_state",
+          room: result.room,
+          members: result.members,
+          bindings: result.bindings,
+        });
         this.#broadcastAuthenticated({
           type: "log_entries",
           entries: result.appendedEntries,
@@ -445,6 +452,11 @@ export class SoulLinkRoom extends DurableObject<unknown> {
         presences,
       });
 
+      if (snapshot.room.phase === "closed") {
+        ws.close(4004, "Lobby closed by host");
+        return;
+      }
+
       if (!wasConnected) {
         this.#broadcastAuthenticated(
           {
@@ -453,6 +465,7 @@ export class SoulLinkRoom extends DurableObject<unknown> {
               memberId: member.memberId,
               connected: true,
               telemetry: this.#telemetryByMember.get(member.memberId) ?? null,
+              lobbyState: this.#lobbyStateByMember.get(member.memberId) ?? null,
             },
           },
           ws,
@@ -506,6 +519,11 @@ export class SoulLinkRoom extends DurableObject<unknown> {
         } else {
           this.#telemetryByMember.set(senderMemberId, message.telemetry);
         }
+        if (message.lobbyState === null) {
+          this.#lobbyStateByMember.delete(senderMemberId);
+        } else {
+          this.#lobbyStateByMember.set(senderMemberId, message.lobbyState);
+        }
         this.#broadcastAuthenticated(
           {
             type: "presence_broadcast",
@@ -513,10 +531,232 @@ export class SoulLinkRoom extends DurableObject<unknown> {
               memberId: senderMemberId,
               connected: true,
               telemetry: message.telemetry,
+              lobbyState: message.lobbyState,
             },
           },
           ws,
         );
+        return;
+      }
+
+      case "update_setup": {
+        const res = this.#engine.updateSetup({
+          entryId: message.entryId,
+          memberId: senderMemberId,
+          expectedSetupRevision: message.expectedSetupRevision,
+          gameId: message.gameId,
+          gameLabel: message.gameLabel,
+          preferredRomSha256: message.preferredRomSha256,
+          preset: message.preset,
+          ...(message.rules !== undefined ? { rules: message.rules } : {}),
+          nowMs,
+        });
+        if (!res.ok) {
+          this.#send(ws, {
+            type: "error",
+            code: res.code,
+            message: res.message,
+            entryId: message.entryId,
+            ...(res.currentSetupRevision !== undefined
+              ? { currentSetupRevision: res.currentSetupRevision }
+              : {}),
+          });
+          return;
+        }
+        if (!res.duplicate) {
+          this.#broadcastAuthenticated({
+            type: "room_state",
+            room: res.room,
+            members: res.members,
+            bindings: res.bindings,
+          });
+        }
+        this.#send(ws, {
+          type: "mutation_ack",
+          entryId: message.entryId,
+          serverSeq: res.serverSeq,
+        });
+        return;
+      }
+
+      case "promote_room": {
+        const connectedMembers = new Set(
+          this.#getAuthenticatedSockets().map((entry) => entry.memberId),
+        );
+        const verifiedReadyMemberIds: string[] = [];
+        for (const memberId of connectedMembers) {
+          const lobby = this.#lobbyStateByMember.get(memberId);
+          if (
+            lobby &&
+            lobby.readiness === "ready" &&
+            lobby.readySetupRevision === message.expectedSetupRevision
+          ) {
+            verifiedReadyMemberIds.push(memberId);
+          }
+        }
+
+        const res = this.#engine.promoteRoom({
+          entryId: message.entryId,
+          memberId: senderMemberId,
+          expectedSetupRevision: message.expectedSetupRevision,
+          verifiedReadyMemberIds,
+          nowMs,
+        });
+        if (!res.ok) {
+          if (res.code === "not_ready") {
+            this.#broadcastAuthenticated({ type: "presence_request" });
+          }
+          this.#send(ws, {
+            type: "error",
+            code: res.code,
+            message: res.message,
+            entryId: message.entryId,
+            ...(res.currentSetupRevision !== undefined
+              ? { currentSetupRevision: res.currentSetupRevision }
+              : {}),
+          });
+          return;
+        }
+        if (!res.duplicate) {
+          this.#broadcastAuthenticated({
+            type: "room_state",
+            room: res.room,
+            members: res.members,
+            bindings: res.bindings,
+          });
+          if (res.entries.length > 0) {
+            this.#broadcastAuthenticated({
+              type: "log_entries",
+              entries: res.entries,
+            });
+          }
+        }
+        this.#send(ws, {
+          type: "mutation_ack",
+          entryId: message.entryId,
+          serverSeq: res.serverSeq,
+        });
+        return;
+      }
+
+      case "kick_member": {
+        const res = this.#engine.kickMember({
+          entryId: message.entryId,
+          memberId: senderMemberId,
+          targetMemberId: message.targetMemberId,
+          nowMs,
+        });
+        if (!res.ok) {
+          this.#send(ws, {
+            type: "error",
+            code: res.code,
+            message: res.message,
+            entryId: message.entryId,
+          });
+          return;
+        }
+        this.#telemetryByMember.delete(message.targetMemberId);
+        this.#lobbyStateByMember.delete(message.targetMemberId);
+
+        const targetSockets: WebSocket[] = [];
+        const otherSockets: WebSocket[] = [];
+        for (const entry of this.#getAuthenticatedSockets()) {
+          if (entry.memberId === message.targetMemberId) {
+            targetSockets.push(entry.ws);
+          } else {
+            otherSockets.push(entry.ws);
+          }
+        }
+        if (!res.duplicate) {
+          const stateMsg = JSON.stringify({
+            type: "room_state",
+            room: res.room,
+            members: res.members,
+            bindings: res.bindings,
+          } satisfies SyncServerMessage);
+          const logMsg = JSON.stringify({
+            type: "log_entries",
+            entries: res.entries,
+          } satisfies SyncServerMessage);
+          const presenceMsg = JSON.stringify({
+            type: "presence_broadcast",
+            presence: {
+              memberId: message.targetMemberId,
+              connected: false,
+              telemetry: null,
+              lobbyState: null,
+            },
+          } satisfies SyncServerMessage);
+          for (const other of otherSockets) {
+            try {
+              other.send(stateMsg);
+              other.send(logMsg);
+              other.send(presenceMsg);
+            } catch {
+              // Ignore closed sockets.
+            }
+          }
+          const kickedErr = JSON.stringify({
+            type: "error",
+            code: "unauthorized",
+            message: "You were kicked from the room by the host.",
+          } satisfies SyncServerMessage);
+          for (const targetWs of targetSockets) {
+            try {
+              targetWs.send(kickedErr);
+              targetWs.close(4003, "Kicked by host");
+            } catch {
+              // Already closed.
+            }
+          }
+        }
+        this.#send(ws, {
+          type: "mutation_ack",
+          entryId: message.entryId,
+          serverSeq: res.serverSeq,
+        });
+        return;
+      }
+
+      case "vote_next_run": {
+        const res = this.#engine.voteNextRun({
+          entryId: message.entryId,
+          memberId: senderMemberId,
+          expectedActiveRunNumber: message.expectedActiveRunNumber,
+          ready: message.ready,
+          nowMs,
+        });
+        if (!res.ok) {
+          this.#send(ws, {
+            type: "error",
+            code: res.code,
+            message: res.message,
+            entryId: message.entryId,
+            ...(res.currentActiveRunNumber !== undefined
+              ? { currentActiveRunNumber: res.currentActiveRunNumber }
+              : {}),
+          });
+          return;
+        }
+        if (!res.duplicate) {
+          this.#broadcastAuthenticated({
+            type: "room_state",
+            room: res.room,
+            members: res.members,
+            bindings: res.bindings,
+          });
+          if (res.entries.length > 0) {
+            this.#broadcastAuthenticated({
+              type: "log_entries",
+              entries: res.entries,
+            });
+          }
+        }
+        this.#send(ws, {
+          type: "mutation_ack",
+          entryId: message.entryId,
+          serverSeq: res.serverSeq,
+        });
         return;
       }
 
@@ -532,40 +772,6 @@ export class SoulLinkRoom extends DurableObject<unknown> {
             nowMs,
           }),
         );
-        return;
-      }
-
-      case "start_run": {
-        const res = this.#engine.startRun({
-          entryId: message.entryId,
-          memberId: senderMemberId,
-          expectedActiveRunNumber: message.expectedActiveRunNumber,
-          boundAttemptId: message.boundAttemptId,
-          nowMs,
-        });
-        if (!res.ok) {
-          this.#send(ws, {
-            type: "error",
-            code: res.code,
-            message: res.message,
-            entryId: message.entryId,
-            ...(res.currentActiveRunNumber !== undefined
-              ? { currentActiveRunNumber: res.currentActiveRunNumber }
-              : {}),
-          });
-          return;
-        }
-        if (!res.duplicate && res.entries.length > 0) {
-          this.#broadcastAuthenticated({ type: "log_entries", entries: res.entries });
-        }
-        const firstEntry = res.entries[0];
-        if (firstEntry) {
-          this.#send(ws, {
-            type: "mutation_ack",
-            entryId: message.entryId,
-            serverSeq: firstEntry.serverSeq,
-          });
-        }
         return;
       }
 
@@ -649,9 +855,10 @@ export class SoulLinkRoom extends DurableObject<unknown> {
         this.#send(ws, {
           type: "mutation_ack",
           entryId: message.entryId,
-          serverSeq: res.entry.serverSeq,
+          serverSeq: res.serverSeq,
         });
         this.#telemetryByMember.delete(senderMemberId);
+        this.#lobbyStateByMember.delete(senderMemberId);
 
         const memberSockets: WebSocket[] = [];
         const otherSockets: WebSocket[] = [];
@@ -663,21 +870,40 @@ export class SoulLinkRoom extends DurableObject<unknown> {
           }
         }
         if (!res.duplicate) {
+          const stateMsg = JSON.stringify({
+            type: "room_state",
+            room: res.room,
+            members: res.members,
+            bindings: res.bindings,
+          } satisfies SyncServerMessage);
           const logMsg = JSON.stringify({
             type: "log_entries",
-            entries: [res.entry],
+            entries: res.entries,
           } satisfies SyncServerMessage);
           const presenceMsg = JSON.stringify({
             type: "presence_broadcast",
-            presence: { memberId: senderMemberId, connected: false, telemetry: null },
+            presence: {
+              memberId: senderMemberId,
+              connected: false,
+              telemetry: null,
+              lobbyState: null,
+            },
           } satisfies SyncServerMessage);
           for (const other of otherSockets) {
             try {
+              other.send(stateMsg);
               other.send(logMsg);
               other.send(presenceMsg);
+              if (res.lobbyClosed) {
+                other.close(4004, "Lobby closed by host");
+              }
             } catch {
               // Ignore closed sockets.
             }
+          }
+          if (res.lobbyClosed) {
+            this.#telemetryByMember.clear();
+            this.#lobbyStateByMember.clear();
           }
         }
         for (const memberWs of memberSockets) {
@@ -701,10 +927,11 @@ export class SoulLinkRoom extends DurableObject<unknown> {
     );
     if (!stillConnected) {
       this.#telemetryByMember.delete(memberId);
+      this.#lobbyStateByMember.delete(memberId);
       this.#broadcastAuthenticated(
         {
           type: "presence_broadcast",
-          presence: { memberId, connected: false, telemetry: null },
+          presence: { memberId, connected: false, telemetry: null, lobbyState: null },
         },
         ws,
       );

@@ -1,18 +1,23 @@
 import {
+  DEFAULT_ROOM_SETUP,
   DEFAULT_SOUL_LINK_RULES,
+  MAX_PRESET_DECODED_BYTES,
   MAX_PUSH_EVENTS_PER_BATCH,
   MAX_ROOM_MEMBERS,
   MAX_SYNC_PAGE_BYTES,
   MAX_SYNC_PAGE_ROWS,
   RoomLogPayloadSchema,
+  RoomPhaseSchema,
+  RoomSetupSchema,
   SoulLinkRulesSchema,
-  levelCapRulesEqual,
   type MemberRunBinding,
   type PushAttemptEventItem,
   type PushEventAckItem,
   type RoomLogEntry,
   type RoomLogPayload,
   type RoomMemberInfo,
+  type RoomPresetPayload,
+  type RoomSetup,
   type RoomSummary,
   type RuleApplyMode,
   type SoulLinkOverridePayload,
@@ -31,9 +36,38 @@ export interface SqlStorageLike {
 }
 
 const SYSTEM_ENTRY_PREFIX = "sys:";
+const BASE64_PATTERN = /^[A-Za-z0-9+/]+={0,2}$/;
 
 function isReservedClientEntryId(entryId: string): boolean {
   return entryId.startsWith(SYSTEM_ENTRY_PREFIX);
+}
+
+function validatePresetPayload(preset: RoomPresetPayload): RoomEngineError | null {
+  const b64 = preset.bytesBase64;
+  if (b64.length === 0 || b64.length % 4 !== 0 || !BASE64_PATTERN.test(b64)) {
+    return {
+      ok: false,
+      code: "invalid_message",
+      message: "Preset payload is not valid base64.",
+    };
+  }
+  const padding = b64.endsWith("==") ? 2 : b64.endsWith("=") ? 1 : 0;
+  const decodedBytes = (b64.length / 4) * 3 - padding;
+  if (decodedBytes <= 0) {
+    return {
+      ok: false,
+      code: "invalid_message",
+      message: "Preset payload must not be empty.",
+    };
+  }
+  if (decodedBytes > MAX_PRESET_DECODED_BYTES) {
+    return {
+      ok: false,
+      code: "payload_too_large",
+      message: `Preset exceeds maximum size of ${MAX_PRESET_DECODED_BYTES} bytes.`,
+    };
+  }
+  return null;
 }
 
 export interface RoomEngineError {
@@ -42,17 +76,23 @@ export interface RoomEngineError {
   readonly message: string;
   readonly expectedClientSeq?: number;
   readonly currentActiveRunNumber?: number;
+  readonly currentSetupRevision?: number;
 }
 
 export type RoomEngineResult<T> = ({ readonly ok: true } & T) | RoomEngineError;
+
+const NextRunVotesJsonSchema = Schema.fromJsonString(Schema.Array(Schema.String));
 
 const RoomMetaRowSchema = Schema.Struct({
   room_code: Schema.String,
   name: Schema.String,
   host_member_id: Schema.String,
   create_request_id: Schema.String,
+  phase: RoomPhaseSchema,
+  setup_json: Schema.fromJsonString(RoomSetupSchema),
   rules_json: Schema.fromJsonString(SoulLinkRulesSchema),
   active_run_number: Schema.Number,
+  next_run_votes_json: NextRunVotesJsonSchema,
   created_at_ms: Schema.Number,
   updated_at_ms: Schema.Number,
 });
@@ -83,6 +123,13 @@ const LogRowSchema = Schema.Struct({
   received_at_ms: Schema.Number,
 });
 
+const ReceiptRowSchema = Schema.Struct({
+  entry_id: Schema.String,
+  kind: Schema.String,
+  fingerprint: Schema.String,
+  server_seq: Schema.Number,
+});
+
 const AttemptEventIndexRowSchema = Schema.Struct({
   member_id: Schema.String,
   attempt_id: Schema.String,
@@ -109,6 +156,7 @@ const decodeMemberRow = Schema.decodeUnknownSync(MemberRowSchema);
 const decodeBindingRow = Schema.decodeUnknownSync(BindingRowSchema);
 const decodeAttemptRunRow = Schema.decodeUnknownSync(AttemptRunRowSchema);
 const decodeLogRow = Schema.decodeUnknownSync(LogRowSchema);
+const decodeReceiptRow = Schema.decodeUnknownSync(ReceiptRowSchema);
 const decodeEventIndexRow = Schema.decodeUnknownSync(AttemptEventIndexRowSchema);
 const decodeMaxSeqRow = Schema.decodeUnknownSync(MaxSeqRowSchema);
 const decodeCountRow = Schema.decodeUnknownSync(CountRowSchema);
@@ -116,6 +164,8 @@ const decodeLastInsertRow = Schema.decodeUnknownSync(LastInsertRowSchema);
 const decodeLogPayloadJson = Schema.decodeUnknownSync(Schema.fromJsonString(RoomLogPayloadSchema));
 const encodeLogPayloadJson = Schema.encodeSync(Schema.fromJsonString(RoomLogPayloadSchema));
 const encodeRulesJson = Schema.encodeSync(Schema.fromJsonString(SoulLinkRulesSchema));
+const encodeSetupJson = Schema.encodeSync(Schema.fromJsonString(RoomSetupSchema));
+const encodeNextRunVotesJson = Schema.encodeSync(NextRunVotesJsonSchema);
 
 const textEncoder = new TextEncoder();
 
@@ -148,67 +198,6 @@ function parseLogEntry(raw: Record<string, unknown>): RoomLogEntry {
   };
 }
 
-function mergeSoulLinkRules(current: SoulLinkRules, incoming: SoulLinkRules): SoulLinkRules {
-  const pick = <K extends keyof SoulLinkRules>(key: K) =>
-    incoming[key] !== undefined
-      ? { [key]: incoming[key] }
-      : current[key] !== undefined
-        ? { [key]: current[key] }
-        : {};
-  return {
-    sharedDupesClause: incoming.sharedDupesClause,
-    primaryTypeClause: incoming.primaryTypeClause,
-    ...pick("dupesMode"),
-    ...pick("maxEncounterAttempts"),
-    ...pick("failedEncounterExcludesSpecies"),
-    ...pick("exemptSpecialFromDupes"),
-    ...pick("maxFossils"),
-    ...pick("shinyClause"),
-    ...pick("starterRareCandies"),
-    ...pick("levelCapRule"),
-    ...pick("levelCapScope"),
-    ...pick("battleStyleSet"),
-    ...pick("inBattleItems"),
-    ...pick("eliteFourOutOfBattleItemCap"),
-    ...pick("maxLegendariesInParty"),
-  };
-}
-
-function incomingRulesMatchStored(stored: SoulLinkRules, incoming: SoulLinkRules): boolean {
-  if (
-    stored.sharedDupesClause !== incoming.sharedDupesClause ||
-    stored.primaryTypeClause !== incoming.primaryTypeClause
-  ) {
-    return false;
-  }
-  if (
-    incoming.levelCapRule !== undefined &&
-    !levelCapRulesEqual(stored.levelCapRule, incoming.levelCapRule)
-  ) {
-    return false;
-  }
-  const scalarKeys = [
-    "dupesMode",
-    "maxEncounterAttempts",
-    "failedEncounterExcludesSpecies",
-    "exemptSpecialFromDupes",
-    "maxFossils",
-    "shinyClause",
-    "starterRareCandies",
-    "levelCapScope",
-    "battleStyleSet",
-    "inBattleItems",
-    "eliteFourOutOfBattleItemCap",
-    "maxLegendariesInParty",
-  ] as const;
-  for (const key of scalarKeys) {
-    if (incoming[key] !== undefined && stored[key] !== incoming[key]) {
-      return false;
-    }
-  }
-  return true;
-}
-
 export class RoomEngine {
   readonly #sql: SqlStorageLike;
 
@@ -225,8 +214,11 @@ export class RoomEngine {
         name TEXT NOT NULL,
         host_member_id TEXT NOT NULL,
         create_request_id TEXT NOT NULL,
+        phase TEXT NOT NULL,
+        setup_json TEXT NOT NULL,
         rules_json TEXT NOT NULL,
         active_run_number INTEGER NOT NULL,
+        next_run_votes_json TEXT NOT NULL,
         created_at_ms INTEGER NOT NULL,
         updated_at_ms INTEGER NOT NULL
       )
@@ -269,6 +261,14 @@ export class RoomEngine {
       )
     `);
     this.#sql.exec(`
+      CREATE TABLE IF NOT EXISTS mutation_receipts (
+        entry_id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL,
+        fingerprint TEXT NOT NULL,
+        server_seq INTEGER NOT NULL
+      )
+    `);
+    this.#sql.exec(`
       CREATE TABLE IF NOT EXISTS attempt_event_index (
         member_id TEXT NOT NULL,
         attempt_id TEXT NOT NULL,
@@ -294,8 +294,11 @@ export class RoomEngine {
       roomCode: meta.room_code,
       name: meta.name,
       hostMemberId: meta.host_member_id,
+      phase: meta.phase,
+      setup: meta.setup_json,
       rules: meta.rules_json,
       activeRunNumber: meta.active_run_number,
+      nextRunVotes: meta.next_run_votes_json,
       createdAtMs: meta.created_at_ms,
       updatedAtMs: meta.updated_at_ms,
     };
@@ -314,6 +317,10 @@ export class RoomEngine {
         leftAtMs: row.left_at_ms,
       };
     });
+  }
+
+  #readActiveMembers(): RoomMemberInfo[] {
+    return this.#readMembers().filter((m) => m.leftAtMs === null);
   }
 
   #readBindings(): MemberRunBinding[] {
@@ -336,6 +343,26 @@ export class RoomEngine {
     const first = rows[0];
     if (!first) return 0;
     return decodeMaxSeqRow(first).max_seq ?? 0;
+  }
+
+  #findReceipt(entryId: string): Schema.Schema.Type<typeof ReceiptRowSchema> | null {
+    const rows = this.#sql.exec(
+      "SELECT entry_id, kind, fingerprint, server_seq FROM mutation_receipts WHERE entry_id = ?",
+      entryId,
+    );
+    const first = rows[0];
+    return first ? decodeReceiptRow(first) : null;
+  }
+
+  #recordReceipt(entryId: string, kind: string, fingerprint: string, serverSeq: number): void {
+    this.#sql.exec(
+      `INSERT INTO mutation_receipts (entry_id, kind, fingerprint, server_seq)
+       VALUES (?, ?, ?, ?)`,
+      entryId,
+      kind,
+      fingerprint,
+      serverSeq,
+    );
   }
 
   #appendLog(
@@ -425,6 +452,60 @@ export class RoomEngine {
     return null;
   }
 
+  #maybeAdvanceRunFromVotesInTx(
+    meta: Schema.Schema.Type<typeof RoomMetaRowSchema>,
+    nextVotes: readonly string[],
+    triggerEntryId: string,
+    startedByMemberId: string,
+    nowMs: number,
+  ): { readonly advancedEntry: RoomLogEntry | null; readonly newRunNumber: number } {
+    if (meta.phase !== "active") {
+      this.#sql.exec(
+        "UPDATE room_meta SET next_run_votes_json = ?, updated_at_ms = ? WHERE id = 1",
+        encodeNextRunVotesJson(nextVotes),
+        nowMs,
+      );
+      return { advancedEntry: null, newRunNumber: meta.active_run_number };
+    }
+
+    const activeMembers = this.#readActiveMembers();
+    const voteSet = new Set(nextVotes);
+    const filteredVotes = activeMembers
+      .filter((m) => voteSet.has(m.memberId))
+      .map((m) => m.memberId);
+
+    if (activeMembers.length > 0 && filteredVotes.length === activeMembers.length) {
+      const nextRunNumber = meta.active_run_number + 1;
+      this.#sql.exec(
+        `UPDATE room_meta
+         SET active_run_number = ?, next_run_votes_json = ?, updated_at_ms = ?
+         WHERE id = 1`,
+        nextRunNumber,
+        encodeNextRunVotesJson([]),
+        nowMs,
+      );
+      const entry = this.#appendLog(
+        triggerEntryId,
+        {
+          kind: "run_started",
+          runNumber: nextRunNumber,
+          startedByMemberId,
+        },
+        nowMs,
+        nextRunNumber,
+        startedByMemberId,
+      );
+      return { advancedEntry: entry, newRunNumber: nextRunNumber };
+    }
+
+    this.#sql.exec(
+      "UPDATE room_meta SET next_run_votes_json = ?, updated_at_ms = ? WHERE id = 1",
+      encodeNextRunVotesJson(filteredVotes),
+      nowMs,
+    );
+    return { advancedEntry: null, newRunNumber: meta.active_run_number };
+  }
+
   isInitialized(): boolean {
     return this.#readMeta() !== null;
   }
@@ -481,7 +562,6 @@ export class RoomEngine {
     readonly memberId: string;
     readonly tokenHash: string;
     readonly rules?: SoulLinkRules;
-    readonly boundAttemptId?: string | null;
     readonly nowMs: number;
   }): RoomEngineResult<{
     readonly room: RoomSummary;
@@ -530,13 +610,15 @@ export class RoomEngine {
 
       this.#sql.exec(
         `INSERT INTO room_meta (
-           id, room_code, name, host_member_id, create_request_id, rules_json,
-           active_run_number, created_at_ms, updated_at_ms
-         ) VALUES (1, ?, ?, ?, ?, ?, 1, ?, ?)`,
+           id, room_code, name, host_member_id, create_request_id, phase,
+           setup_json, rules_json, active_run_number, next_run_votes_json,
+           created_at_ms, updated_at_ms
+         ) VALUES (1, ?, ?, ?, ?, 'lobby', ?, ?, 0, '[]', ?, ?)`,
         params.roomCode,
         roomName,
         params.memberId,
         params.requestId,
+        encodeSetupJson(DEFAULT_ROOM_SETUP),
         encodeRulesJson(rules),
         params.nowMs,
         params.nowMs,
@@ -552,37 +634,12 @@ export class RoomEngine {
       );
 
       this.#appendLog(
-        `${SYSTEM_ENTRY_PREFIX}rules:init`,
-        { kind: "room_rules_updated", rules, updatedByMemberId: params.memberId },
-        params.nowMs,
-        null,
-        params.memberId,
-      );
-
-      this.#appendLog(
         `${SYSTEM_ENTRY_PREFIX}join:${params.memberId}`,
         { kind: "member_joined", memberId: params.memberId, displayName },
         params.nowMs,
         null,
         params.memberId,
       );
-
-      const boundAttemptId = params.boundAttemptId?.trim() || null;
-      if (boundAttemptId) {
-        this.#bindAttemptInTx(1, params.memberId, boundAttemptId, params.nowMs);
-        this.#appendLog(
-          `${SYSTEM_ENTRY_PREFIX}initbind:1:${params.memberId}`,
-          {
-            kind: "member_binding",
-            runNumber: 1,
-            memberId: params.memberId,
-            attemptId: boundAttemptId,
-          },
-          params.nowMs,
-          1,
-          params.memberId,
-        );
-      }
 
       const room = this.#readSummary();
       if (!room) {
@@ -603,7 +660,6 @@ export class RoomEngine {
     readonly displayName: string;
     readonly memberId: string;
     readonly tokenHash: string;
-    readonly boundAttemptId?: string | null;
     readonly nowMs: number;
   }): RoomEngineResult<{
     readonly room: RoomSummary;
@@ -644,6 +700,13 @@ export class RoomEngine {
             message: "This member already left the room.",
           };
         }
+        if (meta.phase === "closed") {
+          return {
+            ok: false,
+            code: "invalid_phase",
+            message: "This lobby has been closed by the host.",
+          };
+        }
         const room = this.#readSummary();
         if (!room) {
           return { ok: false, code: "internal_error", message: "Room metadata missing." };
@@ -655,6 +718,17 @@ export class RoomEngine {
           bindings: this.#readBindings(),
           headServerSeq: this.#readHeadServerSeq(),
           appendedEntries: [],
+        };
+      }
+
+      if (meta.phase !== "lobby") {
+        return {
+          ok: false,
+          code: "invalid_phase",
+          message:
+            meta.phase === "closed"
+              ? "This lobby has been closed by the host."
+              : "This Soul Link has already started and is no longer accepting new players.",
         };
       }
 
@@ -680,8 +754,7 @@ export class RoomEngine {
       );
       this.#sql.exec("UPDATE room_meta SET updated_at_ms = ? WHERE id = 1", params.nowMs);
 
-      const appended: RoomLogEntry[] = [];
-      appended.push(
+      const appended = [
         this.#appendLog(
           `${SYSTEM_ENTRY_PREFIX}join:${params.memberId}`,
           { kind: "member_joined", memberId: params.memberId, displayName },
@@ -689,33 +762,7 @@ export class RoomEngine {
           null,
           params.memberId,
         ),
-      );
-
-      const boundAttemptId = params.boundAttemptId?.trim() || null;
-      if (boundAttemptId) {
-        const bindErr = this.#bindAttemptInTx(
-          meta.active_run_number,
-          params.memberId,
-          boundAttemptId,
-          params.nowMs,
-        );
-        if (!bindErr) {
-          appended.push(
-            this.#appendLog(
-              `${SYSTEM_ENTRY_PREFIX}joinbind:${meta.active_run_number}:${params.memberId}`,
-              {
-                kind: "member_binding",
-                runNumber: meta.active_run_number,
-                memberId: params.memberId,
-                attemptId: boundAttemptId,
-              },
-              params.nowMs,
-              meta.active_run_number,
-              params.memberId,
-            ),
-          );
-        }
-      }
+      ];
 
       const room = this.#readSummary();
       if (!room) {
@@ -728,6 +775,520 @@ export class RoomEngine {
         bindings: this.#readBindings(),
         headServerSeq: this.#readHeadServerSeq(),
         appendedEntries: appended,
+      };
+    });
+  }
+
+  updateSetup(params: {
+    readonly entryId: string;
+    readonly memberId: string;
+    readonly expectedSetupRevision: number;
+    readonly gameId: string | null;
+    readonly gameLabel: string | null;
+    readonly preferredRomSha256: string | null;
+    readonly preset: RoomPresetPayload | null;
+    readonly rules?: SoulLinkRules;
+    readonly nowMs: number;
+  }): RoomEngineResult<{
+    readonly room: RoomSummary;
+    readonly members: readonly RoomMemberInfo[];
+    readonly bindings: readonly MemberRunBinding[];
+    readonly serverSeq: number;
+    readonly duplicate: boolean;
+  }> {
+    return this.#sql.transactionSync(() => {
+      if (isReservedClientEntryId(params.entryId)) {
+        return {
+          ok: false,
+          code: "invalid_message",
+          message: "Client entryId must not use reserved prefix.",
+        };
+      }
+      const meta = this.#readMeta();
+      if (!meta) return { ok: false, code: "room_not_found", message: "Room not found." };
+
+      const normalizedGameId = params.gameId?.trim() || null;
+      const normalizedGameLabel = normalizedGameId ? params.gameLabel?.trim() || null : null;
+      const normalizedSha = normalizedGameId ? params.preferredRomSha256?.trim() || null : null;
+      if (normalizedGameId !== null && normalizedGameLabel === null) {
+        return {
+          ok: false,
+          code: "invalid_message",
+          message: "Game label is required when a game is selected.",
+        };
+      }
+      if (params.preset !== null) {
+        const presetErr = validatePresetPayload(params.preset);
+        if (presetErr) return presetErr;
+      }
+
+      const fingerprint = JSON.stringify([
+        params.memberId,
+        params.expectedSetupRevision,
+        normalizedGameId,
+        normalizedGameLabel,
+        normalizedSha,
+        params.preset,
+        params.rules ?? null,
+      ]);
+      const receipt = this.#findReceipt(params.entryId);
+      if (receipt) {
+        if (receipt.kind === "update_setup" && receipt.fingerprint === fingerprint) {
+          const room = this.#readSummary();
+          if (!room) {
+            return { ok: false, code: "internal_error", message: "Room metadata missing." };
+          }
+          return {
+            ok: true,
+            room,
+            members: this.#readMembers(),
+            bindings: this.#readBindings(),
+            serverSeq: receipt.server_seq,
+            duplicate: true,
+          };
+        }
+        return {
+          ok: false,
+          code: "conflict",
+          message: "Entry ID already used for a different mutation.",
+        };
+      }
+
+      if (meta.phase !== "lobby") {
+        return {
+          ok: false,
+          code: "invalid_phase",
+          message: "Room setup can only be modified while in the lobby.",
+        };
+      }
+      if (params.memberId !== meta.host_member_id) {
+        return {
+          ok: false,
+          code: "forbidden",
+          message: "Only the room host can update lobby setup.",
+        };
+      }
+      if (meta.setup_json.setupRevision !== params.expectedSetupRevision) {
+        return {
+          ok: false,
+          code: "stale_setup",
+          message: `Setup is already at revision ${meta.setup_json.setupRevision}.`,
+          currentSetupRevision: meta.setup_json.setupRevision,
+        };
+      }
+
+      const nextSetup: RoomSetup = {
+        setupRevision: meta.setup_json.setupRevision + 1,
+        gameId: normalizedGameId,
+        gameLabel: normalizedGameLabel,
+        preferredRomSha256: normalizedSha,
+        preset: params.preset,
+      };
+      const nextRules = params.rules ?? meta.rules_json;
+      this.#sql.exec(
+        `UPDATE room_meta
+         SET setup_json = ?, rules_json = ?, updated_at_ms = ?
+         WHERE id = 1`,
+        encodeSetupJson(nextSetup),
+        encodeRulesJson(nextRules),
+        params.nowMs,
+      );
+
+      const serverSeq = this.#readHeadServerSeq();
+      this.#recordReceipt(params.entryId, "update_setup", fingerprint, serverSeq);
+      const room = this.#readSummary();
+      if (!room) {
+        return { ok: false, code: "internal_error", message: "Room metadata missing." };
+      }
+      return {
+        ok: true,
+        room,
+        members: this.#readMembers(),
+        bindings: this.#readBindings(),
+        serverSeq,
+        duplicate: false,
+      };
+    });
+  }
+
+  promoteRoom(params: {
+    readonly entryId: string;
+    readonly memberId: string;
+    readonly expectedSetupRevision: number;
+    readonly verifiedReadyMemberIds: readonly string[];
+    readonly nowMs: number;
+  }): RoomEngineResult<{
+    readonly room: RoomSummary;
+    readonly members: readonly RoomMemberInfo[];
+    readonly bindings: readonly MemberRunBinding[];
+    readonly entries: readonly RoomLogEntry[];
+    readonly serverSeq: number;
+    readonly duplicate: boolean;
+  }> {
+    return this.#sql.transactionSync(() => {
+      if (isReservedClientEntryId(params.entryId)) {
+        return {
+          ok: false,
+          code: "invalid_message",
+          message: "Client entryId must not use reserved prefix.",
+        };
+      }
+      const meta = this.#readMeta();
+      if (!meta) return { ok: false, code: "room_not_found", message: "Room not found." };
+
+      const fingerprint = JSON.stringify([params.memberId, params.expectedSetupRevision]);
+      const receipt = this.#findReceipt(params.entryId);
+      if (receipt) {
+        if (receipt.kind === "promote_room" && receipt.fingerprint === fingerprint) {
+          const room = this.#readSummary();
+          if (!room) {
+            return { ok: false, code: "internal_error", message: "Room metadata missing." };
+          }
+          return {
+            ok: true,
+            room,
+            members: this.#readMembers(),
+            bindings: this.#readBindings(),
+            entries: [],
+            serverSeq: receipt.server_seq,
+            duplicate: true,
+          };
+        }
+        return {
+          ok: false,
+          code: "conflict",
+          message: "Entry ID already used for a different mutation.",
+        };
+      }
+
+      if (meta.phase !== "lobby") {
+        return {
+          ok: false,
+          code: "invalid_phase",
+          message:
+            meta.phase === "active"
+              ? "Room has already started."
+              : "Lobby has been closed and cannot be started.",
+        };
+      }
+      if (params.memberId !== meta.host_member_id) {
+        return {
+          ok: false,
+          code: "forbidden",
+          message: "Only the room host can start the Soul Link.",
+        };
+      }
+      if (meta.setup_json.setupRevision !== params.expectedSetupRevision) {
+        return {
+          ok: false,
+          code: "stale_setup",
+          message: `Setup is already at revision ${meta.setup_json.setupRevision}.`,
+          currentSetupRevision: meta.setup_json.setupRevision,
+        };
+      }
+      if (meta.setup_json.gameId === null) {
+        return {
+          ok: false,
+          code: "not_ready",
+          message: "Select a game before starting the Soul Link.",
+        };
+      }
+
+      const activeMembers = this.#readActiveMembers();
+      if (activeMembers.length < 2) {
+        return {
+          ok: false,
+          code: "not_ready",
+          message: "At least 2 active players are required to start a Soul Link.",
+        };
+      }
+      const readySet = new Set(params.verifiedReadyMemberIds);
+      const unready = activeMembers.filter((m) => !readySet.has(m.memberId));
+      if (unready.length > 0) {
+        const names = unready.map((m) => m.displayName).join(", ");
+        return {
+          ok: false,
+          code: "not_ready",
+          message: `Waiting for players to be online and ready: ${names}.`,
+        };
+      }
+
+      this.#sql.exec(
+        `UPDATE room_meta
+         SET phase = 'active', active_run_number = 1, next_run_votes_json = '[]', updated_at_ms = ?
+         WHERE id = 1`,
+        params.nowMs,
+      );
+
+      const rulesEntry = this.#appendLog(
+        `${SYSTEM_ENTRY_PREFIX}promote:rules`,
+        {
+          kind: "room_rules_updated",
+          rules: meta.rules_json,
+          updatedByMemberId: params.memberId,
+        },
+        params.nowMs,
+        null,
+        params.memberId,
+      );
+      const runEntry = this.#appendLog(
+        params.entryId,
+        {
+          kind: "run_started",
+          runNumber: 1,
+          startedByMemberId: params.memberId,
+        },
+        params.nowMs,
+        1,
+        params.memberId,
+      );
+
+      this.#recordReceipt(params.entryId, "promote_room", fingerprint, runEntry.serverSeq);
+      const room = this.#readSummary();
+      if (!room) {
+        return { ok: false, code: "internal_error", message: "Room metadata missing." };
+      }
+      return {
+        ok: true,
+        room,
+        members: this.#readMembers(),
+        bindings: this.#readBindings(),
+        entries: [rulesEntry, runEntry],
+        serverSeq: runEntry.serverSeq,
+        duplicate: false,
+      };
+    });
+  }
+
+  kickMember(params: {
+    readonly entryId: string;
+    readonly memberId: string;
+    readonly targetMemberId: string;
+    readonly nowMs: number;
+  }): RoomEngineResult<{
+    readonly room: RoomSummary;
+    readonly members: readonly RoomMemberInfo[];
+    readonly bindings: readonly MemberRunBinding[];
+    readonly entries: readonly RoomLogEntry[];
+    readonly serverSeq: number;
+    readonly duplicate: boolean;
+  }> {
+    return this.#sql.transactionSync(() => {
+      if (isReservedClientEntryId(params.entryId)) {
+        return {
+          ok: false,
+          code: "invalid_message",
+          message: "Client entryId must not use reserved prefix.",
+        };
+      }
+      const meta = this.#readMeta();
+      if (!meta) return { ok: false, code: "room_not_found", message: "Room not found." };
+
+      const fingerprint = JSON.stringify([params.memberId, params.targetMemberId]);
+      const receipt = this.#findReceipt(params.entryId);
+      if (receipt) {
+        if (receipt.kind === "kick_member" && receipt.fingerprint === fingerprint) {
+          const room = this.#readSummary();
+          if (!room) {
+            return { ok: false, code: "internal_error", message: "Room metadata missing." };
+          }
+          return {
+            ok: true,
+            room,
+            members: this.#readMembers(),
+            bindings: this.#readBindings(),
+            entries: [],
+            serverSeq: receipt.server_seq,
+            duplicate: true,
+          };
+        }
+        return {
+          ok: false,
+          code: "conflict",
+          message: "Entry ID already used for a different mutation.",
+        };
+      }
+
+      if (meta.phase === "closed") {
+        return {
+          ok: false,
+          code: "invalid_phase",
+          message: "Lobby is already closed.",
+        };
+      }
+      if (params.memberId !== meta.host_member_id) {
+        return {
+          ok: false,
+          code: "forbidden",
+          message: "Only the room host can kick members.",
+        };
+      }
+      if (params.targetMemberId === params.memberId) {
+        return {
+          ok: false,
+          code: "invalid_message",
+          message: "Host cannot kick themselves.",
+        };
+      }
+      const targetRow = this.#readMemberRow(params.targetMemberId);
+      if (!targetRow || targetRow.left_at_ms !== null) {
+        return {
+          ok: false,
+          code: "conflict",
+          message: "Target member is not active in this room.",
+        };
+      }
+
+      this.#sql.exec(
+        "UPDATE members SET left_at_ms = ? WHERE member_id = ? AND left_at_ms IS NULL",
+        params.nowMs,
+        params.targetMemberId,
+      );
+
+      const leftEntry = this.#appendLog(
+        params.entryId,
+        { kind: "member_left", memberId: params.targetMemberId },
+        params.nowMs,
+        null,
+        params.targetMemberId,
+      );
+      const entries: RoomLogEntry[] = [leftEntry];
+
+      const remainingVotes = meta.next_run_votes_json.filter((id) => id !== params.targetMemberId);
+      const { advancedEntry } = this.#maybeAdvanceRunFromVotesInTx(
+        meta,
+        remainingVotes,
+        `${SYSTEM_ENTRY_PREFIX}vote-advance:kick:${params.entryId}`,
+        params.memberId,
+        params.nowMs,
+      );
+      if (advancedEntry) {
+        entries.push(advancedEntry);
+      }
+
+      const finalSeq = entries.at(-1)?.serverSeq ?? leftEntry.serverSeq;
+      this.#recordReceipt(params.entryId, "kick_member", fingerprint, finalSeq);
+      const room = this.#readSummary();
+      if (!room) {
+        return { ok: false, code: "internal_error", message: "Room metadata missing." };
+      }
+      return {
+        ok: true,
+        room,
+        members: this.#readMembers(),
+        bindings: this.#readBindings(),
+        entries,
+        serverSeq: finalSeq,
+        duplicate: false,
+      };
+    });
+  }
+
+  voteNextRun(params: {
+    readonly entryId: string;
+    readonly memberId: string;
+    readonly expectedActiveRunNumber: number;
+    readonly ready: boolean;
+    readonly nowMs: number;
+  }): RoomEngineResult<{
+    readonly room: RoomSummary;
+    readonly members: readonly RoomMemberInfo[];
+    readonly bindings: readonly MemberRunBinding[];
+    readonly entries: readonly RoomLogEntry[];
+    readonly advanced: boolean;
+    readonly newRunNumber: number;
+    readonly serverSeq: number;
+    readonly duplicate: boolean;
+  }> {
+    return this.#sql.transactionSync(() => {
+      if (isReservedClientEntryId(params.entryId)) {
+        return {
+          ok: false,
+          code: "invalid_message",
+          message: "Client entryId must not use reserved prefix.",
+        };
+      }
+      const meta = this.#readMeta();
+      if (!meta) return { ok: false, code: "room_not_found", message: "Room not found." };
+
+      const fingerprint = JSON.stringify([
+        params.memberId,
+        params.expectedActiveRunNumber,
+        params.ready,
+      ]);
+      const receipt = this.#findReceipt(params.entryId);
+      if (receipt) {
+        if (receipt.kind === "vote_next_run" && receipt.fingerprint === fingerprint) {
+          const room = this.#readSummary();
+          if (!room) {
+            return { ok: false, code: "internal_error", message: "Room metadata missing." };
+          }
+          return {
+            ok: true,
+            room,
+            members: this.#readMembers(),
+            bindings: this.#readBindings(),
+            entries: [],
+            advanced: room.activeRunNumber > params.expectedActiveRunNumber,
+            newRunNumber: room.activeRunNumber,
+            serverSeq: receipt.server_seq,
+            duplicate: true,
+          };
+        }
+        return {
+          ok: false,
+          code: "conflict",
+          message: "Entry ID already used for a different mutation.",
+        };
+      }
+
+      if (meta.phase !== "active") {
+        return {
+          ok: false,
+          code: "invalid_phase",
+          message: "Next-run votes are only allowed after the Soul Link has started.",
+        };
+      }
+      if (meta.active_run_number !== params.expectedActiveRunNumber) {
+        return {
+          ok: false,
+          code: "stale_run",
+          message: `Active run is already #${meta.active_run_number}.`,
+          currentActiveRunNumber: meta.active_run_number,
+        };
+      }
+
+      const nextVotesSet = new Set(meta.next_run_votes_json);
+      if (params.ready) {
+        nextVotesSet.add(params.memberId);
+      } else {
+        nextVotesSet.delete(params.memberId);
+      }
+
+      const { advancedEntry, newRunNumber } = this.#maybeAdvanceRunFromVotesInTx(
+        meta,
+        [...nextVotesSet],
+        params.entryId,
+        params.memberId,
+        params.nowMs,
+      );
+      const entries = advancedEntry ? [advancedEntry] : [];
+      const serverSeq = advancedEntry ? advancedEntry.serverSeq : this.#readHeadServerSeq();
+      this.#recordReceipt(params.entryId, "vote_next_run", fingerprint, serverSeq);
+      const room = this.#readSummary();
+      if (!room) {
+        return { ok: false, code: "internal_error", message: "Room metadata missing." };
+      }
+      return {
+        ok: true,
+        room,
+        members: this.#readMembers(),
+        bindings: this.#readBindings(),
+        entries,
+        advanced: advancedEntry !== null,
+        newRunNumber,
+        serverSeq,
+        duplicate: false,
       };
     });
   }
@@ -752,6 +1313,13 @@ export class RoomEngine {
       }
       const meta = this.#readMeta();
       if (!meta) return { ok: false, code: "room_not_found", message: "Room not found." };
+      if (meta.phase !== "active") {
+        return {
+          ok: false,
+          code: "invalid_phase",
+          message: "Attempts can only be bound after the Soul Link has started.",
+        };
+      }
 
       if (
         !Number.isInteger(params.runNumber) ||
@@ -804,117 +1372,6 @@ export class RoomEngine {
     });
   }
 
-  startRun(params: {
-    readonly entryId: string;
-    readonly memberId: string;
-    readonly expectedActiveRunNumber: number;
-    readonly boundAttemptId: string | null;
-    readonly nowMs: number;
-  }): RoomEngineResult<{
-    readonly entries: readonly RoomLogEntry[];
-    readonly newRunNumber: number;
-    readonly duplicate: boolean;
-  }> {
-    return this.#sql.transactionSync(() => {
-      if (isReservedClientEntryId(params.entryId)) {
-        return {
-          ok: false,
-          code: "invalid_message",
-          message: "Client entryId must not use reserved prefix.",
-        };
-      }
-      const meta = this.#readMeta();
-      if (!meta) return { ok: false, code: "room_not_found", message: "Room not found." };
-
-      const targetRunNumber = params.expectedActiveRunNumber + 1;
-      const boundAttemptId = params.boundAttemptId?.trim() || null;
-      const runPayload: RoomLogPayload = {
-        kind: "run_started",
-        runNumber: targetRunNumber,
-        startedByMemberId: params.memberId,
-      };
-      const expectedJson = encodeLogPayloadJson(runPayload);
-      const existing = this.#findLogByEntryId(params.entryId);
-      if (existing) {
-        if (existing.payloadJson === expectedJson) {
-          const existingBind = this.#findLogByEntryId(
-            `${SYSTEM_ENTRY_PREFIX}runbind:${params.entryId}`,
-          );
-          const existingBoundAttemptId =
-            existingBind?.entry.payload.kind === "member_binding"
-              ? existingBind.entry.payload.attemptId
-              : null;
-          if (existingBoundAttemptId !== boundAttemptId) {
-            return {
-              ok: false,
-              code: "conflict",
-              message: "Entry ID already used with a different boundAttemptId.",
-            };
-          }
-          return {
-            ok: true,
-            entries: existingBind ? [existing.entry, existingBind.entry] : [existing.entry],
-            newRunNumber: targetRunNumber,
-            duplicate: true,
-          };
-        }
-        return {
-          ok: false,
-          code: "conflict",
-          message: "Entry ID already used for a different mutation.",
-        };
-      }
-
-      if (meta.active_run_number !== params.expectedActiveRunNumber) {
-        return {
-          ok: false,
-          code: "stale_run",
-          message: `Active run is already #${meta.active_run_number}.`,
-          currentActiveRunNumber: meta.active_run_number,
-        };
-      }
-
-      if (boundAttemptId) {
-        const bindErr = this.#bindAttemptInTx(
-          targetRunNumber,
-          params.memberId,
-          boundAttemptId,
-          params.nowMs,
-        );
-        if (bindErr) return bindErr;
-      }
-
-      this.#sql.exec(
-        "UPDATE room_meta SET active_run_number = ?, updated_at_ms = ? WHERE id = 1",
-        targetRunNumber,
-        params.nowMs,
-      );
-
-      const entries: RoomLogEntry[] = [
-        this.#appendLog(params.entryId, runPayload, params.nowMs, targetRunNumber, params.memberId),
-      ];
-
-      if (boundAttemptId) {
-        entries.push(
-          this.#appendLog(
-            `${SYSTEM_ENTRY_PREFIX}runbind:${params.entryId}`,
-            {
-              kind: "member_binding",
-              runNumber: targetRunNumber,
-              memberId: params.memberId,
-              attemptId: boundAttemptId,
-            },
-            params.nowMs,
-            targetRunNumber,
-            params.memberId,
-          ),
-        );
-      }
-
-      return { ok: true, entries, newRunNumber: targetRunNumber, duplicate: false };
-    });
-  }
-
   updateRules(params: {
     readonly entryId: string;
     readonly memberId: string;
@@ -935,19 +1392,25 @@ export class RoomEngine {
       }
       const meta = this.#readMeta();
       if (!meta) return { ok: false, code: "room_not_found", message: "Room not found." };
+      if (meta.phase !== "active") {
+        return {
+          ok: false,
+          code: "invalid_phase",
+          message: "Use lobby setup to edit rules before the Soul Link starts.",
+        };
+      }
 
-      const currentRules = meta.rules_json;
-      const mergedRules = mergeSoulLinkRules(currentRules, params.rules);
-
+      const payload: RoomLogPayload = {
+        kind: "room_rules_updated",
+        rules: params.rules,
+        updatedByMemberId: params.memberId,
+        ...(params.applyMode !== undefined ? { applyMode: params.applyMode } : {}),
+      };
+      const expectedJson = encodeLogPayloadJson(payload);
       const existing = this.#findLogByEntryId(params.entryId);
       if (existing) {
-        if (existing.entry.payload.kind === "room_rules_updated") {
-          const prevRules = existing.entry.payload.rules;
-          const sameApplyMode =
-            params.applyMode === undefined || existing.entry.payload.applyMode === params.applyMode;
-          if (sameApplyMode && incomingRulesMatchStored(prevRules, params.rules)) {
-            return { ok: true, entry: existing.entry, duplicate: true };
-          }
+        if (existing.payloadJson === expectedJson) {
+          return { ok: true, entry: existing.entry, duplicate: true };
         }
         return {
           ok: false,
@@ -956,15 +1419,9 @@ export class RoomEngine {
         };
       }
 
-      const payload: RoomLogPayload = {
-        kind: "room_rules_updated",
-        rules: mergedRules,
-        updatedByMemberId: params.memberId,
-        ...(params.applyMode !== undefined ? { applyMode: params.applyMode } : {}),
-      };
       this.#sql.exec(
         "UPDATE room_meta SET rules_json = ?, updated_at_ms = ? WHERE id = 1",
-        encodeRulesJson(mergedRules),
+        encodeRulesJson(params.rules),
         params.nowMs,
       );
       const entry = this.#appendLog(params.entryId, payload, params.nowMs, null, params.memberId);
@@ -992,6 +1449,13 @@ export class RoomEngine {
       }
       const meta = this.#readMeta();
       if (!meta) return { ok: false, code: "room_not_found", message: "Room not found." };
+      if (meta.phase !== "active") {
+        return {
+          ok: false,
+          code: "invalid_phase",
+          message: "Link overrides are only allowed after the Soul Link has started.",
+        };
+      }
 
       if (
         !Number.isInteger(params.runNumber) ||
@@ -1041,7 +1505,12 @@ export class RoomEngine {
     readonly memberId: string;
     readonly nowMs: number;
   }): RoomEngineResult<{
-    readonly entry: RoomLogEntry;
+    readonly room: RoomSummary;
+    readonly members: readonly RoomMemberInfo[];
+    readonly bindings: readonly MemberRunBinding[];
+    readonly entries: readonly RoomLogEntry[];
+    readonly lobbyClosed: boolean;
+    readonly serverSeq: number;
     readonly duplicate: boolean;
   }> {
     return this.#sql.transactionSync(() => {
@@ -1055,15 +1524,24 @@ export class RoomEngine {
       const meta = this.#readMeta();
       if (!meta) return { ok: false, code: "room_not_found", message: "Room not found." };
 
-      const payload: RoomLogPayload = {
-        kind: "member_left",
-        memberId: params.memberId,
-      };
-      const expectedJson = encodeLogPayloadJson(payload);
-      const existing = this.#findLogByEntryId(params.entryId);
-      if (existing) {
-        if (existing.payloadJson === expectedJson) {
-          return { ok: true, entry: existing.entry, duplicate: true };
+      const fingerprint = JSON.stringify([params.memberId]);
+      const receipt = this.#findReceipt(params.entryId);
+      if (receipt) {
+        if (receipt.kind === "leave_room" && receipt.fingerprint === fingerprint) {
+          const room = this.#readSummary();
+          if (!room) {
+            return { ok: false, code: "internal_error", message: "Room metadata missing." };
+          }
+          return {
+            ok: true,
+            room,
+            members: this.#readMembers(),
+            bindings: this.#readBindings(),
+            entries: [],
+            lobbyClosed: room.phase === "closed",
+            serverSeq: receipt.server_seq,
+            duplicate: true,
+          };
         }
         return {
           ok: false,
@@ -1072,14 +1550,64 @@ export class RoomEngine {
         };
       }
 
+      if (meta.phase === "closed") {
+        return {
+          ok: false,
+          code: "invalid_phase",
+          message: "Lobby is already closed.",
+        };
+      }
+
       this.#sql.exec(
         "UPDATE members SET left_at_ms = ? WHERE member_id = ? AND left_at_ms IS NULL",
         params.nowMs,
         params.memberId,
       );
-      this.#sql.exec("UPDATE room_meta SET updated_at_ms = ? WHERE id = 1", params.nowMs);
-      const entry = this.#appendLog(params.entryId, payload, params.nowMs, null, params.memberId);
-      return { ok: true, entry, duplicate: false };
+      const leftEntry = this.#appendLog(
+        params.entryId,
+        { kind: "member_left", memberId: params.memberId },
+        params.nowMs,
+        null,
+        params.memberId,
+      );
+      const entries: RoomLogEntry[] = [leftEntry];
+
+      const lobbyClosed = meta.phase === "lobby" && params.memberId === meta.host_member_id;
+      if (lobbyClosed) {
+        this.#sql.exec(
+          "UPDATE room_meta SET phase = 'closed', next_run_votes_json = '[]', updated_at_ms = ? WHERE id = 1",
+          params.nowMs,
+        );
+      } else {
+        const remainingVotes = meta.next_run_votes_json.filter((id) => id !== params.memberId);
+        const { advancedEntry } = this.#maybeAdvanceRunFromVotesInTx(
+          meta,
+          remainingVotes,
+          `${SYSTEM_ENTRY_PREFIX}vote-advance:leave:${params.entryId}`,
+          params.memberId,
+          params.nowMs,
+        );
+        if (advancedEntry) {
+          entries.push(advancedEntry);
+        }
+      }
+
+      const finalSeq = entries.at(-1)?.serverSeq ?? leftEntry.serverSeq;
+      this.#recordReceipt(params.entryId, "leave_room", fingerprint, finalSeq);
+      const room = this.#readSummary();
+      if (!room) {
+        return { ok: false, code: "internal_error", message: "Room metadata missing." };
+      }
+      return {
+        ok: true,
+        room,
+        members: this.#readMembers(),
+        bindings: this.#readBindings(),
+        entries,
+        lobbyClosed,
+        serverSeq: finalSeq,
+        duplicate: false,
+      };
     });
   }
 
@@ -1105,6 +1633,13 @@ export class RoomEngine {
     return this.#sql.transactionSync(() => {
       const meta = this.#readMeta();
       if (!meta) return { ok: false, code: "room_not_found", message: "Room not found." };
+      if (meta.phase !== "active") {
+        return {
+          ok: false,
+          code: "invalid_phase",
+          message: "Events can only be pushed after the Soul Link has started.",
+        };
+      }
 
       const boundRunRows = this.#sql.exec(
         "SELECT run_number FROM member_attempt_runs WHERE member_id = ? AND attempt_id = ?",

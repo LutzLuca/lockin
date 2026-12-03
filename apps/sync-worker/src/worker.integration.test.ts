@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
   RoomJoinResponseSchema,
+  SYNC_PROTOCOL_VERSION,
   SyncServerMessageSchema,
   type SyncClientMessage,
   type SyncServerMessage,
@@ -200,6 +201,23 @@ class TestPeerSocket {
     });
   }
 
+  async waitFor(
+    predicate: (msg: SyncServerMessage) => boolean,
+    timeoutMs = 5000,
+  ): Promise<SyncServerMessage> {
+    const deadline = Date.now() + timeoutMs;
+    const poll = async (): Promise<SyncServerMessage> => {
+      const remaining = Math.max(100, deadline - Date.now());
+      const msg = await this.nextMessage(remaining);
+      if (predicate(msg)) return msg;
+      if (Date.now() >= deadline) {
+        throw new Error("Timed out waiting for matching WebSocket message");
+      }
+      return poll();
+    };
+    return poll();
+  }
+
   async waitForClose(timeoutMs = 5000): Promise<number> {
     return Promise.race([
       this.#closedPromise,
@@ -214,12 +232,12 @@ class TestPeerSocket {
   }
 }
 
-describe("Cloudflare Worker + Durable Object local integration", () => {
-  it("syncs real-time events & presence across peers and replays durably after wrangler restart", async () => {
+describe("Cloudflare Worker + Durable Object Protocol v2 local integration", () => {
+  it("runs room-first lobby, kick, promote gate, event sync, unanimous next-run vote, and durable replay after restart", async () => {
     const persistDir = await mkdtemp(join(tmpdir(), "lockin-sync-test-"));
     let worker = await startLocalWrangler(persistDir);
     try {
-      // 1. Alice creates a room with client-generated credentials + roomCode.
+      // 1. Alice creates a blank lobby.
       const createRes = await fetch(`${worker.baseUrl}/api/rooms`, {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -229,34 +247,42 @@ describe("Cloudflare Worker + Durable Object local integration", () => {
           displayName: "Alice",
           memberId: "alice",
           memberToken: "alice-secret-token",
-          boundAttemptId: "alice-att-1",
         }),
       });
       expect(createRes.status).toBe(201);
       const created = decodeJoinResponse(await createRes.json());
+      expect(created.room.phase).toBe("lobby");
+      expect(created.room.activeRunNumber).toBe(0);
       const { roomCode } = created.room;
 
-      // 2. Bob joins the room.
-      const joinRes = await fetch(`${worker.baseUrl}/api/rooms/${roomCode}/join`, {
+      // 2. Bob and Charlie join the lobby.
+      const joinBobRes = await fetch(`${worker.baseUrl}/api/rooms/${roomCode}/join`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           displayName: "Bob",
           memberId: "bob",
           memberToken: "bob-secret-token",
-          boundAttemptId: "bob-att-1",
         }),
       });
-      expect(joinRes.status).toBe(200);
-      const joined = decodeJoinResponse(await joinRes.json());
-      expect(joined.members).toHaveLength(2);
+      expect(joinBobRes.status).toBe(200);
+      const joinCharlieRes = await fetch(`${worker.baseUrl}/api/rooms/${roomCode}/join`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          displayName: "Charlie",
+          memberId: "charlie",
+          memberToken: "charlie-secret-token",
+        }),
+      });
+      expect(joinCharlieRes.status).toBe(200);
 
       // 3. Unauthorized socket with bad token is rejected and closed with 4001.
       const badWs = new TestPeerSocket(`${worker.wsBaseUrl}/api/rooms/${roomCode}/ws`);
       await badWs.open();
       badWs.send({
         type: "hello",
-        protocolVersion: 1,
+        protocolVersion: SYNC_PROTOCOL_VERSION,
         memberId: "bob",
         memberToken: "wrong-secret-token-1234",
         sinceServerSeq: 0,
@@ -266,35 +292,132 @@ describe("Cloudflare Worker + Durable Object local integration", () => {
       if (errMsg.type === "error") expect(errMsg.code).toBe("unauthorized");
       expect(await badWs.waitForClose()).toBe(4001);
 
-      // 4. Both Alice and Bob connect and authenticate.
+      // 4. Alice, Bob, and Charlie connect.
       const aliceWs = new TestPeerSocket(`${worker.wsBaseUrl}/api/rooms/${roomCode}/ws`);
       const bobWs = new TestPeerSocket(`${worker.wsBaseUrl}/api/rooms/${roomCode}/ws`);
-      await Promise.all([aliceWs.open(), bobWs.open()]);
+      const charlieWs = new TestPeerSocket(`${worker.wsBaseUrl}/api/rooms/${roomCode}/ws`);
+      await Promise.all([aliceWs.open(), bobWs.open(), charlieWs.open()]);
 
       aliceWs.send({
         type: "hello",
-        protocolVersion: 1,
+        protocolVersion: SYNC_PROTOCOL_VERSION,
         memberId: "alice",
         memberToken: "alice-secret-token",
         sinceServerSeq: 0,
       });
-      const aliceWelcome = await aliceWs.nextMessage();
-      expect(aliceWelcome.type).toBe("welcome");
+      expect((await aliceWs.nextMessage()).type).toBe("welcome");
 
       bobWs.send({
         type: "hello",
-        protocolVersion: 1,
+        protocolVersion: SYNC_PROTOCOL_VERSION,
         memberId: "bob",
         memberToken: "bob-secret-token",
         sinceServerSeq: 0,
       });
-      const bobWelcome = await bobWs.nextMessage();
-      expect(bobWelcome.type).toBe("welcome");
-      // Alice receives Bob's online presence broadcast.
-      const bobOnline = await aliceWs.nextMessage();
-      expect(bobOnline.type).toBe("presence_broadcast");
+      expect((await bobWs.nextMessage()).type).toBe("welcome");
 
-      // 5. Alice pushes an attempt event -> Alice gets ack + log_entries, Bob gets real-time log_entries.
+      charlieWs.send({
+        type: "hello",
+        protocolVersion: SYNC_PROTOCOL_VERSION,
+        memberId: "charlie",
+        memberToken: "charlie-secret-token",
+        sinceServerSeq: 0,
+      });
+      expect((await charlieWs.nextMessage()).type).toBe("welcome");
+
+      // 5. Alice kicks Charlie -> Charlie receives error and closes with 4003 immediately.
+      aliceWs.send({
+        type: "kick_member",
+        entryId: "kick-charlie",
+        targetMemberId: "charlie",
+      });
+      expect(await charlieWs.waitForClose()).toBe(4003);
+      await aliceWs.waitFor((m) => m.type === "mutation_ack" && m.entryId === "kick-charlie");
+
+      // 6. Alice sets up game + preset in lobby.
+      const presetBase64 = Buffer.from("RNQS-V2-PRESET").toString("base64");
+      aliceWs.send({
+        type: "update_setup",
+        entryId: "setup-1",
+        expectedSetupRevision: 0,
+        gameId: "pokemon-platinum",
+        gameLabel: "Pokémon Platinum (DE)",
+        preferredRomSha256: "sha-plat",
+        preset: {
+          fileName: "duo.rnqs",
+          sha256: "sha-rnqs",
+          bytesBase64: presetBase64,
+        },
+      });
+      const bobState = await bobWs.waitFor(
+        (m) => m.type === "room_state" && m.room.setup.setupRevision === 1,
+      );
+      expect(bobState.type).toBe("room_state");
+
+      // 7. Promote fails before both players report ready for setupRevision 1.
+      aliceWs.send({
+        type: "promote_room",
+        entryId: "promote-early",
+        expectedSetupRevision: 1,
+      });
+      const earlyPromoteErr = await aliceWs.waitFor(
+        (m) => m.type === "error" && m.entryId === "promote-early",
+      );
+      expect(earlyPromoteErr.type).toBe("error");
+      if (earlyPromoteErr.type === "error") expect(earlyPromoteErr.code).toBe("not_ready");
+
+      // 8. Both Alice and Bob report ready for setupRevision 1, then Alice promotes!
+      const readyState = {
+        availableGames: [
+          { gameId: "pokemon-platinum", gameLabel: "Pokémon Platinum (DE)", sha256: "sha-plat" },
+        ],
+        readySetupRevision: 1,
+        readiness: "ready" as const,
+        matchedRomLabel: "Pokémon Platinum (DE)",
+        missingToolsReason: null,
+      };
+      aliceWs.send({ type: "presence_update", telemetry: null, lobbyState: readyState });
+      bobWs.send({ type: "presence_update", telemetry: null, lobbyState: readyState });
+      // Wait for Alice to see Bob's ready presence (proves DO has processed Bob's message).
+      await aliceWs.waitFor(
+        (m) =>
+          m.type === "presence_broadcast" &&
+          m.presence.memberId === "bob" &&
+          m.presence.lobbyState?.readiness === "ready",
+      );
+
+      aliceWs.send({
+        type: "promote_room",
+        entryId: "promote-ok",
+        expectedSetupRevision: 1,
+      });
+      const bobPromoted = await bobWs.waitFor(
+        (m) => m.type === "room_state" && m.room.phase === "active" && m.room.activeRunNumber === 1,
+      );
+      expect(bobPromoted.type).toBe("room_state");
+      await aliceWs.waitFor((m) => m.type === "mutation_ack" && m.entryId === "promote-ok");
+
+      // 9. New player cannot join after room is active.
+      const lateJoinRes = await fetch(`${worker.baseUrl}/api/rooms/${roomCode}/join`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          displayName: "Dana",
+          memberId: "dana",
+          memberToken: "dana-secret-token",
+        }),
+      });
+      expect(lateJoinRes.status).toBe(409);
+
+      // 10. Alice binds Run #1 attempt and pushes an event -> Bob receives it.
+      aliceWs.send({
+        type: "bind_attempt",
+        entryId: "bind-alice-1",
+        runNumber: 1,
+        attemptId: "alice-att-1",
+      });
+      await aliceWs.waitFor((m) => m.type === "mutation_ack" && m.entryId === "bind-alice-1");
+
       aliceWs.send({
         type: "push_events",
         runNumber: 1,
@@ -318,30 +441,41 @@ describe("Cloudflare Worker + Durable Object local integration", () => {
           },
         ],
       });
-      const ackOrLog1 = await aliceWs.nextMessage();
-      const ackOrLog2 = await aliceWs.nextMessage();
-      const types = [ackOrLog1.type, ackOrLog2.type].toSorted();
-      expect(types).toEqual(["log_entries", "push_events_ack"]);
+      await aliceWs.waitFor((m) => m.type === "push_events_ack");
+      const bobEventLog = await bobWs.waitFor(
+        (m) => m.type === "log_entries" && m.entries.some((e) => e.entryId === "alice:alice-ev-1"),
+      );
+      expect(bobEventLog.type).toBe("log_entries");
 
-      const bobLog = await bobWs.nextMessage();
-      expect(bobLog.type).toBe("log_entries");
-      if (bobLog.type === "log_entries") {
-        expect(bobLog.entries[0]?.entryId).toBe("alice:alice-ev-1");
-      }
+      // 11. Unanimous next-run vote advances to Run #2.
+      aliceWs.send({
+        type: "vote_next_run",
+        entryId: "vote-a",
+        expectedActiveRunNumber: 1,
+        ready: true,
+      });
+      await bobWs.waitFor((m) => m.type === "room_state" && m.room.nextRunVotes.includes("alice"));
 
-      // 6. Close sockets, stop wrangler dev, restart wrangler dev on the SAME persistDir!
+      bobWs.send({
+        type: "vote_next_run",
+        entryId: "vote-b",
+        expectedActiveRunNumber: 1,
+        ready: true,
+      });
+      await aliceWs.waitFor((m) => m.type === "room_state" && m.room.activeRunNumber === 2);
+
+      // 12. Restart wrangler dev on the SAME persistDir and verify durable replay!
       aliceWs.close();
       bobWs.close();
       await worker.stop();
 
       worker = await startLocalWrangler(persistDir);
 
-      // 7. Reconnect Bob from cursor 0 and verify full durable replay from DO SQLite!
       const bobReconnected = new TestPeerSocket(`${worker.wsBaseUrl}/api/rooms/${roomCode}/ws`);
       await bobReconnected.open();
       bobReconnected.send({
         type: "hello",
-        protocolVersion: 1,
+        protocolVersion: SYNC_PROTOCOL_VERSION,
         memberId: "bob",
         memberToken: "bob-secret-token",
         sinceServerSeq: 0,
@@ -350,6 +484,9 @@ describe("Cloudflare Worker + Durable Object local integration", () => {
       expect(replayWelcome.type).toBe("welcome");
       if (replayWelcome.type === "welcome") {
         expect(replayWelcome.room.name).toBe("Local Duo");
+        expect(replayWelcome.room.phase).toBe("active");
+        expect(replayWelcome.room.activeRunNumber).toBe(2);
+        expect(replayWelcome.room.setup.preset?.fileName).toBe("duo.rnqs");
         expect(replayWelcome.entries.some((e) => e.entryId === "alice:alice-ev-1")).toBe(true);
       }
       bobReconnected.close();
