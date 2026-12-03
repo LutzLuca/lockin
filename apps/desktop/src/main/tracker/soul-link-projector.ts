@@ -6,6 +6,7 @@ import {
   type AttemptEventRecord,
   type AttemptTrackerView,
   type LiveGameState,
+  type MemberLobbyState,
   type MemberPresence,
   type MemberRunBinding,
   type MemberTelemetry,
@@ -56,6 +57,7 @@ export interface ProjectSoulLinkLiveInput {
   readonly localSpeciesPrimaryTypes?: readonly number[] | null;
   readonly localDebugIgnoredInstanceKeys?: ReadonlySet<string> | null;
   readonly localTelemetry?: MemberTelemetry | null;
+  readonly localLobbyState?: MemberLobbyState | null;
   readonly presences?: ReadonlyMap<string, MemberPresence>;
   readonly activeBattleId?: string | null;
   readonly battleGraceRecords?: readonly SoulLinkBattleGraceRecord[];
@@ -1531,6 +1533,9 @@ export function projectSoulLinkWithLive(
       telemetry: isLocal
         ? (live.localTelemetry ?? presence?.telemetry ?? null)
         : (presence?.telemetry ?? null),
+      lobbyState: isLocal
+        ? (live.localLobbyState ?? presence?.lobbyState ?? null)
+        : (presence?.lobbyState ?? null),
       tracker: trackerEntry?.view ?? null,
       pokemonEffectiveStatus: effectiveMap,
       linkedDeathDetails: linkedDetailsMap,

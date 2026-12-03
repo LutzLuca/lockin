@@ -4,19 +4,20 @@ import type {
   AttemptRecord,
   AttemptStatus,
   AttemptTrackerView,
-  BindSyncAttemptInput,
   ChallengeWithAttempts,
   CreateChallengeInput,
   CreateSyncRoomInput,
   EditPartyPokemonInput,
   FilePickerKind,
   JoinSyncRoomInput,
+  KickSyncMemberInput,
   LevelCapOverride,
   LiveBagState,
   LiveGameState,
   LivePokemonEditorState,
   LiveSessionStatus,
   PlayerCorrectionPayload,
+  PromoteSyncRoomInput,
   RomIdentity,
   RomLibraryEntry,
   RulePresetRecord,
@@ -26,12 +27,13 @@ import type {
   SoulLinkRoomSnapshot,
   SpawnPokemonInput,
   SpawnPokemonResult,
-  StartSyncRunInput,
   ToolSettings,
   ToolStatus,
   UndoPokemonEditResult,
   UpdateChallengeRulesInput,
+  UpdateRoomSetupInput,
   UpdateSyncRulesInput,
+  VoteNextRunInput,
 } from "@lockin/domain";
 
 export interface LockinDesktopApi {
@@ -86,8 +88,11 @@ export interface LockinDesktopApi {
   readonly createSyncRoom: (input: CreateSyncRoomInput) => Promise<SoulLinkRoomSnapshot>;
   readonly joinSyncRoom: (input: JoinSyncRoomInput) => Promise<SoulLinkRoomSnapshot>;
   readonly leaveSyncRoom: (roomId: string, forceLocal?: boolean) => Promise<void>;
-  readonly bindSyncAttempt: (input: BindSyncAttemptInput) => Promise<SoulLinkRoomSnapshot>;
-  readonly startSyncRun: (input: StartSyncRunInput) => Promise<SoulLinkRoomSnapshot>;
+  readonly updateRoomSetup: (input: UpdateRoomSetupInput) => Promise<SoulLinkRoomSnapshot>;
+  readonly promoteSyncRoom: (input: PromoteSyncRoomInput) => Promise<SoulLinkRoomSnapshot>;
+  readonly kickSyncMember: (input: KickSyncMemberInput) => Promise<SoulLinkRoomSnapshot>;
+  readonly voteNextRun: (input: VoteNextRunInput) => Promise<SoulLinkRoomSnapshot>;
+  readonly retryRoomProvisioning: (roomId: string) => Promise<SoulLinkRoomSnapshot>;
   readonly updateSyncRules: (input: UpdateSyncRulesInput) => Promise<SoulLinkRoomSnapshot>;
   readonly applySoulLinkOverride: (
     input: ApplySoulLinkOverrideInput,

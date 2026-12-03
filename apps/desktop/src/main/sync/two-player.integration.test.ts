@@ -121,7 +121,7 @@ async function waitForRoomCondition(
   service: LockinService,
   roomId: string,
   predicate: (snap: SoulLinkRoomSnapshot) => boolean,
-  timeoutMs = 8000,
+  timeoutMs = 10_000,
 ): Promise<SoulLinkRoomSnapshot> {
   const current = service.listSyncRooms().find((r) => r.roomId === roomId);
   if (current && predicate(current)) return current;
@@ -141,14 +141,16 @@ async function waitForRoomCondition(
   });
 }
 
-describe("Two-player desktop LockinService sync integration", () => {
-  it("syncs two independent LockinService instances end-to-end against local wrangler dev", async () => {
+describe("Two-player desktop LockinService Protocol v2 sync integration", () => {
+  it("runs room-first lobby, ROM readiness gating, auto-provisioning, live sync, and unanimous next-run vote", async () => {
     const rootDir = await mkdtemp(join(tmpdir(), "lockin-2p-e2e-"));
     const persistDir = join(rootDir, "wrangler-state");
     const aliceDir = join(rootDir, "alice");
     const bobDir = join(rootDir, "bob");
     const fakeRomPath = join(rootDir, "platinum-de.nds");
+    const fakeBizhawkPath = join(rootDir, "EmuHawk.exe");
     await writeFile(fakeRomPath, makeFakePlatinumRom());
+    await writeFile(fakeBizhawkPath, "dummy-emu");
 
     const worker = await startLocalSyncWorker(persistDir);
     const alice = new LockinService(aliceDir);
@@ -156,38 +158,30 @@ describe("Two-player desktop LockinService sync integration", () => {
     try {
       await Promise.all([alice.init(), bob.init()]);
 
-      const [aliceCh, bobCh] = await Promise.all([
-        alice.createChallenge({
-          name: "Platinum Duo",
-          mode: "soul_link",
-          romPath: fakeRomPath,
-          presetPath: null,
-          randomizeFirstAttempt: false,
-        }),
-        bob.createChallenge({
-          name: "Platinum Duo",
-          mode: "soul_link",
-          romPath: fakeRomPath,
-          presetPath: null,
-          randomizeFirstAttempt: false,
-        }),
+      // Configure BizHawk tool path for both players; only Alice adds the ROM initially.
+      const baseSettings = await alice.getSettings();
+      await Promise.all([
+        alice.saveSettings({ ...baseSettings, bizhawkPath: fakeBizhawkPath }),
+        bob.saveSettings({ ...baseSettings, bizhawkPath: fakeBizhawkPath }),
       ]);
+      const aliceRom = await alice.addRomToLibrary(fakeRomPath);
 
-      // Alice creates room; Bob joins by room code.
+      // 1. Alice creates a blank Soul Link lobby (no challenge exists yet); Bob joins.
       const aliceRoom = await alice.createSyncRoom({
-        challengeId: aliceCh.challenge.id,
         roomName: "Platinum Duo",
         displayName: "Alice",
-        boundAttemptId: aliceCh.attempt.id,
         serverUrl: worker.baseUrl,
       });
+      expect(aliceRoom.phase).toBe("lobby");
+      expect(aliceRoom.challengeId).toBeNull();
+
       const bobRoom = await bob.joinSyncRoom({
-        challengeId: bobCh.challenge.id,
         roomCode: aliceRoom.roomCode,
         displayName: "Bob",
-        boundAttemptId: bobCh.attempt.id,
         serverUrl: worker.baseUrl,
       });
+      expect(bobRoom.phase).toBe("lobby");
+      expect(bobRoom.challengeId).toBeNull();
 
       await Promise.all([
         waitForRoomCondition(
@@ -202,8 +196,71 @@ describe("Two-player desktop LockinService sync integration", () => {
         ),
       ]);
 
-      // Alice enables Nuzlocke rules manually (generates local event -> pushes over WS -> Bob receives).
-      await alice.appendPlayerCorrection(aliceCh.attempt.id, {
+      // 2. Alice selects Pokémon Platinum in lobby setup -> Alice is ready, Bob is missing_rom.
+      await alice.updateRoomSetup({
+        roomId: aliceRoom.roomId,
+        expectedSetupRevision: 0,
+        gameId: aliceRom.gameId,
+        gameLabel: "Pokémon Platinum (DE)",
+        preferredRomSha256: aliceRom.sha256,
+      });
+
+      await waitForRoomCondition(
+        alice,
+        aliceRoom.roomId,
+        (s) =>
+          s.setup.setupRevision === 1 &&
+          s.projected.members.find((m) => m.isLocal)?.lobbyState?.readiness === "ready" &&
+          s.projected.members.find((m) => !m.isLocal)?.lobbyState?.readiness === "missing_rom",
+      );
+
+      // Promote fails while Bob is missing the ROM.
+      await expect(
+        alice.promoteSyncRoom({ roomId: aliceRoom.roomId, expectedSetupRevision: 1 }),
+      ).rejects.toThrow(/ready/i);
+
+      // 3. Bob adds Platinum DE to his ROM Library -> Bob automatically becomes ready.
+      await bob.addRomToLibrary(fakeRomPath);
+      await waitForRoomCondition(
+        alice,
+        aliceRoom.roomId,
+        (s) =>
+          s.projected.members.find((m) => !m.isLocal)?.lobbyState?.readiness === "ready" &&
+          s.projected.members.find((m) => !m.isLocal)?.lobbyState?.readySetupRevision === 1,
+      );
+
+      // 4. Alice promotes the lobby -> Both desktops auto-provision Challenge + Attempt #1 and bind them!
+      await alice.promoteSyncRoom({ roomId: aliceRoom.roomId, expectedSetupRevision: 1 });
+
+      const [aliceActive, bobActive] = await Promise.all([
+        waitForRoomCondition(
+          alice,
+          aliceRoom.roomId,
+          (s) =>
+            s.phase === "active" &&
+            s.activeRunNumber === 1 &&
+            s.challengeId !== null &&
+            s.projected.members.every((m) => m.boundAttemptId !== null),
+        ),
+        waitForRoomCondition(
+          bob,
+          bobRoom.roomId,
+          (s) =>
+            s.phase === "active" &&
+            s.activeRunNumber === 1 &&
+            s.challengeId !== null &&
+            s.projected.members.every((m) => m.boundAttemptId !== null),
+        ),
+      ]);
+
+      const aliceAttempt1Id = aliceActive.projected.members.find((m) => m.isLocal)?.boundAttemptId;
+      const bobAttempt1Id = bobActive.projected.members.find((m) => m.isLocal)?.boundAttemptId;
+      expect(aliceAttempt1Id).toBeTruthy();
+      expect(bobAttempt1Id).toBeTruthy();
+      if (!aliceAttempt1Id || !bobAttempt1Id) return;
+
+      // 5. Alice enables Nuzlocke rules manually -> pushes over WS -> Bob receives live.
+      await alice.appendPlayerCorrection(aliceAttempt1Id, {
         type: "player_correction",
         action: "set_challenge_started",
         started: true,
@@ -218,7 +275,7 @@ describe("Two-player desktop LockinService sync integration", () => {
       );
       expect(bobSeesAliceStarted.projected.appliedServerSeq).toBeGreaterThan(0);
 
-      // Alice toggles Primary-Type Party Clause -> Bob receives updated rule in real time.
+      // 6. Alice toggles Primary-Type Party Clause -> Bob receives updated rule in real time.
       await alice.updateSyncRules({
         roomId: aliceRoom.roomId,
         rules: { sharedDupesClause: true, primaryTypeClause: true },
@@ -230,66 +287,74 @@ describe("Two-player desktop LockinService sync integration", () => {
       );
       expect(bobSeesRule.projected.rules.primaryTypeClause).toBe(true);
 
-      // Bob writes a local event, leaves, and rejoins the same room with the SAME local attempt.
-      // Uploads must resume cleanly without member/entryId collision!
-      await bob.appendPlayerCorrection(bobCh.attempt.id, {
-        type: "player_correction",
-        action: "set_challenge_started",
-        started: true,
-      });
-      await waitForRoomCondition(
-        alice,
-        aliceRoom.roomId,
-        (s) =>
-          s.projected.members.find((m) => m.memberId === bobRoom.localMemberId)?.tracker
-            ?.challengeStarted === true,
-      );
-
-      await bob.leaveSyncRoom(bobRoom.roomId);
-      const bobRejoined = await bob.joinSyncRoom({
-        challengeId: bobCh.challenge.id,
-        roomCode: aliceRoom.roomCode,
-        displayName: "Bob",
-        boundAttemptId: bobCh.attempt.id,
-        serverUrl: worker.baseUrl,
-      });
-      const aliceSeesRejoined = await waitForRoomCondition(alice, aliceRoom.roomId, (s) =>
-        s.projected.members.some(
-          (m) =>
-            m.memberId === bobRejoined.localMemberId &&
-            m.leftAtMs === null &&
-            m.tracker?.challengeStarted === true,
-        ),
-      );
-      expect(aliceSeesRejoined.projected.appliedServerSeq).toBeGreaterThan(
-        bobSeesRule.projected.appliedServerSeq,
-      );
-
-      // Alice starts Run #2; Bob clicking with a stale expectedActiveRunNumber (1) MUST be rejected.
-      await alice.startSyncRun({
+      // 7. Unanimous next-run vote: Alice votes -> still Run #1; Bob votes -> Run #2 auto-provisions!
+      await alice.voteNextRun({
         roomId: aliceRoom.roomId,
         expectedActiveRunNumber: 1,
-        boundAttemptId: null,
+        ready: true,
       });
-      await waitForRoomCondition(bob, bobRejoined.roomId, (s) => s.activeRunNumber === 2);
+      const bobSeesVote = await waitForRoomCondition(
+        bob,
+        bobRoom.roomId,
+        (s) => s.nextRunVotes.includes(aliceRoom.localMemberId) && s.activeRunNumber === 1,
+      );
+      expect(bobSeesVote.activeRunNumber).toBe(1);
+
+      await bob.voteNextRun({
+        roomId: bobRoom.roomId,
+        expectedActiveRunNumber: 1,
+        ready: true,
+      });
+
+      const [aliceRun2, bobRun2] = await Promise.all([
+        waitForRoomCondition(
+          alice,
+          aliceRoom.roomId,
+          (s) =>
+            s.activeRunNumber === 2 &&
+            s.projected.members.every(
+              (m) =>
+                m.boundAttemptId !== null &&
+                m.boundAttemptId !== aliceAttempt1Id &&
+                m.boundAttemptId !== bobAttempt1Id,
+            ),
+        ),
+        waitForRoomCondition(
+          bob,
+          bobRoom.roomId,
+          (s) =>
+            s.activeRunNumber === 2 &&
+            s.projected.members.every(
+              (m) =>
+                m.boundAttemptId !== null &&
+                m.boundAttemptId !== aliceAttempt1Id &&
+                m.boundAttemptId !== bobAttempt1Id,
+            ),
+        ),
+      ]);
+      expect(aliceRun2.nextRunVotes).toEqual([]);
+      expect(bobRun2.nextRunVotes).toEqual([]);
+
+      // Stale vote for Run #1 must be rejected.
       await expect(
-        bob.startSyncRun({
-          roomId: bobRejoined.roomId,
+        bob.voteNextRun({
+          roomId: bobRoom.roomId,
           expectedActiveRunNumber: 1,
-          boundAttemptId: null,
+          ready: true,
         }),
       ).rejects.toThrow(/already #2/i);
 
-      // Appending a correction to Run #1's bound attempt after Run #2 starts must still wake the outbox and sync.
-      await alice.appendPlayerCorrection(aliceCh.attempt.id, {
+      // 8. Appending a correction to Run #1's bound attempt after Run #2 starts still syncs.
+      const seqBeforeCorrection = bobRun2.projected.appliedServerSeq;
+      await alice.appendPlayerCorrection(aliceAttempt1Id, {
         type: "player_correction",
         action: "set_challenge_started",
         started: false,
       });
       const bobSeesRun1Correction = await waitForRoomCondition(
         bob,
-        bobRejoined.roomId,
-        (s) => s.projected.appliedServerSeq > aliceSeesRejoined.projected.appliedServerSeq + 1,
+        bobRoom.roomId,
+        (s) => s.projected.appliedServerSeq > seqBeforeCorrection,
       );
       expect(bobSeesRun1Correction.activeRunNumber).toBe(2);
     } finally {

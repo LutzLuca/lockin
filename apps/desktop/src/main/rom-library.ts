@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { readdir, stat } from "node:fs/promises";
 import { extname, join, resolve } from "node:path";
-import type { GameId, RomIdentity, RomLibraryEntry, ScanRomFolderResult } from "@lockin/domain";
+import type { RomIdentity, RomLibraryEntry, ScanRomFolderResult } from "@lockin/domain";
 import { Effect } from "effect";
 import type { StoredRomLibraryRow } from "./db.ts";
 import { SUPPORTED_LIVE_GAMES_LABEL, detectMemoryProfile } from "./game-profile.ts";
@@ -261,10 +261,32 @@ export async function scanRomFolderToLibrary(
   return { added, updated, skippedUnsupported, entries };
 }
 
+const GAME_DISPLAY_NAMES: Readonly<Record<string, string>> = {
+  firered: "Pokémon FireRed",
+  leafgreen: "Pokémon LeafGreen",
+  ruby: "Pokémon Ruby",
+  sapphire: "Pokémon Sapphire",
+  emerald: "Pokémon Emerald",
+  diamond: "Pokémon Diamond",
+  pearl: "Pokémon Pearl",
+  platinum: "Pokémon Platinum",
+  heartgold: "Pokémon HeartGold",
+  soulsilver: "Pokémon SoulSilver",
+  black: "Pokémon Black",
+  white: "Pokémon White",
+  black2: "Pokémon Black 2",
+  white2: "Pokémon White 2",
+};
+
+export function formatRomEntryLabel(entry: Pick<RomLibraryEntry, "gameId" | "language">): string {
+  const base = GAME_DISPLAY_NAMES[entry.gameId] ?? entry.gameId;
+  return entry.language !== "unknown" ? `${base} (${entry.language.toUpperCase()})` : base;
+}
+
 export function matchRomInLibrary(
   entries: readonly RomLibraryEntry[],
   target: {
-    readonly gameId: GameId;
+    readonly gameId: string;
     readonly preferredSha256?: string | null;
     readonly preferredGameCode?: string | null;
     readonly preferredRevision?: number | null;

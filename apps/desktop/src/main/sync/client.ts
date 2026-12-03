@@ -9,6 +9,7 @@ import {
   SYNC_PROTOCOL_VERSION,
   SyncServerMessageSchema,
   type AttemptEventRecord,
+  type MemberLobbyState,
   type MemberPresence,
   type MemberRunBinding,
   type MemberTelemetry,
@@ -16,6 +17,7 @@ import {
   type RoomJoinResponse,
   type RoomLogEntry,
   type RoomMemberInfo,
+  type RoomPresetPayload,
   type RoomSummary,
   type RuleApplyMode,
   type SoulLinkOverridePayload,
@@ -99,7 +101,6 @@ export async function createRemoteRoom(params: {
   readonly memberId: string;
   readonly memberToken: string;
   readonly rules?: SoulLinkRules;
-  readonly boundAttemptId: string | null;
 }): Promise<RoomJoinResponse> {
   const baseUrl = normalizeSyncServerUrl(params.serverUrl);
   const response = await fetch(`${baseUrl}/api/rooms`, {
@@ -113,7 +114,6 @@ export async function createRemoteRoom(params: {
       memberId: params.memberId,
       memberToken: params.memberToken,
       ...(params.rules !== undefined ? { rules: params.rules } : {}),
-      boundAttemptId: params.boundAttemptId,
     }),
   });
   if (!response.ok) {
@@ -128,7 +128,6 @@ export async function joinRemoteRoom(params: {
   readonly displayName: string;
   readonly memberId: string;
   readonly memberToken: string;
-  readonly boundAttemptId: string | null;
 }): Promise<RoomJoinResponse> {
   const baseUrl = normalizeSyncServerUrl(params.serverUrl);
   const response = await fetch(
@@ -140,7 +139,6 @@ export async function joinRemoteRoom(params: {
         displayName: params.displayName,
         memberId: params.memberId,
         memberToken: params.memberToken,
-        boundAttemptId: params.boundAttemptId,
       }),
     },
   );
@@ -176,6 +174,11 @@ export interface RoomConnectionCallbacks {
     readonly bindings: readonly MemberRunBinding[];
     readonly entries: readonly RoomLogEntry[];
   }) => Promise<ApplyLogEntriesResult>;
+  readonly onApplyRoomState: (params: {
+    readonly room: RoomSummary;
+    readonly members: readonly RoomMemberInfo[];
+    readonly bindings: readonly MemberRunBinding[];
+  }) => Promise<void>;
   readonly onApplyLogEntries: (entries: readonly RoomLogEntry[]) => Promise<ApplyLogEntriesResult>;
   readonly onCatchUpFinished: () => Promise<void>;
   readonly onPushAck: (params: {
@@ -186,7 +189,10 @@ export interface RoomConnectionCallbacks {
   readonly onPresenceSnapshot: (presences: readonly MemberPresence[]) => void;
   readonly onPresenceUpdate: (presence: MemberPresence) => void;
   readonly onStateChange: (state: SyncConnectionState, errorMessage: string | null) => void;
-  readonly getLatestTelemetry: () => MemberTelemetry | null;
+  readonly getLatestPresence: () => {
+    readonly telemetry: MemberTelemetry | null;
+    readonly lobbyState: MemberLobbyState | null;
+  };
 }
 
 interface PendingMutation {
@@ -219,7 +225,12 @@ export class SoulLinkRoomConnection {
   #heartbeatTimer: NodeJS.Timeout | null = null;
   #presenceTimer: NodeJS.Timeout | null = null;
   #lastPresenceSentMs = 0;
-  #pendingPresence: MemberTelemetry | null | undefined = undefined;
+  #pendingPresence:
+    | {
+        readonly telemetry: MemberTelemetry | null;
+        readonly lobbyState: MemberLobbyState | null;
+      }
+    | undefined = undefined;
 
   #catchingUp = false;
   #bufferedLiveEntries: RoomLogEntry[] = [];
@@ -284,7 +295,11 @@ export class SoulLinkRoomConnection {
     }
   }
 
-  publishTelemetry(telemetry: MemberTelemetry | null, immediate = false): void {
+  publishPresence(
+    telemetry: MemberTelemetry | null,
+    lobbyState: MemberLobbyState | null,
+    immediate = false,
+  ): void {
     if (this.#state !== "connected") return;
     const now = Date.now();
     const elapsed = now - this.#lastPresenceSentMs;
@@ -295,10 +310,10 @@ export class SoulLinkRoomConnection {
       }
       this.#pendingPresence = undefined;
       this.#lastPresenceSentMs = now;
-      this.#send({ type: "presence_update", telemetry });
+      this.#send({ type: "presence_update", telemetry, lobbyState });
       return;
     }
-    this.#pendingPresence = telemetry;
+    this.#pendingPresence = { telemetry, lobbyState };
     if (!this.#presenceTimer) {
       this.#presenceTimer = setTimeout(() => {
         this.#presenceTimer = null;
@@ -306,7 +321,11 @@ export class SoulLinkRoomConnection {
           const next = this.#pendingPresence;
           this.#pendingPresence = undefined;
           this.#lastPresenceSentMs = Date.now();
-          this.#send({ type: "presence_update", telemetry: next });
+          this.#send({
+            type: "presence_update",
+            telemetry: next.telemetry,
+            lobbyState: next.lobbyState,
+          });
         }
       }, PRESENCE_MIN_INTERVAL_MS - elapsed);
     }
@@ -322,13 +341,52 @@ export class SoulLinkRoomConnection {
     });
   }
 
-  async startRun(expectedActiveRunNumber: number, boundAttemptId: string | null): Promise<number> {
+  async updateSetup(params: {
+    readonly expectedSetupRevision: number;
+    readonly gameId: string | null;
+    readonly gameLabel: string | null;
+    readonly preferredRomSha256: string | null;
+    readonly preset: RoomPresetPayload | null;
+    readonly rules?: SoulLinkRules;
+  }): Promise<number> {
     const entryId = randomUUID();
     return this.#sendMutation(entryId, {
-      type: "start_run",
+      type: "update_setup",
+      entryId,
+      expectedSetupRevision: params.expectedSetupRevision,
+      gameId: params.gameId,
+      gameLabel: params.gameLabel,
+      preferredRomSha256: params.preferredRomSha256,
+      preset: params.preset,
+      ...(params.rules !== undefined ? { rules: params.rules } : {}),
+    });
+  }
+
+  async promoteRoom(expectedSetupRevision: number): Promise<number> {
+    const entryId = randomUUID();
+    return this.#sendMutation(entryId, {
+      type: "promote_room",
+      entryId,
+      expectedSetupRevision,
+    });
+  }
+
+  async kickMember(targetMemberId: string): Promise<number> {
+    const entryId = randomUUID();
+    return this.#sendMutation(entryId, {
+      type: "kick_member",
+      entryId,
+      targetMemberId,
+    });
+  }
+
+  async voteNextRun(expectedActiveRunNumber: number, ready: boolean): Promise<number> {
+    const entryId = randomUUID();
+    return this.#sendMutation(entryId, {
+      type: "vote_next_run",
       entryId,
       expectedActiveRunNumber,
-      boundAttemptId,
+      ready,
     });
   }
 
@@ -579,6 +637,17 @@ export class SoulLinkRoomConnection {
         return;
       }
 
+      case "room_state": {
+        this.#enqueueApply(gen, async () => {
+          await this.#callbacks.onApplyRoomState({
+            room: message.room,
+            members: message.members,
+            bindings: message.bindings,
+          });
+        });
+        return;
+      }
+
       case "log_entries": {
         if (this.#catchingUp) {
           this.#bufferedLiveEntries.push(...message.entries);
@@ -640,8 +709,8 @@ export class SoulLinkRoomConnection {
       }
 
       case "presence_request": {
-        const telemetry = this.#callbacks.getLatestTelemetry();
-        this.publishTelemetry(telemetry, true);
+        const { telemetry, lobbyState } = this.#callbacks.getLatestPresence();
+        this.publishPresence(telemetry, lobbyState, true);
         return;
       }
 
@@ -719,9 +788,9 @@ export class SoulLinkRoomConnection {
     this.#catchingUp = false;
     await this.#callbacks.onCatchUpFinished();
     if (!this.#isActiveGeneration(gen)) return;
-    const telemetry = this.#callbacks.getLatestTelemetry();
-    if (telemetry) {
-      this.publishTelemetry(telemetry, true);
+    const { telemetry, lobbyState } = this.#callbacks.getLatestPresence();
+    if (telemetry || lobbyState) {
+      this.publishPresence(telemetry, lobbyState, true);
     }
     void this.#drainOutbox();
   }

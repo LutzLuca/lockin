@@ -4,7 +4,6 @@ import {
   ApplyBagEditsInputSchema,
   ApplyPlayerCorrectionInputSchema,
   ApplySoulLinkOverrideInputSchema,
-  BindSyncAttemptInputSchema,
   CreateAttemptInputSchema,
   CreateChallengeInputSchema,
   CreateSyncRoomInputSchema,
@@ -12,17 +11,21 @@ import {
   EditPartyPokemonInputSchema,
   FilePickerKindSchema,
   JoinSyncRoomInputSchema,
+  KickSyncMemberInputSchema,
   LeaveSyncRoomInputSchema,
   NonEmptyStringSchema,
+  PromoteSyncRoomInputSchema,
+  RetryRoomProvisioningInputSchema,
   SaveRulePresetInputSchema,
   SetAttemptLevelCapOverrideInputSchema,
   SetAttemptStatusInputSchema,
   SetDebugPokemonIgnoredInputSchema,
   SpawnPokemonInputSchema,
-  StartSyncRunInputSchema,
   ToolSettingsSchema,
   UpdateChallengeRulesInputSchema,
+  UpdateRoomSetupInputSchema,
   UpdateSyncRulesInputSchema,
+  VoteNextRunInputSchema,
   type FilePickerKind,
 } from "@lockin/domain";
 import { Schema } from "effect";
@@ -133,8 +136,11 @@ const decodeSetDebugPokemonIgnored = Schema.decodeUnknownSync(SetDebugPokemonIgn
 const decodeCreateSyncRoom = Schema.decodeUnknownSync(CreateSyncRoomInputSchema);
 const decodeJoinSyncRoom = Schema.decodeUnknownSync(JoinSyncRoomInputSchema);
 const decodeLeaveSyncRoom = Schema.decodeUnknownSync(LeaveSyncRoomInputSchema);
-const decodeBindSyncAttempt = Schema.decodeUnknownSync(BindSyncAttemptInputSchema);
-const decodeStartSyncRun = Schema.decodeUnknownSync(StartSyncRunInputSchema);
+const decodeUpdateRoomSetup = Schema.decodeUnknownSync(UpdateRoomSetupInputSchema);
+const decodePromoteSyncRoom = Schema.decodeUnknownSync(PromoteSyncRoomInputSchema);
+const decodeKickSyncMember = Schema.decodeUnknownSync(KickSyncMemberInputSchema);
+const decodeVoteNextRun = Schema.decodeUnknownSync(VoteNextRunInputSchema);
+const decodeRetryRoomProvisioning = Schema.decodeUnknownSync(RetryRoomProvisioningInputSchema);
 const decodeUpdateSyncRules = Schema.decodeUnknownSync(UpdateSyncRulesInputSchema);
 const decodeApplySoulLinkOverride = Schema.decodeUnknownSync(ApplySoulLinkOverrideInputSchema);
 
@@ -274,11 +280,20 @@ function registerIpcHandlers(): void {
         : decodeLeaveSyncRoom(rawInput);
     return getService().leaveSyncRoom(input.roomId, input.forceLocal ?? false);
   });
-  handleIpc("lockin:bindSyncAttempt", (_event, rawInput: unknown) =>
-    getService().bindSyncAttempt(decodeBindSyncAttempt(rawInput)),
+  handleIpc("lockin:updateRoomSetup", (_event, rawInput: unknown) =>
+    getService().updateRoomSetup(decodeUpdateRoomSetup(rawInput)),
   );
-  handleIpc("lockin:startSyncRun", (_event, rawInput: unknown) =>
-    getService().startSyncRun(decodeStartSyncRun(rawInput)),
+  handleIpc("lockin:promoteSyncRoom", (_event, rawInput: unknown) =>
+    getService().promoteSyncRoom(decodePromoteSyncRoom(rawInput)),
+  );
+  handleIpc("lockin:kickSyncMember", (_event, rawInput: unknown) =>
+    getService().kickSyncMember(decodeKickSyncMember(rawInput)),
+  );
+  handleIpc("lockin:voteNextRun", (_event, rawInput: unknown) =>
+    getService().voteNextRun(decodeVoteNextRun(rawInput)),
+  );
+  handleIpc("lockin:retryRoomProvisioning", (_event, rawInput: unknown) =>
+    getService().retryRoomProvisioning(decodeRetryRoomProvisioning(rawInput).roomId),
   );
   handleIpc("lockin:updateSyncRules", (_event, rawInput: unknown) =>
     getService().updateSyncRules(decodeUpdateSyncRules(rawInput)),

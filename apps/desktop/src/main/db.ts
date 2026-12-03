@@ -11,6 +11,8 @@ import {
   PartialRunRulesSchema,
   RomLanguageSchema,
   RoomLogPayloadSchema,
+  RoomPhaseSchema,
+  RoomSetupSchema,
   RunRulesSchema,
   SoulLinkRulesSchema,
   SpriteStyleSchema,
@@ -27,6 +29,8 @@ import {
   type MemberRunBinding,
   type RoomLogEntry,
   type RoomMemberInfo,
+  type RoomPhase,
+  type RoomSetup,
   type RulePresetRecord,
   type RunRules,
   type SoulLinkBattleGraceRecord,
@@ -134,15 +138,20 @@ const TableInfoRowSchema = Schema.Struct({
   name: Schema.String,
 });
 
+const NextRunVotesJsonSchema = Schema.fromJsonString(Schema.Array(Schema.String));
+
 const SyncRoomRowSchema = Schema.Struct({
   id: Schema.String,
-  challengeId: Schema.String,
+  challengeId: Schema.NullOr(Schema.String),
   serverUrl: Schema.String,
   roomCode: Schema.String,
   roomName: Schema.String,
   hostMemberId: Schema.String,
+  phase: RoomPhaseSchema,
+  setup: Schema.fromJsonString(RoomSetupSchema),
   rules: Schema.fromJsonString(SoulLinkRulesSchema),
   activeRunNumber: Schema.Number,
+  nextRunVotes: NextRunVotesJsonSchema,
   localMemberId: Schema.String,
   localMemberToken: Schema.String,
   localDisplayName: Schema.String,
@@ -184,7 +193,6 @@ const SyncBattleGraceRowSchema = Schema.Struct({
 });
 
 const PendingSyncJoinRowSchema = Schema.Struct({
-  challengeId: Schema.String,
   serverUrl: Schema.String,
   roomCode: Schema.String,
   memberId: Schema.String,
@@ -223,6 +231,8 @@ export type StoredRomLibraryRow = Schema.Schema.Type<typeof RomLibraryRowSchema>
 const encodeEventPayloadJson = Schema.encodeSync(Schema.fromJsonString(AttemptEventPayloadSchema));
 const encodeRoomLogPayloadJson = Schema.encodeSync(Schema.fromJsonString(RoomLogPayloadSchema));
 const encodeSoulLinkRulesJson = Schema.encodeSync(Schema.fromJsonString(SoulLinkRulesSchema));
+const encodeRoomSetupJson = Schema.encodeSync(Schema.fromJsonString(RoomSetupSchema));
+const encodeNextRunVotesJson = Schema.encodeSync(NextRunVotesJsonSchema);
 const encodeRunRulesJson = Schema.encodeSync(Schema.fromJsonString(RunRulesSchema));
 const decodePartialRunRulesJson = Schema.decodeUnknownOption(
   Schema.fromJsonString(PartialRunRulesSchema),
@@ -291,6 +301,7 @@ export interface NewAttemptEventInput {
 export interface NewAttemptPayload {
   readonly id: string;
   readonly challengeId: string;
+  readonly attemptNumber?: number;
   readonly status: AttemptStatus;
   readonly attemptDir: string;
   readonly romPath: string;
@@ -417,6 +428,33 @@ const makeLockinDb = Effect.gen(function* () {
         updated_at_ms AS updatedAtMs
       FROM attempts
       WHERE id = ${id}
+    `,
+  });
+
+  const selectAttemptByChallengeAndNumber = SqlSchema.findOneOption({
+    Request: Schema.Struct({
+      challengeId: Schema.String,
+      attemptNumber: Schema.Number,
+    }),
+    Result: AttemptRowSchema,
+    execute: (req) => sql`
+      SELECT
+        id,
+        challenge_id AS challengeId,
+        attempt_number AS attemptNumber,
+        status,
+        attempt_dir AS attemptDir,
+        rom_path AS romPath,
+        rom_sha256 AS romSha256,
+        randomized,
+        randomizer_seed AS randomizerSeed,
+        latest_checkpoint_path AS latestCheckpointPath,
+        latest_checkpoint_at_ms AS latestCheckpointAtMs,
+        initial_rules_json AS initialRulesJson,
+        created_at_ms AS createdAtMs,
+        updated_at_ms AS updatedAtMs
+      FROM attempts
+      WHERE challenge_id = ${req.challengeId} AND attempt_number = ${req.attemptNumber}
     `,
   });
 
@@ -580,6 +618,12 @@ const makeLockinDb = Effect.gen(function* () {
     execute: () => sql`PRAGMA table_info(attempt_events)`,
   });
 
+  const selectSyncRoomTableInfo = SqlSchema.findAll({
+    Request: Schema.Void,
+    Result: TableInfoRowSchema,
+    execute: () => sql`PRAGMA table_info(sync_rooms)`,
+  });
+
   const selectAllSyncRooms = SqlSchema.findAll({
     Request: Schema.Void,
     Result: SyncRoomRowSchema,
@@ -591,8 +635,11 @@ const makeLockinDb = Effect.gen(function* () {
         room_code AS roomCode,
         room_name AS roomName,
         host_member_id AS hostMemberId,
+        phase,
+        setup_json AS setup,
         rules_json AS rules,
         active_run_number AS activeRunNumber,
+        next_run_votes_json AS nextRunVotes,
         local_member_id AS localMemberId,
         local_member_token AS localMemberToken,
         local_display_name AS localDisplayName,
@@ -616,8 +663,11 @@ const makeLockinDb = Effect.gen(function* () {
         room_code AS roomCode,
         room_name AS roomName,
         host_member_id AS hostMemberId,
+        phase,
+        setup_json AS setup,
         rules_json AS rules,
         active_run_number AS activeRunNumber,
+        next_run_votes_json AS nextRunVotes,
         local_member_id AS localMemberId,
         local_member_token AS localMemberToken,
         local_display_name AS localDisplayName,
@@ -641,8 +691,11 @@ const makeLockinDb = Effect.gen(function* () {
         room_code AS roomCode,
         room_name AS roomName,
         host_member_id AS hostMemberId,
+        phase,
+        setup_json AS setup,
         rules_json AS rules,
         active_run_number AS activeRunNumber,
+        next_run_votes_json AS nextRunVotes,
         local_member_id AS localMemberId,
         local_member_token AS localMemberToken,
         local_display_name AS localDisplayName,
@@ -732,22 +785,19 @@ const makeLockinDb = Effect.gen(function* () {
 
   const selectPendingSyncJoin = SqlSchema.findOneOption({
     Request: Schema.Struct({
-      challengeId: Schema.String,
       serverUrl: Schema.String,
       roomCode: Schema.String,
     }),
     Result: PendingSyncJoinRowSchema,
     execute: (req) => sql`
       SELECT
-        challenge_id AS challengeId,
         server_url AS serverUrl,
         room_code AS roomCode,
         member_id AS memberId,
         member_token AS memberToken,
         created_at_ms AS createdAtMs
       FROM sync_pending_joins
-      WHERE challenge_id = ${req.challengeId}
-        AND server_url = ${req.serverUrl}
+      WHERE server_url = ${req.serverUrl}
         AND room_code = ${req.roomCode}
     `,
   });
@@ -908,16 +958,29 @@ const makeLockinDb = Effect.gen(function* () {
       CREATE INDEX IF NOT EXISTS idx_attempt_events_attempt_seq
       ON attempt_events(attempt_id, seq)
     `;
+    const syncRoomColumns = yield* selectSyncRoomTableInfo(undefined);
+    if (syncRoomColumns.length > 0 && !syncRoomColumns.some((col) => col.name === "phase")) {
+      // Protocol v2 replaces challenge-first sync tables cleanly without touching local challenges/attempts.
+      yield* sql`DROP TABLE IF EXISTS sync_battle_grace`;
+      yield* sql`DROP TABLE IF EXISTS sync_room_log`;
+      yield* sql`DROP TABLE IF EXISTS sync_room_bindings`;
+      yield* sql`DROP TABLE IF EXISTS sync_room_members`;
+      yield* sql`DROP TABLE IF EXISTS sync_pending_joins`;
+      yield* sql`DROP TABLE IF EXISTS sync_rooms`;
+    }
     yield* sql`
       CREATE TABLE IF NOT EXISTS sync_rooms (
         id TEXT PRIMARY KEY,
-        challenge_id TEXT NOT NULL UNIQUE REFERENCES challenges(id) ON DELETE CASCADE,
+        challenge_id TEXT UNIQUE REFERENCES challenges(id) ON DELETE SET NULL,
         server_url TEXT NOT NULL,
         room_code TEXT NOT NULL,
         room_name TEXT NOT NULL,
         host_member_id TEXT NOT NULL,
+        phase TEXT NOT NULL,
+        setup_json TEXT NOT NULL,
         rules_json TEXT NOT NULL,
         active_run_number INTEGER NOT NULL,
+        next_run_votes_json TEXT NOT NULL,
         local_member_id TEXT NOT NULL,
         local_member_token TEXT NOT NULL,
         local_display_name TEXT NOT NULL,
@@ -972,13 +1035,12 @@ const makeLockinDb = Effect.gen(function* () {
     `;
     yield* sql`
       CREATE TABLE IF NOT EXISTS sync_pending_joins (
-        challenge_id TEXT NOT NULL REFERENCES challenges(id) ON DELETE CASCADE,
         server_url TEXT NOT NULL,
         room_code TEXT NOT NULL,
         member_id TEXT NOT NULL,
         member_token TEXT NOT NULL,
         created_at_ms INTEGER NOT NULL,
-        PRIMARY KEY (challenge_id, server_url, room_code)
+        PRIMARY KEY (server_url, room_code)
       )
     `;
     yield* sql`
@@ -1083,8 +1145,10 @@ const makeLockinDb = Effect.gen(function* () {
   const allocateAndInsertAttempt = (payload: NewAttemptPayload) =>
     sql.withTransaction(
       Effect.gen(function* () {
-        const maxRow = yield* selectMaxAttemptNumber(payload.challengeId);
-        const attemptNumber = (maxRow.maxNum ?? 0) + 1;
+        const attemptNumber =
+          payload.attemptNumber !== undefined
+            ? payload.attemptNumber
+            : ((yield* selectMaxAttemptNumber(payload.challengeId)).maxNum ?? 0) + 1;
         const parentRowOpt = yield* selectChallengeById(payload.challengeId);
         const parentRules = Option.match(parentRowOpt, {
           onNone: () => DEFAULT_RUN_RULES,
@@ -1302,23 +1366,31 @@ const makeLockinDb = Effect.gen(function* () {
     sql.withTransaction(
       Effect.gen(function* () {
         const r = params.room;
+        const setupJson = encodeRoomSetupJson(r.setup);
         const rulesJson = encodeSoulLinkRulesJson(r.rules);
+        const nextRunVotesJson = encodeNextRunVotesJson(r.nextRunVotes);
         yield* sql`
           INSERT INTO sync_rooms (
-            id, challenge_id, server_url, room_code, room_name, host_member_id, rules_json,
-            active_run_number, local_member_id, local_member_token, local_display_name,
+            id, challenge_id, server_url, room_code, room_name, host_member_id,
+            phase, setup_json, rules_json, active_run_number, next_run_votes_json,
+            local_member_id, local_member_token, local_display_name,
             create_request_id, applied_server_seq, created_at_ms, updated_at_ms
           ) VALUES (
             ${r.id}, ${r.challengeId}, ${r.serverUrl}, ${r.roomCode}, ${r.roomName},
-            ${r.hostMemberId}, ${rulesJson}, ${r.activeRunNumber}, ${r.localMemberId},
-            ${r.localMemberToken}, ${r.localDisplayName}, ${r.createRequestId},
-            ${r.appliedServerSeq}, ${r.createdAtMs}, ${r.updatedAtMs}
+            ${r.hostMemberId}, ${r.phase}, ${setupJson}, ${rulesJson}, ${r.activeRunNumber},
+            ${nextRunVotesJson}, ${r.localMemberId}, ${r.localMemberToken},
+            ${r.localDisplayName}, ${r.createRequestId}, ${r.appliedServerSeq},
+            ${r.createdAtMs}, ${r.updatedAtMs}
           )
           ON CONFLICT(id) DO UPDATE SET
+            challenge_id = COALESCE(excluded.challenge_id, sync_rooms.challenge_id),
             room_name = excluded.room_name,
             host_member_id = excluded.host_member_id,
+            phase = excluded.phase,
+            setup_json = excluded.setup_json,
             rules_json = excluded.rules_json,
             active_run_number = excluded.active_run_number,
+            next_run_votes_json = excluded.next_run_votes_json,
             updated_at_ms = excluded.updated_at_ms
         `;
         for (const m of params.members) {
@@ -1327,17 +1399,30 @@ const makeLockinDb = Effect.gen(function* () {
         for (const b of params.bindings) {
           yield* upsertSyncBindingRow(r.id, b);
         }
-        yield* sql`DELETE FROM sync_pending_joins WHERE challenge_id = ${r.challengeId}`;
+        yield* sql`
+          DELETE FROM sync_pending_joins
+          WHERE server_url = ${r.serverUrl} AND room_code = ${r.roomCode}
+        `;
       }),
     );
+
+  const linkSyncRoomChallenge = (roomId: string, challengeId: string, updatedAtMs: number) =>
+    sql`
+      UPDATE sync_rooms
+      SET challenge_id = ${challengeId}, updated_at_ms = ${updatedAtMs}
+      WHERE id = ${roomId}
+    `.pipe(Effect.asVoid);
 
   const applySyncedRoomSnapshotAndEntries = (params: {
     readonly roomId: string;
     readonly roomUpdate?: {
       readonly roomName: string;
       readonly hostMemberId: string;
+      readonly phase: RoomPhase;
+      readonly setup: RoomSetup;
       readonly rules: SoulLinkRules;
       readonly activeRunNumber: number;
+      readonly nextRunVotes: readonly string[];
       readonly updatedAtMs: number;
     };
     readonly members?: readonly RoomMemberInfo[];
@@ -1352,7 +1437,10 @@ const makeLockinDb = Effect.gen(function* () {
           return { appliedServerSeq: 0, hasGap: false, localBindingUpdated: false };
         }
 
+        let phase = params.roomUpdate?.phase ?? existingRoom.phase;
+        const setup = params.roomUpdate?.setup ?? existingRoom.setup;
         let activeRunNumber = params.roomUpdate?.activeRunNumber ?? existingRoom.activeRunNumber;
+        const nextRunVotes = params.roomUpdate?.nextRunVotes ?? existingRoom.nextRunVotes;
         let rules = params.roomUpdate?.rules ?? existingRoom.rules;
         let updatedAtMs = params.roomUpdate?.updatedAtMs ?? existingRoom.updatedAtMs;
         let localBindingUpdated = false;
@@ -1424,19 +1512,27 @@ const makeLockinDb = Effect.gen(function* () {
               updatedAtMs: entry.receivedAtMs,
             });
           } else if (p.kind === "run_started") {
+            if (phase === "lobby") {
+              phase = "active";
+            }
             activeRunNumber = Math.max(activeRunNumber, p.runNumber);
           } else if (p.kind === "room_rules_updated") {
             rules = p.rules;
           }
         }
 
+        const setupJson = encodeRoomSetupJson(setup);
         const rulesJson = encodeSoulLinkRulesJson(rules);
+        const nextRunVotesJson = encodeNextRunVotesJson(nextRunVotes);
         yield* sql`
           UPDATE sync_rooms
           SET room_name = ${params.roomUpdate?.roomName ?? existingRoom.roomName},
               host_member_id = ${params.roomUpdate?.hostMemberId ?? existingRoom.hostMemberId},
+              phase = ${phase},
+              setup_json = ${setupJson},
               rules_json = ${rulesJson},
               active_run_number = ${activeRunNumber},
+              next_run_votes_json = ${nextRunVotesJson},
               applied_server_seq = ${appliedSeq},
               updated_at_ms = ${updatedAtMs}
           WHERE id = ${params.roomId}
@@ -1483,21 +1579,20 @@ const makeLockinDb = Effect.gen(function* () {
 
   const savePendingSyncJoin = (record: PendingSyncJoinRecord) => sql`
     INSERT INTO sync_pending_joins (
-      challenge_id, server_url, room_code, member_id, member_token, created_at_ms
+      server_url, room_code, member_id, member_token, created_at_ms
     ) VALUES (
-      ${record.challengeId}, ${record.serverUrl}, ${record.roomCode},
+      ${record.serverUrl}, ${record.roomCode},
       ${record.memberId}, ${record.memberToken}, ${record.createdAtMs}
     )
-    ON CONFLICT(challenge_id, server_url, room_code) DO UPDATE SET
+    ON CONFLICT(server_url, room_code) DO UPDATE SET
       member_id = excluded.member_id,
       member_token = excluded.member_token,
       created_at_ms = excluded.created_at_ms
   `;
 
-  const deletePendingSyncJoin = (challengeId: string, serverUrl: string, roomCode: string) => sql`
+  const deletePendingSyncJoin = (serverUrl: string, roomCode: string) => sql`
     DELETE FROM sync_pending_joins
-    WHERE challenge_id = ${challengeId}
-      AND server_url = ${serverUrl}
+    WHERE server_url = ${serverUrl}
       AND room_code = ${roomCode}
   `;
 
@@ -1633,6 +1728,18 @@ const makeLockinDb = Effect.gen(function* () {
         });
         return toAttemptRecord(row, fallback);
       }),
+    getAttemptByChallengeAndNumber: (challengeId: string, attemptNumber: number) =>
+      Effect.gen(function* () {
+        const rowOpt = yield* selectAttemptByChallengeAndNumber({ challengeId, attemptNumber });
+        if (Option.isNone(rowOpt)) return null;
+        const row = rowOpt.value;
+        const chOpt = yield* selectChallengeById(row.challengeId);
+        const fallback = Option.match(chOpt, {
+          onNone: () => undefined,
+          onSome: (ch) => parseStoredRunRules(ch.rulesJson),
+        });
+        return toAttemptRecord(row, fallback);
+      }),
     createChallengeWithFirstAttempt,
     updateChallengeRules,
     listRulePresets: () => listRulePresets,
@@ -1656,13 +1763,14 @@ const makeLockinDb = Effect.gen(function* () {
     listSyncRoomBindings: (roomId: string) => selectSyncRoomBindings(roomId),
     listSyncRoomLog: (roomId: string) => selectSyncRoomLog(roomId),
     listSyncBattleGrace: (roomId: string) => selectSyncBattleGrace(roomId),
-    getPendingSyncJoin: (challengeId: string, serverUrl: string, roomCode: string) =>
-      selectPendingSyncJoin({ challengeId, serverUrl, roomCode }).pipe(
+    getPendingSyncJoin: (serverUrl: string, roomCode: string) =>
+      selectPendingSyncJoin({ serverUrl, roomCode }).pipe(
         Effect.map((opt) => Option.getOrNull(opt)),
       ),
     savePendingSyncJoin,
     deletePendingSyncJoin,
     upsertSyncRoom,
+    linkSyncRoomChallenge,
     applySyncedRoomSnapshotAndEntries,
     updateSyncBindingAck,
     recordSyncBattleGrace,

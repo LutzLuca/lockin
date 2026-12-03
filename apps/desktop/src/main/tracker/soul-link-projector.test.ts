@@ -1,13 +1,14 @@
-import type {
-  AttemptEventPayload,
-  LiveGameState,
-  MemberPresence,
-  MemberRunBinding,
-  RoomLogEntry,
-  RoomMemberInfo,
-  RoomSummary,
-  SoulLinkOverridePayload,
-  SoulLinkRules,
+import {
+  DEFAULT_ROOM_SETUP,
+  type AttemptEventPayload,
+  type LiveGameState,
+  type MemberPresence,
+  type MemberRunBinding,
+  type RoomLogEntry,
+  type RoomMemberInfo,
+  type RoomSummary,
+  type SoulLinkOverridePayload,
+  type SoulLinkRules,
 } from "@lockin/domain";
 import { describe, expect, it } from "vitest";
 import { LiveObservationDetector } from "./detector.ts";
@@ -20,8 +21,11 @@ function makeRoom(
     roomCode: "K7P9M-2XQ4V",
     name: "Platinum Link",
     hostMemberId: "alice",
+    phase: "active",
+    setup: DEFAULT_ROOM_SETUP,
     rules,
     activeRunNumber: 1,
+    nextRunVotes: [],
     createdAtMs: 1000,
     updatedAtMs: 1000,
   };
@@ -250,6 +254,7 @@ function makeMemberPresence(
       {
         memberId,
         connected,
+        lobbyState: null,
         telemetry: connected
           ? {
               runNumber: 1,
@@ -831,6 +836,7 @@ describe("projectSoulLinkState", () => {
     const bobPresence: MemberPresence = {
       memberId: "bob",
       connected: true,
+      lobbyState: null,
       telemetry: {
         runNumber: 1,
         attemptId: "att-b",
@@ -1906,6 +1912,7 @@ describe("projectSoulLinkState", () => {
         {
           memberId: "bob",
           connected: true,
+          lobbyState: null,
           telemetry: {
             runNumber: 1,
             attemptId: "att-b",
@@ -2324,6 +2331,7 @@ describe("projectSoulLinkState", () => {
         {
           memberId: "bob",
           connected: true,
+          lobbyState: null,
           telemetry: {
             runNumber: 1,
             attemptId: "att-b",
@@ -2579,6 +2587,7 @@ describe("projectSoulLinkState", () => {
           {
             memberId: "bob",
             connected: true,
+            lobbyState: null,
             telemetry: {
               runNumber: 1,
               attemptId: "att-b",
@@ -2760,6 +2769,7 @@ describe("projectSoulLinkState", () => {
           {
             memberId: "bob",
             connected: true,
+            lobbyState: null,
             telemetry: {
               runNumber: 1,
               attemptId: "att-b",

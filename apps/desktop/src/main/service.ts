@@ -1,9 +1,10 @@
-import { randomUUID } from "node:crypto";
-import { copyFile, mkdir, rm, stat } from "node:fs/promises";
-import { extname, join } from "node:path";
+import { createHash, randomUUID } from "node:crypto";
+import { copyFile, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { basename, extname, join } from "node:path";
 import { SqliteClient } from "@effect/sql-sqlite-node";
 import {
   DEFAULT_RUN_RULES,
+  MAX_PRESET_DECODED_BYTES,
   normalizeRunRules,
   resolveLiveLevelCapView,
   type ApplyBagEditsInput,
@@ -12,13 +13,13 @@ import {
   type AttemptRecord,
   type AttemptStatus,
   type AttemptTrackerView,
-  type BindSyncAttemptInput,
   type ChallengeWithAttempts,
   type CreateChallengeInput,
   type CreateSyncRoomInput,
   type EditPartyPokemonInput,
   type GameSystem,
   type JoinSyncRoomInput,
+  type KickSyncMemberInput,
   type LevelCapOverride,
   type LiveBagState,
   type LiveGameState,
@@ -26,8 +27,10 @@ import {
   type LivePokemonEditorState,
   type LiveSessionStatus,
   type PlayerCorrectionPayload,
+  type PromoteSyncRoomInput,
   type RomIdentity,
   type RomLibraryEntry,
+  type RoomPresetPayload,
   type RulePresetRecord,
   type RunRules,
   type SaveRulePresetInput,
@@ -36,17 +39,18 @@ import {
   type SoulLinkRoomSnapshot,
   type SpawnPokemonInput,
   type SpawnPokemonResult,
-  type StartSyncRunInput,
   type ToolSettings,
   type ToolStatus,
   type UndoPokemonEditResult,
   type UpdateChallengeRulesInput,
+  type UpdateRoomSetupInput,
   type UpdateSyncRulesInput,
+  type VoteNextRunInput,
 } from "@lockin/domain";
 import { Effect, Layer, ManagedRuntime } from "effect";
 import { AutoBattleStyleController } from "./battle-style-auto.ts";
 import { BizHawkSession, createIdleSessionStatus } from "./bizhawk.ts";
-import { LockinDb, type LockinDbService } from "./db.ts";
+import { LockinDb, type LockinDbService, type SyncRoomRecord } from "./db.ts";
 import { DebugTraceRecorder, type DebugTraceExport } from "./debug-trace.ts";
 import {
   SUPPORTED_LIVE_GAMES_LABEL,
@@ -67,6 +71,7 @@ import { detectJavaVersion, runRandomizer } from "./randomizer.ts";
 import { inspectRomFile, inspectRomHeader } from "./rom.ts";
 import {
   addRomToLibrary,
+  matchRomInLibrary,
   refreshRomLibrary,
   scanRomFolderToLibrary,
   type RomLibraryStore,
@@ -211,6 +216,15 @@ export class LockinService {
           }
         }
       },
+      getLocalLobbyEnvironment: async () => {
+        const [romLibrary, toolStatus] = await Promise.all([
+          this.listRomLibrary(),
+          this.checkToolStatus(),
+        ]);
+        return { romLibrary, toolStatus };
+      },
+      provisionRoomRun: ({ room, runNumber }) => this.#provisionRoomRun(room, runNumber),
+      readPresetFileForSetup: (presetPath) => this.#readPresetFileForSetup(presetPath),
     });
   }
 
@@ -448,12 +462,24 @@ export class LockinService {
     return this.#soulLink.leaveRoom(roomId, forceLocal);
   }
 
-  bindSyncAttempt(input: BindSyncAttemptInput): Promise<SoulLinkRoomSnapshot> {
-    return this.#soulLink.bindAttempt(input);
+  updateRoomSetup(input: UpdateRoomSetupInput): Promise<SoulLinkRoomSnapshot> {
+    return this.#soulLink.updateRoomSetup(input);
   }
 
-  startSyncRun(input: StartSyncRunInput): Promise<SoulLinkRoomSnapshot> {
-    return this.#soulLink.startRun(input);
+  promoteSyncRoom(input: PromoteSyncRoomInput): Promise<SoulLinkRoomSnapshot> {
+    return this.#soulLink.promoteRoom(input);
+  }
+
+  kickSyncMember(input: KickSyncMemberInput): Promise<SoulLinkRoomSnapshot> {
+    return this.#soulLink.kickMember(input);
+  }
+
+  voteNextRun(input: VoteNextRunInput): Promise<SoulLinkRoomSnapshot> {
+    return this.#soulLink.voteNextRun(input);
+  }
+
+  retryRoomProvisioning(roomId: string): Promise<SoulLinkRoomSnapshot> {
+    return this.#soulLink.retryProvisioning(roomId);
   }
 
   updateSyncRules(input: UpdateSyncRulesInput): Promise<SoulLinkRoomSnapshot> {
@@ -721,7 +747,9 @@ export class LockinService {
   }
 
   async saveSettings(settings: ToolSettings): Promise<ToolSettings> {
-    return this.#runDb((db) => db.saveToolSettings(settings));
+    const saved = await this.#runDb((db) => db.saveToolSettings(settings));
+    void this.#soulLink.refreshLobbyReadiness();
+    return saved;
   }
 
   async listRulePresets(): Promise<readonly RulePresetRecord[]> {
@@ -790,16 +818,106 @@ export class LockinService {
     return refreshRomLibrary(this.#romLibraryStore());
   }
 
-  addRomToLibrary(filePath: string): Promise<RomLibraryEntry> {
-    return addRomToLibrary(filePath, this.#romLibraryStore());
+  async addRomToLibrary(filePath: string): Promise<RomLibraryEntry> {
+    const entry = await addRomToLibrary(filePath, this.#romLibraryStore());
+    void this.#soulLink.refreshLobbyReadiness();
+    return entry;
   }
 
-  scanRomFolderToLibrary(dirPath: string): Promise<ScanRomFolderResult> {
-    return scanRomFolderToLibrary(dirPath, this.#romLibraryStore());
+  async scanRomFolderToLibrary(dirPath: string): Promise<ScanRomFolderResult> {
+    const result = await scanRomFolderToLibrary(dirPath, this.#romLibraryStore());
+    void this.#soulLink.refreshLobbyReadiness();
+    return result;
   }
 
   async removeRomFromLibrary(id: string): Promise<void> {
     await this.#runDb((db) => db.deleteRomLibraryRecord(id));
+    void this.#soulLink.refreshLobbyReadiness();
+  }
+
+  async #readPresetFileForSetup(presetPath: string): Promise<RoomPresetPayload> {
+    const bytes = await readFile(presetPath);
+    if (bytes.byteLength === 0) {
+      throw new Error("Selected .rnqs preset file is empty.");
+    }
+    if (bytes.byteLength > MAX_PRESET_DECODED_BYTES) {
+      throw new Error(
+        `Randomizer preset file is too large (${bytes.byteLength} bytes; max ${MAX_PRESET_DECODED_BYTES} bytes).`,
+      );
+    }
+    const sha256 = createHash("sha256").update(bytes).digest("hex");
+    return {
+      fileName: basename(presetPath),
+      sha256,
+      bytesBase64: bytes.toString("base64"),
+    };
+  }
+
+  async #provisionRoomRun(
+    room: SyncRoomRecord,
+    runNumber: number,
+  ): Promise<{ readonly challengeId: string; readonly attemptId: string }> {
+    const freshRoom = (await this.#runDb((db) => db.getSyncRoomById(room.id))) ?? room;
+    let challengeId = freshRoom.challengeId;
+
+    if (!challengeId) {
+      if (!freshRoom.setup.gameId) {
+        throw new Error("Room has no selected game to provision.");
+      }
+      const romLibrary = await this.listRomLibrary();
+      const matchedRom = matchRomInLibrary(romLibrary, {
+        gameId: freshRoom.setup.gameId,
+        preferredSha256: freshRoom.setup.preferredRomSha256,
+      });
+      if (!matchedRom) {
+        const label = freshRoom.setup.gameLabel ?? freshRoom.setup.gameId;
+        throw new Error(
+          `No matching supported ROM found in ROM Library for ${label}. Add it in Setup and click Retry.`,
+        );
+      }
+
+      let syncedPresetPath: string | null = null;
+      if (freshRoom.setup.preset) {
+        const presetBytes = Buffer.from(freshRoom.setup.preset.bytesBase64, "base64");
+        const actualSha = createHash("sha256").update(presetBytes).digest("hex");
+        if (actualSha !== freshRoom.setup.preset.sha256) {
+          throw new Error("Synced randomizer preset checksum mismatch.");
+        }
+        const presetDir = join(this.#dataDir, "sync-presets");
+        await mkdir(presetDir, { recursive: true });
+        syncedPresetPath = join(presetDir, `${freshRoom.id}.rnqs`);
+        await writeFile(syncedPresetPath, presetBytes);
+      }
+
+      const created = await this.createChallenge({
+        name: freshRoom.roomName,
+        mode: "soul_link",
+        romPath: matchedRom.filePath,
+        presetPath: syncedPresetPath,
+        randomizeFirstAttempt: syncedPresetPath !== null,
+        rules: normalizeRunRules(freshRoom.rules),
+      });
+      const newChallengeId = created.challenge.id;
+      challengeId = newChallengeId;
+      await this.#runDb((db) => db.linkSyncRoomChallenge(freshRoom.id, newChallengeId, Date.now()));
+      if (runNumber === 1) {
+        return { challengeId: newChallengeId, attemptId: created.attempt.id };
+      }
+    }
+
+    const existingAttempt = await this.#runDb((db) =>
+      db.getAttemptByChallengeAndNumber(challengeId, runNumber),
+    );
+    if (existingAttempt) {
+      return { challengeId, attemptId: existingAttempt.id };
+    }
+
+    const challenge = await this.#runDb((db) => db.getChallengeById(challengeId));
+    if (!challenge) {
+      throw new Error(`Linked challenge not found: ${challengeId}`);
+    }
+    const attempt = await this.createAttempt(challengeId, challenge.presetPath !== null, runNumber);
+    return { challengeId, attemptId: attempt.id };
   }
 
   async checkToolStatus(): Promise<ToolStatus> {
@@ -962,7 +1080,11 @@ export class LockinService {
     }
   }
 
-  async createAttempt(challengeId: string, randomize: boolean): Promise<AttemptRecord> {
+  async createAttempt(
+    challengeId: string,
+    randomize: boolean,
+    explicitAttemptNumber?: number,
+  ): Promise<AttemptRecord> {
     const challenge = await this.#runDb((db) => db.getChallengeById(challengeId));
     if (!challenge) {
       throw new Error(`Challenge not found: ${challengeId}`);
@@ -991,6 +1113,7 @@ export class LockinService {
         db.allocateAndInsertAttempt({
           id: attemptId,
           challengeId,
+          ...(explicitAttemptNumber !== undefined ? { attemptNumber: explicitAttemptNumber } : {}),
           status: "active",
           attemptDir: prepared.attemptDir,
           romPath: prepared.romPath,

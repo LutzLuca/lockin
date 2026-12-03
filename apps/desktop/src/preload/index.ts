@@ -3,24 +3,26 @@ import type {
   ApplySoulLinkOverrideInput,
   AttemptStatus,
   AttemptTrackerView,
-  BindSyncAttemptInput,
   CreateChallengeInput,
   CreateSyncRoomInput,
   EditPartyPokemonInput,
   FilePickerKind,
   JoinSyncRoomInput,
+  KickSyncMemberInput,
   LevelCapOverride,
   LiveGameState,
   LiveSessionStatus,
   PlayerCorrectionPayload,
+  PromoteSyncRoomInput,
   SaveRulePresetInput,
   SetDebugPokemonIgnoredInput,
   SoulLinkRoomSnapshot,
   SpawnPokemonInput,
-  StartSyncRunInput,
   ToolSettings,
   UpdateChallengeRulesInput,
+  UpdateRoomSetupInput,
   UpdateSyncRulesInput,
+  VoteNextRunInput,
 } from "@lockin/domain";
 import { contextBridge, ipcRenderer } from "electron";
 import type { LockinDesktopApi } from "./api.ts";
@@ -108,9 +110,15 @@ const api: LockinDesktopApi = {
       roomId,
       ...(forceLocal !== undefined ? { forceLocal } : {}),
     }),
-  bindSyncAttempt: (input: BindSyncAttemptInput) =>
-    ipcRenderer.invoke("lockin:bindSyncAttempt", input),
-  startSyncRun: (input: StartSyncRunInput) => ipcRenderer.invoke("lockin:startSyncRun", input),
+  updateRoomSetup: (input: UpdateRoomSetupInput) =>
+    ipcRenderer.invoke("lockin:updateRoomSetup", input),
+  promoteSyncRoom: (input: PromoteSyncRoomInput) =>
+    ipcRenderer.invoke("lockin:promoteSyncRoom", input),
+  kickSyncMember: (input: KickSyncMemberInput) =>
+    ipcRenderer.invoke("lockin:kickSyncMember", input),
+  voteNextRun: (input: VoteNextRunInput) => ipcRenderer.invoke("lockin:voteNextRun", input),
+  retryRoomProvisioning: (roomId: string) =>
+    ipcRenderer.invoke("lockin:retryRoomProvisioning", { roomId }),
   updateSyncRules: (input: UpdateSyncRulesInput) =>
     ipcRenderer.invoke("lockin:updateSyncRules", input),
   applySoulLinkOverride: (input: ApplySoulLinkOverrideInput) =>
