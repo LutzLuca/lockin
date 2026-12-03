@@ -60,6 +60,7 @@ export const PokemonSprite = memo(function PokemonSprite({
     readonly src: string;
     readonly failed: boolean;
     readonly retryCount: number;
+    readonly attemptNonce: number;
   } | null>(null);
 
   const src = isEgg
@@ -74,21 +75,38 @@ export const PokemonSprite = memo(function PokemonSprite({
 
   const isFailed = Boolean(src && failureState?.src === src && failureState.failed);
   const retryCount = src && failureState?.src === src ? failureState.retryCount : 0;
+  const attemptNonce = src && failureState?.src === src ? failureState.attemptNonce : 0;
 
   useEffect(() => {
-    if (!isFailed || !src || retryCount >= MAX_AUTO_RETRIES) return undefined;
-    const triggerRetry = () => {
+    if (!isFailed || !src) return undefined;
+    // Reconnect resets the timed retry budget so a reconnect during the 30s server cooldown
+    // still gets a post-cooldown retry once the timer fires.
+    const handleOnline = () => {
       setFailureState((prev) =>
         prev && prev.src === src && prev.failed
-          ? { src, failed: false, retryCount: prev.retryCount + 1 }
+          ? { src, failed: false, retryCount: 0, attemptNonce: prev.attemptNonce + 1 }
           : prev,
       );
     };
-    window.addEventListener("online", triggerRetry);
-    const timer = setTimeout(triggerRetry, RETRY_DELAY_MS);
+    window.addEventListener("online", handleOnline);
+    const timer =
+      retryCount < MAX_AUTO_RETRIES
+        ? setTimeout(() => {
+            setFailureState((prev) =>
+              prev && prev.src === src && prev.failed
+                ? {
+                    src,
+                    failed: false,
+                    retryCount: prev.retryCount + 1,
+                    attemptNonce: prev.attemptNonce + 1,
+                  }
+                : prev,
+            );
+          }, RETRY_DELAY_MS)
+        : undefined;
     return () => {
-      window.removeEventListener("online", triggerRetry);
-      clearTimeout(timer);
+      window.removeEventListener("online", handleOnline);
+      if (timer !== undefined) clearTimeout(timer);
     };
   }, [isFailed, retryCount, src]);
 
@@ -127,17 +145,19 @@ export const PokemonSprite = memo(function PokemonSprite({
       className={`flex shrink-0 items-center justify-center overflow-hidden select-none ${className}`}
     >
       <img
-        key={`${src}#${retryCount}`}
+        key={`${src}#${attemptNonce}`}
         src={src}
         alt={speciesName ?? `Pokémon #${speciesId}`}
         loading="lazy"
         decoding="async"
         draggable={false}
+        onLoad={() => setFailureState(null)}
         onError={() =>
           setFailureState((prev) => ({
             src,
             failed: true,
             retryCount: prev?.src === src ? prev.retryCount : 0,
+            attemptNonce: prev?.src === src ? prev.attemptNonce : 0,
           }))
         }
         style={{ imageRendering: "pixelated" }}

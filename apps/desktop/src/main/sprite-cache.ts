@@ -160,44 +160,132 @@ export function buildUpstreamSpriteCandidates(
   }
 }
 
-const PNG_IEND_TRAILER = [0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82];
+function isValidPng(bytes: Uint8Array): boolean {
+  // 8B signature + minimum 25B IHDR + 12B IDAT + 12B IEND
+  if (bytes.length < 57) return false;
+  if (
+    bytes[0] !== 0x89 ||
+    bytes[1] !== 0x50 ||
+    bytes[2] !== 0x4e ||
+    bytes[3] !== 0x47 ||
+    bytes[4] !== 0x0d ||
+    bytes[5] !== 0x0a ||
+    bytes[6] !== 0x1a ||
+    bytes[7] !== 0x0a
+  ) {
+    return false;
+  }
+
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let offset = 8;
+  let sawIhdr = false;
+  let sawIdat = false;
+
+  while (offset + 12 <= bytes.length) {
+    const chunkLen = view.getUint32(offset, false);
+    const chunkEnd = offset + 12 + chunkLen;
+    if (chunkEnd > bytes.length) return false;
+
+    const t0 = bytes[offset + 4];
+    const t1 = bytes[offset + 5];
+    const t2 = bytes[offset + 6];
+    const t3 = bytes[offset + 7];
+
+    // IHDR must be the first chunk with length 13 and non-zero dimensions
+    if (!sawIhdr) {
+      if (t0 !== 0x49 || t1 !== 0x48 || t2 !== 0x44 || t3 !== 0x52 || chunkLen !== 13) {
+        return false;
+      }
+      const width = view.getUint32(offset + 8, false);
+      const height = view.getUint32(offset + 12, false);
+      if (width === 0 || height === 0) return false;
+      sawIhdr = true;
+    } else if (t0 === 0x49 && t1 === 0x44 && t2 === 0x41 && t3 === 0x54) {
+      // IDAT
+      if (chunkLen > 0) sawIdat = true;
+    } else if (t0 === 0x49 && t1 === 0x45 && t2 === 0x4e && t3 === 0x44) {
+      // IEND terminates the PNG stream (any trailing padding bytes are ignored by decoders)
+      return chunkLen === 0 && sawIdat;
+    }
+
+    offset = chunkEnd;
+  }
+  return false;
+}
+
+function skipGifSubBlocks(bytes: Uint8Array, start: number): number {
+  let offset = start;
+  while (offset < bytes.length) {
+    const blockSize = bytes[offset] ?? 0;
+    offset += 1;
+    if (blockSize === 0) return offset;
+    offset += blockSize;
+    if (offset > bytes.length) return -1;
+  }
+  return -1;
+}
+
+function isValidGif(bytes: Uint8Array): boolean {
+  // 6B header + 7B logical screen descriptor + at least 1 frame + 0x3B trailer
+  if (bytes.length < 24) return false;
+  if (
+    bytes[0] !== 0x47 ||
+    bytes[1] !== 0x49 ||
+    bytes[2] !== 0x46 ||
+    bytes[3] !== 0x38 ||
+    (bytes[4] !== 0x37 && bytes[4] !== 0x39) ||
+    bytes[5] !== 0x61
+  ) {
+    return false;
+  }
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const width = view.getUint16(6, true);
+  const height = view.getUint16(8, true);
+  if (width === 0 || height === 0) return false;
+
+  const packed = bytes[10] ?? 0;
+  let offset = 13;
+  if ((packed & 0x80) !== 0) {
+    offset += 3 * (1 << ((packed & 0x07) + 1));
+  }
+  if (offset >= bytes.length) return false;
+
+  let sawFrame = false;
+  while (offset < bytes.length) {
+    const introducer = bytes[offset];
+    offset += 1;
+    if (introducer === 0x3b) {
+      // Trailer terminates the GIF stream (trailing padding bytes are ignored by decoders)
+      return sawFrame;
+    }
+    if (introducer === 0x2c) {
+      // Image Descriptor (9 bytes)
+      if (offset + 9 >= bytes.length) return false;
+      const imgPacked = bytes[offset + 8] ?? 0;
+      offset += 9;
+      if ((imgPacked & 0x80) !== 0) {
+        offset += 3 * (1 << ((imgPacked & 0x07) + 1));
+      }
+      if (offset >= bytes.length) return false;
+      // Skip LZW minimum code size byte, then sub-blocks
+      offset = skipGifSubBlocks(bytes, offset + 1);
+      if (offset < 0) return false;
+      sawFrame = true;
+    } else if (introducer === 0x21) {
+      // Extension block (1B label + sub-blocks)
+      if (offset >= bytes.length) return false;
+      offset = skipGifSubBlocks(bytes, offset + 1);
+      if (offset < 0) return false;
+    } else {
+      return false;
+    }
+  }
+  return false;
+}
 
 export function detectImageContentType(bytes: Uint8Array): "image/gif" | "image/png" | null {
-  // Valid PNG: 8B signature + 25B IHDR + 12B IEND minimum, ending with the IEND chunk.
-  if (
-    bytes.length >= 45 &&
-    bytes[0] === 0x89 &&
-    bytes[1] === 0x50 &&
-    bytes[2] === 0x4e &&
-    bytes[3] === 0x47 &&
-    bytes[4] === 0x0d &&
-    bytes[5] === 0x0a &&
-    bytes[6] === 0x1a &&
-    bytes[7] === 0x0a &&
-    bytes[12] === 0x49 &&
-    bytes[13] === 0x48 &&
-    bytes[14] === 0x44 &&
-    bytes[15] === 0x52
-  ) {
-    const iendOffset = bytes.length - PNG_IEND_TRAILER.length;
-    if (PNG_IEND_TRAILER.every((b, idx) => bytes[iendOffset + idx] === b)) {
-      return "image/png";
-    }
-    return null;
-  }
-  // Valid GIF: 6B GIF87a/GIF89a header + 7B logical screen descriptor + trailer byte 0x3B.
-  if (
-    bytes.length >= 14 &&
-    bytes[0] === 0x47 &&
-    bytes[1] === 0x49 &&
-    bytes[2] === 0x46 &&
-    bytes[3] === 0x38 &&
-    (bytes[4] === 0x37 || bytes[4] === 0x39) &&
-    bytes[5] === 0x61 &&
-    bytes[bytes.length - 1] === 0x3b
-  ) {
-    return "image/gif";
-  }
+  if (isValidPng(bytes)) return "image/png";
+  if (isValidGif(bytes)) return "image/gif";
   return null;
 }
 
