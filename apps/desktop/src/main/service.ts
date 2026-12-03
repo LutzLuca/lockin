@@ -27,9 +27,11 @@ import {
   type LiveSessionStatus,
   type PlayerCorrectionPayload,
   type RomIdentity,
+  type RomLibraryEntry,
   type RulePresetRecord,
   type RunRules,
   type SaveRulePresetInput,
+  type ScanRomFolderResult,
   type SetDebugPokemonIgnoredInput,
   type SoulLinkRoomSnapshot,
   type SpawnPokemonInput,
@@ -63,6 +65,12 @@ import {
 import { PokemonEditorController } from "./pokemon-editor-controller.ts";
 import { detectJavaVersion, runRandomizer } from "./randomizer.ts";
 import { inspectRomFile, inspectRomHeader } from "./rom.ts";
+import {
+  addRomToLibrary,
+  refreshRomLibrary,
+  scanRomFolderToLibrary,
+  type RomLibraryStore,
+} from "./rom-library.ts";
 import { applySafeRegionEdit, type SafeRamRegionReadResult } from "./safe-ram.ts";
 import { SoulLinkManager } from "./sync/manager.ts";
 import { LiveObservationDetector, type DetectedEvent } from "./tracker/detector.ts";
@@ -768,6 +776,30 @@ export class LockinService {
         }
       }
     }
+  }
+
+  #romLibraryStore(): RomLibraryStore {
+    return {
+      listRecords: () => this.#runDb((db) => db.listRomLibraryRecords()),
+      upsertRecord: (row) => this.#runDb((db) => db.upsertRomLibraryRecord(row)),
+      deleteRecord: (id) => this.#runDb((db) => db.deleteRomLibraryRecord(id)),
+    };
+  }
+
+  listRomLibrary(): Promise<readonly RomLibraryEntry[]> {
+    return refreshRomLibrary(this.#romLibraryStore());
+  }
+
+  addRomToLibrary(filePath: string): Promise<RomLibraryEntry> {
+    return addRomToLibrary(filePath, this.#romLibraryStore());
+  }
+
+  scanRomFolderToLibrary(dirPath: string): Promise<ScanRomFolderResult> {
+    return scanRomFolderToLibrary(dirPath, this.#romLibraryStore());
+  }
+
+  async removeRomFromLibrary(id: string): Promise<void> {
+    await this.#runDb((db) => db.deleteRomLibraryRecord(id));
   }
 
   async checkToolStatus(): Promise<ToolStatus> {

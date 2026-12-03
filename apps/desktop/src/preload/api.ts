@@ -18,8 +18,10 @@ import type {
   LiveSessionStatus,
   PlayerCorrectionPayload,
   RomIdentity,
+  RomLibraryEntry,
   RulePresetRecord,
   SaveRulePresetInput,
+  ScanRomFolderResult,
   SetDebugPokemonIgnoredInput,
   SoulLinkRoomSnapshot,
   SpawnPokemonInput,
@@ -39,6 +41,10 @@ export interface LockinDesktopApi {
   readonly saveSettings: (settings: ToolSettings) => Promise<ToolSettings>;
   readonly checkToolStatus: () => Promise<ToolStatus>;
   readonly inspectRom: (filePath: string) => Promise<RomIdentity>;
+  readonly listRomLibrary: () => Promise<readonly RomLibraryEntry[]>;
+  readonly addRomToLibrary: (filePath: string) => Promise<RomLibraryEntry>;
+  readonly scanRomFolderToLibrary: (dirPath: string) => Promise<ScanRomFolderResult>;
+  readonly removeRomFromLibrary: (id: string) => Promise<void>;
   readonly listChallenges: () => Promise<readonly ChallengeWithAttempts[]>;
   readonly createChallenge: (
     input: CreateChallengeInput,

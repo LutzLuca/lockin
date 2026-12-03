@@ -32,6 +32,11 @@ const api: LockinDesktopApi = {
   saveSettings: (settings: ToolSettings) => ipcRenderer.invoke("lockin:saveSettings", settings),
   checkToolStatus: () => ipcRenderer.invoke("lockin:checkToolStatus"),
   inspectRom: (filePath: string) => ipcRenderer.invoke("lockin:inspectRom", filePath),
+  listRomLibrary: () => ipcRenderer.invoke("lockin:listRomLibrary"),
+  addRomToLibrary: (filePath: string) => ipcRenderer.invoke("lockin:addRomToLibrary", filePath),
+  scanRomFolderToLibrary: (dirPath: string) =>
+    ipcRenderer.invoke("lockin:scanRomFolderToLibrary", dirPath),
+  removeRomFromLibrary: (id: string) => ipcRenderer.invoke("lockin:removeRomFromLibrary", id),
   listChallenges: () => ipcRenderer.invoke("lockin:listChallenges"),
   createChallenge: (input: CreateChallengeInput) =>
     ipcRenderer.invoke("lockin:createChallenge", input),

@@ -151,7 +151,21 @@ function handleIpc<R>(
 function registerIpcHandlers(): void {
   handleIpc("lockin:pickFile", async (_event, rawKind: unknown) => {
     const kind = decodeFilePickerKind(rawKind);
-    const filterMap: Record<FilePickerKind, { name: string; extensions: string[] }[]> = {
+    if (kind === "rom_folder") {
+      const result = mainWindow
+        ? await dialog.showOpenDialog(mainWindow, {
+            properties: ["openDirectory"],
+          })
+        : await dialog.showOpenDialog({
+            properties: ["openDirectory"],
+          });
+      if (result.canceled) return null;
+      return result.filePaths[0] ?? null;
+    }
+    const filterMap: Record<
+      Exclude<FilePickerKind, "rom_folder">,
+      { name: string; extensions: string[] }[]
+    > = {
       bizhawk: [{ name: "BizHawk Executable", extensions: ["exe"] }],
       randomizer: [{ name: "Randomizer JAR", extensions: ["jar"] }],
       rom: [{ name: "Pokemon ROMs (GBA / NDS)", extensions: ["gba", "nds"] }],
@@ -177,6 +191,16 @@ function registerIpcHandlers(): void {
   handleIpc("lockin:checkToolStatus", () => getService().checkToolStatus());
   handleIpc("lockin:inspectRom", (_event, rawFilePath: unknown) =>
     getService().inspectRom(decodeNonEmptyString(rawFilePath)),
+  );
+  handleIpc("lockin:listRomLibrary", () => getService().listRomLibrary());
+  handleIpc("lockin:addRomToLibrary", (_event, rawFilePath: unknown) =>
+    getService().addRomToLibrary(decodeNonEmptyString(rawFilePath)),
+  );
+  handleIpc("lockin:scanRomFolderToLibrary", (_event, rawDirPath: unknown) =>
+    getService().scanRomFolderToLibrary(decodeNonEmptyString(rawDirPath)),
+  );
+  handleIpc("lockin:removeRomFromLibrary", (_event, rawId: unknown) =>
+    getService().removeRomFromLibrary(decodeNonEmptyString(rawId)),
   );
   handleIpc("lockin:listChallenges", () => getService().listChallenges());
   handleIpc("lockin:createChallenge", (_event, rawInput: unknown) =>

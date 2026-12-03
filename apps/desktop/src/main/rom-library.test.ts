@@ -1,0 +1,129 @@
+import { mkdtemp, rm, unlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import type { StoredRomLibraryRow } from "./db.ts";
+import {
+  addRomToLibrary,
+  matchRomInLibrary,
+  refreshRomLibrary,
+  scanRomFolderToLibrary,
+  type RomLibraryStore,
+} from "./rom-library.ts";
+
+const tempDirs: string[] = [];
+
+afterEach(async () => {
+  const dirs = tempDirs.splice(0, tempDirs.length);
+  await Promise.all(dirs.map((d) => rm(d, { recursive: true, force: true })));
+});
+
+async function makeTempDir(): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), "lockin-romlib-"));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function makeFakeGbaRom(title: string, gameCode: string, revision = 0): Uint8Array {
+  const buf = new Uint8Array(0x200);
+  for (let i = 0; i < Math.min(12, title.length); i++) buf[0xa0 + i] = title.charCodeAt(i);
+  for (let i = 0; i < 4; i++) buf[0xac + i] = gameCode.charCodeAt(i);
+  buf[0xb0] = 0x30;
+  buf[0xb1] = 0x31;
+  buf[0xb2] = 0x96;
+  buf[0xbc] = revision;
+  let chk = 0;
+  for (let i = 0xa0; i <= 0xbc; i++) {
+    chk = (chk - (buf[i] ?? 0)) & 0xff;
+  }
+  buf[0xbd] = (chk - 0x19) & 0xff;
+  return buf;
+}
+
+function makeFakeNdsRom(title: string, gameCode: string, revision = 0): Uint8Array {
+  const buf = new Uint8Array(0x200);
+  for (let i = 0; i < Math.min(12, title.length); i++) buf[i] = title.charCodeAt(i);
+  for (let i = 0; i < 4; i++) buf[0x0c + i] = gameCode.charCodeAt(i);
+  buf[0x10] = 0x30;
+  buf[0x11] = 0x31;
+  buf[0x1e] = revision;
+  return buf;
+}
+
+function makeMemoryStore(): RomLibraryStore {
+  const rows = new Map<string, StoredRomLibraryRow>();
+  return {
+    listRecords: async () => [...rows.values()],
+    upsertRecord: async (row) => {
+      rows.set(row.filePath.toLowerCase(), row);
+    },
+    deleteRecord: async (id) => {
+      for (const [key, value] of rows.entries()) {
+        if (value.id === id) rows.delete(key);
+      }
+    },
+  };
+}
+
+describe("ROM Library", () => {
+  it("adds supported ROMs, rejects unsupported builds, tracks missing files, and recovers moved copies by hash", async () => {
+    const dir = await makeTempDir();
+    const store = makeMemoryStore();
+
+    const supportedPath = join(dir, "firered-de.gba");
+    const unsupportedRevPath = join(dir, "firered-en.gba");
+    await writeFile(supportedPath, makeFakeGbaRom("POKEMON FIRE", "BPRD", 0));
+    await writeFile(unsupportedRevPath, makeFakeGbaRom("POKEMON FIRE", "BPRE", 0));
+
+    const entry = await addRomToLibrary(supportedPath, store);
+    expect(entry.gameId).toBe("firered");
+    expect(entry.memoryProfile).toBe("bprd_rev0");
+    expect(entry.available).toBe(true);
+
+    await expect(addRomToLibrary(unsupportedRevPath, store)).rejects.toThrow(/Unsupported ROM/);
+
+    // Deleting the file marks it unavailable without crashing
+    await unlink(supportedPath);
+    const afterDelete = await refreshRomLibrary(store);
+    expect(afterDelete).toHaveLength(1);
+    expect(afterDelete[0]?.available).toBe(false);
+
+    // Re-adding the same ROM from a new path recovers the entry in place (same ID, no duplicate row)
+    const movedPath = join(dir, "moved-firered-de.gba");
+    await writeFile(movedPath, makeFakeGbaRom("POKEMON FIRE", "BPRD", 0));
+    const recovered = await addRomToLibrary(movedPath, store);
+    expect(recovered.id).toBe(entry.id);
+    expect(recovered.filePath).toBe(movedPath);
+    expect(recovered.available).toBe(true);
+    expect(await refreshRomLibrary(store)).toHaveLength(1);
+  });
+
+  it("scans a folder on user request, skips unsupported ROMs, and matches preferred SHA-256 first", async () => {
+    const dir = await makeTempDir();
+    const store = makeMemoryStore();
+
+    const platA = join(dir, "platin-a.nds");
+    const platB = join(dir, "platin-b.nds");
+    const unsupported = join(dir, "platinum-en.nds");
+    const romA = makeFakeNdsRom("POKEMON PL", "CPUD", 0);
+    const romB = makeFakeNdsRom("POKEMON PL", "CPUD", 0);
+    romB[0x1ff] = 0x42; // different SHA-256, still valid CPUD rev0
+
+    await writeFile(platA, romA);
+    await writeFile(platB, romB);
+    await writeFile(unsupported, makeFakeNdsRom("POKEMON PL", "CPUE", 0));
+
+    const scan = await scanRomFolderToLibrary(dir, store);
+    expect(scan.added).toBe(2);
+    expect(scan.skippedUnsupported).toBe(1);
+    expect(scan.entries).toHaveLength(2);
+
+    const entryB = scan.entries.find((e) => e.filePath === platB);
+    expect(entryB).toBeDefined();
+    const matched = matchRomInLibrary(scan.entries, {
+      gameId: "platinum",
+      preferredSha256: entryB?.sha256 ?? null,
+    });
+    expect(matched?.filePath).toBe(platB);
+  });
+});

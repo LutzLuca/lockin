@@ -58,7 +58,13 @@ export type ChallengeMode = Schema.Schema.Type<typeof ChallengeModeSchema>;
 export const AttemptStatusSchema = Schema.Literals(["active", "completed", "failed"]);
 export type AttemptStatus = Schema.Schema.Type<typeof AttemptStatusSchema>;
 
-export const FilePickerKindSchema = Schema.Literals(["bizhawk", "randomizer", "rom", "preset"]);
+export const FilePickerKindSchema = Schema.Literals([
+  "bizhawk",
+  "randomizer",
+  "rom",
+  "rom_folder",
+  "preset",
+]);
 export type FilePickerKind = Schema.Schema.Type<typeof FilePickerKindSchema>;
 
 export const LevelCapOverrideSchema = Schema.Union([
@@ -432,6 +438,34 @@ export type SessionState = "idle" | "launching" | "connected" | "disconnected" |
 
 export const MemoryProfileIdSchema = Schema.Literals(["cpud_rev0", "bprd_rev0"]);
 export type MemoryProfileId = Schema.Schema.Type<typeof MemoryProfileIdSchema>;
+
+export const RomLibraryEntrySchema = Schema.Struct({
+  id: NonEmptyStringSchema,
+  filePath: NonEmptyStringSchema,
+  fileSize: Schema.Number,
+  mtimeMs: Schema.Number,
+  sha256: NonEmptyStringSchema,
+  system: GameSystemSchema,
+  gameId: GameIdSchema,
+  headerTitle: Schema.String,
+  gameCode: Schema.String,
+  makerCode: Schema.String,
+  revision: Schema.Int,
+  language: RomLanguageSchema,
+  memoryProfile: Schema.NullOr(MemoryProfileIdSchema),
+  available: Schema.Boolean,
+  createdAtMs: Schema.Number,
+  updatedAtMs: Schema.Number,
+});
+export type RomLibraryEntry = Schema.Schema.Type<typeof RomLibraryEntrySchema>;
+
+export const ScanRomFolderResultSchema = Schema.Struct({
+  added: Schema.Int,
+  updated: Schema.Int,
+  skippedUnsupported: Schema.Int,
+  entries: Schema.Array(RomLibraryEntrySchema),
+});
+export type ScanRomFolderResult = Schema.Schema.Type<typeof ScanRomFolderResultSchema>;
 
 export interface LiveSessionStatus {
   readonly state: SessionState;

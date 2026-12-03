@@ -202,6 +202,24 @@ const DebugPokemonRowSchema = Schema.Struct({
   createdAtMs: Schema.Number,
 });
 
+const RomLibraryRowSchema = Schema.Struct({
+  id: Schema.String,
+  filePath: Schema.String,
+  fileSize: Schema.Number,
+  mtimeMs: Schema.Number,
+  sha256: Schema.String,
+  system: GameSystemSchema,
+  gameId: GameIdSchema,
+  headerTitle: Schema.String,
+  gameCode: Schema.String,
+  makerCode: Schema.String,
+  revision: Schema.Number,
+  language: RomLanguageSchema,
+  createdAtMs: Schema.Number,
+  updatedAtMs: Schema.Number,
+});
+export type StoredRomLibraryRow = Schema.Schema.Type<typeof RomLibraryRowSchema>;
+
 const encodeEventPayloadJson = Schema.encodeSync(Schema.fromJsonString(AttemptEventPayloadSchema));
 const encodeRoomLogPayloadJson = Schema.encodeSync(Schema.fromJsonString(RoomLogPayloadSchema));
 const encodeSoulLinkRulesJson = Schema.encodeSync(Schema.fromJsonString(SoulLinkRulesSchema));
@@ -751,6 +769,30 @@ const makeLockinDb = Effect.gen(function* () {
     `,
   });
 
+  const selectAllRomLibrary = SqlSchema.findAll({
+    Request: Schema.Void,
+    Result: RomLibraryRowSchema,
+    execute: () => sql`
+      SELECT
+        id,
+        file_path AS filePath,
+        file_size AS fileSize,
+        mtime_ms AS mtimeMs,
+        sha256,
+        system,
+        game_id AS gameId,
+        header_title AS headerTitle,
+        game_code AS gameCode,
+        maker_code AS makerCode,
+        revision,
+        language,
+        created_at_ms AS createdAtMs,
+        updated_at_ms AS updatedAtMs
+      FROM rom_library
+      ORDER BY updated_at_ms DESC, id ASC
+    `,
+  });
+
   const initSchema = Effect.gen(function* () {
     yield* sql`PRAGMA foreign_keys = ON`;
     yield* sql`PRAGMA busy_timeout = 5000`;
@@ -817,6 +859,24 @@ const makeLockinDb = Effect.gen(function* () {
         id TEXT PRIMARY KEY,
         name TEXT NOT NULL,
         rules_json TEXT NOT NULL,
+        created_at_ms INTEGER NOT NULL,
+        updated_at_ms INTEGER NOT NULL
+      )
+    `;
+    yield* sql`
+      CREATE TABLE IF NOT EXISTS rom_library (
+        id TEXT PRIMARY KEY,
+        file_path TEXT NOT NULL UNIQUE,
+        file_size INTEGER NOT NULL,
+        mtime_ms INTEGER NOT NULL,
+        sha256 TEXT NOT NULL,
+        system TEXT NOT NULL,
+        game_id TEXT NOT NULL,
+        header_title TEXT NOT NULL,
+        game_code TEXT NOT NULL,
+        maker_code TEXT NOT NULL,
+        revision INTEGER NOT NULL,
+        language TEXT NOT NULL,
         created_at_ms INTEGER NOT NULL,
         updated_at_ms INTEGER NOT NULL
       )
@@ -1514,6 +1574,44 @@ const makeLockinDb = Effect.gen(function* () {
       WHERE attempt_id = ${attemptId} AND instance_key = ${instanceKey}
     `.pipe(Effect.asVoid);
 
+  const upsertRomLibraryRecord = (row: StoredRomLibraryRow) =>
+    sql`
+      INSERT INTO rom_library (
+        id, file_path, file_size, mtime_ms, sha256, system, game_id, header_title,
+        game_code, maker_code, revision, language, created_at_ms, updated_at_ms
+      ) VALUES (
+        ${row.id},
+        ${row.filePath},
+        ${row.fileSize},
+        ${row.mtimeMs},
+        ${row.sha256},
+        ${row.system},
+        ${row.gameId},
+        ${row.headerTitle},
+        ${row.gameCode},
+        ${row.makerCode},
+        ${row.revision},
+        ${row.language},
+        ${row.createdAtMs},
+        ${row.updatedAtMs}
+      )
+      ON CONFLICT(file_path) DO UPDATE SET
+        file_size = excluded.file_size,
+        mtime_ms = excluded.mtime_ms,
+        sha256 = excluded.sha256,
+        system = excluded.system,
+        game_id = excluded.game_id,
+        header_title = excluded.header_title,
+        game_code = excluded.game_code,
+        maker_code = excluded.maker_code,
+        revision = excluded.revision,
+        language = excluded.language,
+        updated_at_ms = excluded.updated_at_ms
+    `.pipe(Effect.asVoid);
+
+  const deleteRomLibraryRecord = (id: string) =>
+    sql`DELETE FROM rom_library WHERE id = ${id}`.pipe(Effect.asVoid);
+
   return {
     initSchema,
     getToolSettings,
@@ -1578,6 +1676,9 @@ const makeLockinDb = Effect.gen(function* () {
     listAttemptDebugPokemon: (attemptId: string) => selectAttemptDebugPokemon(attemptId),
     upsertAttemptDebugPokemon,
     deleteAttemptDebugPokemon,
+    listRomLibraryRecords: () => selectAllRomLibrary(undefined),
+    upsertRomLibraryRecord,
+    deleteRomLibraryRecord,
   } as const;
 });
 
