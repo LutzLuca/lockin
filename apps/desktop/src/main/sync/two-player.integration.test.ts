@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -148,8 +148,12 @@ describe("Two-player desktop LockinService Protocol v2 sync integration", () => 
     const aliceDir = join(rootDir, "alice");
     const bobDir = join(rootDir, "bob");
     const fakeRomPath = join(rootDir, "platinum-de.nds");
+    const bobRomPath = join(rootDir, "bob-platinum-de.nds");
+    const bobMovedRomPath = join(rootDir, "bob-platinum-moved.nds");
     const fakeBizhawkPath = join(rootDir, "EmuHawk.exe");
-    await writeFile(fakeRomPath, makeFakePlatinumRom());
+    const platBytes = makeFakePlatinumRom();
+    await writeFile(fakeRomPath, platBytes);
+    await writeFile(bobRomPath, platBytes);
     await writeFile(fakeBizhawkPath, "dummy-emu");
 
     const worker = await startLocalSyncWorker(persistDir);
@@ -220,7 +224,7 @@ describe("Two-player desktop LockinService Protocol v2 sync integration", () => 
       ).rejects.toThrow(/ready/i);
 
       // 3. Bob adds Platinum DE to his ROM Library -> Bob automatically becomes ready.
-      await bob.addRomToLibrary(fakeRomPath);
+      await bob.addRomToLibrary(bobRomPath);
       await waitForRoomCondition(
         alice,
         aliceRoom.roomId,
@@ -287,7 +291,11 @@ describe("Two-player desktop LockinService Protocol v2 sync integration", () => 
       );
       expect(bobSeesRule.projected.rules.primaryTypeClause).toBe(true);
 
-      // 7. Unanimous next-run vote: Alice votes -> still Run #1; Bob votes -> Run #2 auto-provisions!
+      // 7. Bob moves his ROM on disk and re-adds it to ROM Library; Run #2 must still provision cleanly!
+      await rename(bobRomPath, bobMovedRomPath);
+      await bob.addRomToLibrary(bobMovedRomPath);
+
+      // Unanimous next-run vote: Alice votes -> still Run #1; Bob votes -> Run #2 auto-provisions!
       await alice.voteNextRun({
         roomId: aliceRoom.roomId,
         expectedActiveRunNumber: 1,

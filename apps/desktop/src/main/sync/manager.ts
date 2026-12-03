@@ -1,6 +1,7 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   DEFAULT_SOUL_LINK_RULES,
+  MAX_PRESET_DECODED_BYTES,
   formatCanonicalAreaKey,
   normalizeRoomCode,
   normalizeRunRules,
@@ -183,6 +184,25 @@ export function evaluateLocalLobbyState(
     if (!env.toolStatus.randomizerOk) {
       missingTools.push("Randomizer JAR");
     }
+    const presetBytes = Buffer.from(room.setup.preset.bytesBase64, "base64");
+    const presetSha = createHash("sha256").update(presetBytes).digest("hex");
+    if (
+      presetBytes.byteLength === 0 ||
+      presetBytes.byteLength > MAX_PRESET_DECODED_BYTES ||
+      presetSha !== room.setup.preset.sha256.toLowerCase()
+    ) {
+      return {
+        lobbyState: {
+          availableGames,
+          readySetupRevision: room.setup.setupRevision,
+          readiness: "missing_tools",
+          matchedRomLabel: formatRomEntryLabel(matched),
+          missingToolsReason:
+            "Attached .rnqs preset checksum is invalid — ask host to re-attach it",
+        },
+        matchedRomPath: matched.filePath,
+      };
+    }
   }
 
   const matchedLabel = formatRomEntryLabel(matched);
@@ -304,7 +324,7 @@ export class SoulLinkManager {
 
   readonly #runtimes = new Map<string, ManagedRoomRuntime>();
   readonly #pendingRoomOps = new Set<string>();
-  readonly #provisioningKeys = new Set<string>();
+  readonly #provisioningRooms = new Set<string>();
   readonly #listeners = new Set<(rooms: readonly SoulLinkRoomSnapshot[]) => void>();
   #lobbyEnv: LocalLobbyEnvironment | null = null;
   #lastSnapshots: readonly SoulLinkRoomSnapshot[] = [];
@@ -769,7 +789,16 @@ export class SoulLinkManager {
   }
 
   promoteRoom(input: PromoteSyncRoomInput): Promise<SoulLinkRoomSnapshot> {
-    return this.#mutateRoom(input.roomId, async (rt) => {
+    return this.#mutateRoom(input.roomId, async (rt, room) => {
+      await this.#refreshLobbyEnvironmentCache();
+      const check = evaluateLocalLobbyState(room, this.#lobbyEnv);
+      if (check.lobbyState?.readiness !== "ready") {
+        await this.recomputeAllSnapshots();
+        throw new Error(
+          check.lobbyState?.missingToolsReason ??
+            "Your local ROM or tool setup is no longer ready. Check Setup or ROM Library.",
+        );
+      }
       await rt.connection.promoteRoom(input.expectedSetupRevision);
     });
   }
@@ -879,6 +908,9 @@ export class SoulLinkManager {
             return res;
           },
           onApplyRoomState: async (state) => {
+            if (state.room.phase === "lobby") {
+              await this.#refreshLobbyEnvironmentCache();
+            }
             await this.#runDb((db) =>
               db.applySyncedRoomSnapshotAndEntries({
                 roomId: room.id,
@@ -912,6 +944,15 @@ export class SoulLinkManager {
             return res;
           },
           onCatchUpFinished: async () => {
+            runtime.failedProvisionKeys.clear();
+            runtime.localProvisioningError = null;
+            const currentRoom = await this.#runDb((db) => db.getSyncRoomById(room.id));
+            if (currentRoom?.phase === "lobby") {
+              await this.#refreshLobbyEnvironmentCache();
+            }
+            // Project catch-up replay while catchUpCompleted is still false so historical partner
+            // deaths are recorded in seenDeathEventIds without granting mid-battle grace.
+            await this.recomputeAllSnapshots();
             runtime.catchUpCompleted = true;
             await this.recomputeAllSnapshots();
           },
@@ -936,6 +977,27 @@ export class SoulLinkManager {
           onPresenceUpdate: (presence) => {
             presences.set(presence.memberId, presence);
             this.#scheduleRecompute();
+          },
+          onPresenceRequested: () => {
+            void (async () => {
+              const currentRoom = await this.#runDb((db) => db.getSyncRoomById(room.id));
+              if (currentRoom?.phase === "lobby") {
+                await this.#refreshLobbyEnvironmentCache();
+                await this.recomputeAllSnapshots();
+              }
+              const ctx = this.#getActiveLiveContext();
+              const snap = runtime.lastSnapshot;
+              const localMember = snap?.projected.members.find((m) => m.isLocal);
+              const telemetry =
+                snap &&
+                snap.phase === "active" &&
+                ctx.attemptId &&
+                localMember?.boundAttemptId === ctx.attemptId
+                  ? buildTelemetryFromLive(ctx, snap.activeRunNumber)
+                  : null;
+              runtime.hasPublishedTelemetry = telemetry !== null;
+              runtime.connection.publishPresence(telemetry, runtime.localLobbyState, true);
+            })();
           },
           onStateChange: (state, errorMessage) => {
             runtime.connectionState = state;
@@ -989,10 +1051,11 @@ export class SoulLinkManager {
       return;
     }
     const key = `${room.id}:${room.activeRunNumber}`;
-    if (this.#provisioningKeys.has(key) || runtime.failedProvisionKeys.has(key)) {
+    // Serialize strictly per roomId so concurrent run advances can never create duplicate challenges.
+    if (this.#provisioningRooms.has(room.id) || runtime.failedProvisionKeys.has(key)) {
       return;
     }
-    this.#provisioningKeys.add(key);
+    this.#provisioningRooms.add(room.id);
     runtime.localProvisioning = true;
     runtime.localProvisioningError = null;
 
@@ -1015,7 +1078,7 @@ export class SoulLinkManager {
         runtime.localProvisioningError = err instanceof Error ? err.message : String(err);
         runtime.failedProvisionKeys.add(key);
       } finally {
-        this.#provisioningKeys.delete(key);
+        this.#provisioningRooms.delete(room.id);
         this.#scheduleRecompute();
       }
     })();

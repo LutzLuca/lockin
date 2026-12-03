@@ -1186,9 +1186,19 @@ const makeLockinDb = Effect.gen(function* () {
   const createChallengeWithFirstAttempt = (
     challenge: ChallengeRecord,
     firstAttempt: NewAttemptPayload,
+    options?: { readonly linkSyncRoomId?: string },
   ) =>
     sql.withTransaction(
       Effect.gen(function* () {
+        if (options?.linkSyncRoomId) {
+          const roomOpt = yield* selectSyncRoomById(options.linkSyncRoomId);
+          const room = Option.getOrNull(roomOpt);
+          if (room?.challengeId) {
+            return yield* Effect.fail(
+              new Error(`Sync room ${options.linkSyncRoomId} is already linked to a challenge.`),
+            );
+          }
+        }
         const normalizedRules = normalizeRunRules(challenge.rules);
         const challengeRecord: ChallengeRecord = {
           ...challenge,
@@ -1203,7 +1213,7 @@ const makeLockinDb = Effect.gen(function* () {
         const attemptRecord: AttemptRecord = {
           id: firstAttempt.id,
           challengeId: challengeRecord.id,
-          attemptNumber: 1,
+          attemptNumber: firstAttempt.attemptNumber ?? 1,
           status: firstAttempt.status,
           attemptDir: firstAttempt.attemptDir,
           romPath: firstAttempt.romPath,
@@ -1220,6 +1230,13 @@ const makeLockinDb = Effect.gen(function* () {
           ...attemptRecord,
           initialRulesJson: encodeRunRulesJson(initialRules),
         });
+        if (options?.linkSyncRoomId) {
+          yield* sql`
+            UPDATE sync_rooms
+            SET challenge_id = ${challengeRecord.id}, updated_at_ms = ${challengeRecord.updatedAtMs}
+            WHERE id = ${options.linkSyncRoomId} AND challenge_id IS NULL
+          `;
+        }
         return {
           challenge: {
             ...challengeRecord,
@@ -1229,6 +1246,20 @@ const makeLockinDb = Effect.gen(function* () {
         };
       }),
     );
+
+  const updateChallengeBaseRom = (
+    challengeId: string,
+    baseRomPath: string,
+    baseRomSha256: string,
+    updatedAtMs: number,
+  ) =>
+    sql`
+      UPDATE challenges
+      SET base_rom_path = ${baseRomPath},
+          base_rom_sha256 = ${baseRomSha256},
+          updated_at_ms = ${updatedAtMs}
+      WHERE id = ${challengeId}
+    `.pipe(Effect.asVoid);
 
   const updateChallengeRules = (challengeId: string, rules: RunRules, updatedAtMs: number) =>
     sql.withTransaction(
@@ -1704,6 +1735,23 @@ const makeLockinDb = Effect.gen(function* () {
         updated_at_ms = excluded.updated_at_ms
     `.pipe(Effect.asVoid);
 
+  const updateRomLibraryRecordIfExists = (row: StoredRomLibraryRow) =>
+    sql`
+      UPDATE rom_library
+      SET file_size = ${row.fileSize},
+          mtime_ms = ${row.mtimeMs},
+          sha256 = ${row.sha256},
+          system = ${row.system},
+          game_id = ${row.gameId},
+          header_title = ${row.headerTitle},
+          game_code = ${row.gameCode},
+          maker_code = ${row.makerCode},
+          revision = ${row.revision},
+          language = ${row.language},
+          updated_at_ms = ${row.updatedAtMs}
+      WHERE id = ${row.id}
+    `.pipe(Effect.asVoid);
+
   const deleteRomLibraryRecord = (id: string) =>
     sql`DELETE FROM rom_library WHERE id = ${id}`.pipe(Effect.asVoid);
 
@@ -1741,6 +1789,7 @@ const makeLockinDb = Effect.gen(function* () {
         return toAttemptRecord(row, fallback);
       }),
     createChallengeWithFirstAttempt,
+    updateChallengeBaseRom,
     updateChallengeRules,
     listRulePresets: () => listRulePresets,
     saveRulePreset,
@@ -1786,6 +1835,7 @@ const makeLockinDb = Effect.gen(function* () {
     deleteAttemptDebugPokemon,
     listRomLibraryRecords: () => selectAllRomLibrary(undefined),
     upsertRomLibraryRecord,
+    updateRomLibraryRecordIfExists,
     deleteRomLibraryRecord,
   } as const;
 });

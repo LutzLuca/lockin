@@ -37,18 +37,39 @@ export interface SqlStorageLike {
 
 const SYSTEM_ENTRY_PREFIX = "sys:";
 const BASE64_PATTERN = /^[A-Za-z0-9+/]+={0,2}$/;
+const SHA256_HEX_PATTERN = /^[0-9a-f]{64}$/i;
 
 function isReservedClientEntryId(entryId: string): boolean {
   return entryId.startsWith(SYSTEM_ENTRY_PREFIX);
 }
 
-function validatePresetPayload(preset: RoomPresetPayload): RoomEngineError | null {
+function validatePresetPayload(
+  preset: RoomPresetPayload,
+  verifiedSha256?: string,
+): RoomEngineError | null {
   const b64 = preset.bytesBase64;
   if (b64.length === 0 || b64.length % 4 !== 0 || !BASE64_PATTERN.test(b64)) {
     return {
       ok: false,
       code: "invalid_message",
       message: "Preset payload is not valid base64.",
+    };
+  }
+  if (!SHA256_HEX_PATTERN.test(preset.sha256)) {
+    return {
+      ok: false,
+      code: "invalid_message",
+      message: "Preset SHA-256 must be a 64-character hex digest.",
+    };
+  }
+  if (
+    verifiedSha256 !== undefined &&
+    !timingSafeEqualHex(verifiedSha256, preset.sha256.toLowerCase())
+  ) {
+    return {
+      ok: false,
+      code: "invalid_message",
+      message: "Preset SHA-256 checksum does not match payload bytes.",
     };
   }
   const padding = b64.endsWith("==") ? 2 : b64.endsWith("=") ? 1 : 0;
@@ -787,6 +808,7 @@ export class RoomEngine {
     readonly gameLabel: string | null;
     readonly preferredRomSha256: string | null;
     readonly preset: RoomPresetPayload | null;
+    readonly verifiedPresetSha256?: string;
     readonly rules?: SoulLinkRules;
     readonly nowMs: number;
   }): RoomEngineResult<{
@@ -818,7 +840,7 @@ export class RoomEngine {
         };
       }
       if (params.preset !== null) {
-        const presetErr = validatePresetPayload(params.preset);
+        const presetErr = validatePresetPayload(params.preset, params.verifiedPresetSha256);
         if (presetErr) return presetErr;
       }
 
@@ -847,6 +869,13 @@ export class RoomEngine {
             duplicate: true,
           };
         }
+        return {
+          ok: false,
+          code: "conflict",
+          message: "Entry ID already used for a different mutation.",
+        };
+      }
+      if (this.#findLogByEntryId(params.entryId)) {
         return {
           ok: false,
           code: "conflict",
@@ -954,6 +983,13 @@ export class RoomEngine {
             duplicate: true,
           };
         }
+        return {
+          ok: false,
+          code: "conflict",
+          message: "Entry ID already used for a different mutation.",
+        };
+      }
+      if (this.#findLogByEntryId(params.entryId)) {
         return {
           ok: false,
           code: "conflict",
@@ -1108,6 +1144,13 @@ export class RoomEngine {
           message: "Entry ID already used for a different mutation.",
         };
       }
+      if (this.#findLogByEntryId(params.entryId)) {
+        return {
+          ok: false,
+          code: "conflict",
+          message: "Entry ID already used for a different mutation.",
+        };
+      }
 
       if (meta.phase === "closed") {
         return {
@@ -1241,6 +1284,13 @@ export class RoomEngine {
           message: "Entry ID already used for a different mutation.",
         };
       }
+      if (this.#findLogByEntryId(params.entryId)) {
+        return {
+          ok: false,
+          code: "conflict",
+          message: "Entry ID already used for a different mutation.",
+        };
+      }
 
       if (meta.phase !== "active") {
         return {
@@ -1351,6 +1401,13 @@ export class RoomEngine {
           message: "Entry ID already used for a different mutation.",
         };
       }
+      if (this.#findReceipt(params.entryId)) {
+        return {
+          ok: false,
+          code: "conflict",
+          message: "Entry ID already used for a different mutation.",
+        };
+      }
 
       const bindErr = this.#bindAttemptInTx(
         params.runNumber,
@@ -1412,6 +1469,13 @@ export class RoomEngine {
         if (existing.payloadJson === expectedJson) {
           return { ok: true, entry: existing.entry, duplicate: true };
         }
+        return {
+          ok: false,
+          code: "conflict",
+          message: "Entry ID already used for a different mutation.",
+        };
+      }
+      if (this.#findReceipt(params.entryId)) {
         return {
           ok: false,
           code: "conflict",
@@ -1487,6 +1551,13 @@ export class RoomEngine {
           message: "Entry ID already used for a different mutation.",
         };
       }
+      if (this.#findReceipt(params.entryId)) {
+        return {
+          ok: false,
+          code: "conflict",
+          message: "Entry ID already used for a different mutation.",
+        };
+      }
 
       this.#sql.exec("UPDATE room_meta SET updated_at_ms = ? WHERE id = 1", params.nowMs);
       const entry = this.#appendLog(
@@ -1543,6 +1614,13 @@ export class RoomEngine {
             duplicate: true,
           };
         }
+        return {
+          ok: false,
+          code: "conflict",
+          message: "Entry ID already used for a different mutation.",
+        };
+      }
+      if (this.#findLogByEntryId(params.entryId)) {
         return {
           ok: false,
           code: "conflict",
@@ -1746,7 +1824,7 @@ export class RoomEngine {
         }
 
         const existingRoomLog = this.#findLogByEntryId(item.entryId);
-        if (existingRoomLog) {
+        if (existingRoomLog || this.#findReceipt(item.entryId)) {
           return {
             ok: false,
             code: "conflict",

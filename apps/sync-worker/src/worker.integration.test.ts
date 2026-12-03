@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:net";
@@ -334,8 +335,29 @@ describe("Cloudflare Worker + Durable Object Protocol v2 local integration", () 
       expect(await charlieWs.waitForClose()).toBe(4003);
       await aliceWs.waitFor((m) => m.type === "mutation_ack" && m.entryId === "kick-charlie");
 
-      // 6. Alice sets up game + preset in lobby.
-      const presetBase64 = Buffer.from("RNQS-V2-PRESET").toString("base64");
+      // 6. Corrupt preset checksum is rejected; valid preset succeeds.
+      const presetBytes = Buffer.from("RNQS-V2-PRESET");
+      const presetSha = createHash("sha256").update(presetBytes).digest("hex");
+      const presetBase64 = presetBytes.toString("base64");
+      aliceWs.send({
+        type: "update_setup",
+        entryId: "setup-bad-preset",
+        expectedSetupRevision: 0,
+        gameId: "pokemon-platinum",
+        gameLabel: "Pokémon Platinum (DE)",
+        preferredRomSha256: "sha-plat",
+        preset: {
+          fileName: "duo.rnqs",
+          sha256: "0".repeat(64),
+          bytesBase64: presetBase64,
+        },
+      });
+      const badPresetErr = await aliceWs.waitFor(
+        (m) => m.type === "error" && m.entryId === "setup-bad-preset",
+      );
+      expect(badPresetErr.type).toBe("error");
+      if (badPresetErr.type === "error") expect(badPresetErr.code).toBe("invalid_message");
+
       aliceWs.send({
         type: "update_setup",
         entryId: "setup-1",
@@ -345,7 +367,7 @@ describe("Cloudflare Worker + Durable Object Protocol v2 local integration", () 
         preferredRomSha256: "sha-plat",
         preset: {
           fileName: "duo.rnqs",
-          sha256: "sha-rnqs",
+          sha256: presetSha,
           bytesBase64: presetBase64,
         },
       });

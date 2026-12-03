@@ -810,6 +810,7 @@ export class LockinService {
     return {
       listRecords: () => this.#runDb((db) => db.listRomLibraryRecords()),
       upsertRecord: (row) => this.#runDb((db) => db.upsertRomLibraryRecord(row)),
+      updateRecordIfExists: (row) => this.#runDb((db) => db.updateRomLibraryRecordIfExists(row)),
       deleteRecord: (id) => this.#runDb((db) => db.deleteRomLibraryRecord(id)),
     };
   }
@@ -836,6 +837,18 @@ export class LockinService {
   }
 
   async #readPresetFileForSetup(presetPath: string): Promise<RoomPresetPayload> {
+    const info = await stat(presetPath);
+    if (!info.isFile()) {
+      throw new Error("Selected .rnqs preset path is not a file.");
+    }
+    if (info.size === 0) {
+      throw new Error("Selected .rnqs preset file is empty.");
+    }
+    if (info.size > MAX_PRESET_DECODED_BYTES) {
+      throw new Error(
+        `Randomizer preset file is too large (${info.size} bytes; max ${MAX_PRESET_DECODED_BYTES} bytes).`,
+      );
+    }
     const bytes = await readFile(presetPath);
     if (bytes.byteLength === 0) {
       throw new Error("Selected .rnqs preset file is empty.");
@@ -858,7 +871,7 @@ export class LockinService {
     runNumber: number,
   ): Promise<{ readonly challengeId: string; readonly attemptId: string }> {
     const freshRoom = (await this.#runDb((db) => db.getSyncRoomById(room.id))) ?? room;
-    let challengeId = freshRoom.challengeId;
+    const challengeId = freshRoom.challengeId;
 
     if (!challengeId) {
       if (!freshRoom.setup.gameId) {
@@ -880,7 +893,7 @@ export class LockinService {
       if (freshRoom.setup.preset) {
         const presetBytes = Buffer.from(freshRoom.setup.preset.bytesBase64, "base64");
         const actualSha = createHash("sha256").update(presetBytes).digest("hex");
-        if (actualSha !== freshRoom.setup.preset.sha256) {
+        if (actualSha !== freshRoom.setup.preset.sha256.toLowerCase()) {
           throw new Error("Synced randomizer preset checksum mismatch.");
         }
         const presetDir = join(this.#dataDir, "sync-presets");
@@ -889,20 +902,18 @@ export class LockinService {
         await writeFile(syncedPresetPath, presetBytes);
       }
 
-      const created = await this.createChallenge({
-        name: freshRoom.roomName,
-        mode: "soul_link",
-        romPath: matchedRom.filePath,
-        presetPath: syncedPresetPath,
-        randomizeFirstAttempt: syncedPresetPath !== null,
-        rules: normalizeRunRules(freshRoom.rules),
-      });
-      const newChallengeId = created.challenge.id;
-      challengeId = newChallengeId;
-      await this.#runDb((db) => db.linkSyncRoomChallenge(freshRoom.id, newChallengeId, Date.now()));
-      if (runNumber === 1) {
-        return { challengeId: newChallengeId, attemptId: created.attempt.id };
-      }
+      const created = await this.createChallenge(
+        {
+          name: freshRoom.roomName,
+          mode: "soul_link",
+          romPath: matchedRom.filePath,
+          presetPath: syncedPresetPath,
+          randomizeFirstAttempt: syncedPresetPath !== null,
+          rules: normalizeRunRules(freshRoom.rules),
+        },
+        { linkSyncRoomId: freshRoom.id, firstAttemptNumber: runNumber },
+      );
+      return { challengeId: created.challenge.id, attemptId: created.attempt.id };
     }
 
     const existingAttempt = await this.#runDb((db) =>
@@ -916,6 +927,27 @@ export class LockinService {
     if (!challenge) {
       throw new Error(`Linked challenge not found: ${challengeId}`);
     }
+
+    // If the original base ROM was moved or deleted, recover it automatically from ROM Library.
+    const currentBaseOk = await this.inspectRom(challenge.baseRomPath)
+      .then((info) => info.sha256 === challenge.baseRomSha256)
+      .catch(() => false);
+    if (!currentBaseOk) {
+      const romLibrary = await this.listRomLibrary();
+      const relocated = matchRomInLibrary(romLibrary, {
+        gameId: challenge.gameId,
+        preferredSha256: challenge.baseRomSha256,
+      });
+      if (!relocated) {
+        throw new Error(
+          `Base ROM at "${challenge.baseRomPath}" is unavailable and no matching ROM was found in ROM Library. Add it and click Retry.`,
+        );
+      }
+      await this.#runDb((db) =>
+        db.updateChallengeBaseRom(challenge.id, relocated.filePath, relocated.sha256, Date.now()),
+      );
+    }
+
     const attempt = await this.createAttempt(challengeId, challenge.presetPath !== null, runNumber);
     return { challengeId, attemptId: attempt.id };
   }
@@ -1019,7 +1051,10 @@ export class LockinService {
     }
   }
 
-  async createChallenge(input: CreateChallengeInput): Promise<{
+  async createChallenge(
+    input: CreateChallengeInput,
+    options?: { readonly linkSyncRoomId?: string; readonly firstAttemptNumber?: number },
+  ): Promise<{
     readonly challenge: ChallengeWithAttempts;
     readonly attempt: AttemptRecord;
   }> {
@@ -1062,6 +1097,9 @@ export class LockinService {
           {
             id: attemptId,
             challengeId,
+            ...(options?.firstAttemptNumber !== undefined
+              ? { attemptNumber: options.firstAttemptNumber }
+              : {}),
             status: "active",
             attemptDir: prepared.attemptDir,
             romPath: prepared.romPath,
@@ -1072,6 +1110,7 @@ export class LockinService {
             createdAtMs: now,
             updatedAtMs: now,
           },
+          options?.linkSyncRoomId ? { linkSyncRoomId: options.linkSyncRoomId } : undefined,
         ),
       );
     } catch (err) {

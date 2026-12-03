@@ -12,6 +12,7 @@ const MAX_SCAN_DEPTH = 2;
 export interface RomLibraryStore {
   readonly listRecords: () => Promise<readonly StoredRomLibraryRow[]>;
   readonly upsertRecord: (row: StoredRomLibraryRow) => Promise<void>;
+  readonly updateRecordIfExists: (row: StoredRomLibraryRow) => Promise<void>;
   readonly deleteRecord: (id: string) => Promise<void>;
 }
 
@@ -92,17 +93,20 @@ export async function refreshRomLibrary(
           language: identity.language,
           updatedAtMs: now(),
         };
-        await store.upsertRecord(updated);
+        await store.updateRecordIfExists(updated);
         return toLibraryEntry(updated, true);
       } catch {
         return toLibraryEntry(row, false);
       }
     }),
   );
-  return entries.toSorted((a, b) => {
-    if (a.available !== b.available) return a.available ? -1 : 1;
-    return a.gameId.localeCompare(b.gameId) || a.filePath.localeCompare(b.filePath);
-  });
+  const remainingIds = new Set((await store.listRecords()).map((r) => r.id));
+  return entries
+    .filter((entry) => remainingIds.has(entry.id))
+    .toSorted((a, b) => {
+      if (a.available !== b.available) return a.available ? -1 : 1;
+      return a.gameId.localeCompare(b.gameId) || a.filePath.localeCompare(b.filePath);
+    });
 }
 
 export async function addRomToLibrary(

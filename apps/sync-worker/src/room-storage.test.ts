@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { DEFAULT_SOUL_LINK_RULES, MAX_PRESET_DECODED_BYTES } from "@lockin/domain";
 import { describe, expect, it } from "vitest";
@@ -7,6 +8,7 @@ import {
   hashMemberToken,
   normalizeRoomCode,
   timingSafeEqualHex,
+  verifyPresetPayloadChecksum,
 } from "./room-code.ts";
 import { RoomEngine, type SqlBinding, type SqlStorageLike } from "./room-storage.ts";
 
@@ -254,6 +256,7 @@ describe("RoomEngine Protocol v2 state machine", () => {
 
     // Oversized preset (> 32 KiB decoded) is rejected.
     const oversizedBytes = Buffer.alloc(MAX_PRESET_DECODED_BYTES + 1, 0x41);
+    const oversizedSha = createHash("sha256").update(oversizedBytes).digest("hex");
     const oversizedSetup = engine.updateSetup({
       entryId: "setup-big",
       memberId: "mem-a",
@@ -263,7 +266,7 @@ describe("RoomEngine Protocol v2 state machine", () => {
       preferredRomSha256: "deadbeef",
       preset: {
         fileName: "huge.rnqs",
-        sha256: "abc",
+        sha256: oversizedSha,
         bytesBase64: oversizedBytes.toString("base64"),
       },
       nowMs: 1025,
@@ -271,8 +274,25 @@ describe("RoomEngine Protocol v2 state machine", () => {
     expect(oversizedSetup.ok).toBe(false);
     if (!oversizedSetup.ok) expect(oversizedSetup.code).toBe("payload_too_large");
 
+    // Corrupt preset checksum is rejected before storing.
+    const presetBytes = Buffer.from("RNQS-TEST-PRESET");
+    const presetSha = createHash("sha256").update(presetBytes).digest("hex");
+    const presetBase64 = presetBytes.toString("base64");
+    const badCheck = await verifyPresetPayloadChecksum({
+      fileName: "duo.rnqs",
+      sha256: "0".repeat(64),
+      bytesBase64: presetBase64,
+    });
+    expect(badCheck.ok).toBe(false);
+    if (!badCheck.ok) expect(badCheck.code).toBe("invalid_message");
+
     // Valid host setup with preset updates room_meta without writing preset bytes to room_log.
-    const presetBase64 = Buffer.from("RNQS-TEST-PRESET").toString("base64");
+    const goodCheck = await verifyPresetPayloadChecksum({
+      fileName: "duo.rnqs",
+      sha256: presetSha,
+      bytesBase64: presetBase64,
+    });
+    expect(goodCheck.ok).toBe(true);
     const setupOk = engine.updateSetup({
       entryId: "setup-1",
       memberId: "mem-a",
@@ -282,9 +302,10 @@ describe("RoomEngine Protocol v2 state machine", () => {
       preferredRomSha256: "sha-plat-de",
       preset: {
         fileName: "duo.rnqs",
-        sha256: "sha-preset-1",
+        sha256: presetSha,
         bytesBase64: presetBase64,
       },
+      verifiedPresetSha256: presetSha,
       rules: { ...DEFAULT_SOUL_LINK_RULES, primaryTypeClause: true },
       nowMs: 1030,
     });
@@ -461,6 +482,17 @@ describe("RoomEngine Protocol v2 state machine", () => {
         nowMs: 1210,
       }).ok,
     ).toBe(true);
+
+    // Reusing an existing room_log entryId (from bindAttempt) in voteNextRun must return conflict, never throw SQLite UNIQUE error.
+    const crossTableCollision = engine.voteNextRun({
+      entryId: "bind-a1",
+      memberId: "mem-b",
+      expectedActiveRunNumber: 1,
+      ready: true,
+      nowMs: 1215,
+    });
+    expect(crossTableCollision.ok).toBe(false);
+    if (!crossTableCollision.ok) expect(crossTableCollision.code).toBe("conflict");
 
     const voteB = engine.voteNextRun({
       entryId: "vote-b-1",

@@ -57,6 +57,14 @@ function makeMemoryStore(): RomLibraryStore {
     upsertRecord: async (row) => {
       rows.set(row.filePath.toLowerCase(), row);
     },
+    updateRecordIfExists: async (row) => {
+      for (const [key, value] of rows.entries()) {
+        if (value.id === row.id) {
+          rows.set(key, row);
+          return;
+        }
+      }
+    },
     deleteRecord: async (id) => {
       for (const [key, value] of rows.entries()) {
         if (value.id === id) rows.delete(key);
@@ -125,5 +133,33 @@ describe("ROM Library", () => {
       preferredSha256: entryB?.sha256 ?? null,
     });
     expect(matched?.filePath).toBe(platB);
+  });
+
+  it("never resurrects a ROM entry deleted while refreshRomLibrary is re-hashing a modified file", async () => {
+    const dir = await makeTempDir();
+    const baseStore = makeMemoryStore();
+    const romPath = join(dir, "plat.nds");
+    const romBytes = makeFakeNdsRom("POKEMON PL", "CPUD", 0);
+    await writeFile(romPath, romBytes);
+
+    const added = await addRomToLibrary(romPath, baseStore);
+
+    // Modify file size so refreshRomLibrary must re-hash it.
+    const modified = new Uint8Array(romBytes.length + 16);
+    modified.set(romBytes);
+    await writeFile(romPath, modified);
+
+    // Simulate Remove arriving concurrently before updateRecordIfExists runs.
+    const racingStore: RomLibraryStore = {
+      ...baseStore,
+      updateRecordIfExists: async (row) => {
+        await baseStore.deleteRecord(added.id);
+        await baseStore.updateRecordIfExists(row);
+      },
+    };
+
+    const refreshed = await refreshRomLibrary(racingStore);
+    expect(refreshed).toHaveLength(0);
+    expect(await baseStore.listRecords()).toHaveLength(0);
   });
 });

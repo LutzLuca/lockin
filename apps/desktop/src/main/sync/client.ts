@@ -188,6 +188,7 @@ export interface RoomConnectionCallbacks {
   }) => Promise<void>;
   readonly onPresenceSnapshot: (presences: readonly MemberPresence[]) => void;
   readonly onPresenceUpdate: (presence: MemberPresence) => void;
+  readonly onPresenceRequested?: () => void;
   readonly onStateChange: (state: SyncConnectionState, errorMessage: string | null) => void;
   readonly getLatestPresence: () => {
     readonly telemetry: MemberTelemetry | null;
@@ -709,8 +710,12 @@ export class SoulLinkRoomConnection {
       }
 
       case "presence_request": {
-        const { telemetry, lobbyState } = this.#callbacks.getLatestPresence();
-        this.publishPresence(telemetry, lobbyState, true);
+        if (this.#callbacks.onPresenceRequested) {
+          this.#callbacks.onPresenceRequested();
+        } else {
+          const { telemetry, lobbyState } = this.#callbacks.getLatestPresence();
+          this.publishPresence(telemetry, lobbyState, true);
+        }
         return;
       }
 

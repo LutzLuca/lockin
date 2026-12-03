@@ -1,5 +1,5 @@
 import { writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import {
   ApplyBagEditsInputSchema,
   ApplyPlayerCorrectionInputSchema,
@@ -154,6 +154,8 @@ function handleIpc<R>(
   });
 }
 
+const approvedPresetPaths = new Set<string>();
+
 function registerIpcHandlers(): void {
   handleIpc("lockin:pickFile", async (_event, rawKind: unknown) => {
     const kind = decodeFilePickerKind(rawKind);
@@ -187,7 +189,11 @@ function registerIpcHandlers(): void {
           filters: filterMap[kind],
         });
     if (result.canceled) return null;
-    return result.filePaths[0] ?? null;
+    const picked = result.filePaths[0] ?? null;
+    if (picked && kind === "preset") {
+      approvedPresetPaths.add(resolve(picked));
+    }
+    return picked;
   });
 
   handleIpc("lockin:getSettings", () => getService().getSettings());
@@ -280,9 +286,16 @@ function registerIpcHandlers(): void {
         : decodeLeaveSyncRoom(rawInput);
     return getService().leaveSyncRoom(input.roomId, input.forceLocal ?? false);
   });
-  handleIpc("lockin:updateRoomSetup", (_event, rawInput: unknown) =>
-    getService().updateRoomSetup(decodeUpdateRoomSetup(rawInput)),
-  );
+  handleIpc("lockin:updateRoomSetup", (_event, rawInput: unknown) => {
+    const input = decodeUpdateRoomSetup(rawInput);
+    if (
+      typeof input.presetPath === "string" &&
+      !approvedPresetPaths.has(resolve(input.presetPath))
+    ) {
+      throw new Error("Preset file must be selected via the native file picker.");
+    }
+    return getService().updateRoomSetup(input);
+  });
   handleIpc("lockin:promoteSyncRoom", (_event, rawInput: unknown) =>
     getService().promoteSyncRoom(decodePromoteSyncRoom(rawInput)),
   );

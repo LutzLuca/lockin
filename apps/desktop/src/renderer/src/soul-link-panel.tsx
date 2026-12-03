@@ -58,10 +58,17 @@ type PairFilter = "active" | "retired" | "all";
 function MemberPresenceCard({
   member,
   showPrimaryTypes,
+  canKick,
+  busy,
+  onKick,
 }: {
   readonly member: SoulLinkMemberProjection;
   readonly showPrimaryTypes: boolean;
+  readonly canKick: boolean;
+  readonly busy: boolean;
+  readonly onKick: () => Promise<boolean>;
 }) {
+  const [confirmKick, setConfirmKick] = useState(false);
   const telemetry = member.telemetry;
   const sceneText = !telemetry
     ? member.connected
@@ -91,11 +98,43 @@ function MemberPresenceCard({
             </span>
           )}
         </div>
-        <div className="flex flex-wrap justify-end gap-x-2 font-mono text-[11px] text-slate-400">
+        <div className="flex flex-wrap items-center justify-end gap-x-2 gap-y-1 font-mono text-[11px] text-slate-400">
           {telemetry?.badgeCount !== null && telemetry?.badgeCount !== undefined && (
             <span>Badges {telemetry.badgeCount}/8</span>
           )}
           <span className="text-slate-500">{sceneText}</span>
+          {canKick &&
+            (confirmKick ? (
+              <span className="flex items-center gap-1 font-sans">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => {
+                    setConfirmKick(false);
+                    void onKick();
+                  }}
+                  className="rounded bg-rose-600 px-1.5 py-0.5 text-[10px] font-medium text-white hover:bg-rose-500 disabled:opacity-40"
+                >
+                  Confirm Kick
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmKick(false)}
+                  className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-[10px] text-slate-300"
+                >
+                  Cancel
+                </button>
+              </span>
+            ) : (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => setConfirmKick(true)}
+                className="rounded border border-rose-500/30 bg-rose-950/30 px-1.5 py-0.5 font-sans text-[10px] text-rose-300 hover:bg-rose-900/50 disabled:opacity-40"
+              >
+                Kick
+              </button>
+            ))}
         </div>
       </div>
 
@@ -519,6 +558,7 @@ export function SoulLinkPanel({
 
   const connStyle = CONNECTION_STYLES[snapshot.connectionState];
   const isOffline = snapshot.connectionState !== "connected";
+  const isHost = snapshot.localMemberId === snapshot.hostMemberId;
   const projected = snapshot.projected;
   const activeMembers = projected.members.filter((m) => m.leftAtMs === null);
   const localMember = projected.members.find((m) => m.isLocal);
@@ -625,7 +665,7 @@ export function SoulLinkPanel({
           <button
             type="button"
             aria-pressed={localVotedNextRun}
-            disabled={busy || isOffline}
+            disabled={busy || isOffline || snapshot.localProvisioning}
             onClick={() => void onVoteNextRun(snapshot.activeRunNumber, !localVotedNextRun)}
             className={`rounded-lg border px-3 py-1.5 text-xs font-medium disabled:opacity-40 ${
               localVotedNextRun
@@ -758,6 +798,9 @@ export function SoulLinkPanel({
             key={member.memberId}
             member={member}
             showPrimaryTypes={projected.rules.primaryTypeClause}
+            canKick={isHost && !member.isLocal && !isOffline}
+            busy={busy}
+            onKick={() => onKickMember(member.memberId)}
           />
         ))}
       </div>

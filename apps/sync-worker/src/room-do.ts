@@ -15,7 +15,7 @@ import {
   type SyncServerMessage,
 } from "@lockin/domain";
 import { Schema } from "effect";
-import { hashMemberToken } from "./room-code.ts";
+import { hashMemberToken, verifyPresetPayloadChecksum } from "./room-code.ts";
 import { RoomEngine, type SqlBinding, type SqlStorageLike } from "./room-storage.ts";
 
 const MAX_PENDING_UNAUTH_SOCKETS = 32;
@@ -540,6 +540,20 @@ export class SoulLinkRoom extends DurableObject<unknown> {
       }
 
       case "update_setup": {
+        let verifiedPresetSha256: string | undefined;
+        if (message.preset !== null) {
+          const check = await verifyPresetPayloadChecksum(message.preset);
+          if (!check.ok) {
+            this.#send(ws, {
+              type: "error",
+              code: check.code,
+              message: check.message,
+              entryId: message.entryId,
+            });
+            return;
+          }
+          verifiedPresetSha256 = check.sha256;
+        }
         const res = this.#engine.updateSetup({
           entryId: message.entryId,
           memberId: senderMemberId,
@@ -548,6 +562,7 @@ export class SoulLinkRoom extends DurableObject<unknown> {
           gameLabel: message.gameLabel,
           preferredRomSha256: message.preferredRomSha256,
           preset: message.preset,
+          ...(verifiedPresetSha256 !== undefined ? { verifiedPresetSha256 } : {}),
           ...(message.rules !== undefined ? { rules: message.rules } : {}),
           nowMs,
         });
