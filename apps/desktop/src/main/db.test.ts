@@ -230,6 +230,11 @@ describe("LockinDb (Effect SqlSchema)", () => {
         );
         expect(Exit.isFailure(orphanExit)).toBe(true);
         expect(yield* db.getChallengeById("ch-orphan")).toBeNull();
+
+        yield* db.deleteChallenge("ch-1");
+        expect(yield* db.getChallengeById("ch-1")).toBeNull();
+        expect(yield* db.listChallengesWithAttempts).toHaveLength(0);
+        expect(yield* db.hasBattleStyleSetApplied("att-1")).toBe(false);
       }).pipe(Effect.provide(TestDbLayer)),
   );
 });

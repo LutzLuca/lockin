@@ -1188,6 +1188,23 @@ export class LockinService {
     await this.#runDb((db) => db.updateAttemptStatus(attemptId, status, Date.now()));
   }
 
+  async deleteChallenge(challengeId: string): Promise<void> {
+    if (this.#activeChallengeId === challengeId) {
+      throw new Error("Close the running BizHawk session before deleting this challenge.");
+    }
+    const linkedRoom = await this.#runDb((db) => db.getSyncRoomByChallengeId(challengeId));
+    if (linkedRoom) {
+      throw new Error(
+        `Leave the linked Soul Link room (${linkedRoom.roomCode}) before deleting this challenge.`,
+      );
+    }
+    await this.#runDb((db) => db.deleteChallenge(challengeId));
+    await rm(join(this.#dataDir, "challenges", challengeId), {
+      recursive: true,
+      force: true,
+    }).catch(() => undefined);
+  }
+
   async launchAttempt(attemptId: string, headlessMute = false): Promise<LiveSessionStatus> {
     if (this.#sessionReserved || this.#activeSession) {
       throw new Error("An emulator session is already running. Close it before launching another.");

@@ -105,6 +105,7 @@ export function App() {
     handleAddAndSelectRomForChallenge,
     handlePickPreset,
     handleCreateChallenge,
+    handleDeleteChallenge,
     handleExportTrace,
     handleInspectAttempt,
     handleCloseInspection,
@@ -132,6 +133,7 @@ export function App() {
   const [lobbyDisplayName, setLobbyDisplayName] = useState("");
   const [lobbyRoomName, setLobbyRoomName] = useState("");
   const [lobbyRoomCode, setLobbyRoomCode] = useState("");
+  const [confirmDeleteChallengeId, setConfirmDeleteChallengeId] = useState<string | null>(null);
 
   const availableLibraryRoms = romLibrary.filter((r) => r.available && r.memoryProfile !== null);
 
@@ -980,6 +982,48 @@ export function App() {
                             className="rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-40"
                           >
                             + New Attempt {ch.presetPath ? "(Fresh Seed)" : ""}
+                          </button>
+                        )}
+                        {confirmDeleteChallengeId === ch.id ? (
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              disabled={Boolean(busy)}
+                              onClick={() => {
+                                setConfirmDeleteChallengeId(null);
+                                void handleDeleteChallenge(ch.id);
+                              }}
+                              className="rounded-lg bg-rose-600 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-rose-500 disabled:opacity-40"
+                            >
+                              Confirm Delete
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteChallengeId(null)}
+                              className="rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs text-slate-300"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={
+                              Boolean(busy) ||
+                              Boolean(room) ||
+                              (activeRunning && session?.challengeId === ch.id)
+                            }
+                            title={
+                              room
+                                ? `Leave Soul Link room ${room.roomCode} first to remove this challenge`
+                                : activeRunning && session?.challengeId === ch.id
+                                  ? "Close the running BizHawk session first"
+                                  : "Delete this challenge and its local attempt files"
+                            }
+                            onClick={() => setConfirmDeleteChallengeId(ch.id)}
+                            className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-400 hover:text-rose-300 disabled:opacity-40"
+                          >
+                            Remove
                           </button>
                         )}
                       </div>

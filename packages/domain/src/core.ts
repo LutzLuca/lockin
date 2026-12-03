@@ -110,6 +110,11 @@ export const CreateChallengeInputSchema = Schema.Struct({
 });
 export type CreateChallengeInput = Schema.Schema.Type<typeof CreateChallengeInputSchema>;
 
+export const DeleteChallengeInputSchema = Schema.Struct({
+  challengeId: NonEmptyStringSchema,
+});
+export type DeleteChallengeInput = Schema.Schema.Type<typeof DeleteChallengeInputSchema>;
+
 export const CreateAttemptInputSchema = Schema.Struct({
   challengeId: Schema.String,
   randomize: Schema.Boolean,

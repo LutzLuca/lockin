@@ -7,6 +7,7 @@ import {
   CreateAttemptInputSchema,
   CreateChallengeInputSchema,
   CreateSyncRoomInputSchema,
+  DeleteChallengeInputSchema,
   DeleteRulePresetInputSchema,
   EditPartyPokemonInputSchema,
   FilePickerKindSchema,
@@ -120,6 +121,7 @@ const decodeToolSettings = Schema.decodeUnknownSync(ToolSettingsSchema);
 const decodeNonEmptyString = Schema.decodeUnknownSync(NonEmptyStringSchema);
 const decodeBoolean = Schema.decodeUnknownSync(Schema.Boolean);
 const decodeCreateChallenge = Schema.decodeUnknownSync(CreateChallengeInputSchema);
+const decodeDeleteChallenge = Schema.decodeUnknownSync(DeleteChallengeInputSchema);
 const decodeUpdateChallengeRules = Schema.decodeUnknownSync(UpdateChallengeRulesInputSchema);
 const decodeSaveRulePreset = Schema.decodeUnknownSync(SaveRulePresetInputSchema);
 const decodeDeleteRulePreset = Schema.decodeUnknownSync(DeleteRulePresetInputSchema);
@@ -217,6 +219,9 @@ function registerIpcHandlers(): void {
   handleIpc("lockin:listChallenges", () => getService().listChallenges());
   handleIpc("lockin:createChallenge", (_event, rawInput: unknown) =>
     getService().createChallenge(decodeCreateChallenge(rawInput)),
+  );
+  handleIpc("lockin:deleteChallenge", (_event, rawInput: unknown) =>
+    getService().deleteChallenge(decodeDeleteChallenge(rawInput).challengeId),
   );
   handleIpc("lockin:updateChallengeRules", (_event, rawInput: unknown) =>
     getService().updateChallengeRules(decodeUpdateChallengeRules(rawInput)),

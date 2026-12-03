@@ -51,6 +51,7 @@ export interface LockinDesktopApi {
   readonly createChallenge: (
     input: CreateChallengeInput,
   ) => Promise<{ readonly challenge: ChallengeWithAttempts; readonly attempt: AttemptRecord }>;
+  readonly deleteChallenge: (challengeId: string) => Promise<void>;
   readonly updateChallengeRules: (input: UpdateChallengeRulesInput) => Promise<void>;
   readonly listRulePresets: () => Promise<readonly RulePresetRecord[]>;
   readonly saveRulePreset: (input: SaveRulePresetInput) => Promise<RulePresetRecord>;

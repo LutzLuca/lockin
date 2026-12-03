@@ -573,6 +573,27 @@ export function useLockinApp() {
     });
   }, [api, newName, newPresetPath, newRules, randomizeFirst, runAction, selectedLibraryRom]);
 
+  const handleDeleteChallenge = useCallback(
+    async (challengeId: string) => {
+      if (!api) return false;
+      const target = challenges.find((c) => c.id === challengeId);
+      const ok = await runAction("Removing challenge...", async () => {
+        await api.deleteChallenge(challengeId);
+        if (target) {
+          const deletedAttemptIds = new Set(target.attempts.map((a) => a.id));
+          setInspectedTracker((prev) =>
+            prev && deletedAttemptIds.has(prev.view.attemptId) ? null : prev,
+          );
+        }
+      });
+      if (ok && target) {
+        setNotice(`Removed challenge "${target.name}".`);
+      }
+      return ok;
+    },
+    [api, challenges, runAction],
+  );
+
   const handleExportTrace = useCallback(async () => {
     if (!api) return;
     setError(null);
@@ -963,6 +984,7 @@ export function useLockinApp() {
     handleAddAndSelectRomForChallenge,
     handlePickPreset,
     handleCreateChallenge,
+    handleDeleteChallenge,
     handleExportTrace,
     handleInspectAttempt,
     handleCloseInspection,

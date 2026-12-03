@@ -42,6 +42,8 @@ const api: LockinDesktopApi = {
   listChallenges: () => ipcRenderer.invoke("lockin:listChallenges"),
   createChallenge: (input: CreateChallengeInput) =>
     ipcRenderer.invoke("lockin:createChallenge", input),
+  deleteChallenge: (challengeId: string) =>
+    ipcRenderer.invoke("lockin:deleteChallenge", { challengeId }),
   updateChallengeRules: (input: UpdateChallengeRulesInput) =>
     ipcRenderer.invoke("lockin:updateChallengeRules", input),
   listRulePresets: () => ipcRenderer.invoke("lockin:listRulePresets"),

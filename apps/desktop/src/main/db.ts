@@ -1252,6 +1252,25 @@ const makeLockinDb = Effect.gen(function* () {
       }),
     );
 
+  const deleteChallenge = (challengeId: string) =>
+    sql.withTransaction(
+      Effect.gen(function* () {
+        const attempts = yield* selectAllAttempts(undefined);
+        for (const att of attempts) {
+          if (att.challengeId !== challengeId) continue;
+          yield* sql`
+            DELETE FROM settings
+            WHERE key IN (
+              ${`starterRareCandies:${att.id}`},
+              ${`battleStyleSet:${att.id}`},
+              ${`levelCapOverride:${att.id}`}
+            )
+          `;
+        }
+        yield* sql`DELETE FROM challenges WHERE id = ${challengeId}`;
+      }),
+    );
+
   const updateChallengeBaseRom = (
     challengeId: string,
     baseRomPath: string,
@@ -1794,6 +1813,7 @@ const makeLockinDb = Effect.gen(function* () {
         return toAttemptRecord(row, fallback);
       }),
     createChallengeWithFirstAttempt,
+    deleteChallenge,
     updateChallengeBaseRom,
     updateChallengeRules,
     listRulePresets: () => listRulePresets,
