@@ -24,7 +24,14 @@ import {
 } from "@lockin/domain";
 import type { LockinDesktopApi } from "../../../preload/api.ts";
 
-export type PreviewScenario = "live-battle" | "lobby" | "challenges" | "empty";
+export type PreviewScenario =
+  | "live-battle"
+  | "live-overworld"
+  | "live-double-battle"
+  | "live-warnings"
+  | "lobby"
+  | "challenges"
+  | "empty";
 
 const NOW = 1_743_000_000_000;
 const PLATINUM_SHA = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
@@ -32,7 +39,15 @@ const FIRERED_SHA = "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e88626
 
 function parseScenario(): PreviewScenario {
   const raw = new URLSearchParams(window.location.search).get("scenario");
-  if (raw === "lobby" || raw === "challenges" || raw === "empty" || raw === "live-battle") {
+  if (
+    raw === "lobby" ||
+    raw === "challenges" ||
+    raw === "empty" ||
+    raw === "live-battle" ||
+    raw === "live-overworld" ||
+    raw === "live-double-battle" ||
+    raw === "live-warnings"
+  ) {
     return raw;
   }
   return "live-battle";
@@ -295,7 +310,227 @@ function buildBoxedPokemon(): readonly DecodedBoxPokemon[] {
   ];
 }
 
-function buildLiveGameState(party: readonly DecodedPartyPokemon[]): LiveGameState {
+function buildLiveGameState(
+  party: readonly DecodedPartyPokemon[],
+  scenario: PreviewScenario = "live-battle",
+): LiveGameState {
+  if (scenario === "live-overworld") {
+    return {
+      profile: "cpud_rev0",
+      epoch: 4,
+      seq: 1310,
+      frame: 486_420,
+      updatedAtMs: NOW,
+      scene: "overworld",
+      trainer: {
+        tid: 41892,
+        sid: 10294,
+        badges: 0b00000001,
+        badgeCount: 1,
+        bossProgressMask: 0b11,
+      },
+      location: {
+        mapHeaderId: 358,
+        locationId: 51,
+        name: "Route 205",
+        settled: true,
+      },
+      hasPokeballs: true,
+      party,
+      boxedCount: 2,
+      currentBox: 0,
+      boxedPokemon: buildBoxedPokemon(),
+      battle: null,
+      e4HealingItemCount: null,
+      warning: null,
+    };
+  }
+
+  if (scenario === "live-double-battle") {
+    const doubleEnemies: readonly DecodedPartyPokemon[] = [
+      makePartyMon({
+        slot: 0,
+        pid: 910001,
+        speciesId: 432,
+        speciesName: "Purugly",
+        nickname: "Purugly",
+        level: 21,
+        hp: 44,
+        maxHp: 68,
+        metLocationId: 53,
+        metLocationName: "Route 207",
+        abilityId: 47,
+        abilityName: "Thick Fat",
+        heldItemId: 155,
+        heldItemName: "Oran Berry",
+      }),
+      makePartyMon({
+        slot: 1,
+        pid: 910002,
+        speciesId: 435,
+        speciesName: "Skuntank",
+        nickname: "Skuntank",
+        level: 22,
+        hp: 61,
+        maxHp: 74,
+        metLocationId: 53,
+        metLocationName: "Route 207",
+        abilityId: 106,
+        abilityName: "Aftermath",
+        statusConditions: ["burn"],
+      }),
+      makePartyMon({
+        slot: 2,
+        pid: 910003,
+        speciesId: 42,
+        speciesName: "Golbat",
+        nickname: "Golbat",
+        level: 20,
+        hp: 0,
+        maxHp: 60,
+        metLocationId: 53,
+        metLocationName: "Route 207",
+        abilityId: 39,
+        abilityName: "Inner Focus",
+      }),
+      makePartyMon({
+        slot: 3,
+        pid: 910004,
+        speciesId: 436,
+        speciesName: "Bronzor",
+        nickname: "Bronzor",
+        level: 21,
+        hp: 58,
+        maxHp: 58,
+        metLocationId: 53,
+        metLocationName: "Route 207",
+        abilityId: 26,
+        abilityName: "Levitate",
+      }),
+    ];
+
+    return {
+      profile: "cpud_rev0",
+      epoch: 4,
+      seq: 1322,
+      frame: 489_105,
+      updatedAtMs: NOW,
+      scene: "battle",
+      trainer: {
+        tid: 41892,
+        sid: 10294,
+        badges: 0b00000011,
+        badgeCount: 2,
+        bossProgressMask: 0b111,
+      },
+      location: {
+        mapHeaderId: 360,
+        locationId: 53,
+        name: "Route 207",
+        settled: true,
+      },
+      hasPokeballs: true,
+      party,
+      boxedCount: 2,
+      currentBox: 0,
+      boxedPokemon: buildBoxedPokemon(),
+      battle: {
+        dtoAddr: 0x0226_1200,
+        kind: "trainer",
+        isDouble: true,
+        isPartner: false,
+        inLiveLoop: true,
+        battleType: 0x05,
+        outcome: "in_progress",
+        rawOutcomeCode: 0,
+        mapHeaderId: 360,
+        locationId: 53,
+        locationName: "Route 207",
+        caughtBattlerIdx: -1,
+        activeSlots: [0, 1],
+        enemies: doubleEnemies,
+        activeEnemyIndices: [0, 1],
+        seenEnemyIndices: [0, 1, 2],
+        trainerId: 404,
+        trainerId2: 405,
+        trainerItemsUsed: 1,
+        playerItemsUsed: 0,
+      },
+      e4HealingItemCount: null,
+      warning: null,
+    };
+  }
+
+  if (scenario === "live-warnings") {
+    const wildEnemy: readonly DecodedPartyPokemon[] = [
+      makePartyMon({
+        slot: 0,
+        pid: 920001,
+        speciesId: 396,
+        speciesName: "Starly",
+        nickname: "Starly",
+        level: 17,
+        hp: 42,
+        maxHp: 46,
+        metLocationId: 52,
+        metLocationName: "Route 206",
+        abilityId: 51,
+        abilityName: "Keen Eye",
+      }),
+    ];
+
+    return {
+      profile: "cpud_rev0",
+      epoch: 5,
+      seq: 1355,
+      frame: 492_800,
+      updatedAtMs: NOW,
+      scene: "battle",
+      trainer: {
+        tid: 41892,
+        sid: 10294,
+        badges: 0b00000001,
+        badgeCount: 1,
+        bossProgressMask: 0b11,
+      },
+      location: {
+        mapHeaderId: 359,
+        locationId: 52,
+        name: "Route 206",
+        settled: true,
+      },
+      hasPokeballs: true,
+      party,
+      boxedCount: 2,
+      currentBox: 0,
+      boxedPokemon: buildBoxedPokemon(),
+      battle: {
+        dtoAddr: 0x0226_1200,
+        kind: "wild",
+        isDouble: false,
+        isPartner: false,
+        inLiveLoop: true,
+        battleType: 0x00,
+        outcome: "in_progress",
+        rawOutcomeCode: 0,
+        mapHeaderId: 359,
+        locationId: 52,
+        locationName: "Route 206",
+        caughtBattlerIdx: -1,
+        activeSlots: [0],
+        enemies: wildEnemy,
+        activeEnemyIndices: [0],
+        seenEnemyIndices: [0],
+        trainerId: null,
+        trainerId2: null,
+        trainerItemsUsed: 0,
+        playerItemsUsed: 0,
+      },
+      e4HealingItemCount: null,
+      warning: "Single-frame RAM tear skipped while fast-forwarding (recovered automatically).",
+    };
+  }
+
   const enemies: readonly DecodedPartyPokemon[] = [
     makePartyMon({
       slot: 0,
@@ -524,10 +759,30 @@ function buildTrackerView(
   attemptId: string,
   party: readonly DecodedPartyPokemon[],
   levelCapOverride: LevelCapOverride | null = null,
+  scenario: PreviewScenario = "live-battle",
 ): AttemptTrackerView {
   const pokemon = buildTrackedPokemon(party);
   const customCap = levelCapOverride?.kind === "custom" ? levelCapOverride.capLevel : null;
   const capLevel = customCap ?? 22;
+  const isWarnings = scenario === "live-warnings";
+  const isOverworld = scenario === "live-overworld";
+  const isDouble = scenario === "live-double-battle";
+
+  const lead = party[0];
+  const currentAreaKey = isOverworld
+    ? "loc:51"
+    : isDouble
+      ? "loc:53"
+      : isWarnings
+        ? "loc:52"
+        : "loc:10";
+  const currentAreaName = isOverworld
+    ? "Route 205"
+    : isDouble
+      ? "Route 207"
+      : isWarnings
+        ? "Route 206"
+        : "Eterna City Gym";
 
   return {
     attemptId,
@@ -536,7 +791,18 @@ function buildTrackerView(
     challengeStarted: true,
     challengeStartTrigger: "pokeballs_obtained",
     challengeStartedAtSeq: 2,
-    pokemon,
+    pokemon: isWarnings
+      ? pokemon.map((mon, idx) =>
+          idx === 5
+            ? {
+                ...mon,
+                unresolved: true,
+                assignedSlot: null,
+                warnings: ["Needs encounter classification"],
+              }
+            : mon,
+        )
+      : pokemon,
     areaSlots: [
       {
         slotKey: "loc:47:wild:0",
@@ -587,24 +853,42 @@ function buildTrackerView(
         updatedAtMs: NOW - 4_200_000,
       },
       {
+        slotKey: "loc:51:wild:0",
+        areaKey: "loc:51",
+        areaName: "Route 205",
+        encounterKind: "wild",
+        status: isOverworld ? "open" : "caught",
+        primaryPokemonId: isOverworld ? null : "mon-4",
+        alternativePokemonIds: [],
+        extraPokemonIds: [],
+        failedEncounter: null,
+        rerolls: [],
+        overridden: false,
+        overrideReason: null,
+        firstSeenAtMs: NOW - 3_600_000,
+        updatedAtMs: NOW - 3_600_000,
+      },
+      {
         slotKey: "loc:52:wild:0",
         areaKey: "loc:52",
         areaName: "Route 206",
         encounterKind: "wild",
-        status: "failed",
+        status: isWarnings ? "open" : "failed",
         primaryPokemonId: null,
         alternativePokemonIds: [],
         extraPokemonIds: [],
-        failedEncounter: {
-          eventId: "evt-fail-1",
-          speciesId: 443,
-          speciesName: "Gible",
-          familyRootId: 443,
-          level: 17,
-          isShiny: false,
-          outcome: "win",
-          atMs: NOW - 600_000,
-        },
+        failedEncounter: isWarnings
+          ? null
+          : {
+              eventId: "evt-fail-1",
+              speciesId: 443,
+              speciesName: "Gible",
+              familyRootId: 443,
+              level: 17,
+              isShiny: false,
+              outcome: "win",
+              atMs: NOW - 600_000,
+            },
         rerolls: [],
         overridden: false,
         overrideReason: null,
@@ -618,15 +902,52 @@ function buildTrackerView(
       { areaKey: "loc:49", areaName: "Route 203" },
       { areaKey: "loc:50", areaName: "Route 204" },
       { areaKey: "loc:51", areaName: "Route 205" },
+      { areaKey: "loc:52", areaName: "Route 206" },
       { areaKey: "loc:60", areaName: "Eterna Forest" },
       { areaKey: "loc:65", areaName: "Wayward Cave" },
     ],
     excludedFamilyRootIds: [390, 396, 403, 418, 406, 436, 399, 443],
     wipes: [],
-    warnings: [],
-    liveEncounterHint: null,
-    currentAreaKey: "loc:10",
-    currentAreaName: "Eterna City Gym",
+    warnings: isWarnings
+      ? [
+          {
+            code: "dead_in_party",
+            message: "Volt is marked dead via Soul Link but is still in your active party.",
+            pokemonId: "mon-3",
+          },
+          {
+            code: "unclassified_pokemon",
+            message: "Aegis (Bronzor) has no assigned encounter slot yet.",
+            pokemonId: "mon-6",
+          },
+        ]
+      : [],
+    liveEncounterHint: isWarnings
+      ? {
+          areaKey: "loc:52",
+          areaName: "Route 206",
+          encounterKind: "wild",
+          slotStatus: "open",
+          challengeStarted: true,
+          attemptsUsed: 2,
+          maxAttempts: 3,
+          exemptFromDupes: false,
+          linkBrokenReason: null,
+          enemies: [
+            {
+              slot: 0,
+              speciesId: 396,
+              speciesName: "Starly",
+              level: 17,
+              isShiny: false,
+              familyRootId: 396,
+              isDuplicateFamily: true,
+            },
+          ],
+        }
+      : null,
+    currentAreaKey,
+    currentAreaName,
     activeRules: DEFAULT_RUN_RULES,
     e4ItemsUsed: 0,
     e4GauntletActive: false,
@@ -634,7 +955,7 @@ function buildTrackerView(
     linkedStatusByPokemonId: {
       "mon-1": "alive",
       "mon-2": "alive",
-      "mon-3": "alive",
+      "mon-3": isWarnings ? "linked_dead" : "alive",
       "mon-4": "alive",
       "mon-5": "alive",
       "mon-6": "alive",
@@ -654,9 +975,20 @@ function buildTrackerView(
       capLevel,
       rawMilestoneAceLevel: 22,
       clampedFromPriorBoss: false,
-      inBattleGraceActive: true,
+      inBattleGraceActive: !isOverworld && !isWarnings,
       allMilestonesCleared: false,
-      violations: [],
+      violations:
+        isWarnings && lead
+          ? [
+              {
+                instanceKey: lead.instanceKey,
+                displayName: lead.displayName,
+                level: lead.level,
+                maxAllowedLevel: capLevel,
+                reason: `${lead.displayName} is Lv ${lead.level}, above the Lv ${capLevel} cap for Gym 2 · Gardenia.`,
+              },
+            ]
+          : [],
       milestones: [
         { id: "pt-gym-1-roark", label: "Gym 1 · Roark", kind: "gym", aceLevel: 14, defeated: true },
         {
@@ -695,7 +1027,13 @@ function buildTrackerView(
 function buildActiveRoomSnapshot(
   party: readonly DecodedPartyPokemon[],
   tracker: AttemptTrackerView,
+  scenario: PreviewScenario = "live-battle",
 ): SoulLinkRoomSnapshot {
+  const isWarnings = scenario === "live-warnings";
+  const isOverworld = scenario === "live-overworld";
+  const buizel = party[3];
+  const lead = party[0];
+
   return {
     roomId: "room-plat-active",
     challengeId: "ch-plat-sl",
@@ -718,7 +1056,7 @@ function buildActiveRoomSnapshot(
       },
     },
     activeRunNumber: 3,
-    nextRunVotes: [],
+    nextRunVotes: isWarnings ? ["member-rando"] : [],
     localMatchedRomPath: "C:\\ROMs\\Pokemon - Platinum Version (USA).nds",
     localProvisioning: false,
     localProvisioningError: null,
@@ -743,18 +1081,22 @@ function buildActiveRoomSnapshot(
           telemetry: {
             runNumber: 3,
             attemptId: "att-plat-3",
-            scene: "battle",
-            areaKey: "loc:10",
-            areaName: "Eterna City Gym",
-            badgeCount: 1,
-            battle: {
-              battleId: "b-317",
-              kind: "trainer",
-              outcome: "in_progress",
-              areaKey: "loc:10",
-              areaName: "Eterna City Gym",
-              enemies: [{ speciesId: 421, speciesName: "Cherrim", level: 20, isShiny: false }],
-            },
+            scene: isOverworld ? "overworld" : "battle",
+            areaKey: tracker.currentAreaKey,
+            areaName: tracker.currentAreaName,
+            badgeCount: scenario === "live-double-battle" ? 2 : 1,
+            battle: isOverworld
+              ? null
+              : {
+                  battleId: "b-317",
+                  kind: isWarnings ? "wild" : "trainer",
+                  outcome: "in_progress",
+                  areaKey: tracker.currentAreaKey,
+                  areaName: tracker.currentAreaName ?? "Eterna City Gym",
+                  enemies: isWarnings
+                    ? [{ speciesId: 396, speciesName: "Starly", level: 17, isShiny: false }]
+                    : [{ speciesId: 421, speciesName: "Cherrim", level: 20, isShiny: false }],
+                },
             party: party.map((m) => ({
               slot: m.slot,
               instanceKey: m.instanceKey,
@@ -766,11 +1108,11 @@ function buildActiveRoomSnapshot(
               maxHp: m.maxHp,
               isShiny: m.isShiny,
               isEgg: false,
-              primaryTypeId: null,
-              primaryTypeName: null,
+              primaryTypeId: m.speciesId === 418 ? 11 : null,
+              primaryTypeName: m.speciesId === 418 ? "Water" : null,
               statusConditions: m.statusConditions,
             })),
-            overLevelCapInstanceKeys: [],
+            overLevelCapInstanceKeys: isWarnings && lead ? [lead.instanceKey] : [],
             updatedAtMs: NOW,
           },
           lobbyState: {
@@ -787,13 +1129,32 @@ function buildActiveRoomSnapshot(
           pokemonEffectiveStatus: {
             "mon-1": "alive",
             "mon-2": "alive",
-            "mon-3": "alive",
+            "mon-3": isWarnings ? "linked_dead" : "alive",
             "mon-4": "alive",
             "mon-5": "alive",
             "mon-6": "alive",
             "mon-7": "dead",
           },
-          linkedDeathDetails: {},
+          linkedDeathDetails: isWarnings
+            ? {
+                "mon-3": {
+                  deathEventId: "evt-rando-death-3",
+                  allDeathEventIds: ["evt-rando-death-3"],
+                  sourceMemberId: "member-rando",
+                  sourceMemberName: "Rando",
+                  sourcePokemonName: "Phantom",
+                  groupId: "loc:49:wild:0",
+                  inBattleGrace: false,
+                },
+              }
+            : {},
+          ...(isWarnings && buizel
+            ? {
+                partyMismatchByInstanceKey: {
+                  [buizel.instanceKey]: "Linked partner Lyra (Kirlia) is currently boxed by Rando.",
+                },
+              }
+            : {}),
         },
         {
           memberId: "member-rando",
@@ -1079,8 +1440,29 @@ function buildActiveRoomSnapshot(
       ],
       sharedExcludedFamilyRootIds: [390, 393, 396, 41, 403, 92, 418, 280, 406, 214, 436, 95, 399],
       sharedExcludedFamilyOwners: { 390: ["Luca"], 393: ["Rando"] },
-      activeDeathEventIds: [],
-      warnings: [],
+      activeDeathEventIds: isWarnings ? ["evt-rando-death-3"] : [],
+      warnings: isWarnings
+        ? [
+            {
+              code: "linked_dead_in_party",
+              message: "Volt (Luxio) is linked-dead because Rando lost Phantom (Haunter).",
+              pokemonId: "mon-3",
+              groupId: "loc:49:wild:0",
+            },
+            {
+              code: "party_link_mismatch",
+              message:
+                "Riptide (Buizel) is in Luca's party while linked partner Lyra (Kirlia) is boxed.",
+              pokemonId: "mon-4",
+              groupId: "loc:51:wild:0",
+            },
+            {
+              code: "primary_type_conflict",
+              message: "Primary type Water is shared between Luca (Riptide) and Rando (Skipper).",
+              primaryTypeName: "Water",
+            },
+          ]
+        : [],
       primaryTypeCoveragePartial: false,
       partyLinkCoveragePartial: false,
     },
@@ -1413,7 +1795,11 @@ function buildPokemonEditorState(party: readonly DecodedPartyPokemon[]): LivePok
 }
 
 function createPreviewApi(scenario: PreviewScenario): LockinDesktopApi {
-  const isLive = scenario === "live-battle";
+  const isLive =
+    scenario === "live-battle" ||
+    scenario === "live-overworld" ||
+    scenario === "live-double-battle" ||
+    scenario === "live-warnings";
   const isEmpty = scenario === "empty";
 
   let settings: ToolSettings = {
@@ -1444,10 +1830,14 @@ function createPreviewApi(scenario: PreviewScenario): LockinDesktopApi {
         },
       ];
 
-  const party = buildLiveParty();
-  let liveGameState: LiveGameState | null = isLive ? buildLiveGameState(party) : null;
+  const baseParty = buildLiveParty();
+  const party: readonly DecodedPartyPokemon[] =
+    scenario === "live-warnings"
+      ? baseParty.map((m, idx) => (idx === 0 ? { ...m, level: 24, hp: 18, maxHp: 68 } : m))
+      : baseParty;
+  let liveGameState: LiveGameState | null = isLive ? buildLiveGameState(party, scenario) : null;
   let activeTracker: AttemptTrackerView | null = isLive
-    ? buildTrackerView("att-plat-3", party)
+    ? buildTrackerView("att-plat-3", party, null, scenario)
     : null;
   let sessionStatus: LiveSessionStatus = isLive
     ? {
@@ -1482,8 +1872,8 @@ function createPreviewApi(scenario: PreviewScenario): LockinDesktopApi {
       };
 
   let syncRooms: SoulLinkRoomSnapshot[] =
-    scenario === "live-battle" && activeTracker
-      ? [buildActiveRoomSnapshot(party, activeTracker)]
+    isLive && activeTracker
+      ? [buildActiveRoomSnapshot(party, activeTracker, scenario)]
       : scenario === "lobby"
         ? [buildLobbyRoomSnapshot()]
         : scenario === "challenges"
@@ -1740,7 +2130,7 @@ function createPreviewApi(scenario: PreviewScenario): LockinDesktopApi {
     getAttemptTrackerView: async (attemptId) => buildTrackerView(attemptId, party),
     applyPlayerCorrection: async (attemptId) => activeTracker ?? buildTrackerView(attemptId, party),
     setAttemptLevelCapOverride: async (attemptId, override) => {
-      activeTracker = buildTrackerView(attemptId, party, override);
+      activeTracker = buildTrackerView(attemptId, party, override, scenario);
       emitTracker();
       return activeTracker;
     },
