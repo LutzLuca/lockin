@@ -4,8 +4,8 @@ import { dirname, join } from "node:path";
 
 export const LOCKIN_SPRITE_SCHEME = "lockin-sprite";
 
-const POKEAPI_SPRITES_BASE =
-  "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon";
+const POKEAPI_SPRITES_BASE = "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites";
+const POKEAPI_POKEMON_BASE = `${POKEAPI_SPRITES_BASE}/pokemon`;
 
 const MAX_SPECIES_ID = 1025;
 const MAX_SPRITE_BYTES = 2 * 1024 * 1024; // 2 MiB safety cap
@@ -87,17 +87,24 @@ interface UpstreamCandidate {
   readonly contentType: "image/gif" | "image/png";
 }
 
+export function parseBadgeSpriteUrl(rawUrl: string): number | null {
+  const match = /^lockin-sprite:\/\/badge\/([1-9]\d?)\.png$/.exec(rawUrl);
+  if (!match) return null;
+  const badgeId = Number(match[1]);
+  return badgeId <= 45 ? badgeId : null;
+}
+
 export function buildUpstreamSpriteCandidates(
   req: ParsedPokemonSpriteRequest,
 ): readonly UpstreamCandidate[] {
   const { variant, shiny, speciesId } = req;
   const shinyPath = shiny ? "shiny/" : "";
   const gen5Static: UpstreamCandidate = {
-    url: `${POKEAPI_SPRITES_BASE}/versions/generation-v/black-white/${shinyPath}${speciesId}.png`,
+    url: `${POKEAPI_POKEMON_BASE}/versions/generation-v/black-white/${shinyPath}${speciesId}.png`,
     contentType: "image/png",
   };
   const defaultStatic: UpstreamCandidate = {
-    url: `${POKEAPI_SPRITES_BASE}/${shinyPath}${speciesId}.png`,
+    url: `${POKEAPI_POKEMON_BASE}/${shinyPath}${speciesId}.png`,
     contentType: "image/png",
   };
 
@@ -105,7 +112,7 @@ export function buildUpstreamSpriteCandidates(
     case "gen5-ani":
       return [
         {
-          url: `${POKEAPI_SPRITES_BASE}/versions/generation-v/black-white/animated/${shinyPath}${speciesId}.gif`,
+          url: `${POKEAPI_POKEMON_BASE}/versions/generation-v/black-white/animated/${shinyPath}${speciesId}.gif`,
           contentType: "image/gif",
         },
         gen5Static,
@@ -116,11 +123,11 @@ export function buildUpstreamSpriteCandidates(
     case "frlg":
       return [
         {
-          url: `${POKEAPI_SPRITES_BASE}/versions/generation-iii/firered-leafgreen/${shinyPath}${speciesId}.png`,
+          url: `${POKEAPI_POKEMON_BASE}/versions/generation-iii/firered-leafgreen/${shinyPath}${speciesId}.png`,
           contentType: "image/png",
         },
         {
-          url: `${POKEAPI_SPRITES_BASE}/versions/generation-iii/emerald/${shinyPath}${speciesId}.png`,
+          url: `${POKEAPI_POKEMON_BASE}/versions/generation-iii/emerald/${shinyPath}${speciesId}.png`,
           contentType: "image/png",
         },
         gen5Static,
@@ -129,7 +136,7 @@ export function buildUpstreamSpriteCandidates(
     case "emerald":
       return [
         {
-          url: `${POKEAPI_SPRITES_BASE}/versions/generation-iii/emerald/${shinyPath}${speciesId}.png`,
+          url: `${POKEAPI_POKEMON_BASE}/versions/generation-iii/emerald/${shinyPath}${speciesId}.png`,
           contentType: "image/png",
         },
         gen5Static,
@@ -138,7 +145,7 @@ export function buildUpstreamSpriteCandidates(
     case "platinum":
       return [
         {
-          url: `${POKEAPI_SPRITES_BASE}/versions/generation-iv/platinum/${shinyPath}${speciesId}.png`,
+          url: `${POKEAPI_POKEMON_BASE}/versions/generation-iv/platinum/${shinyPath}${speciesId}.png`,
           contentType: "image/png",
         },
         gen5Static,
@@ -148,11 +155,11 @@ export function buildUpstreamSpriteCandidates(
     default:
       return [
         {
-          url: `${POKEAPI_SPRITES_BASE}/versions/generation-vii/icons/${speciesId}.png`,
+          url: `${POKEAPI_POKEMON_BASE}/versions/generation-vii/icons/${speciesId}.png`,
           contentType: "image/png",
         },
         {
-          url: `${POKEAPI_SPRITES_BASE}/versions/generation-viii/sword-shield/icons/${speciesId}.png`,
+          url: `${POKEAPI_POKEMON_BASE}/versions/generation-viii/sword-shield/icons/${speciesId}.png`,
           contentType: "image/png",
         },
         defaultStatic,
@@ -291,6 +298,13 @@ export function detectImageContentType(bytes: Uint8Array): "image/gif" | "image/
 
 export type SpriteFetcher = (url: string, signal: AbortSignal) => Promise<Response>;
 
+interface SpriteCacheEntry {
+  readonly path: string;
+  readonly extensions: readonly ("gif" | "png")[];
+  readonly candidates: readonly UpstreamCandidate[];
+  readonly requiredContentType?: SpriteAssetPayload["contentType"];
+}
+
 export class SpriteCache {
   readonly #cacheDir: string;
   readonly #fetchImpl: SpriteFetcher;
@@ -310,42 +324,30 @@ export class SpriteCache {
     this.#now = options?.now ?? (() => Date.now());
   }
 
-  #cacheKey(req: ParsedPokemonSpriteRequest): string {
-    return `${req.variant}/${req.shiny ? "shiny" : "normal"}/${req.speciesId}`;
-  }
-
-  #cachePath(req: ParsedPokemonSpriteRequest, ext: "gif" | "png"): string {
-    return join(
-      this.#cacheDir,
-      "pokemon",
-      req.variant,
-      req.shiny ? "shiny" : "normal",
-      `${req.speciesId}.${ext}`,
-    );
-  }
-
-  async #readCached(req: ParsedPokemonSpriteRequest): Promise<SpriteAssetPayload | null> {
-    const exts: readonly ("gif" | "png")[] = req.variant === "gen5-ani" ? ["gif", "png"] : ["png"];
-    const tryExt = async (idx: number): Promise<SpriteAssetPayload | null> => {
-      const ext = exts[idx];
+  async #readCached(entry: SpriteCacheEntry): Promise<SpriteAssetPayload | null> {
+    const tryExt = async (index: number): Promise<SpriteAssetPayload | null> => {
+      const ext = entry.extensions[index];
       if (!ext) return null;
       try {
-        const buf = await readFile(this.#cachePath(req, ext));
+        const buf = await readFile(join(this.#cacheDir, `${entry.path}.${ext}`));
         const contentType = detectImageContentType(buf);
-        if (contentType) {
+        if (
+          contentType &&
+          (!entry.requiredContentType || contentType === entry.requiredContentType)
+        ) {
           return { bytes: buf, contentType };
         }
       } catch {
         // Cache miss.
       }
-      return tryExt(idx + 1);
+      return tryExt(index + 1);
     };
     return tryExt(0);
   }
 
-  async #writeCached(req: ParsedPokemonSpriteRequest, payload: SpriteAssetPayload): Promise<void> {
+  async #writeCached(entry: SpriteCacheEntry, payload: SpriteAssetPayload): Promise<void> {
     const ext = payload.contentType === "image/gif" ? "gif" : "png";
-    const filePath = this.#cachePath(req, ext);
+    const filePath = join(this.#cacheDir, `${entry.path}.${ext}`);
     const tmpPath = `${filePath}.${randomUUID()}.tmp`;
     try {
       await mkdir(dirname(filePath), { recursive: true });
@@ -356,13 +358,12 @@ export class SpriteCache {
     }
   }
 
-  async #fetchFromUpstream(req: ParsedPokemonSpriteRequest): Promise<SpriteAssetPayload | null> {
-    const candidates = buildUpstreamSpriteCandidates(req);
+  async #fetchFromUpstream(entry: SpriteCacheEntry): Promise<SpriteAssetPayload | null> {
     const tryCandidate = async (
       idx: number,
       hadTransientFailure: boolean,
     ): Promise<SpriteAssetPayload | null> => {
-      const candidate = candidates[idx];
+      const candidate = entry.candidates[idx];
       if (!candidate) return null;
       let nextTransientFailure = hadTransientFailure;
       try {
@@ -371,7 +372,10 @@ export class SpriteCache {
           const buf = new Uint8Array(await res.arrayBuffer());
           if (buf.length > 0 && buf.length <= MAX_SPRITE_BYTES) {
             const detectedType = detectImageContentType(buf);
-            if (detectedType) {
+            if (
+              detectedType &&
+              (!entry.requiredContentType || detectedType === entry.requiredContentType)
+            ) {
               return {
                 bytes: buf,
                 contentType: detectedType,
@@ -391,28 +395,26 @@ export class SpriteCache {
     return tryCandidate(0, false);
   }
 
-  async getPokemonSprite(req: ParsedPokemonSpriteRequest): Promise<SpriteAssetPayload | null> {
-    const cached = await this.#readCached(req);
-    if (cached) return cached;
-
-    const key = this.#cacheKey(req);
-    const cooldownUntil = this.#failedUntilMs.get(key);
-    if (cooldownUntil !== undefined && this.#now() < cooldownUntil) {
-      return null;
-    }
-
+  async #getSprite(entry: SpriteCacheEntry): Promise<SpriteAssetPayload | null> {
+    const key = entry.path;
     const existing = this.#inFlight.get(key);
     if (existing) return existing;
 
     const promise = (async () => {
-      const fetched = await this.#fetchFromUpstream(req);
+      const cached = await this.#readCached(entry);
+      if (cached) return cached;
+
+      const cooldownUntil = this.#failedUntilMs.get(key);
+      if (cooldownUntil !== undefined && this.#now() < cooldownUntil) return null;
+
+      const fetched = await this.#fetchFromUpstream(entry);
       if (!fetched) {
         this.#failedUntilMs.set(key, this.#now() + FAILURE_COOLDOWN_MS);
         return null;
       }
       this.#failedUntilMs.delete(key);
       if (!fetched.ephemeral) {
-        await this.#writeCached(req, fetched);
+        await this.#writeCached(entry, fetched);
       }
       return fetched;
     })().finally(() => {
@@ -423,15 +425,36 @@ export class SpriteCache {
     return promise;
   }
 
+  async getPokemonSprite(req: ParsedPokemonSpriteRequest): Promise<SpriteAssetPayload | null> {
+    return this.#getSprite({
+      path: `pokemon/${req.variant}/${req.shiny ? "shiny" : "normal"}/${req.speciesId}`,
+      extensions: req.variant === "gen5-ani" ? ["gif", "png"] : ["png"],
+      candidates: buildUpstreamSpriteCandidates(req),
+    });
+  }
+
   async handleRequest(request: Request): Promise<Response> {
     if (request.method !== "GET" && request.method !== "HEAD") {
       return new Response("Method Not Allowed", { status: 405 });
     }
-    const parsed = parsePokemonSpriteUrl(request.url);
-    if (!parsed) {
+    const pokemon = parsePokemonSpriteUrl(request.url);
+    const badgeId = parseBadgeSpriteUrl(request.url);
+    if (!pokemon && badgeId === null) {
       return new Response("Invalid sprite URL", { status: 400 });
     }
-    const payload = await this.getPokemonSprite(parsed);
+    const payload = pokemon
+      ? await this.getPokemonSprite(pokemon)
+      : await this.#getSprite({
+          path: `badges/${badgeId}`,
+          extensions: ["png"],
+          candidates: [
+            {
+              url: `${POKEAPI_SPRITES_BASE}/badges/${badgeId}.png`,
+              contentType: "image/png",
+            },
+          ],
+          requiredContentType: "image/png",
+        });
     if (!payload) {
       return new Response("Sprite unavailable", {
         status: 404,

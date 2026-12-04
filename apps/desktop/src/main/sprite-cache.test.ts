@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -6,6 +6,7 @@ import {
   SpriteCache,
   buildUpstreamSpriteCandidates,
   detectImageContentType,
+  parseBadgeSpriteUrl,
   parsePokemonSpriteUrl,
 } from "./sprite-cache.ts";
 
@@ -35,6 +36,116 @@ async function makeTempDir(): Promise<string> {
   tempDirs.push(dir);
   return dir;
 }
+
+describe("badge sprites", () => {
+  it.each([1, 25, 45])("accepts badge ID %i", (badgeId) => {
+    expect(parseBadgeSpriteUrl(`lockin-sprite://badge/${badgeId}.png`)).toBe(badgeId);
+  });
+
+  it.each([
+    "lockin-sprite://badge/0.png",
+    "lockin-sprite://badge/46.png",
+    "lockin-sprite://badge/-1.png",
+    "lockin-sprite://badge/1.5.png",
+    "lockin-sprite://badge/2e1.png",
+    "lockin-sprite://badge/01.png",
+    "lockin-sprite://badge/1.gif",
+    "lockin-sprite://badge/1",
+    "lockin-sprite://badge/../1.png",
+    "lockin-sprite://badge/%2e%2e/1.png",
+    "lockin-sprite://badge//1.png",
+    "lockin-sprite://badge/%31.png",
+    "lockin-sprite://badge/1.png?anything",
+    "lockin-sprite://badge/1.png#anything",
+    "lockin-sprite://user@badge/1.png",
+    "lockin-sprite://badge:123/1.png",
+    "lockin-sprite://pokemon/1.png",
+    "https://badge/1.png",
+  ])("rejects %s", (url) => {
+    expect(parseBadgeSpriteUrl(url)).toBeNull();
+  });
+
+  it("fetches the upstream badge PNG once and serves it from disk on restart", async () => {
+    const dir = await makeTempDir();
+    const fetchedUrls: string[] = [];
+    const cache = new SpriteCache(dir, {
+      fetchImpl: async (url) => {
+        fetchedUrls.push(url);
+        return new Response(Buffer.from(VALID_PNG));
+      },
+    });
+    const url = "lockin-sprite://badge/29.png";
+    const [image, head] = await Promise.all([
+      cache.handleRequest(new Request(url)),
+      cache.handleRequest(new Request(url, { method: "HEAD" })),
+    ]);
+
+    expect(image.status).toBe(200);
+    expect(image.headers.get("Content-Type")).toBe("image/png");
+    expect(image.headers.get("Cache-Control")).toContain("immutable");
+    expect(new Uint8Array(await image.arrayBuffer())).toEqual(VALID_PNG);
+    expect(head.status).toBe(200);
+    expect(head.body).toBeNull();
+    expect(await readdir(join(dir, "badges"))).toEqual(["29.png"]);
+    expect(new Uint8Array(await readFile(join(dir, "badges", "29.png")))).toEqual(VALID_PNG);
+
+    const offline = new SpriteCache(dir, {
+      fetchImpl: async (upstreamUrl) => {
+        fetchedUrls.push(upstreamUrl);
+        return new Response(null, { status: 503 });
+      },
+    });
+    const diskHit = await offline.handleRequest(new Request(url));
+    expect(diskHit.status).toBe(200);
+    expect(new Uint8Array(await diskHit.arrayBuffer())).toEqual(VALID_PNG);
+    expect(fetchedUrls).toEqual([
+      "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/badges/29.png",
+    ]);
+  });
+
+  it.each([
+    { format: "GIF", bytes: VALID_GIF },
+    { format: "truncated PNG", bytes: VALID_PNG.subarray(0, 8) },
+  ])("rejects $format bytes in the badge cache and upstream response", async ({ bytes }) => {
+    const dir = await makeTempDir();
+    const path = join(dir, "badges", "25.png");
+    await mkdir(join(dir, "badges"));
+    await writeFile(path, bytes);
+
+    const url = "lockin-sprite://badge/25.png";
+    const cache = new SpriteCache(dir, {
+      fetchImpl: async () => new Response(Buffer.from(bytes)),
+    });
+    const response = await cache.handleRequest(new Request(url));
+    expect(response.status).toBe(404);
+    expect(response.headers.get("Cache-Control")).toBe("no-store");
+    expect(new Uint8Array(await readFile(path))).toEqual(bytes);
+
+    const recovered = new SpriteCache(dir, {
+      fetchImpl: async () => new Response(Buffer.from(VALID_PNG)),
+    });
+    expect((await recovered.handleRequest(new Request(url))).status).toBe(200);
+    expect(new Uint8Array(await readFile(path))).toEqual(VALID_PNG);
+  });
+
+  it("rejects invalid badge requests before fetching", async () => {
+    const dir = await makeTempDir();
+    const fetchedUrls: string[] = [];
+    const cache = new SpriteCache(dir, {
+      fetchImpl: async (url) => {
+        fetchedUrls.push(url);
+        return new Response(Buffer.from(VALID_PNG));
+      },
+    });
+    const invalidUrl = await cache.handleRequest(new Request("lockin-sprite://badge/46.png"));
+    const invalidMethod = await cache.handleRequest(
+      new Request("lockin-sprite://badge/1.png", { method: "POST" }),
+    );
+    expect(invalidUrl.status).toBe(400);
+    expect(invalidMethod.status).toBe(405);
+    expect(fetchedUrls).toEqual([]);
+  });
+});
 
 describe("sprite-cache", () => {
   it("strictly validates lockin-sprite:// URLs and rejects traversal or invalid species", () => {

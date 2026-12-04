@@ -38,6 +38,8 @@ export function useLockinApp() {
     javaPath: "java",
     syncServerUrl: DEFAULT_SYNC_SERVER_URL,
     hideUnseenTrainerPokemon: true,
+    showStatusEffects: false,
+    showAbilitiesAndItems: false,
     spriteStyle: "gen5-animated",
   });
   const [syncUrlDraft, setSyncUrlDraft] = useState(DEFAULT_SYNC_SERVER_URL);

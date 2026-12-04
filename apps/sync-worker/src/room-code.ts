@@ -32,9 +32,7 @@ export function hashMemberToken(token: string): Promise<string> {
   return sha256HexBytes(new TextEncoder().encode(token));
 }
 
-export async function verifyPresetPayloadChecksum(
-  preset: RoomPresetPayload,
-): Promise<
+export async function verifyPresetPayloadChecksum(preset: RoomPresetPayload): Promise<
   | { readonly ok: true; readonly sha256: string }
   | {
       readonly ok: false;

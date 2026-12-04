@@ -26,6 +26,14 @@ export function resolvePokemonSpriteVariant(params: {
 const POKEAPI_SPRITES_BASE =
   "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon";
 
+function isBrowserPreview(): boolean {
+  return (
+    import.meta.env.DEV &&
+    typeof window !== "undefined" &&
+    window.lockin?.platform === "browser-preview"
+  );
+}
+
 function buildBrowserPreviewSpriteUrl(
   variant: "gen5-ani" | "gen5" | "frlg" | "emerald" | "platinum" | "icon",
   speciesId: number,
@@ -61,14 +69,18 @@ export function buildPokemonSpriteUrl(params: {
     return null;
   }
   const variant = resolvePokemonSpriteVariant({ mode, spriteStyle, gameId });
-  if (
-    import.meta.env.DEV &&
-    typeof window !== "undefined" &&
-    window.lockin?.platform === "browser-preview"
-  ) {
+  if (isBrowserPreview()) {
     return buildBrowserPreviewSpriteUrl(variant, speciesId, isShiny);
   }
   const ext = variant === "gen5-ani" ? "gif" : "png";
   const shinySegment = isShiny && variant !== "icon" ? "shiny/" : "";
   return `lockin-sprite://pokemon/${variant}/${shinySegment}${speciesId}.${ext}`;
+}
+
+export function buildBadgeSpriteUrl(badgeId: number): string | null {
+  if (!Number.isInteger(badgeId) || badgeId < 1 || badgeId > 45) return null;
+  if (isBrowserPreview()) {
+    return `https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/badges/${badgeId}.png`;
+  }
+  return `lockin-sprite://badge/${badgeId}.png`;
 }

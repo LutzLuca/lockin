@@ -5,10 +5,30 @@ import { Effect, Exit, Layer } from "effect";
 import { LockinDb } from "./db.ts";
 
 const TestDbLayer = LockinDb.layer.pipe(
-  Layer.provide(SqliteClient.layer({ filename: ":memory:" })),
+  Layer.provideMerge(SqliteClient.layer({ filename: ":memory:" })),
 );
 
 describe("LockinDb (Effect SqlSchema)", () => {
+  it.effect("defaults display preferences for legacy settings rows", () =>
+    Effect.gen(function* () {
+      const db = yield* LockinDb;
+      const sql = yield* SqliteClient.SqliteClient;
+      yield* db.initSchema;
+      yield* sql`
+        INSERT INTO settings (key, value) VALUES
+          ('hideUnseenTrainerPokemon', 'false'),
+          ('spriteStyle', 'game-native')
+      `;
+
+      expect(yield* db.getToolSettings).toMatchObject({
+        hideUnseenTrainerPokemon: false,
+        showStatusEffects: false,
+        showAbilitiesAndItems: false,
+        spriteStyle: "game-native",
+      });
+    }).pipe(Effect.provide(TestDbLayer)),
+  );
+
   it.effect(
     "persists settings, creates challenges atomically with Attempt #1, and allocates concurrent attempts safely",
     () =>
@@ -23,6 +43,8 @@ describe("LockinDb (Effect SqlSchema)", () => {
           javaPath: "java",
           syncServerUrl: "http://127.0.0.1:8787",
           hideUnseenTrainerPokemon: true,
+          showStatusEffects: false,
+          showAbilitiesAndItems: false,
           spriteStyle: "gen5-animated",
         });
 
@@ -31,11 +53,33 @@ describe("LockinDb (Effect SqlSchema)", () => {
           randomizerJarPath: "C:\\Tools\\PokeRandoZX.jar",
           javaPath: "java",
           hideUnseenTrainerPokemon: false,
+          showStatusEffects: true,
+          showAbilitiesAndItems: true,
           spriteStyle: "game-native",
         });
         expect(saved.bizhawkPath).toBe("C:\\BizHawk\\EmuHawk.exe");
         expect(saved.hideUnseenTrainerPokemon).toBe(false);
         expect(saved.spriteStyle).toBe("game-native");
+        expect(yield* db.getToolSettings).toMatchObject({
+          showStatusEffects: true,
+          showAbilitiesAndItems: true,
+        });
+
+        expect(
+          yield* db.saveToolSettings({
+            bizhawkPath: saved.bizhawkPath,
+            randomizerJarPath: saved.randomizerJarPath,
+            javaPath: saved.javaPath,
+            hideUnseenTrainerPokemon: false,
+            showStatusEffects: false,
+            spriteStyle: "game-native",
+          }),
+        ).toMatchObject({
+          hideUnseenTrainerPokemon: false,
+          showStatusEffects: false,
+          showAbilitiesAndItems: false,
+          spriteStyle: "game-native",
+        });
 
         expect(yield* db.hasBattleStyleSetApplied("att-1")).toBe(false);
         yield* db.markBattleStyleSetApplied("att-1", 1_700_000_000_000);

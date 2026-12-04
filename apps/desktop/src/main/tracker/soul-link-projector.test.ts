@@ -1520,11 +1520,23 @@ describe("projectSoulLinkState", () => {
     // First death cause (QUIEKEL • Jaullink vs Player2) is preserved as QUIEKEL (Player2) died.
     const r201 = projInParty.groups.find((g) => g.groupId === "slot:loc:16:wild:0");
     expect(r201?.brokenReason).toBe("QUIEKEL (Player2) died");
+    expect(r201?.members.find((m) => m.memberId === "p2")).toMatchObject({
+      speciesId: 220,
+      status: "dead",
+    });
 
     // Failure reasons use exact outcome wording instead of generic "missed".
     const r202 = projInParty.groups.find((g) => g.groupId === "slot:loc:17:wild:0");
     expect(r202?.brokenReason).toBe("Jaullink defeated MINUN");
-    expect(r202?.members.find((m) => m.memberId === "p1")?.failedOutcome).toBe("win");
+    expect(r202?.members.find((m) => m.memberId === "p1")).toMatchObject({
+      speciesId: 312,
+      status: "failed",
+      failedOutcome: "win",
+    });
+    expect(r202?.members.find((m) => m.memberId === "p2")).toMatchObject({
+      speciesId: null,
+      status: "empty",
+    });
 
     const gate = projInParty.groups.find((g) => g.groupId === "slot:loc:46:wild:0");
     expect(gate?.brokenReason).toBe("Player2 fled from FORMEO");
@@ -1578,9 +1590,13 @@ describe("projectSoulLinkState", () => {
       logEntries,
       localLiveState: liveWithVoltobalBoxed,
     });
-    expect(
-      projBoxed.members.find((m) => m.memberId === "p1")?.pokemonEffectiveStatus["p1-voltobal"],
-    ).toBe("link_broken");
+    const p1Boxed = projBoxed.members.find((m) => m.memberId === "p1");
+    expect(p1Boxed?.pokemonEffectiveStatus["p1-voltobal"]).toBe("link_broken");
+    expect(p1Boxed?.tracker?.pokemon.find((m) => m.pokemonId === "p1-voltobal")?.location).toBe(
+      "boxed",
+    );
+    const boxedGroup = projBoxed.groups.find((g) => g.groupId === "slot:loc:46:wild:0");
+    expect(boxedGroup?.members.find((m) => m.memberId === "p1")?.speciesId).toBe(100);
     expect(projBoxed.warnings.some((w) => w.code === "broken_slot_conflict")).toBe(false);
 
     // P2 enters wild battle on Route 202 -> liveEncounterHint surfaces linkBrokenReason instead of Area Open!
@@ -1791,8 +1807,14 @@ describe("projectSoulLinkState", () => {
 
     const r201Group = diverged.groups.find((g) => g.groupId === "slot:loc:16:wild:0");
     expect(r201Group?.partyStatus).toBe("mismatch");
-    expect(r201Group?.members.find((m) => m.memberId === "alice")?.inParty).toBe(true);
-    expect(r201Group?.members.find((m) => m.memberId === "bob")?.inParty).toBe(false);
+    expect(r201Group?.members.find((m) => m.memberId === "alice")).toMatchObject({
+      inParty: true,
+      speciesId: 396,
+    });
+    expect(r201Group?.members.find((m) => m.memberId === "bob")).toMatchObject({
+      inParty: false,
+      speciesId: 399,
+    });
 
     const aliceProj = diverged.members.find((m) => m.memberId === "alice");
     expect(aliceProj?.partyMismatchByInstanceKey?.["a-starly:1:0"]).toContain("Bidoof (Bob)");

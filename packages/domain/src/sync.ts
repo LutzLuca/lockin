@@ -554,6 +554,7 @@ export interface SoulLinkGroupMemberSlot {
   readonly pokemonId: string | null;
   readonly displayNameMon: string | null;
   readonly speciesName: string | null;
+  readonly speciesId?: number | null;
   readonly isShiny: boolean;
   readonly status: SoulLinkPokemonEffectiveStatus | "empty" | "failed";
   readonly inParty?: boolean;

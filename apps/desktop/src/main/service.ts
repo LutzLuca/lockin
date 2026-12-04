@@ -747,7 +747,13 @@ export class LockinService {
   }
 
   async saveSettings(settings: ToolSettings): Promise<ToolSettings> {
-    const saved = await this.#runDb((db) => db.saveToolSettings(settings));
+    const saved = await this.#runDb((db) =>
+      db.saveToolSettings({
+        ...settings,
+        showStatusEffects: settings.showStatusEffects ?? false,
+        showAbilitiesAndItems: settings.showAbilitiesAndItems ?? false,
+      }),
+    );
     void this.#soulLink.refreshLobbyReadiness();
     return saved;
   }

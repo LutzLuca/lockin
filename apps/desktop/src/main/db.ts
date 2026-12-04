@@ -332,6 +332,8 @@ const makeLockinDb = Effect.gen(function* () {
         'javaPath',
         'syncServerUrl',
         'hideUnseenTrainerPokemon',
+        'showStatusEffects',
+        'showAbilitiesAndItems',
         'spriteStyle'
       )
     `,
@@ -1070,6 +1072,8 @@ const makeLockinDb = Effect.gen(function* () {
         javaPath: map.get("javaPath") ?? "java",
         syncServerUrl: map.get("syncServerUrl") ?? DEFAULT_SYNC_SERVER_URL,
         hideUnseenTrainerPokemon: map.get("hideUnseenTrainerPokemon") !== "false",
+        showStatusEffects: map.get("showStatusEffects") === "true",
+        showAbilitiesAndItems: map.get("showAbilitiesAndItems") === "true",
         spriteStyle,
       };
     }),
@@ -1092,6 +1096,8 @@ const makeLockinDb = Effect.gen(function* () {
             "hideUnseenTrainerPokemon",
             settings.hideUnseenTrainerPokemon === false ? "false" : "true",
           ],
+          ["showStatusEffects", String(settings.showStatusEffects ?? false)],
+          ["showAbilitiesAndItems", String(settings.showAbilitiesAndItems ?? false)],
           ["spriteStyle", settings.spriteStyle ?? "gen5-animated"],
         ];
         for (const [key, value] of entries) {

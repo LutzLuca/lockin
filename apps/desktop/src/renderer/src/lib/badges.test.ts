@@ -1,0 +1,129 @@
+import { describe, expect, it } from "vitest";
+import { projectBadgeProgress } from "./badges.ts";
+
+describe("projectBadgeProgress", () => {
+  it("uses Platinum gym order and the actual save bits", () => {
+    const { badges } = projectBadgeProgress({
+      gameId: "platinum",
+      badgeMask: 0b0001_0011,
+      levelCap: null,
+    });
+
+    expect(badges.map((badge) => badge.badgeId)).toEqual([25, 26, 29, 27, 28, 30, 31, 32]);
+    expect(badges.map((badge) => badge.bit)).toEqual([0, 1, 4, 2, 3, 5, 6, 7]);
+    expect(badges.map((badge) => badge.aceLevel)).toEqual([14, 22, 26, 32, 37, 41, 44, 50]);
+    expect(badges.map((badge) => badge.status)).toEqual([
+      "earned",
+      "earned",
+      "earned",
+      "next",
+      "locked",
+      "locked",
+      "locked",
+      "locked",
+    ]);
+    expect(badges[2]).toMatchObject({ badgeName: "Relic", leaderName: "Fantina" });
+  });
+
+  it.each(["firered", "leafgreen"] as const)("uses Kanto badge metadata for %s", (gameId) => {
+    const { badges } = projectBadgeProgress({ gameId, badgeMask: 0xff, levelCap: null });
+
+    expect(badges.map((badge) => badge.badgeId)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+    expect(badges.map((badge) => badge.bit)).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
+    expect(badges.map((badge) => badge.aceLevel)).toEqual([14, 21, 24, 29, 43, 43, 47, 50]);
+    expect(badges.map((badge) => badge.status)).toEqual(Array.from({ length: 8 }, () => "earned"));
+    expect(badges[0]).toMatchObject({ badgeName: "Boulder", leaderName: "Brock" });
+    expect(badges[7]).toMatchObject({ badgeName: "Earth", leaderName: "Giovanni" });
+  });
+
+  it("preserves badges earned out of order and picks the first missing gym", () => {
+    const { badges } = projectBadgeProgress({
+      gameId: "platinum",
+      badgeMask: 0b1_0000_0111,
+      levelCap: null,
+    });
+
+    expect(
+      badges.filter((badge) => badge.status === "earned").map((badge) => badge.badgeId),
+    ).toEqual([25, 26, 27]);
+    expect(badges.filter((badge) => badge.status === "next").map((badge) => badge.badgeId)).toEqual(
+      [29],
+    );
+  });
+
+  it("shows the first gym as next when badge telemetry is absent", () => {
+    const { badges } = projectBadgeProgress({ gameId: "firered", badgeMask: null, levelCap: null });
+    expect(badges[0]?.status).toBe("next");
+    expect(badges.slice(1).every((badge) => badge.status === "locked")).toBe(true);
+  });
+
+  it.each(["emerald", "unknown", null] as const)("returns no badge rows for %s", (gameId) => {
+    expect(projectBadgeProgress({ gameId, badgeMask: 0xff, levelCap: null })).toEqual({
+      badges: [],
+      aceCap: null,
+      restCap: null,
+    });
+  });
+
+  it("uses the effective milestone or override cap with the rule offsets", () => {
+    const progress = projectBadgeProgress({
+      gameId: "platinum",
+      badgeMask: 0x03,
+      levelCap: {
+        capLevel: 24,
+        rule: { kind: "ace_plus_rest", aceCount: 1, aceOffset: 1, restOffset: -2 },
+      },
+    });
+
+    expect(progress).toMatchObject({ aceCap: 25, restCap: 22 });
+    expect(progress.badges.find((badge) => badge.status === "next")?.aceLevel).toBe(26);
+  });
+
+  it("uses a shared effective cap for flat rules and clamps both caps at level one", () => {
+    const base = { gameId: "leafgreen", badgeMask: 0 } as const;
+    expect(
+      projectBadgeProgress({
+        ...base,
+        levelCap: { capLevel: 14, rule: { kind: "flat", offset: -2 } },
+      }),
+    ).toMatchObject({
+      aceCap: 12,
+      restCap: 12,
+    });
+    expect(
+      projectBadgeProgress({
+        ...base,
+        levelCap: { capLevel: 2, rule: { kind: "flat", offset: -4 } },
+      }),
+    ).toMatchObject({
+      aceCap: 1,
+      restCap: 1,
+    });
+    expect(
+      projectBadgeProgress({
+        ...base,
+        levelCap: {
+          capLevel: 2,
+          rule: { kind: "ace_plus_rest", aceCount: 1, aceOffset: -4, restOffset: 2 },
+        },
+      }),
+    ).toMatchObject({
+      aceCap: 1,
+      restCap: 1,
+    });
+  });
+
+  it("keeps badge progress when caps are disabled or unavailable", () => {
+    const base = { gameId: "platinum", badgeMask: 1 } as const;
+    for (const levelCap of [
+      null,
+      { capLevel: 14, rule: { kind: "none" } },
+      { capLevel: null, rule: { kind: "flat", offset: 0 } },
+    ] as const) {
+      const progress = projectBadgeProgress({ ...base, levelCap });
+      expect(progress).toMatchObject({ aceCap: null, restCap: null });
+      expect(progress.badges[0]?.status).toBe("earned");
+      expect(progress.badges[1]?.status).toBe("next");
+    }
+  });
+});
