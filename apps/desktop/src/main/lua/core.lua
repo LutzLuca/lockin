@@ -22,6 +22,12 @@ local pendingEdgePayloads = {}
 local stateLoadPending = false
 local activeProfile = nil
 local profileLoadError = nil
+local STEADY_REPEL_TARGET_STEPS = 250
+local STEADY_REPEL_REFILL_THRESHOLD = 200
+local steadyRepelEnabled = false
+local pendingRepelClear = false
+local steadyRepelPending = false
+local steadyRepelReason = nil
 
 comm.socketServerSetTimeout(1)
 
@@ -241,8 +247,19 @@ end
 local function resetTrackingState()
   pendingEdgePayloads = {}
   lastFrame = nil
+  local notifyClearedPending = not steadyRepelEnabled and (pendingRepelClear or steadyRepelPending)
+  pendingRepelClear = false
+  if not steadyRepelEnabled then
+    steadyRepelPending = false
+    steadyRepelReason = nil
+  end
   if activeProfile and activeProfile.resetState then
     activeProfile.resetState()
+  end
+  if notifyClearedPending then
+    enqueueEdgePayload(
+      '{"type":"steady_repel_state","reqId":null,"enabled":false,"applied":true,"pending":false,"repelSteps":null,"reason":null}'
+    )
   end
 end
 
@@ -299,6 +316,161 @@ local function sendRegionError(reqId, regionName, message, code)
       .. codeField
       .. "}"
   )
+end
+
+local function sendSteadyRepelState(reqId, applied, pending, repelSteps, reason)
+  local reqIdJson = reqId ~= nil and ('"' .. escapeJson(reqId) .. '"') or "null"
+  local stepsJson = repelSteps ~= nil and tostring(repelSteps) or "null"
+  local reasonJson = reason ~= nil and ('"' .. escapeJson(reason) .. '"') or "null"
+  local payload = '{"type":"steady_repel_state","reqId":'
+    .. reqIdJson
+    .. ',"enabled":'
+    .. (steadyRepelEnabled and "true" or "false")
+    .. ',"applied":'
+    .. (applied and "true" or "false")
+    .. ',"pending":'
+    .. (pending and "true" or "false")
+    .. ',"repelSteps":'
+    .. stepsJson
+    .. ',"reason":'
+    .. reasonJson
+    .. "}"
+  if reqId ~= nil then
+    sendJson(payload)
+  else
+    enqueueEdgePayload(payload)
+  end
+end
+
+local function syncSteadyRepel(frame, fromCommand)
+  if not steadyRepelEnabled and not pendingRepelClear then
+    return true, false, nil, nil
+  end
+  if not activeProfile or not activeProfile.repel then
+    steadyRepelEnabled = false
+    pendingRepelClear = false
+    steadyRepelPending = false
+    steadyRepelReason = nil
+    return false, false, nil, "Steady Repel is not supported for this ROM."
+  end
+
+  local curSteps = activeProfile.repel.readSteps()
+  if steadyRepelEnabled then
+    if curSteps ~= nil and curSteps >= STEADY_REPEL_REFILL_THRESHOLD then
+      local wasPending = steadyRepelPending
+      steadyRepelPending = false
+      steadyRepelReason = nil
+      if not fromCommand and wasPending then
+        sendSteadyRepelState(nil, true, false, curSteps, nil)
+      end
+      return true, false, curSteps, nil
+    end
+
+    local saveLayout, canEdit, reason = activeProfile.resolveSafeWriteContext("updating Repel")
+    if not saveLayout or not canEdit then
+      local changed = (not steadyRepelPending) or (steadyRepelReason ~= reason)
+      steadyRepelPending = true
+      steadyRepelReason = reason
+      if not fromCommand and changed then
+        sendSteadyRepelState(nil, false, true, curSteps, reason)
+      end
+      return false, true, curSteps, reason
+    end
+
+    if not activeProfile.repel.writeSteps(saveLayout, STEADY_REPEL_TARGET_STEPS) then
+      local errReason = "Failed writing Repel memory."
+      local changed = (not steadyRepelPending) or (steadyRepelReason ~= errReason)
+      steadyRepelPending = true
+      steadyRepelReason = errReason
+      if not fromCommand and changed then
+        sendSteadyRepelState(nil, false, true, curSteps, errReason)
+      end
+      return false, true, curSteps, errReason
+    end
+
+    local wasPending = steadyRepelPending
+    steadyRepelPending = false
+    steadyRepelReason = nil
+    if activeProfile.pollFrame and (fromCommand or curSteps == nil or curSteps == 0) then
+      pcall(activeProfile.pollFrame, frame, "edge")
+    end
+    if not fromCommand and wasPending then
+      sendSteadyRepelState(nil, true, false, STEADY_REPEL_TARGET_STEPS, nil)
+    end
+    return true, false, STEADY_REPEL_TARGET_STEPS, nil
+  end
+
+  if curSteps == 0 then
+    local wasPending = steadyRepelPending
+    pendingRepelClear = false
+    steadyRepelPending = false
+    steadyRepelReason = nil
+    if not fromCommand and wasPending then
+      sendSteadyRepelState(nil, true, false, 0, nil)
+    end
+    return true, false, 0, nil
+  end
+
+  local saveLayout, canEdit, reason = activeProfile.resolveSafeWriteContext("updating Repel")
+  if not saveLayout or not canEdit then
+    local changed = (not steadyRepelPending) or (steadyRepelReason ~= reason)
+    steadyRepelPending = true
+    steadyRepelReason = reason
+    if not fromCommand and changed then
+      sendSteadyRepelState(nil, false, true, curSteps, reason)
+    end
+    return false, true, curSteps, reason
+  end
+
+  if not activeProfile.repel.writeSteps(saveLayout, 0) then
+    local errReason = "Failed clearing Repel memory."
+    local changed = (not steadyRepelPending) or (steadyRepelReason ~= errReason)
+    steadyRepelPending = true
+    steadyRepelReason = errReason
+    if not fromCommand and changed then
+      sendSteadyRepelState(nil, false, true, curSteps, errReason)
+    end
+    return false, true, curSteps, errReason
+  end
+
+  local wasPending = steadyRepelPending
+  pendingRepelClear = false
+  steadyRepelPending = false
+  steadyRepelReason = nil
+  if activeProfile.pollFrame then
+    pcall(activeProfile.pollFrame, frame, "edge")
+  end
+  if not fromCommand and wasPending then
+    sendSteadyRepelState(nil, true, false, 0, nil)
+  end
+  return true, false, 0, nil
+end
+
+local function handleSetSteadyRepel(payload)
+  local sep = payload:find("|", 1, true)
+  if not sep then
+    return
+  end
+  local reqId = payload:sub(1, sep - 1)
+  local mode = payload:sub(sep + 1)
+  if mode ~= "0" and mode ~= "1" then
+    sendSteadyRepelState(reqId, false, false, nil, "Malformed steady repel command.")
+    return
+  end
+  if not activeProfile or not activeProfile.repel then
+    steadyRepelEnabled = false
+    pendingRepelClear = false
+    steadyRepelPending = false
+    steadyRepelReason = nil
+    sendSteadyRepelState(reqId, false, false, nil, "Steady Repel is not supported for this ROM.")
+    return
+  end
+  steadyRepelEnabled = mode == "1"
+  pendingRepelClear = mode == "0"
+  steadyRepelPending = false
+  steadyRepelReason = nil
+  local applied, pending, steps, reason = syncSteadyRepel(emu.framecount(), true)
+  sendSteadyRepelState(reqId, applied, pending, steps, reason)
 end
 
 local function resolveProfileRegion(regionName)
@@ -499,6 +671,8 @@ local function handleCommand(raw)
     handleReadRegion(line:sub(13))
   elseif line:sub(1, 13) == "WRITE_REGION:" then
     handleWriteRegion(line:sub(14))
+  elseif line:sub(1, 17) == "SET_STEADY_REPEL:" then
+    handleSetSteadyRepel(line:sub(18))
   elseif line == "RESYNC" then
     resyncTrackingState()
   elseif line == "FLUSH" then
@@ -599,6 +773,10 @@ event.onframeend(function()
       local prefix = activeProfile.errorPrefix or "RAM probe error"
       sendJson('{"type":"error","message":"' .. escapeJson(prefix) .. ": " .. escapeJson(err) .. '"}')
     end
+  end
+
+  if steadyRepelEnabled or pendingRepelClear then
+    pcall(syncSteadyRepel, frame, false)
   end
 
   if frame % 10 == 0 then

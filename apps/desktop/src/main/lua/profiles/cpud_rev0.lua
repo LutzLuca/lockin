@@ -29,6 +29,13 @@ return function(host)
   local CPUD_BAG_BYTE_SIZE = 0x770
   local CPUD_OPTIONS_BYTE_SIZE = 2
   local CPUD_BATTLE_STYLE_MASK = 0x0040
+  -- SAVE_TABLE_ENTRY_ENCOUNTERS (page 25): SpecialEncounter struct (0x154) + 8-byte SaveTableEntry_BodySize overhead = 0x15C;
+  -- SpecialEncounter.repelSteps (u8) sits at offset +0x14F.
+  local CPUD_ENCOUNTERS_PAGE_ID = 25
+  local CPUD_ENCOUNTERS_PAGE_SIZE = 0x15C
+  local CPUD_ENCOUNTERS_STRUCT_SIZE = 0x154
+  local CPUD_REPEL_ENCOUNTERS_OFFSET = 0x14F
+  local CPUD_REPEL_BYTE_SIZE = 1
   local CPUD_TRAINER_BYTE_SIZE = 28
   local CPUD_FULL_SAVE_REQUIRED_OFFSET = 0x0C
   local CPUD_STORED_MON_SIZE = 136
@@ -185,6 +192,9 @@ return function(host)
     local p6Off = r32(pages + 6 * 16 + 8)
     local p20Size = r32(pages + 20 * 16 + 4)
     local p20Off = r32(pages + 20 * 16 + 8)
+    local p25Id = r32(pages + CPUD_ENCOUNTERS_PAGE_ID * 16)
+    local p25Size = r32(pages + CPUD_ENCOUNTERS_PAGE_ID * 16 + 4)
+    local p25Off = r32(pages + CPUD_ENCOUNTERS_PAGE_ID * 16 + 8)
     local p37Size = r32(pages + 37 * 16 + 4)
     local p37Off = r32(pages + 37 * 16 + 8)
     local p37Block = r16(pages + 37 * 16 + 14)
@@ -200,6 +210,8 @@ return function(host)
       or p4Size < 0x3AC
       or p6Size ~= 0xA8
       or p20Size ~= 0x1C4
+      or p25Id ~= CPUD_ENCOUNTERS_PAGE_ID
+      or p25Size ~= CPUD_ENCOUNTERS_PAGE_SIZE
       or p37Size ~= 0x121D0
       or p37Block ~= 1
     then
@@ -212,6 +224,7 @@ return function(host)
       or p4Off == nil
       or p6Off == nil
       or p20Off == nil
+      or p25Off == nil
       or p37Off == nil
       or (p1Off + p1Size) > SAVE_BODY_SIZE
       or (p2Off + p2Size) > SAVE_BODY_SIZE
@@ -219,6 +232,7 @@ return function(host)
       or (p4Off + p4Size) > SAVE_BODY_SIZE
       or (p6Off + p6Size) > SAVE_BODY_SIZE
       or (p20Off + p20Size) > SAVE_BODY_SIZE
+      or (p25Off + p25Size) > SAVE_BODY_SIZE
       or (p37Off + p37Size) > SAVE_BODY_SIZE
     then
       return nil
@@ -230,6 +244,7 @@ return function(host)
     local varsFlagsAddr = saveAddr + 0x14 + p4Off
     local locAddr = saveAddr + 0x14 + p6Off
     local recordsAddr = saveAddr + 0x14 + p20Off
+    local encountersAddr = saveAddr + 0x14 + p25Off
     local pcAddr = saveAddr + 0x14 + p37Off
     if
       not isRamPtr(optionsAddr, 0x2C)
@@ -238,6 +253,7 @@ return function(host)
       or not isRamPtr(varsFlagsAddr, 0x3AC)
       or not isRamPtr(locAddr, 0xA8)
       or not isRamPtr(recordsAddr, 0x1C4)
+      or not isRamPtr(encountersAddr, CPUD_ENCOUNTERS_STRUCT_SIZE)
       or not isRamPtr(pcAddr, 0x121D0)
     then
       return nil
@@ -251,6 +267,8 @@ return function(host)
       varsFlags = varsFlagsAddr,
       loc = locAddr,
       records = recordsAddr,
+      encounters = encountersAddr,
+      repel = encountersAddr + CPUD_REPEL_ENCOUNTERS_OFFSET,
       pc = pcAddr,
     }
   end
@@ -645,6 +663,7 @@ return function(host)
     local tid, sid, badges, bossProgressMask = 0, 0, 0, 0
     local hasPokeballs = false
     local e4HealingItemCount = nil
+    local repelSteps = nil
     local mapHeaderId, warpId, posX, posZ, facing = 0, 0, 0, 0, 0
     local partyHash = ""
     local battle = nil
@@ -656,6 +675,7 @@ return function(host)
       badges = r8(saveLayout.save + 0x96) or 0
       bossProgressMask = readBossProgressMask(saveLayout.varsFlags)
       hasPokeballs = readHasPokeballs(saveLayout.bag)
+      repelSteps = r8(saveLayout.repel)
       mapHeaderId = r32(saveLayout.loc) or 0
       warpId = rs32(saveLayout.loc + 4) or 0
       posX = rs32(saveLayout.loc + 8) or 0
@@ -724,6 +744,7 @@ return function(host)
       tostring(bossProgressMask),
       hasPokeballs and "1" or "0",
       e4HealingItemCount == nil and "n" or tostring(e4HealingItemCount),
+      repelSteps == nil and "n" or (repelSteps > 0 and "1" or "0"),
       partyHash,
       battleKey,
     }, "|")
@@ -861,6 +882,8 @@ return function(host)
         .. (saveLayout and (hasPokeballs and "true" or "false") or "null")
         .. ',"e4HealingItemCount":'
         .. (e4HealingItemCount ~= nil and tostring(e4HealingItemCount) or "null")
+        .. ',"repelSteps":'
+        .. (repelSteps ~= nil and tostring(repelSteps) or "null")
         .. ',"partyB64":'
         .. jsonStrOrNull(partyBin)
         .. ',"battle":'
@@ -1020,6 +1043,30 @@ return function(host)
         return true, nil
       end,
     },
+    repel = {
+      actionLabel = "updating Repel",
+      size = CPUD_REPEL_BYTE_SIZE,
+      read = function(saveLayout)
+        local bin = readBytes(saveLayout.repel, CPUD_REPEL_BYTE_SIZE)
+        local hash = hashRegion(saveLayout.repel, CPUD_REPEL_BYTE_SIZE)
+        return bin, (hash ~= "" and hash or nil), nil
+      end,
+      validateWrite = function(_, patches)
+        if #patches ~= 1 or patches[1].offset ~= 0 or #patches[1].bytes ~= CPUD_REPEL_BYTE_SIZE then
+          return false, "Rejected malformed Repel patch."
+        end
+        return true, nil
+      end,
+      write = function(saveLayout, patches)
+        if not writeBytes(saveLayout.repel, patches[1].bytes) then
+          return false, "Failed writing Repel memory."
+        end
+        return true, nil
+      end,
+      postWrite = function(frame)
+        pollFrame(frame, "edge")
+      end,
+    },
     trainer = {
       actionLabel = "reading Trainer identity",
       size = CPUD_TRAINER_BYTE_SIZE,
@@ -1165,5 +1212,26 @@ return function(host)
     resolveRegion = function(name)
       return regions[name] or pcBoxRegions[name]
     end,
+    repel = {
+      readSteps = function()
+        if not ensureMainRam() then
+          return nil
+        end
+        local saveLayout = validateSaveData(r32(CPUD_SAVE_PTR))
+        if not saveLayout then
+          return nil
+        end
+        return r8(saveLayout.repel)
+      end,
+      writeSteps = function(saveLayout, steps)
+        if type(steps) ~= "number" or steps < 0 or steps > 255 or math.floor(steps) ~= steps then
+          return false
+        end
+        if not writeBytes(saveLayout.repel, string.char(steps)) then
+          return false
+        end
+        return r8(saveLayout.repel) == steps
+      end,
+    },
   }
 end

@@ -275,10 +275,17 @@ describe("LockinDb (Effect SqlSchema)", () => {
         expect(Exit.isFailure(orphanExit)).toBe(true);
         expect(yield* db.getChallengeById("ch-orphan")).toBeNull();
 
+        expect(yield* db.getAttemptSteadyRepel("att-1")).toBe("off");
+        yield* db.setAttemptSteadyRepel("att-1", "on");
+        expect(yield* db.getAttemptSteadyRepel("att-1")).toBe("on");
+        yield* db.setAttemptSteadyRepel("att-1", "pending_clear");
+        expect(yield* db.getAttemptSteadyRepel("att-1")).toBe("pending_clear");
+
         yield* db.deleteChallenge("ch-1");
         expect(yield* db.getChallengeById("ch-1")).toBeNull();
         expect(yield* db.listChallengesWithAttempts).toHaveLength(0);
         expect(yield* db.hasBattleStyleSetApplied("att-1")).toBe(false);
+        expect(yield* db.getAttemptSteadyRepel("att-1")).toBe("off");
       }).pipe(Effect.provide(TestDbLayer)),
   );
 });

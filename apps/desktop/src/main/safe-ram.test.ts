@@ -8,6 +8,7 @@ import {
   pcBoxRegionName,
   serializeRegionReadCommand,
   serializeRegionWriteCommand,
+  serializeSetSteadyRepelCommand,
   undoSafeRegionEdit,
   type SafeRamRegionClient,
   type SafeRamRegionReadResult,
@@ -17,6 +18,10 @@ import {
 describe("safe-ram region serialization, undo patches, and edit pipeline", () => {
   it("serializes READ_REGION and WRITE_REGION commands and rejects malformed or overlapping patches", () => {
     expect(serializeRegionReadCommand("reg_1", "bag")).toBe("READ_REGION:reg_1|bag");
+    expect(serializeRegionReadCommand("reg_repel", "repel")).toBe("READ_REGION:reg_repel|repel");
+    expect(formatSafeRamRegionLabel("repel")).toBe("Repel");
+    expect(serializeSetSteadyRepelCommand("repel_1", true)).toBe("SET_STEADY_REPEL:repel_1|1");
+    expect(serializeSetSteadyRepelCommand("repel_2", false)).toBe("SET_STEADY_REPEL:repel_2|0");
 
     const cmd = serializeRegionWriteCommand("reg_2", {
       region: "options",

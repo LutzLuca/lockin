@@ -80,6 +80,7 @@ const api: LockinDesktopApi = {
   },
   getLiveBag: () => ipcRenderer.invoke("lockin:getLiveBag"),
   applyBagEdits: (input: ApplyBagEditsInput) => ipcRenderer.invoke("lockin:applyBagEdits", input),
+  setSteadyRepel: (enabled: boolean) => ipcRenderer.invoke("lockin:setSteadyRepel", { enabled }),
   getLivePokemonEditor: () => ipcRenderer.invoke("lockin:getLivePokemonEditor"),
   spawnPokemon: (input: SpawnPokemonInput) => ipcRenderer.invoke("lockin:spawnPokemon", input),
   editPartyPokemon: (input: EditPartyPokemonInput) =>

@@ -27,6 +27,7 @@ import type {
   SoulLinkRoomSnapshot,
   SpawnPokemonInput,
   SpawnPokemonResult,
+  SteadyRepelStatus,
   ToolSettings,
   ToolStatus,
   UndoPokemonEditResult,
@@ -67,6 +68,7 @@ export interface LockinDesktopApi {
   readonly onLiveGameState: (listener: (state: LiveGameState | null) => void) => () => void;
   readonly getLiveBag: () => Promise<LiveBagState>;
   readonly applyBagEdits: (input: ApplyBagEditsInput) => Promise<LiveBagState>;
+  readonly setSteadyRepel: (enabled: boolean) => Promise<SteadyRepelStatus>;
   readonly getLivePokemonEditor: () => Promise<LivePokemonEditorState>;
   readonly spawnPokemon: (input: SpawnPokemonInput) => Promise<SpawnPokemonResult>;
   readonly editPartyPokemon: (input: EditPartyPokemonInput) => Promise<LivePokemonEditorState>;

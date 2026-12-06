@@ -39,6 +39,11 @@ import {
 } from "./gen3/items.ts";
 import { decodeFireRedBattleStyle, patchFireRedBattleStyle } from "./gen3/options.ts";
 import {
+  FIRERED_MAX_REPEL_STEPS,
+  decodeFireRedRepelSteps,
+  encodeFireRedRepelStepsPatch,
+} from "./gen3/repel.ts";
+import {
   buildFireRedHeldItemCatalog,
   buildFireRedMoveCatalog,
   buildFireRedSpeciesCatalog,
@@ -71,6 +76,11 @@ import {
   readPlatinumItemQuantity,
 } from "./gen4/items.ts";
 import { decodePlatinumBattleStyle, patchPlatinumBattleStyle } from "./gen4/options.ts";
+import {
+  PLATINUM_MAX_REPEL_STEPS,
+  decodePlatinumRepelSteps,
+  encodePlatinumRepelStepsPatch,
+} from "./gen4/repel.ts";
 import { loadPlatinumRomProfile, type PlatinumRomProfile } from "./gen4/platinum-profile.ts";
 import {
   buildGen4PcSpawnPatch,
@@ -180,6 +190,12 @@ export interface GameOptionsAdapter {
     optionsBytes: Uint8Array,
     style: GameBattleStyle,
   ): readonly SafeRamBytePatch[];
+}
+
+export interface GameRepelAdapter {
+  readonly maxRepelSteps: number;
+  decodeSteps(repelBytes: Uint8Array): number;
+  encodeStepsPatch(steps: number): SafeRamBytePatch;
 }
 
 export interface GamePokemonAdapter {
@@ -441,6 +457,24 @@ export function getGameOptionsAdapter(
 ): GameOptionsAdapter | null {
   if (profileId === "cpud_rev0") return PLATINUM_OPTIONS_ADAPTER;
   if (profileId === "bprd_rev0") return FIRERED_OPTIONS_ADAPTER;
+  return null;
+}
+
+const PLATINUM_REPEL_ADAPTER: GameRepelAdapter = {
+  maxRepelSteps: PLATINUM_MAX_REPEL_STEPS,
+  decodeSteps: decodePlatinumRepelSteps,
+  encodeStepsPatch: encodePlatinumRepelStepsPatch,
+};
+
+const FIRERED_REPEL_ADAPTER: GameRepelAdapter = {
+  maxRepelSteps: FIRERED_MAX_REPEL_STEPS,
+  decodeSteps: decodeFireRedRepelSteps,
+  encodeStepsPatch: encodeFireRedRepelStepsPatch,
+};
+
+export function getGameRepelAdapter(profileId: MemoryProfileId | null): GameRepelAdapter | null {
+  if (profileId === "cpud_rev0") return PLATINUM_REPEL_ADAPTER;
+  if (profileId === "bprd_rev0") return FIRERED_REPEL_ADAPTER;
   return null;
 }
 

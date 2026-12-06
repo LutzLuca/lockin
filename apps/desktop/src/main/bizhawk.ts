@@ -7,6 +7,7 @@ import {
   MemoryProfileIdSchema,
   type LiveSessionStatus,
   type MemoryProfileId,
+  type SteadyRepelStatus,
 } from "@lockin/domain";
 import { Data, Effect, Option, Schema } from "effect";
 import bridgeCoreLua from "./lua/core.lua?raw";
@@ -19,6 +20,7 @@ import {
   formatSafeRamRegionLabel,
   serializeRegionReadCommand,
   serializeRegionWriteCommand,
+  serializeSetSteadyRepelCommand,
   type SafeRamRegionClient,
   type SafeRamRegionName,
   type SafeRamRegionReadResult,
@@ -149,6 +151,7 @@ export const BridgeCpudRamSnapshot = Schema.Struct({
   location: Schema.NullOr(BridgeLocationSchema),
   hasPokeballs: Schema.optional(Schema.NullOr(Schema.Boolean)),
   e4HealingItemCount: Schema.optional(Schema.NullOr(Schema.Number)),
+  repelSteps: Schema.optional(Schema.NullOr(Schema.Number)),
   partyB64: Schema.NullOr(Schema.String),
   battle: Schema.NullOr(BridgeBattleSchema),
 });
@@ -192,6 +195,7 @@ export const BridgeBprdRamSnapshot = Schema.Struct({
   location: Schema.NullOr(BridgeBprdLocationSchema),
   hasPokeballs: Schema.optional(Schema.NullOr(Schema.Boolean)),
   e4HealingItemCount: Schema.optional(Schema.NullOr(Schema.Number)),
+  repelSteps: Schema.optional(Schema.NullOr(Schema.Number)),
   partyCount: Schema.Number,
   partyB64: Schema.NullOr(Schema.String),
   battle: Schema.NullOr(BridgeBprdBattleSchema),
@@ -239,6 +243,16 @@ const BridgeRegionError = Schema.Struct({
   code: Schema.optional(SafeRamErrorCodeSchema),
 });
 
+const BridgeSteadyRepelState = Schema.Struct({
+  type: Schema.Literal("steady_repel_state"),
+  reqId: Schema.NullOr(Schema.String),
+  enabled: Schema.Boolean,
+  applied: Schema.Boolean,
+  pending: Schema.Boolean,
+  repelSteps: Schema.NullOr(Schema.Number),
+  reason: Schema.NullOr(Schema.String),
+});
+
 export const BizHawkBridgeMessage = Schema.Union([
   BridgeHello,
   BridgeHeartbeat,
@@ -253,6 +267,7 @@ export const BizHawkBridgeMessage = Schema.Union([
   BridgePcBoxesDelta,
   BridgeRegionData,
   BridgeRegionError,
+  BridgeSteadyRepelState,
 ]);
 
 export type BizHawkBridgeMessage = Schema.Schema.Type<typeof BizHawkBridgeMessage>;
@@ -916,6 +931,8 @@ function buildBridgeConfigLua(
   return `return { restorePath = ${restoreLiteral}, profile = ${profileLiteral}, profileFile = ${profileFileLiteral} }\n`;
 }
 
+export type PersistedSteadyRepelMode = "off" | "on" | "pending_clear";
+
 export interface BizHawkLaunchOptions {
   readonly bizhawkExePath: string;
   readonly dataDir: string;
@@ -925,6 +942,7 @@ export interface BizHawkLaunchOptions {
   readonly romPath: string;
   readonly restoreCheckpointPath: string | null;
   readonly memoryProfile?: BizHawkMemoryProfile | null;
+  readonly initialSteadyRepelMode?: PersistedSteadyRepelMode;
   readonly headlessMute?: boolean;
   readonly onStatusChange: (status: LiveSessionStatus) => void;
   readonly onCheckpointSaved: (checkpointPath: string, atMs: number) => Promise<void>;
@@ -948,6 +966,11 @@ export function createIdleSessionStatus(): LiveSessionStatus {
     lastCheckpointAtMs: null,
     restoreFailed: false,
     errorMessage: null,
+    steadyRepel: {
+      enabled: false,
+      pending: false,
+      reason: null,
+    },
   };
 }
 
@@ -968,13 +991,23 @@ export class BizHawkSession implements SafeRamRegionClient {
   #profileLoadError: string | null = null;
   #lastLivenessEmitMs = 0;
   #status: LiveSessionStatus;
+  #steadyRepelSyncMode: PersistedSteadyRepelMode;
   #regionReqSeq = 0;
+  #steadyRepelReqSeq = 0;
   readonly #pendingRegionReqs = new Map<
     string,
     {
       readonly region: SafeRamRegionName;
       readonly kind: "read" | "write";
       readonly resolve: (result: SafeRamRegionReadResult) => void;
+      readonly reject: (err: Error) => void;
+      readonly timer: NodeJS.Timeout;
+    }
+  >();
+  readonly #pendingSteadyRepelReqs = new Map<
+    string,
+    {
+      readonly resolve: (status: SteadyRepelStatus) => void;
       readonly reject: (err: Error) => void;
       readonly timer: NodeJS.Timeout;
     }
@@ -988,6 +1021,10 @@ export class BizHawkSession implements SafeRamRegionClient {
 
   constructor(options: BizHawkLaunchOptions) {
     this.#options = options;
+    const initialMode: PersistedSteadyRepelMode = options.memoryProfile
+      ? (options.initialSteadyRepelMode ?? "off")
+      : "off";
+    this.#steadyRepelSyncMode = initialMode;
     this.#status = {
       ...createIdleSessionStatus(),
       state: "launching",
@@ -996,6 +1033,11 @@ export class BizHawkSession implements SafeRamRegionClient {
       backend: "bizhawk",
       memoryProfile: options.memoryProfile ?? null,
       lastCheckpointPath: options.restoreCheckpointPath,
+      steadyRepel: {
+        enabled: initialMode === "on",
+        pending: initialMode !== "off",
+        reason: null,
+      },
     };
   }
 
@@ -1058,6 +1100,34 @@ export class BizHawkSession implements SafeRamRegionClient {
     return this.#sendRegionRequest(params.region, "write", (reqId) =>
       serializeRegionWriteCommand(reqId, params),
     );
+  }
+
+  setSteadyRepel(enabled: boolean): Promise<SteadyRepelStatus> {
+    const socket = this.#socket;
+    if (!socket || socket.destroyed || this.#status.state !== "connected") {
+      return Promise.reject(new Error("BizHawk bridge is not connected."));
+    }
+    this.#steadyRepelSyncMode = enabled ? "on" : "pending_clear";
+    const reqId = `repel_${++this.#steadyRepelReqSeq}`;
+    return new Promise<SteadyRepelStatus>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (this.#pendingSteadyRepelReqs.delete(reqId)) {
+          reject(
+            new Error(
+              "Timed out waiting for BizHawk to update Steady Repel (make sure emulation is not paused).",
+            ),
+          );
+        }
+      }, 6_000);
+      this.#pendingSteadyRepelReqs.set(reqId, { resolve, reject, timer });
+      try {
+        this.#sendCommand(serializeSetSteadyRepelCommand(reqId, enabled));
+      } catch (err) {
+        clearTimeout(timer);
+        this.#pendingSteadyRepelReqs.delete(reqId);
+        reject(err instanceof Error ? err : new Error(String(err)));
+      }
+    });
   }
 
   #emit(patch: Partial<LiveSessionStatus>): void {
@@ -1451,6 +1521,12 @@ export class BizHawkSession implements SafeRamRegionClient {
             ? this.#status.errorMessage
             : this.#profileLoadError,
         });
+        if (this.#steadyRepelSyncMode !== "off" && this.#options.memoryProfile) {
+          const syncReqId = `repel_sync_${++this.#steadyRepelReqSeq}`;
+          this.#sendCommand(
+            serializeSetSteadyRepelCommand(syncReqId, this.#steadyRepelSyncMode === "on"),
+          );
+        }
         return;
       }
       case "heartbeat": {
@@ -1552,6 +1628,31 @@ export class BizHawkSession implements SafeRamRegionClient {
         pending.reject(new SafeRamError(code, msg.message));
         return;
       }
+      case "steady_repel_state": {
+        const nextSteadyRepel: SteadyRepelStatus = {
+          enabled: msg.enabled,
+          pending: msg.pending,
+          reason: msg.reason,
+        };
+        this.#steadyRepelSyncMode = msg.enabled ? "on" : msg.pending ? "pending_clear" : "off";
+        const prev = this.#status.steadyRepel;
+        if (
+          prev.enabled !== nextSteadyRepel.enabled ||
+          prev.pending !== nextSteadyRepel.pending ||
+          prev.reason !== nextSteadyRepel.reason
+        ) {
+          this.#emit({ steadyRepel: nextSteadyRepel });
+        }
+        if (msg.reqId !== null) {
+          const pending = this.#pendingSteadyRepelReqs.get(msg.reqId);
+          if (pending) {
+            this.#pendingSteadyRepelReqs.delete(msg.reqId);
+            clearTimeout(pending.timer);
+            pending.resolve(nextSteadyRepel);
+          }
+        }
+        return;
+      }
       case "flushed":
       case "closing": {
         this.#emit({
@@ -1625,6 +1726,11 @@ export class BizHawkSession implements SafeRamRegionClient {
           { cause: error },
         ),
       );
+    }
+    for (const [reqId, pendingRepel] of this.#pendingSteadyRepelReqs) {
+      clearTimeout(pendingRepel.timer);
+      this.#pendingSteadyRepelReqs.delete(reqId);
+      pendingRepel.reject(error);
     }
     if (!this.#pendingCheckpoint) return;
     clearTimeout(this.#pendingCheckpoint.timer);

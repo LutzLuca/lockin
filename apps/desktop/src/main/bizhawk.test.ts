@@ -121,6 +121,24 @@ describe("BizHawk bridge schema, wire framing & preference persistence", () => {
       });
     }
 
+    const steadyRepelPayload =
+      '{"type":"steady_repel_state","reqId":"repel_1","enabled":true,"applied":true,"pending":false,"repelSteps":250,"reason":null}';
+    const steadyRepel = parseBizHawkBridgeLine(
+      `${Buffer.byteLength(steadyRepelPayload, "utf8")} ${steadyRepelPayload}`,
+    );
+    expect(Option.isSome(steadyRepel)).toBe(true);
+    if (Option.isSome(steadyRepel)) {
+      expect(steadyRepel.value).toEqual({
+        type: "steady_repel_state",
+        reqId: "repel_1",
+        enabled: true,
+        applied: true,
+        pending: false,
+        repelSteps: 250,
+        reason: null,
+      });
+    }
+
     const regionErrWithCodePayload =
       '{"type":"region_error","reqId":"reg_2","region":"pc_box_0","message":"Game memory changed","code":"cas_conflict"}';
     const regionErrWithCode = parseBizHawkBridgeLine(

@@ -1269,7 +1269,8 @@ const makeLockinDb = Effect.gen(function* () {
             WHERE key IN (
               ${`starterRareCandies:${att.id}`},
               ${`battleStyleSet:${att.id}`},
-              ${`levelCapOverride:${att.id}`}
+              ${`levelCapOverride:${att.id}`},
+              ${`steadyRepel:${att.id}`}
             )
           `;
         }
@@ -1703,6 +1704,26 @@ const makeLockinDb = Effect.gen(function* () {
           ON CONFLICT(key) DO UPDATE SET value = excluded.value
         `.pipe(Effect.asVoid);
 
+  const getAttemptSteadyRepel = (attemptId: string) =>
+    selectSettingByKey(`steadyRepel:${attemptId}`).pipe(
+      Effect.map((opt): "off" | "on" | "pending_clear" =>
+        Option.match(opt, {
+          onNone: () => "off",
+          onSome: (row) =>
+            row.value === "1" ? "on" : row.value === "clear" ? "pending_clear" : "off",
+        }),
+      ),
+    );
+
+  const setAttemptSteadyRepel = (attemptId: string, mode: "off" | "on" | "pending_clear") =>
+    mode === "off"
+      ? sql`DELETE FROM settings WHERE key = ${`steadyRepel:${attemptId}`}`.pipe(Effect.asVoid)
+      : sql`
+          INSERT INTO settings (key, value)
+          VALUES (${`steadyRepel:${attemptId}`}, ${mode === "on" ? "1" : "clear"})
+          ON CONFLICT(key) DO UPDATE SET value = excluded.value
+        `.pipe(Effect.asVoid);
+
   const upsertAttemptDebugPokemon = (attemptId: string, record: DebugPokemonRecord) =>
     sql`
       INSERT INTO attempt_debug_pokemon (
@@ -1861,6 +1882,8 @@ const makeLockinDb = Effect.gen(function* () {
     markBattleStyleSetApplied,
     getAttemptLevelCapOverride,
     setAttemptLevelCapOverride,
+    getAttemptSteadyRepel,
+    setAttemptSteadyRepel,
     listAttemptDebugPokemon: (attemptId: string) => selectAttemptDebugPokemon(attemptId),
     upsertAttemptDebugPokemon,
     deleteAttemptDebugPokemon,

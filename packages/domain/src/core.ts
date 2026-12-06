@@ -474,6 +474,17 @@ export const ScanRomFolderResultSchema = Schema.Struct({
 });
 export type ScanRomFolderResult = Schema.Schema.Type<typeof ScanRomFolderResultSchema>;
 
+export const SetSteadyRepelInputSchema = Schema.Struct({
+  enabled: Schema.Boolean,
+});
+export type SetSteadyRepelInput = Schema.Schema.Type<typeof SetSteadyRepelInputSchema>;
+
+export interface SteadyRepelStatus {
+  readonly enabled: boolean;
+  readonly pending: boolean;
+  readonly reason: string | null;
+}
+
 export interface LiveSessionStatus {
   readonly state: SessionState;
   readonly challengeId: string | null;
@@ -488,6 +499,7 @@ export interface LiveSessionStatus {
   readonly lastCheckpointAtMs: number | null;
   readonly restoreFailed: boolean;
   readonly errorMessage: string | null;
+  readonly steadyRepel: SteadyRepelStatus;
 }
 
 export const LiveGameSceneSchema = Schema.Literals(["booting", "title", "overworld", "battle"]);
@@ -620,6 +632,7 @@ export interface LiveGameState {
   readonly boxedPokemon: readonly DecodedBoxPokemon[];
   readonly battle: LiveBattleState | null;
   readonly e4HealingItemCount?: number | null;
+  readonly repelSteps?: number | null;
   readonly warning: string | null;
 }
 

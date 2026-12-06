@@ -52,6 +52,7 @@ export function useLockinApp() {
   const [livePane, setLivePane] = useState<LivePane | null>(null);
   const [bagDrawerOpen, setBagDrawerOpen] = useState(false);
   const [pokemonDrawerOpen, setPokemonDrawerOpen] = useState(false);
+  const [steadyRepelBusy, setSteadyRepelBusy] = useState(false);
   const [openRoomId, setOpenRoomId] = useState<string | null>(null);
   const [session, setSession] = useState<LiveSessionStatus | null>(null);
   const [liveState, setLiveState] = useState<LiveGameState | null>(null);
@@ -363,6 +364,23 @@ export function useLockinApp() {
     (edits: readonly { readonly itemId: number; readonly quantity: number }[]) => {
       if (!api) return Promise.reject(new Error("Desktop preload bridge unavailable."));
       return api.applyBagEdits({ edits });
+    },
+    [api],
+  );
+
+  const handleSetSteadyRepel = useCallback(
+    async (enabled: boolean) => {
+      if (!api) return;
+      setSteadyRepelBusy(true);
+      setError(null);
+      try {
+        const nextStatus = await api.setSteadyRepel(enabled);
+        setSession((prev) => (prev ? { ...prev, steadyRepel: nextStatus } : prev));
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setSteadyRepelBusy(false);
+      }
     },
     [api],
   );
@@ -921,6 +939,7 @@ export function useLockinApp() {
     setBagDrawerOpen,
     pokemonDrawerOpen,
     setPokemonDrawerOpen,
+    steadyRepelBusy,
     openRoomId,
     setOpenRoomId,
     session,
@@ -969,6 +988,7 @@ export function useLockinApp() {
     handleSetLevelCapOverride,
     handleLoadBag,
     handleApplyBagEdits,
+    handleSetSteadyRepel,
     handleSetE4ItemsUsed,
     handleSaveRulePreset,
     handleDeleteRulePreset,

@@ -44,6 +44,7 @@ export function App() {
     setBagDrawerOpen,
     pokemonDrawerOpen,
     setPokemonDrawerOpen,
+    steadyRepelBusy,
     setOpenRoomId,
     session,
     liveState,
@@ -88,6 +89,7 @@ export function App() {
     handleSetLevelCapOverride,
     handleLoadBag,
     handleApplyBagEdits,
+    handleSetSteadyRepel,
     handleSetE4ItemsUsed,
     handleSaveRulePreset,
     handleDeleteRulePreset,
@@ -310,6 +312,56 @@ export function App() {
               <div className="flex flex-wrap items-center gap-2">
                 {session.memoryProfile && (
                   <>
+                    {(() => {
+                      const repel = session.steadyRepel;
+                      const manualRepelActive = !repel.enabled && (liveState?.repelSteps ?? 0) > 0;
+                      const label = repel.enabled
+                        ? repel.pending
+                          ? "Steady Repel: Pending"
+                          : "Steady Repel: ON"
+                        : repel.pending
+                          ? "Steady Repel: Clearing…"
+                          : manualRepelActive
+                            ? "Steady Repel: OFF · In-Game"
+                            : "Steady Repel: OFF";
+                      const title = repel.pending
+                        ? (repel.reason ??
+                          (repel.enabled
+                            ? "Steady Repel armed: activates automatically in the overworld."
+                            : "Deactivating Repel automatically in the overworld."))
+                        : repel.enabled
+                          ? "Steady Repel active: keeps Max Repel topped up automatically without popups (repels wild Pokémon below your lead's level). Click to turn off cleanly."
+                          : manualRepelActive
+                            ? "An in-game Repel is currently active. Click to enable Steady Repel so it stays topped up automatically."
+                            : "Activate Steady Repel: keeps Max Repel active automatically (repels wild Pokémon below your lead's level).";
+                      const buttonTone = repel.pending
+                        ? "border-amber-500/55 bg-amber-950/50 text-amber-100 hover:bg-amber-950/70"
+                        : repel.enabled
+                          ? "border-cyan-400/60 bg-cyan-950/60 text-cyan-100 hover:bg-cyan-950/80"
+                          : manualRepelActive
+                            ? "border-cyan-500/35 bg-slate-900 text-cyan-200 hover:bg-cyan-950/35"
+                            : "border-slate-700 bg-slate-900 text-slate-200 hover:bg-slate-800";
+                      const dotTone = repel.pending
+                        ? "bg-amber-400"
+                        : repel.enabled
+                          ? "bg-cyan-400"
+                          : manualRepelActive
+                            ? "bg-cyan-500/60"
+                            : "bg-slate-600";
+                      return (
+                        <button
+                          type="button"
+                          aria-pressed={repel.enabled}
+                          title={title}
+                          disabled={session.state !== "connected" || steadyRepelBusy}
+                          onClick={() => void handleSetSteadyRepel(!repel.enabled)}
+                          className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium disabled:opacity-40 ${buttonTone}`}
+                        >
+                          <span className={`inline-block h-2 w-2 rounded-full ${dotTone}`} />
+                          {label}
+                        </button>
+                      );
+                    })()}
                     <button
                       type="button"
                       aria-expanded={bagDrawerOpen}

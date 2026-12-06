@@ -21,6 +21,7 @@ import {
   SetAttemptLevelCapOverrideInputSchema,
   SetAttemptStatusInputSchema,
   SetDebugPokemonIgnoredInputSchema,
+  SetSteadyRepelInputSchema,
   SpawnPokemonInputSchema,
   ToolSettingsSchema,
   UpdateChallengeRulesInputSchema,
@@ -132,6 +133,7 @@ const decodeSetAttemptLevelCapOverride = Schema.decodeUnknownSync(
 );
 const decodeApplyPlayerCorrection = Schema.decodeUnknownSync(ApplyPlayerCorrectionInputSchema);
 const decodeApplyBagEdits = Schema.decodeUnknownSync(ApplyBagEditsInputSchema);
+const decodeSetSteadyRepel = Schema.decodeUnknownSync(SetSteadyRepelInputSchema);
 const decodeSpawnPokemon = Schema.decodeUnknownSync(SpawnPokemonInputSchema);
 const decodeEditPartyPokemon = Schema.decodeUnknownSync(EditPartyPokemonInputSchema);
 const decodeSetDebugPokemonIgnored = Schema.decodeUnknownSync(SetDebugPokemonIgnoredInputSchema);
@@ -253,6 +255,9 @@ function registerIpcHandlers(): void {
   handleIpc("lockin:getLiveBag", () => getService().getLiveBag());
   handleIpc("lockin:applyBagEdits", (_event, rawInput: unknown) =>
     getService().applyBagEdits(decodeApplyBagEdits(rawInput)),
+  );
+  handleIpc("lockin:setSteadyRepel", (_event, rawInput: unknown) =>
+    getService().setSteadyRepel(decodeSetSteadyRepel(rawInput).enabled),
   );
   handleIpc("lockin:getLivePokemonEditor", () => getService().getLivePokemonEditor());
   handleIpc("lockin:spawnPokemon", (_event, rawInput: unknown) =>

@@ -74,6 +74,9 @@ return function(host)
   local BPRD_OPTIONS_SB2_OFFSET = 0x14
   local BPRD_OPTIONS_BYTE_SIZE = 2
   local BPRD_BATTLE_STYLE_MASK = 0x0200
+  -- SaveBlock1.vars (+0x1000) + (VAR_REPEL_STEP_COUNT 0x4020 - VARS_START 0x4000) * 2 = +0x1040 (u16 LE).
+  local BPRD_REPEL_SB1_OFFSET = 0x1040
+  local BPRD_REPEL_BYTE_SIZE = 2
   local BPRD_TRAINER_BYTE_SIZE = 14
   local BPRD_STORED_MON_SIZE = 80
   local BPRD_PARTY_MON_SIZE = 100
@@ -238,6 +241,7 @@ return function(host)
       pc = pc,
       bag = sb1 + BPRD_BAG_BASE_OFFSET,
       options = sb2 + BPRD_OPTIONS_SB2_OFFSET,
+      repel = sb1 + BPRD_REPEL_SB1_OFFSET,
       keyLo = encKey % 65536,
     }
   end
@@ -608,6 +612,7 @@ return function(host)
     local tid, sid, badges, bossProgressMask = 0, 0, 0, 0
     local hasPokeballs = nil
     local e4HealingItemCount = nil
+    local repelSteps = nil
     local mapGroup, mapNum, posX, posY = 0, 0, 0, 0
     local partyCount = 0
     local partyHash = ""
@@ -621,6 +626,7 @@ return function(host)
       bossProgressMask = readBossProgressMask(liveSave)
       if not teachyTvActive and not oldManTutorialActive then
         hasPokeballs = readHasPokeballs(liveSave)
+        repelSteps = gr16(liveSave.repel)
       end
       posX = grs16(liveSave.sb1 + 0x00) or 0
       posY = grs16(liveSave.sb1 + 0x02) or 0
@@ -680,6 +686,7 @@ return function(host)
       tostring(bossProgressMask),
       hasPokeballs == nil and "n" or (hasPokeballs and "1" or "0"),
       e4HealingItemCount == nil and "n" or tostring(e4HealingItemCount),
+      repelSteps == nil and "n" or (repelSteps > 0 and "1" or "0"),
       tostring(partyCount),
       partyHash,
       battleKey,
@@ -794,6 +801,8 @@ return function(host)
         .. hasBallsJson
         .. ',"e4HealingItemCount":'
         .. (e4HealingItemCount ~= nil and tostring(e4HealingItemCount) or "null")
+        .. ',"repelSteps":'
+        .. (repelSteps ~= nil and tostring(repelSteps) or "null")
         .. ',"partyCount":'
         .. tostring(partyCount)
         .. ',"partyB64":'
@@ -1001,6 +1010,34 @@ return function(host)
         return true, nil
       end,
     },
+    repel = {
+      actionLabel = "updating Repel",
+      size = BPRD_REPEL_BYTE_SIZE,
+      read = function(saveLayout)
+        local bin = gReadBytes(saveLayout.repel, BPRD_REPEL_BYTE_SIZE)
+        local hash = gHashRegion(saveLayout.repel, BPRD_REPEL_BYTE_SIZE)
+        return bin, (hash ~= "" and hash or nil), nil
+      end,
+      validateWrite = function(_, patches)
+        if #patches ~= 1 or patches[1].offset ~= 0 or #patches[1].bytes ~= BPRD_REPEL_BYTE_SIZE then
+          return false, "Rejected malformed Repel patch."
+        end
+        local steps = string.byte(patches[1].bytes, 1) + string.byte(patches[1].bytes, 2) * 256
+        if steps > 255 then
+          return false, "Rejected out-of-range Repel step count."
+        end
+        return true, nil
+      end,
+      write = function(saveLayout, patches)
+        if not gWriteBytes(saveLayout.repel, patches[1].bytes) then
+          return false, "Failed writing Repel memory."
+        end
+        return true, nil
+      end,
+      postWrite = function(frame)
+        pollFrame(frame, "edge")
+      end,
+    },
     trainer = {
       actionLabel = "reading Trainer identity",
       size = BPRD_TRAINER_BYTE_SIZE,
@@ -1153,5 +1190,31 @@ return function(host)
     resolveRegion = function(name)
       return regions[name] or pcBoxRegions[name]
     end,
+    repel = {
+      readSteps = function()
+        if not ensureGbaDomains() then
+          return nil
+        end
+        local questLogState = gr8(BPRD_QUEST_LOG_STATE) or 0
+        if questLogState == 2 or questLogState == 3 then
+          return nil
+        end
+        local saveLayout = validateSaveData()
+        if not saveLayout then
+          return nil
+        end
+        return gr16(saveLayout.repel)
+      end,
+      writeSteps = function(saveLayout, steps)
+        if type(steps) ~= "number" or steps < 0 or steps > 255 or math.floor(steps) ~= steps then
+          return false
+        end
+        local bytes = string.char(steps % 256, math.floor(steps / 256))
+        if not gWriteBytes(saveLayout.repel, bytes) then
+          return false
+        end
+        return gr16(saveLayout.repel) == steps
+      end,
+    },
   }
 end

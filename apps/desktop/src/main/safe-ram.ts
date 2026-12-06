@@ -24,6 +24,7 @@ export const PC_BOX_REGION_NAMES = [
 export const SafeRamRegionNameSchema = Schema.Literals([
   "bag",
   "options",
+  "repel",
   "trainer",
   "party",
   ...PC_BOX_REGION_NAMES,
@@ -55,6 +56,7 @@ export function isSafeRamError(err: unknown): err is SafeRamError {
 export function formatSafeRamRegionLabel(region: SafeRamRegionName): string {
   if (region === "bag") return "Bag";
   if (region === "options") return "Options";
+  if (region === "repel") return "Repel";
   if (region === "trainer") return "Trainer";
   if (region === "party") return "Party";
   const boxIndex = PC_BOX_REGION_NAMES.indexOf(region);
@@ -130,6 +132,11 @@ function validateNonOverlappingPatches(patches: readonly SafeRamBytePatch[]): vo
 export function serializeRegionReadCommand(reqId: string, region: SafeRamRegionName): string {
   const safeReqId = sanitizeToken(reqId, "reqId");
   return `READ_REGION:${safeReqId}|${region}`;
+}
+
+export function serializeSetSteadyRepelCommand(reqId: string, enabled: boolean): string {
+  const safeReqId = sanitizeToken(reqId, "reqId");
+  return `SET_STEADY_REPEL:${safeReqId}|${enabled ? "1" : "0"}`;
 }
 
 export function serializeRegionWriteCommand(reqId: string, params: SafeRamWriteParams): string {

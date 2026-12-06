@@ -1862,6 +1862,7 @@ function createPreviewApi(scenario: PreviewScenario): LockinDesktopApi {
         lastCheckpointAtMs: NOW - 180_000,
         restoreFailed: false,
         errorMessage: null,
+        steadyRepel: { enabled: false, pending: false, reason: null },
       }
     : {
         state: "idle",
@@ -1877,6 +1878,7 @@ function createPreviewApi(scenario: PreviewScenario): LockinDesktopApi {
         lastCheckpointAtMs: null,
         restoreFailed: false,
         errorMessage: null,
+        steadyRepel: { enabled: false, pending: false, reason: null },
       };
 
   let syncRooms: SoulLinkRoomSnapshot[] =
@@ -2066,6 +2068,7 @@ function createPreviewApi(scenario: PreviewScenario): LockinDesktopApi {
         lastCheckpointAtMs: null,
         restoreFailed: false,
         errorMessage: null,
+        steadyRepel: { enabled: false, pending: false, reason: null },
       };
       liveGameState = buildLiveGameState(party);
       activeTracker = buildTrackerView(attemptId, party);
@@ -2090,6 +2093,7 @@ function createPreviewApi(scenario: PreviewScenario): LockinDesktopApi {
         state: "idle",
         challengeId: null,
         attemptId: null,
+        steadyRepel: { enabled: false, pending: false, reason: null },
       };
       liveGameState = null;
       activeTracker = null;
@@ -2120,6 +2124,21 @@ function createPreviewApi(scenario: PreviewScenario): LockinDesktopApi {
         })),
       };
       return bagState;
+    },
+    setSteadyRepel: async (enabled: boolean) => {
+      const inOverworld = liveGameState?.scene === "overworld";
+      const next = {
+        enabled,
+        pending: !inOverworld,
+        reason: inOverworld ? null : "Finish the current battle before updating Repel.",
+      };
+      sessionStatus = { ...sessionStatus, steadyRepel: next };
+      if (liveGameState && inOverworld) {
+        liveGameState = { ...liveGameState, repelSteps: enabled ? 250 : 0 };
+        emitLive();
+      }
+      emitSession();
+      return next;
     },
     getLivePokemonEditor: async () => editorState,
     spawnPokemon: async () => ({

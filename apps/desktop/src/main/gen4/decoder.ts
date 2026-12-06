@@ -1128,6 +1128,7 @@ export class PlatinumLiveAssembler {
       ...(snap.e4HealingItemCount !== undefined
         ? { e4HealingItemCount: snap.e4HealingItemCount }
         : {}),
+      ...(snap.repelSteps !== undefined ? { repelSteps: snap.repelSteps } : {}),
       warning,
     };
     this.#lastState = state;

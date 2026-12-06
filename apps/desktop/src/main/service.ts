@@ -39,6 +39,7 @@ import {
   type SoulLinkRoomSnapshot,
   type SpawnPokemonInput,
   type SpawnPokemonResult,
+  type SteadyRepelStatus,
   type ToolSettings,
   type ToolStatus,
   type UndoPokemonEditResult,
@@ -95,6 +96,7 @@ function liveGameStateFingerprint(state: LiveGameState | null): string {
     party: state.party,
     battle: state.battle,
     e4HealingItemCount: state.e4HealingItemCount ?? null,
+    repelActive: (state.repelSteps ?? 0) > 0,
   });
 }
 
@@ -1228,9 +1230,10 @@ export class LockinService {
         throw new Error(`Attempt not found: ${attemptId}`);
       }
 
-      const romHeader = await this.#runtime
-        .runPromise(inspectRomHeader(attempt.romPath))
-        .catch(() => null);
+      const [romHeader, savedSteadyRepel] = await Promise.all([
+        this.#runtime.runPromise(inspectRomHeader(attempt.romPath)).catch(() => null),
+        this.#runDb((db) => db.getAttemptSteadyRepel(attempt.id)),
+      ]);
       const memoryProfile = detectMemoryProfile(romHeader);
 
       const traceRecorder = new DebugTraceRecorder(memoryProfile);
@@ -1294,6 +1297,7 @@ export class LockinService {
         romPath: attempt.romPath,
         restoreCheckpointPath: attempt.latestCheckpointPath,
         memoryProfile,
+        initialSteadyRepelMode: savedSteadyRepel,
         headlessMute,
         onStatusChange: (status) => {
           if (this.#activeSession !== session) return;
@@ -1320,6 +1324,11 @@ export class LockinService {
             this.#starterCandyPersistedAttempts.add(attempt.id);
           }
           await this.#autoBattleStyle.onCheckpointSaved(attempt.id, atMs);
+          if (session) {
+            const { enabled, pending } = session.status.steadyRepel;
+            const persistedMode = enabled ? "on" : pending ? "pending_clear" : "off";
+            await this.#runDb((db) => db.setAttemptSteadyRepel(attempt.id, persistedMode));
+          }
         },
         onRamSnapshot: (snapshot) => {
           if (!assembler || this.#activeSession !== session) return;
@@ -1541,6 +1550,19 @@ export class LockinService {
         this.#starterCandyFailedAttempts.delete(this.#activeAttemptId);
       }
       return this.#buildLiveBagState(bagAdapter, res.after);
+    });
+  }
+
+  setSteadyRepel(enabled: boolean): Promise<SteadyRepelStatus> {
+    return this.#serializeRamOp(async () => {
+      const session = this.#activeSession;
+      if (!session || session.status.state !== "connected") {
+        throw new Error("BizHawk session is not connected.");
+      }
+      if (!session.status.memoryProfile) {
+        throw new Error(`Steady Repel currently supports ${SUPPORTED_LIVE_GAMES_LABEL}.`);
+      }
+      return session.setSteadyRepel(enabled);
     });
   }
 
