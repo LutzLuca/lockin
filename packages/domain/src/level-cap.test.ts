@@ -1,14 +1,11 @@
 import { describe, expect, it } from "vitest";
-import {
-  LEVEL_CAP_RULE_ADJUSTED_HARDCORE,
-  LEVEL_CAP_RULE_OFF,
-  type DecodedPartyPokemon,
-} from "./core.ts";
+import type { DecodedPartyPokemon } from "./core.ts";
 import {
   evaluatePartyLevelCap,
   resolveLiveLevelCapView,
   type BossMilestoneDefinition,
 } from "./level-cap.ts";
+import { LEVEL_CAP_RULE_ADJUSTED_HARDCORE, LEVEL_CAP_RULE_OFF } from "./rules.ts";
 
 function makeMon(slot: number, name: string, level: number, isEgg = false): DecodedPartyPokemon {
   return {

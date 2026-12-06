@@ -1,5 +1,6 @@
 import {
   DEFAULT_ROOM_SETUP,
+  DEFAULT_RUN_RULES,
   type AttemptEventPayload,
   type LiveGameState,
   type MemberPresence,
@@ -7,23 +8,25 @@ import {
   type RoomLogEntry,
   type RoomMemberInfo,
   type RoomSummary,
+  type RunRules,
   type SoulLinkOverridePayload,
-  type SoulLinkRules,
 } from "@lockin/domain";
 import { describe, expect, it } from "vitest";
 import { LiveObservationDetector } from "./detector.ts";
 import { projectSoulLinkState } from "./soul-link-projector.ts";
 
-function makeRoom(
-  rules: SoulLinkRules = { sharedDupesClause: true, primaryTypeClause: false },
-): RoomSummary {
+function makeRules(overrides: Partial<RunRules> = {}): RunRules {
+  return { ...DEFAULT_RUN_RULES, ...overrides };
+}
+
+function makeRoom(rules: Partial<RunRules> = {}): RoomSummary {
   return {
     roomCode: "K7P9M-2XQ4V",
     name: "Platinum Link",
     hostMemberId: "alice",
     phase: "active",
     setup: DEFAULT_ROOM_SETUP,
-    rules,
+    rules: makeRules(rules),
     activeRunNumber: 1,
     nextRunVotes: [],
     createdAtMs: 1000,
@@ -176,9 +179,11 @@ function makeLiveStateWithParty(
     frame: 500,
     updatedAtMs: 5000,
     scene: inBattle ? "battle" : "overworld",
-    trainer: { tid: 12345, sid: 1, badges: 0, badgeCount: 0 },
+    trainer: { tid: 12345, sid: 1, badges: 0, badgeCount: 0, bossProgressMask: 0 },
     location: { mapHeaderId: 16, locationId: 16, name: "Route 201", settled: true },
     hasPokeballs: true,
+    e4HealingItemCount: null,
+    repelSteps: 0,
     party: party.map((m) => ({
       slot: m.slot,
       identityKey: m.instanceKey,
@@ -224,11 +229,14 @@ function makeLiveStateWithParty(
           outcome: "in_progress",
           rawOutcomeCode: 0,
           mapHeaderId: 16,
+          locationId: 16,
           locationName: "Route 201",
+          trainerId: 1,
           caughtBattlerIdx: 0,
           activeSlots: [0, 0, 0, 0],
           enemies: [],
           activeEnemyIndices: [],
+          seenEnemyIndices: [],
         }
       : null,
     warning: null,
@@ -275,6 +283,7 @@ function makeMemberPresence(
                 primaryTypeName: "Normal",
                 statusConditions: [],
               })),
+              overLevelCapInstanceKeys: [],
               updatedAtMs: 5000,
             }
           : null,
@@ -522,11 +531,14 @@ describe("projectSoulLinkState", () => {
       outcome: "in_progress" as const,
       rawOutcomeCode: 0,
       mapHeaderId: 17,
+      locationId: 17,
       locationName: "Route 202",
+      trainerId: 0,
       caughtBattlerIdx: 0,
       activeSlots: [0, 0, 0, 0],
       enemies: [starlyEnemy],
       activeEnemyIndices: [0],
+      seenEnemyIndices: [0],
     };
 
     const wildStarlyBattle: LiveGameState = {
@@ -566,7 +578,9 @@ describe("projectSoulLinkState", () => {
       outcome: "in_progress" as const,
       rawOutcomeCode: 0,
       mapHeaderId: 17,
+      locationId: 17,
       locationName: "Route 202",
+      trainerId: 0,
       caughtBattlerIdx: 0,
       activeSlots: [0, 0, 0, 0],
       enemies: [
@@ -583,6 +597,7 @@ describe("projectSoulLinkState", () => {
         },
       ],
       activeEnemyIndices: [0],
+      seenEnemyIndices: [0],
     };
     const wildBidoofBattle: LiveGameState = {
       ...baseState,
@@ -862,6 +877,7 @@ describe("projectSoulLinkState", () => {
             statusConditions: [],
           },
         ],
+        overLevelCapInstanceKeys: [],
         updatedAtMs: 5000,
       },
     };
@@ -1613,7 +1629,9 @@ describe("projectSoulLinkState", () => {
         outcome: "in_progress",
         rawOutcomeCode: 0,
         mapHeaderId: 9999,
+        locationId: 17,
         locationName: "Route 202",
+        trainerId: 0,
         caughtBattlerIdx: 0,
         activeSlots: [0, 0, 0, 0],
         enemies: [
@@ -1650,6 +1668,7 @@ describe("projectSoulLinkState", () => {
           },
         ],
         activeEnemyIndices: [0],
+        seenEnemyIndices: [0],
       },
     };
     const p2Proj = projectSoulLinkState({
@@ -1960,6 +1979,7 @@ describe("projectSoulLinkState", () => {
                 statusConditions: [],
               },
             ],
+            overLevelCapInstanceKeys: [],
             updatedAtMs: 5000,
           },
         },
@@ -2443,15 +2463,15 @@ describe("projectSoulLinkState", () => {
   });
 
   it("scopes retroactive rule edits to the active run and preserves offline catches under prior from_now rules", () => {
-    const baseRules = {
+    const baseRules = makeRules({
       sharedDupesClause: true,
       primaryTypeClause: false,
-      shinyClause: "route_alternative" as const,
-    };
-    const jokerRules = {
+      shinyClause: "route_alternative",
+    });
+    const jokerRules = makeRules({
       ...baseRules,
-      shinyClause: "joker" as const,
-    };
+      shinyClause: "joker",
+    });
     const room = makeRoom(jokerRules);
     const members: RoomMemberInfo[] = [
       { memberId: "alice", displayName: "Alice", joinedAtMs: 1000, leftAtMs: null },
@@ -2467,7 +2487,12 @@ describe("projectSoulLinkState", () => {
         serverSeq: 1,
         entryId: "sys:rules:init",
         receivedAtMs: 1000,
-        payload: { kind: "room_rules_updated", rules: baseRules, updatedByMemberId: "alice" },
+        payload: {
+          kind: "room_rules_updated",
+          rules: baseRules,
+          updatedByMemberId: "alice",
+          applyMode: "from_now",
+        },
       },
       makeAttemptLogEntry({
         serverSeq: 2,
@@ -2635,6 +2660,7 @@ describe("projectSoulLinkState", () => {
                   statusConditions: [],
                 },
               ],
+              overLevelCapInstanceKeys: [],
               updatedAtMs: 5000,
             },
           },
@@ -2653,16 +2679,16 @@ describe("projectSoulLinkState", () => {
 
   it("uses run-scoped resolvedRules for Primary Type Clause and deduplicates branch collisions by memberId", () => {
     // Room head rules have primaryTypeClause: true (enabled in Run 2), while Run 1 had it disabled.
-    const run1Rules = {
+    const run1Rules = makeRules({
       sharedDupesClause: true,
       primaryTypeClause: false,
-      dupesMode: "branch" as const,
-    };
-    const run2Rules = {
+      dupesMode: "branch",
+    });
+    const run2Rules = makeRules({
       sharedDupesClause: true,
       primaryTypeClause: true,
-      dupesMode: "branch" as const,
-    };
+      dupesMode: "branch",
+    });
     const room = makeRoom(run2Rules);
     // Both members intentionally share the exact same display name!
     const members: RoomMemberInfo[] = [
@@ -2679,7 +2705,12 @@ describe("projectSoulLinkState", () => {
         serverSeq: 1,
         entryId: "sys:r1-rules",
         receivedAtMs: 1000,
-        payload: { kind: "room_rules_updated", rules: run1Rules, updatedByMemberId: "alice" },
+        payload: {
+          kind: "room_rules_updated",
+          rules: run1Rules,
+          updatedByMemberId: "alice",
+          applyMode: "from_now",
+        },
       },
       makeAttemptLogEntry({
         serverSeq: 2,
@@ -2817,6 +2848,7 @@ describe("projectSoulLinkState", () => {
                   statusConditions: [],
                 },
               ],
+              overLevelCapInstanceKeys: [],
               updatedAtMs: 5000,
             },
           },

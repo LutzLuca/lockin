@@ -3,7 +3,7 @@ import { mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import type { SoulLinkRoomSnapshot } from "@lockin/domain";
+import { DEFAULT_RUN_RULES, type SoulLinkRoomSnapshot } from "@lockin/domain";
 import { describe, expect, it } from "vitest";
 import { LockinService } from "../service.ts";
 
@@ -282,7 +282,8 @@ describe("Two-player desktop LockinService Protocol v2 sync integration", () => 
       // 6. Alice toggles Primary-Type Party Clause -> Bob receives updated rule in real time.
       await alice.updateSyncRules({
         roomId: aliceRoom.roomId,
-        rules: { sharedDupesClause: true, primaryTypeClause: true },
+        rules: { ...DEFAULT_RUN_RULES, sharedDupesClause: true, primaryTypeClause: true },
+        applyMode: "from_now",
       });
       const bobSeesRule = await waitForRoomCondition(
         bob,

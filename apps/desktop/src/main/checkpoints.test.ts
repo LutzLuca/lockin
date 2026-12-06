@@ -1,8 +1,10 @@
-import type {
-  AttemptCheckpointRecord,
-  AttemptEventRecord,
-  LiveGameState,
-  LiveSessionStatus,
+import {
+  DEFAULT_SYNC_SERVER_URL,
+  type AttemptCheckpointRecord,
+  type AttemptEventRecord,
+  type LiveGameState,
+  type LiveSessionStatus,
+  type ToolSettings,
 } from "@lockin/domain";
 import { describe, expect, it } from "vitest";
 import {
@@ -52,6 +54,7 @@ function makeLiveState(overrides: Partial<LiveGameState> = {}): LiveGameState {
       sid: 54321,
       badges: 1,
       badgeCount: 1,
+      bossProgressMask: 0,
     },
     location: {
       mapHeaderId: 1,
@@ -65,6 +68,7 @@ function makeLiveState(overrides: Partial<LiveGameState> = {}): LiveGameState {
     currentBox: 0,
     boxedPokemon: [],
     battle: null,
+    e4HealingItemCount: null,
     repelSteps: 0,
     warning: null,
     ...overrides,
@@ -89,16 +93,36 @@ function makeCheckpoint(
   };
 }
 
+function makeSettings(overrides: Partial<ToolSettings> = {}): ToolSettings {
+  return {
+    bizhawkPath: null,
+    randomizerJarPath: null,
+    javaPath: "java",
+    syncServerUrl: DEFAULT_SYNC_SERVER_URL,
+    hideUnseenTrainerPokemon: true,
+    showStatusEffects: false,
+    showAbilitiesAndItems: false,
+    spriteStyle: "gen5-animated",
+    autoCheckpointEnabled: DEFAULT_AUTO_CHECKPOINT_POLICY.enabled,
+    autoCheckpointIntervalMinutes: DEFAULT_AUTO_CHECKPOINT_POLICY.intervalMinutes,
+    autoCheckpointOnMilestones: DEFAULT_AUTO_CHECKPOINT_POLICY.onMilestones,
+    autoCheckpointMaxCount: DEFAULT_AUTO_CHECKPOINT_POLICY.maxCount,
+    ...overrides,
+  };
+}
+
 describe("resolveAutoCheckpointPolicy", () => {
-  it("returns defaults and clamps out-of-range settings", () => {
-    expect(resolveAutoCheckpointPolicy(undefined)).toEqual(DEFAULT_AUTO_CHECKPOINT_POLICY);
+  it("maps settings and clamps out-of-range values", () => {
+    expect(resolveAutoCheckpointPolicy(makeSettings())).toEqual(DEFAULT_AUTO_CHECKPOINT_POLICY);
     expect(
-      resolveAutoCheckpointPolicy({
-        autoCheckpointEnabled: false,
-        autoCheckpointIntervalMinutes: 999,
-        autoCheckpointOnMilestones: false,
-        autoCheckpointMaxCount: 0,
-      }),
+      resolveAutoCheckpointPolicy(
+        makeSettings({
+          autoCheckpointEnabled: false,
+          autoCheckpointIntervalMinutes: 999,
+          autoCheckpointOnMilestones: false,
+          autoCheckpointMaxCount: 0,
+        }),
+      ),
     ).toEqual({
       enabled: false,
       intervalMinutes: 60,
@@ -380,6 +404,7 @@ describe("AutoCheckpointTracker", () => {
           sid: 54321,
           badges: 1,
           badgeCount: 1,
+          bossProgressMask: 0,
         },
       }),
       true,
@@ -410,6 +435,7 @@ describe("AutoCheckpointTracker", () => {
           sid: 54321,
           badges: 0,
           badgeCount: 0,
+          bossProgressMask: 0,
         },
       }),
       true,

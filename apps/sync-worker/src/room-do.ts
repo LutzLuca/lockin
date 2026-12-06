@@ -27,16 +27,16 @@ interface SocketAttachment {
   readonly authenticated: boolean;
   readonly memberId: string | null;
   readonly connectedAtMs: number;
-  readonly lobbyReadiness?: MemberLobbyReadiness | null;
-  readonly lobbyReadyRevision?: number | null;
+  readonly lobbyReadiness: MemberLobbyReadiness | null;
+  readonly lobbyReadyRevision: number | null;
 }
 
 const SocketAttachmentSchema = Schema.Struct({
   authenticated: Schema.Boolean,
   memberId: Schema.NullOr(Schema.String),
   connectedAtMs: Schema.Number,
-  lobbyReadiness: Schema.optionalKey(Schema.NullOr(MemberLobbyReadinessSchema)),
-  lobbyReadyRevision: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+  lobbyReadiness: Schema.NullOr(MemberLobbyReadinessSchema),
+  lobbyReadyRevision: Schema.NullOr(Schema.Number),
 });
 
 const decodeCreateRoomRequest = Schema.decodeUnknownSync(CreateRoomRequestSchema);
@@ -326,6 +326,8 @@ export class SoulLinkRoom extends DurableObject<unknown> {
         authenticated: false,
         memberId: null,
         connectedAtMs: nowMs,
+        lobbyReadiness: null,
+        lobbyReadyRevision: null,
       } satisfies SocketAttachment);
       await this.#scheduleUnauthSweepAlarm(nowMs + UNAUTH_SOCKET_TIMEOUT_MS);
 
@@ -442,6 +444,8 @@ export class SoulLinkRoom extends DurableObject<unknown> {
         authenticated: true,
         memberId: member.memberId,
         connectedAtMs: att?.connectedAtMs ?? nowMs,
+        lobbyReadiness: null,
+        lobbyReadyRevision: null,
       } satisfies SocketAttachment);
 
       const snapshot = this.#engine.getSnapshot();
@@ -822,7 +826,7 @@ export class SoulLinkRoom extends DurableObject<unknown> {
             entryId: message.entryId,
             memberId: senderMemberId,
             rules: message.rules,
-            ...(message.applyMode !== undefined ? { applyMode: message.applyMode } : {}),
+            applyMode: message.applyMode,
             nowMs,
           }),
         );

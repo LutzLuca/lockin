@@ -39,16 +39,14 @@ function formatTimestamp(ms: number): string {
 }
 
 function summarizeAutoPolicy(settings: ToolSettings): string {
-  const enabled = settings.autoCheckpointEnabled ?? true;
-  if (!enabled) return "Auto-checkpoints off";
-  const interval = settings.autoCheckpointIntervalMinutes ?? 5;
-  const milestones = settings.autoCheckpointOnMilestones ?? true;
-  const maxCount = settings.autoCheckpointMaxCount ?? 5;
+  if (!settings.autoCheckpointEnabled) return "Auto-checkpoints off";
   const triggers: string[] = [];
-  if (interval > 0) triggers.push(`every ${interval}m`);
-  if (milestones) triggers.push("milestones");
+  if (settings.autoCheckpointIntervalMinutes > 0) {
+    triggers.push(`every ${settings.autoCheckpointIntervalMinutes}m`);
+  }
+  if (settings.autoCheckpointOnMilestones) triggers.push("milestones");
   if (triggers.length === 0) return "Auto-checkpoints enabled (no triggers selected)";
-  return `Auto-checkpoints: ${triggers.join(" + ")} · keeping last ${maxCount}`;
+  return `Auto-checkpoints: ${triggers.join(" + ")} · keeping last ${settings.autoCheckpointMaxCount}`;
 }
 
 export function CheckpointBackupsPanel({

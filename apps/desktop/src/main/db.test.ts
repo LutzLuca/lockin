@@ -1,6 +1,6 @@
 import { SqliteClient } from "@effect/sql-sqlite-node";
 import { describe, expect, it } from "@effect/vitest";
-import { DEFAULT_RUN_RULES } from "@lockin/domain";
+import { DEFAULT_RUN_RULES, DEFAULT_SYNC_SERVER_URL } from "@lockin/domain";
 import { Effect, Exit, Layer } from "effect";
 import { LockinDb } from "./db.ts";
 
@@ -9,7 +9,7 @@ const TestDbLayer = LockinDb.layer.pipe(
 );
 
 describe("LockinDb (Effect SqlSchema)", () => {
-  it.effect("defaults display preferences for legacy settings rows", () =>
+  it.effect("returns defaults for unset keys in sparse settings table", () =>
     Effect.gen(function* () {
       const db = yield* LockinDb;
       const sql = yield* SqliteClient.SqliteClient;
@@ -56,6 +56,7 @@ describe("LockinDb (Effect SqlSchema)", () => {
           bizhawkPath: "C:\\BizHawk\\EmuHawk.exe",
           randomizerJarPath: "C:\\Tools\\PokeRandoZX.jar",
           javaPath: "java",
+          syncServerUrl: DEFAULT_SYNC_SERVER_URL,
           hideUnseenTrainerPokemon: false,
           showStatusEffects: true,
           showAbilitiesAndItems: true,
@@ -79,14 +80,13 @@ describe("LockinDb (Effect SqlSchema)", () => {
 
         expect(
           yield* db.saveToolSettings({
-            bizhawkPath: saved.bizhawkPath,
-            randomizerJarPath: saved.randomizerJarPath,
-            javaPath: saved.javaPath,
-            hideUnseenTrainerPokemon: false,
+            ...saved,
+            syncServerUrl: "",
             showStatusEffects: false,
-            spriteStyle: "game-native",
+            showAbilitiesAndItems: false,
           }),
         ).toMatchObject({
+          syncServerUrl: DEFAULT_SYNC_SERVER_URL,
           hideUnseenTrainerPokemon: false,
           showStatusEffects: false,
           showAbilitiesAndItems: false,
@@ -169,7 +169,16 @@ describe("LockinDb (Effect SqlSchema)", () => {
         );
         expect([a2.attemptNumber, a3.attemptNumber].toSorted((x, y) => x - y)).toEqual([2, 3]);
 
-        yield* db.updateAttemptCheckpoint("att-1", "C:\\Data\\ch-1\\att-1\\cp-1.state", now + 1000);
+        yield* db.recordAttemptCheckpoint({
+          id: "cp-1",
+          attemptId: "att-1",
+          kind: "manual",
+          reason: "manual",
+          label: "Manual",
+          filePath: "C:\\Data\\ch-1\\att-1\\cp-1.state",
+          fileSizeBytes: 123_456,
+          createdAtMs: now + 1000,
+        });
 
         const challenges = yield* db.listChallengesWithAttempts;
         expect(challenges).toHaveLength(1);
@@ -301,10 +310,9 @@ describe("LockinDb (Effect SqlSchema)", () => {
       }).pipe(Effect.provide(TestDbLayer)),
   );
 
-  it.effect("records, lists, restores, deletes, and backfills attempt checkpoints cleanly", () =>
+  it.effect("records, lists, restores, and deletes attempt checkpoints cleanly", () =>
     Effect.gen(function* () {
       const db = yield* LockinDb;
-      const sql = yield* SqliteClient.SqliteClient;
       yield* db.initSchema;
 
       const now = 1_700_000_000_000;
@@ -338,22 +346,24 @@ describe("LockinDb (Effect SqlSchema)", () => {
         },
       );
 
-      // Simulate a legacy attempt that had latest_checkpoint_path before attempt_checkpoints existed.
-      yield* sql`
-          UPDATE attempts
-          SET latest_checkpoint_path = 'C:/Data/ch-cp/att-1/checkpoints/cp-legacy.state',
-              latest_checkpoint_at_ms = ${now + 100}
-          WHERE id = 'att-cp'
-        `;
-      yield* db.initSchema;
-
-      const backfilled = yield* db.listAttemptCheckpoints("att-cp");
-      expect(backfilled).toHaveLength(1);
-      expect(backfilled[0]).toMatchObject({
-        id: "legacy-att-cp",
+      yield* db.recordAttemptCheckpoint({
+        id: "cp-manual-1",
+        attemptId: "att-cp",
         kind: "manual",
         reason: "manual",
-        filePath: "C:/Data/ch-cp/att-1/checkpoints/cp-legacy.state",
+        label: "Manual",
+        filePath: "C:/Data/ch-cp/att-1/checkpoints/cp-manual-1.state",
+        fileSizeBytes: 410_000,
+        createdAtMs: now + 100,
+      });
+
+      const initial = yield* db.listAttemptCheckpoints("att-cp");
+      expect(initial).toHaveLength(1);
+      expect(initial[0]).toMatchObject({
+        id: "cp-manual-1",
+        kind: "manual",
+        reason: "manual",
+        filePath: "C:/Data/ch-cp/att-1/checkpoints/cp-manual-1.state",
         isLatest: true,
       });
 
@@ -382,7 +392,7 @@ describe("LockinDb (Effect SqlSchema)", () => {
       expect(list.map((c) => [c.id, c.isLatest])).toEqual([
         ["cp-auto-2", true],
         ["cp-auto-1", false],
-        ["legacy-att-cp", false],
+        ["cp-manual-1", false],
       ]);
 
       // Restoring an older checkpoint flips isLatest cleanly.
@@ -396,24 +406,24 @@ describe("LockinDb (Effect SqlSchema)", () => {
       expect(afterRestore.map((c) => [c.id, c.isLatest])).toEqual([
         ["cp-auto-2", false],
         ["cp-auto-1", true],
-        ["legacy-att-cp", false],
+        ["cp-manual-1", false],
       ]);
 
       yield* db.deleteAttemptCheckpoints("att-cp", ["cp-auto-2"]);
       const afterDelete = yield* db.listAttemptCheckpoints("att-cp");
-      expect(afterDelete.map((c) => c.id)).toEqual(["cp-auto-1", "legacy-att-cp"]);
+      expect(afterDelete.map((c) => c.id)).toEqual(["cp-auto-1", "cp-manual-1"]);
 
       // Atomic delete of active checkpoint promotes the fallback pointer in the same transaction.
       yield* db.deleteAttemptCheckpointWithLatest({
         attemptId: "att-cp",
         checkpointId: "cp-auto-1",
         updateLatest: true,
-        nextLatestPath: "C:/Data/ch-cp/att-1/checkpoints/cp-legacy.state",
+        nextLatestPath: "C:/Data/ch-cp/att-1/checkpoints/cp-manual-1.state",
         nextLatestAtMs: now + 100,
         updatedAtMs: now + 1500,
       });
       const afterAtomicFallback = yield* db.listAttemptCheckpoints("att-cp");
-      expect(afterAtomicFallback.map((c) => [c.id, c.isLatest])).toEqual([["legacy-att-cp", true]]);
+      expect(afterAtomicFallback.map((c) => [c.id, c.isLatest])).toEqual([["cp-manual-1", true]]);
     }).pipe(Effect.provide(TestDbLayer)),
   );
 });

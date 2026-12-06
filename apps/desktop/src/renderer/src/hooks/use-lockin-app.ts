@@ -20,7 +20,6 @@ import {
   type SaveRulePresetInput,
   type SoulLinkOverridePayload,
   type SoulLinkRoomSnapshot,
-  type SoulLinkRules,
   type SpawnPokemonInput,
   type ToolSettings,
   type ToolStatus,
@@ -109,7 +108,7 @@ export function useLockinApp() {
       api.listSyncRooms(),
     ]);
     setSettings(s);
-    setSyncUrlDraft(s.syncServerUrl ?? DEFAULT_SYNC_SERVER_URL);
+    setSyncUrlDraft(s.syncServerUrl);
     setToolStatus(ts);
     setRomLibrary(roms);
     setChallenges(ch);
@@ -247,7 +246,7 @@ export function useLockinApp() {
     ]).then(([s, ts, roms, ch, presets, traceAvailable]) => {
       if (cancelled) return;
       setSettings(s);
-      setSyncUrlDraft(s.syncServerUrl ?? DEFAULT_SYNC_SERVER_URL);
+      setSyncUrlDraft(s.syncServerUrl);
       setToolStatus(ts);
       setRomLibrary(roms);
       setChallenges(ch);
@@ -807,7 +806,7 @@ export function useLockinApp() {
     async (input: {
       readonly challengeId: string;
       readonly rules: RunRules;
-      readonly applyMode?: RuleApplyMode;
+      readonly applyMode: RuleApplyMode;
       readonly attemptId?: string | null;
     }) => {
       if (!api) return false;
@@ -916,7 +915,7 @@ export function useLockinApp() {
   );
 
   const handleUpdateSyncRules = useCallback(
-    (roomId: string, rules: SoulLinkRules, applyMode: RuleApplyMode) => {
+    (roomId: string, rules: RunRules, applyMode: RuleApplyMode) => {
       if (!api) return Promise.resolve(false);
       return runAction("Updating Soul Link rules...", async () => {
         await api.updateSyncRules({ roomId, rules, applyMode });

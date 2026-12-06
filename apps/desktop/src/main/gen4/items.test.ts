@@ -43,6 +43,7 @@ function makeStubProfile(): PlatinumRomProfile {
   moves[89] = "Erdbeben";
   const tmHmMoves = Array.from({ length: 100 }, (_, i) => (i === 0 ? 89 : i === 92 ? 15 : 1));
   return {
+    profileId: "cpud_rev0",
     gameCode: "CPUD",
     revision: 0,
     saveDataPointer: 0x021c0934,
@@ -51,11 +52,18 @@ function makeStubProfile(): PlatinumRomProfile {
     abilities: [],
     items,
     moves,
+    movePps: [],
     tmHmMoves,
     locations: [],
     specialLocations: [],
     eventLocations: [],
     speciesPrimaryTypes: [],
+    speciesBaseStats: [],
+    speciesGrowthRates: [],
+    speciesAbilities: [],
+    speciesGenderRatios: [],
+    speciesBaseFriendship: [],
+    trainerMaxLevels: [],
   };
 }
 

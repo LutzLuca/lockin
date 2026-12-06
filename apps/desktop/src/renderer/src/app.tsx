@@ -503,8 +503,8 @@ export function App() {
               linkedDeadLabelsByInstance={linkedDeadLabelsByInstance}
               partyMismatchesByInstance={partyMismatchesByInstance}
               partyLinkWarnings={partyLinkWarnings}
-              hideUnseenTrainerPokemon={settings.hideUnseenTrainerPokemon ?? true}
-              spriteStyle={settings.spriteStyle ?? "gen5-animated"}
+              hideUnseenTrainerPokemon={settings.hideUnseenTrainerPokemon}
+              spriteStyle={settings.spriteStyle}
               gameId={challenges.find((c) => c.id === session.challengeId)?.gameId ?? null}
             />
             {bagDrawerOpen && session.memoryProfile && (
@@ -746,7 +746,7 @@ export function App() {
             <input
               type="checkbox"
               disabled={Boolean(busy)}
-              checked={settings.hideUnseenTrainerPokemon ?? true}
+              checked={settings.hideUnseenTrainerPokemon}
               onChange={(e) =>
                 void handleSaveSettingsPatch("Saving battle overlay preference...", {
                   hideUnseenTrainerPokemon: e.target.checked,
@@ -763,7 +763,7 @@ export function App() {
             <select
               id="sprite-style-select"
               disabled={Boolean(busy)}
-              value={settings.spriteStyle ?? "gen5-animated"}
+              value={settings.spriteStyle}
               onChange={(e) => {
                 const value = e.target.value;
                 const nextStyle: SpriteStyle =
@@ -789,7 +789,7 @@ export function App() {
                 <input
                   type="checkbox"
                   disabled={Boolean(busy)}
-                  checked={settings.autoCheckpointEnabled ?? true}
+                  checked={settings.autoCheckpointEnabled}
                   onChange={(e) =>
                     void handleSaveSettingsPatch("Saving auto-checkpoint preference...", {
                       autoCheckpointEnabled: e.target.checked,
@@ -802,7 +802,7 @@ export function App() {
                 Manual checkpoints are always kept separate and never auto-deleted
               </span>
             </div>
-            {(settings.autoCheckpointEnabled ?? true) && (
+            {settings.autoCheckpointEnabled && (
               <div className="mt-2.5 flex flex-wrap items-center gap-3 border-t border-slate-800/80 pt-2.5">
                 <div className="flex items-center gap-1.5">
                   <label htmlFor="auto-cp-interval-select" className="text-slate-400">
@@ -811,7 +811,7 @@ export function App() {
                   <select
                     id="auto-cp-interval-select"
                     disabled={Boolean(busy)}
-                    value={settings.autoCheckpointIntervalMinutes ?? 5}
+                    value={settings.autoCheckpointIntervalMinutes}
                     onChange={(e) => {
                       const minutes = Number.parseInt(e.target.value, 10);
                       void handleSaveSettingsPatch("Saving auto-checkpoint interval...", {
@@ -831,7 +831,7 @@ export function App() {
                   <input
                     type="checkbox"
                     disabled={Boolean(busy)}
-                    checked={settings.autoCheckpointOnMilestones ?? true}
+                    checked={settings.autoCheckpointOnMilestones}
                     onChange={(e) =>
                       void handleSaveSettingsPatch("Saving milestone auto-checkpoint setting...", {
                         autoCheckpointOnMilestones: e.target.checked,
@@ -847,7 +847,7 @@ export function App() {
                   <select
                     id="auto-cp-max-select"
                     disabled={Boolean(busy)}
-                    value={settings.autoCheckpointMaxCount ?? 5}
+                    value={settings.autoCheckpointMaxCount}
                     onChange={(e) => {
                       const count = Number.parseInt(e.target.value, 10);
                       void handleSaveSettingsPatch("Saving backup retention limit...", {

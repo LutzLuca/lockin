@@ -12,17 +12,13 @@ import {
   type SoulLinkPokemonEffectiveStatus,
 } from "./core.ts";
 import {
-  DEFAULT_RUN_RULES,
-  DupesModeSchema,
-  InBattleItemsRuleSchema,
-  LevelCapRuleSchema,
-  LevelCapScopeSchema,
   NonEmptyStringSchema,
   RuleApplyModeSchema,
-  ShinyClauseSchema,
+  RunRulesSchema,
+  type RunRules,
 } from "./rules.ts";
 
-export const SYNC_PROTOCOL_VERSION = 3 as const;
+export const SYNC_PROTOCOL_VERSION = 4 as const;
 export const DEFAULT_SYNC_SERVER_URL = "http://127.0.0.1:8787";
 export const MAX_ROOM_MEMBERS = 8;
 export const MAX_PUSH_EVENTS_PER_BATCH = 100;
@@ -41,45 +37,6 @@ const BoundedNameSchema = NonEmptyStringSchema.check(Schema.isMaxLength(80));
 const BoundedTokenSchema = Schema.String.check(Schema.isMinLength(16), Schema.isMaxLength(256));
 const BoundedShortStringSchema = Schema.String.check(Schema.isMaxLength(160));
 const BoundedReasonSchema = Schema.String.check(Schema.isMaxLength(240));
-
-export const SoulLinkRulesSchema = Schema.Struct({
-  sharedDupesClause: Schema.Boolean,
-  primaryTypeClause: Schema.Boolean,
-  dupesMode: Schema.optionalKey(DupesModeSchema),
-  maxEncounterAttempts: Schema.optionalKey(
-    Schema.NullOr(
-      Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(99)),
-    ),
-  ),
-  failedEncounterExcludesSpecies: Schema.optionalKey(Schema.Boolean),
-  exemptSpecialFromDupes: Schema.optionalKey(Schema.Boolean),
-  maxFossils: Schema.optionalKey(
-    Schema.NullOr(
-      Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(20)),
-    ),
-  ),
-  shinyClause: Schema.optionalKey(ShinyClauseSchema),
-  starterRareCandies: Schema.optionalKey(Schema.Boolean),
-  levelCapRule: Schema.optionalKey(LevelCapRuleSchema),
-  levelCapScope: Schema.optionalKey(LevelCapScopeSchema),
-  battleStyleSet: Schema.optionalKey(Schema.Boolean),
-  inBattleItems: Schema.optionalKey(InBattleItemsRuleSchema),
-  eliteFourOutOfBattleItemCap: Schema.optionalKey(
-    Schema.NullOr(
-      Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(99)),
-    ),
-  ),
-  maxLegendariesInParty: Schema.optionalKey(
-    Schema.NullOr(
-      Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(6)),
-    ),
-  ),
-});
-export type SoulLinkRules = Schema.Schema.Type<typeof SoulLinkRulesSchema>;
-
-export const DEFAULT_SOUL_LINK_RULES: SoulLinkRules = {
-  ...DEFAULT_RUN_RULES,
-};
 
 export const RoomMemberInfoSchema = Schema.Struct({
   memberId: BoundedIdSchema,
@@ -133,7 +90,7 @@ export const RoomSummarySchema = Schema.Struct({
   hostMemberId: BoundedIdSchema,
   phase: RoomPhaseSchema,
   setup: RoomSetupSchema,
-  rules: SoulLinkRulesSchema,
+  rules: RunRulesSchema,
   activeRunNumber: NonNegIntSchema,
   nextRunVotes: Schema.Array(BoundedIdSchema).check(Schema.isMaxLength(MAX_ROOM_MEMBERS)),
   createdAtMs: FiniteNumberSchema,
@@ -194,9 +151,9 @@ export const RoomLogPayloadSchema = Schema.Union([
   }),
   Schema.Struct({
     kind: Schema.Literal("room_rules_updated"),
-    rules: SoulLinkRulesSchema,
+    rules: RunRulesSchema,
     updatedByMemberId: BoundedIdSchema,
-    applyMode: Schema.optionalKey(RuleApplyModeSchema),
+    applyMode: RuleApplyModeSchema,
   }),
   Schema.Struct({
     kind: Schema.Literal("attempt_event"),
@@ -273,9 +230,7 @@ export const MemberTelemetrySchema = Schema.Struct({
   badgeCount: Schema.NullOr(NonNegIntSchema),
   battle: Schema.NullOr(PresenceBattleSummarySchema),
   party: Schema.Array(PresencePartyMonSchema).check(Schema.isMaxLength(6)),
-  overLevelCapInstanceKeys: Schema.optionalKey(
-    Schema.Array(BoundedShortStringSchema).check(Schema.isMaxLength(6)),
-  ),
+  overLevelCapInstanceKeys: Schema.Array(BoundedShortStringSchema).check(Schema.isMaxLength(6)),
   updatedAtMs: FiniteNumberSchema,
 });
 export type MemberTelemetry = Schema.Schema.Type<typeof MemberTelemetrySchema>;
@@ -319,7 +274,7 @@ export const CreateRoomRequestSchema = Schema.Struct({
   displayName: BoundedNameSchema,
   memberId: BoundedIdSchema,
   memberToken: BoundedTokenSchema,
-  rules: Schema.optionalKey(SoulLinkRulesSchema),
+  rules: Schema.optionalKey(RunRulesSchema),
 });
 export type CreateRoomRequest = Schema.Schema.Type<typeof CreateRoomRequestSchema>;
 
@@ -387,7 +342,7 @@ export const SyncClientMessageSchema = Schema.Union([
     gameLabel: Schema.NullOr(BoundedNameSchema),
     preferredRomSha256: Schema.NullOr(BoundedShortStringSchema),
     preset: Schema.NullOr(RoomPresetPayloadSchema),
-    rules: Schema.optionalKey(SoulLinkRulesSchema),
+    rules: Schema.optionalKey(RunRulesSchema),
   }),
   Schema.Struct({
     type: Schema.Literal("promote_room"),
@@ -408,8 +363,8 @@ export const SyncClientMessageSchema = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("update_rules"),
     entryId: BoundedIdSchema,
-    rules: SoulLinkRulesSchema,
-    applyMode: Schema.optionalKey(RuleApplyModeSchema),
+    rules: RunRulesSchema,
+    applyMode: RuleApplyModeSchema,
   }),
   Schema.Struct({
     type: Schema.Literal("apply_link_override"),
@@ -555,7 +510,7 @@ export interface SoulLinkGroupMemberSlot {
   readonly pokemonId: string | null;
   readonly displayNameMon: string | null;
   readonly speciesName: string | null;
-  readonly speciesId?: number | null;
+  readonly speciesId: number | null;
   readonly isShiny: boolean;
   readonly status: SoulLinkPokemonEffectiveStatus | "empty" | "failed";
   readonly inParty?: boolean;
@@ -574,7 +529,7 @@ export interface SoulLinkGroupView {
   readonly slotKey: string | null;
   readonly areaKey: string | null;
   readonly status: SoulLinkGroupStatus;
-  readonly partyStatus?: SoulLinkGroupPartyStatus;
+  readonly partyStatus: SoulLinkGroupPartyStatus;
   readonly statusOverride: "active" | "broken" | "ignored" | null;
   readonly overridden: boolean;
   readonly overrideReason: string | null;
@@ -632,7 +587,7 @@ export interface SoulLinkProjectedState {
   readonly roomCode: string;
   readonly roomName: string;
   readonly runNumber: number;
-  readonly rules: SoulLinkRules;
+  readonly rules: RunRules;
   readonly appliedServerSeq: number;
   readonly localMemberId: string;
   readonly members: readonly SoulLinkMemberProjection[];
@@ -642,7 +597,7 @@ export interface SoulLinkProjectedState {
   readonly activeDeathEventIds: readonly string[];
   readonly warnings: readonly SoulLinkWarning[];
   readonly primaryTypeCoveragePartial: boolean;
-  readonly partyLinkCoveragePartial?: boolean;
+  readonly partyLinkCoveragePartial: boolean;
 }
 
 export interface MemberDeathAttribution {
@@ -703,7 +658,7 @@ export interface SoulLinkRoomSnapshot {
 export const CreateSyncRoomInputSchema = Schema.Struct({
   roomName: BoundedNameSchema,
   displayName: BoundedNameSchema,
-  rules: Schema.optionalKey(SoulLinkRulesSchema),
+  rules: Schema.optionalKey(RunRulesSchema),
   serverUrl: Schema.optionalKey(Schema.String),
 });
 export type CreateSyncRoomInput = Schema.Schema.Type<typeof CreateSyncRoomInputSchema>;
@@ -728,7 +683,7 @@ export const UpdateRoomSetupInputSchema = Schema.Struct({
   gameLabel: Schema.optionalKey(Schema.NullOr(BoundedNameSchema)),
   preferredRomSha256: Schema.optionalKey(Schema.NullOr(BoundedShortStringSchema)),
   presetPath: Schema.optionalKey(Schema.NullOr(NonEmptyStringSchema)),
-  rules: Schema.optionalKey(SoulLinkRulesSchema),
+  rules: Schema.optionalKey(RunRulesSchema),
 });
 export type UpdateRoomSetupInput = Schema.Schema.Type<typeof UpdateRoomSetupInputSchema>;
 
@@ -760,8 +715,8 @@ export type RetryRoomProvisioningInput = Schema.Schema.Type<
 
 export const UpdateSyncRulesInputSchema = Schema.Struct({
   roomId: BoundedIdSchema,
-  rules: SoulLinkRulesSchema,
-  applyMode: Schema.optionalKey(RuleApplyModeSchema),
+  rules: RunRulesSchema,
+  applyMode: RuleApplyModeSchema,
 });
 export type UpdateSyncRulesInput = Schema.Schema.Type<typeof UpdateSyncRulesInputSchema>;
 

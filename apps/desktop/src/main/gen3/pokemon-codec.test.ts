@@ -101,6 +101,7 @@ function makeProfile(): FireRedRomProfile {
     tmHmMoves: Array.from({ length: 58 }, () => 1),
     locations: Array.from({ length: 0xc5 }, () => ""),
     mapLocations: {},
+    trainerMaxLevels: [],
   };
 }
 

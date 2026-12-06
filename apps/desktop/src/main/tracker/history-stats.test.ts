@@ -1,7 +1,6 @@
 import {
   DEFAULT_RUN_RULES,
   DEFAULT_ROOM_SETUP,
-  DEFAULT_SOUL_LINK_RULES,
   type AttemptEventRecord,
   type AttemptRecord,
   type LiveGameState,
@@ -29,7 +28,7 @@ function makeLiveState(overrides: Partial<LiveGameState> = {}): LiveGameState {
     frame: 100,
     updatedAtMs: 1_000,
     scene: "overworld",
-    trainer: { tid: 12345, sid: 1, badges: 0, badgeCount: 0 },
+    trainer: { tid: 12345, sid: 1, badges: 0, badgeCount: 0, bossProgressMask: 0 },
     location: { mapHeaderId: 3, locationId: 10, name: "Route 201", settled: true },
     hasPokeballs: true,
     party: [],
@@ -37,6 +36,8 @@ function makeLiveState(overrides: Partial<LiveGameState> = {}): LiveGameState {
     currentBox: 0,
     boxedPokemon: [],
     battle: null,
+    e4HealingItemCount: null,
+    repelSteps: 0,
     warning: null,
     ...overrides,
   };
@@ -49,7 +50,7 @@ function makeRoomSummary(activeRunNumber: number): RoomSummary {
     hostMemberId: "m-alice",
     phase: "active",
     setup: DEFAULT_ROOM_SETUP,
-    rules: DEFAULT_SOUL_LINK_RULES,
+    rules: DEFAULT_RUN_RULES,
     activeRunNumber,
     nextRunVotes: [],
     createdAtMs: 1_000,
@@ -136,7 +137,7 @@ describe("Attempt History & Death Attribution Stats", () => {
 
     const first = detector.observe(
       makeLiveState({
-        trainer: { tid: 1, sid: 1, badges: 0, badgeCount: 0 },
+        trainer: { tid: 1, sid: 1, badges: 0, badgeCount: 0, bossProgressMask: 0 },
       }),
     );
     expect(first.some((e) => e.payload.type === "badges_updated")).toBe(false);
@@ -144,7 +145,7 @@ describe("Attempt History & Death Attribution Stats", () => {
     const badge1 = detector.observe(
       makeLiveState({
         frame: 200,
-        trainer: { tid: 1, sid: 1, badges: 0x01, badgeCount: 1 },
+        trainer: { tid: 1, sid: 1, badges: 0x01, badgeCount: 1, bossProgressMask: 0 },
       }),
     );
     const badgeEvent1 = badge1.find((e) => e.payload.type === "badges_updated");
@@ -160,7 +161,7 @@ describe("Attempt History & Death Attribution Stats", () => {
     const sameBadge = detector.observe(
       makeLiveState({
         frame: 260,
-        trainer: { tid: 1, sid: 1, badges: 0x01, badgeCount: 1 },
+        trainer: { tid: 1, sid: 1, badges: 0x01, badgeCount: 1, bossProgressMask: 0 },
       }),
     );
     expect(sameBadge.some((e) => e.payload.type === "badges_updated")).toBe(false);
@@ -168,7 +169,7 @@ describe("Attempt History & Death Attribution Stats", () => {
     const badge3 = detector.observe(
       makeLiveState({
         frame: 400,
-        trainer: { tid: 1, sid: 1, badges: 0x07, badgeCount: 3 },
+        trainer: { tid: 1, sid: 1, badges: 0x07, badgeCount: 3, bossProgressMask: 0 },
       }),
     );
     const badgeEvent3 = badge3.find((e) => e.payload.type === "badges_updated");
@@ -183,6 +184,8 @@ describe("Attempt History & Death Attribution Stats", () => {
       source: "auto",
       epoch: ev.epoch,
       frame: ev.frame,
+      observedServerSeq: 0,
+      observedRoomKey: null,
       createdAtMs: ev.createdAtMs,
       payload: ev.payload,
     }));
@@ -431,6 +434,7 @@ describe("Attempt History & Death Attribution Stats", () => {
         badgeCount: 6,
         battle: null,
         party: [],
+        overLevelCapInstanceKeys: [],
         updatedAtMs: 1_500,
       },
     });

@@ -304,7 +304,6 @@ local function sendRegionData(reqId, regionName, dataBin, regionHash, auxKey, ca
 end
 
 local function sendRegionError(reqId, regionName, message, code)
-  local codeField = code and (',"code":"' .. escapeJson(code) .. '"') or ""
   sendJson(
     '{"type":"region_error","reqId":"'
       .. escapeJson(reqId)
@@ -312,9 +311,9 @@ local function sendRegionError(reqId, regionName, message, code)
       .. escapeJson(regionName or "")
       .. '","message":"'
       .. escapeJson(message)
-      .. '"'
-      .. codeField
-      .. "}"
+      .. '","code":"'
+      .. escapeJson(code)
+      .. '"}'
   )
 end
 
@@ -635,22 +634,12 @@ local function parseTimedCheckpointArgs(argStr)
   if reqId and deadlineStr and target then
     return reqId, tonumber(deadlineStr), target
   end
-  return nil, nil, argStr
+  return nil, nil, nil
 end
 
 local function isDeadlineExpired(deadlineSec)
-  if not deadlineSec then
-    return false
-  end
   local ok, nowSec = pcall(os.time)
   return ok and type(nowSec) == "number" and nowSec > deadlineSec
-end
-
-local function reqIdField(reqId)
-  if reqId then
-    return ',"reqId":"' .. escapeJson(reqId) .. '"'
-  end
-  return ""
 end
 
 local function handleCommand(raw)
@@ -664,13 +653,17 @@ local function handleCommand(raw)
 
   if line:sub(1, 5) == "SAVE:" then
     local reqId, deadlineSec, target = parseTimedCheckpointArgs(line:sub(6))
+    if not reqId or not deadlineSec or not target then
+      sendJson('{"type":"error","message":"Malformed SAVE command."}')
+      return
+    end
     if isDeadlineExpired(deadlineSec) then
       sendJson(
         '{"type":"checkpoint_failed","path":"'
           .. escapeJson(target)
-          .. '","message":"Checkpoint save request expired before BizHawk executed it"'
-          .. reqIdField(reqId)
-          .. "}"
+          .. '","message":"Checkpoint save request expired before BizHawk executed it","reqId":"'
+          .. escapeJson(reqId)
+          .. '"}'
       )
       return
     end
@@ -688,8 +681,9 @@ local function handleCommand(raw)
           .. escapeJson(target)
           .. '","frame":'
           .. tostring(emu.framecount())
-          .. reqIdField(reqId)
-          .. "}"
+          .. ',"reqId":"'
+          .. escapeJson(reqId)
+          .. '"}'
       )
     else
       local msg = ok and "BizHawk savestate.save returned false" or tostring(result)
@@ -698,20 +692,24 @@ local function handleCommand(raw)
           .. escapeJson(target)
           .. '","message":"'
           .. escapeJson(msg)
-          .. '"'
-          .. reqIdField(reqId)
-          .. "}"
+          .. '","reqId":"'
+          .. escapeJson(reqId)
+          .. '"}'
       )
     end
   elseif line:sub(1, 5) == "LOAD:" then
     local reqId, deadlineSec, target = parseTimedCheckpointArgs(line:sub(6))
+    if not reqId or not deadlineSec or not target then
+      sendJson('{"type":"error","message":"Malformed LOAD command."}')
+      return
+    end
     if isDeadlineExpired(deadlineSec) then
       sendJson(
         '{"type":"checkpoint_restore_failed","path":"'
           .. escapeJson(target)
-          .. '","message":"Checkpoint load request expired before BizHawk executed it"'
-          .. reqIdField(reqId)
-          .. "}"
+          .. '","message":"Checkpoint load request expired before BizHawk executed it","reqId":"'
+          .. escapeJson(reqId)
+          .. '"}'
       )
       return
     end
@@ -735,8 +733,9 @@ local function handleCommand(raw)
           .. escapeJson(target)
           .. '","frame":'
           .. tostring(loadedFrame)
-          .. reqIdField(reqId)
-          .. "}"
+          .. ',"reqId":"'
+          .. escapeJson(reqId)
+          .. '"}'
       )
     else
       local msg = ok and "BizHawk savestate.load returned false (missing or incompatible checkpoint)" or tostring(result)
@@ -745,9 +744,9 @@ local function handleCommand(raw)
           .. escapeJson(target)
           .. '","message":"'
           .. escapeJson(msg)
-          .. '"'
-          .. reqIdField(reqId)
-          .. "}"
+          .. '","reqId":"'
+          .. escapeJson(reqId)
+          .. '"}'
       )
     end
   elseif line:sub(1, 12) == "READ_REGION:" then
@@ -832,7 +831,7 @@ event.onframeend(function()
           .. escapeJson(restorePath)
           .. '","frame":'
           .. tostring(frame)
-          .. "}"
+          .. ',"reqId":null}'
       )
     else
       local msg = ok and "BizHawk savestate.load returned false (missing or incompatible checkpoint)" or tostring(result)
@@ -841,7 +840,7 @@ event.onframeend(function()
           .. escapeJson(restorePath)
           .. '","message":"'
           .. escapeJson(msg)
-          .. '"}'
+          .. '","reqId":null}'
       )
     end
   end

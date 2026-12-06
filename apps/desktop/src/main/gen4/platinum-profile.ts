@@ -8,7 +8,7 @@ export class PlatinumProfileError extends Data.TaggedError("PlatinumProfileError
 }> {}
 
 export interface PlatinumRomProfile {
-  readonly profileId?: "cpud_rev0";
+  readonly profileId: "cpud_rev0";
   readonly gameCode: "CPUD";
   readonly revision: 0;
   readonly saveDataPointer: number;
@@ -17,25 +17,18 @@ export interface PlatinumRomProfile {
   readonly abilities: readonly string[];
   readonly items: readonly string[];
   readonly moves: readonly string[];
-  readonly movePps?: readonly number[];
+  readonly movePps: readonly number[];
   readonly tmHmMoves: readonly number[];
   readonly locations: readonly string[];
   readonly specialLocations: readonly string[];
   readonly eventLocations: readonly string[];
   readonly speciesPrimaryTypes: readonly number[];
-  readonly speciesBaseStats?: readonly (readonly [
-    number,
-    number,
-    number,
-    number,
-    number,
-    number,
-  ])[];
-  readonly speciesGrowthRates?: readonly number[];
-  readonly speciesAbilities?: readonly (readonly [number, number])[];
-  readonly speciesGenderRatios?: readonly number[];
-  readonly speciesBaseFriendship?: readonly number[];
-  readonly trainerMaxLevels?: readonly number[];
+  readonly speciesBaseStats: readonly (readonly [number, number, number, number, number, number])[];
+  readonly speciesGrowthRates: readonly number[];
+  readonly speciesAbilities: readonly (readonly [number, number])[];
+  readonly speciesGenderRatios: readonly number[];
+  readonly speciesBaseFriendship: readonly number[];
+  readonly trainerMaxLevels: readonly number[];
 }
 
 export function decodeGen4RomMessageText(bytes: Uint8Array): string {

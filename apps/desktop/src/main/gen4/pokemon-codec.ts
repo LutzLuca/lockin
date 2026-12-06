@@ -128,18 +128,18 @@ function getSpeciesBaseStats(
   profile: PlatinumRomProfile | null,
 ): BaseStatTuple {
   const personalIdx = getPlatinumPersonalIndex(speciesId, form);
-  const stats = profile?.speciesBaseStats?.[personalIdx] ?? profile?.speciesBaseStats?.[speciesId];
+  const stats = profile?.speciesBaseStats[personalIdx] ?? profile?.speciesBaseStats[speciesId];
   if (stats && stats[0] > 0) return stats;
   return DEFAULT_FALLBACK_BASE_STATS;
 }
 
 function getSpeciesGrowthRate(speciesId: number, profile: PlatinumRomProfile | null): number {
-  return profile?.speciesGrowthRates?.[speciesId] ?? 0;
+  return profile?.speciesGrowthRates[speciesId] ?? 0;
 }
 
 function getMoveBasePp(moveId: number, profile: PlatinumRomProfile | null): number {
   if (moveId <= 0) return 0;
-  const romPp = profile?.movePps?.[moveId];
+  const romPp = profile?.movePps[moveId];
   return romPp !== undefined && romPp > 0 ? romPp : DEFAULT_FALLBACK_MOVE_PP;
 }
 
@@ -173,7 +173,7 @@ function computeGen4GenderBits(
   speciesId: number,
   profile: PlatinumRomProfile | null,
 ): number {
-  const ratio = profile?.speciesGenderRatios?.[speciesId];
+  const ratio = profile?.speciesGenderRatios[speciesId];
   if (ratio === undefined) return 0; // male fallback
   if (ratio === 0x00) return 0; // always male
   if (ratio === 0xfe) return 1; // always female
@@ -231,7 +231,7 @@ export function encodeGen4BoxedPokemon(params: {
 
   const moves = normalizeMoves(input.moves, PLATINUM_MAX_MOVE, true);
   const natureId = input.natureId ?? 0;
-  const abilityPair = profile?.speciesAbilities?.[input.speciesId];
+  const abilityPair = profile?.speciesAbilities[input.speciesId];
   const requestedSlot: 0 | 1 = input.abilitySlot === 1 && abilityPair && abilityPair[1] > 0 ? 1 : 0;
   const abilityId = abilityPair
     ? requestedSlot === 1 && abilityPair[1] > 0
@@ -265,7 +265,7 @@ export function encodeGen4BoxedPokemon(params: {
     expForLevel(getSpeciesGrowthRate(input.speciesId, profile), input.level),
     true,
   );
-  blockA[0x0c] = profile?.speciesBaseFriendship?.[input.speciesId] ?? 70;
+  blockA[0x0c] = profile?.speciesBaseFriendship[input.speciesId] ?? 70;
   blockA[0x0d] = abilityId;
   blockA[0x0e] = 0; // markings
   blockA[0x0f] = GEN4_LANGUAGE_GERMAN;
@@ -759,7 +759,7 @@ export function buildPlatinumSpeciesCatalog(
   const entries: PokemonCatalogSpecies[] = [];
   for (let speciesId = 1; speciesId <= PLATINUM_MAX_SPECIES; speciesId++) {
     const name = profile?.speciesNames[speciesId]?.trim() || `Species #${speciesId}`;
-    const pair = profile?.speciesAbilities?.[speciesId];
+    const pair = profile?.speciesAbilities[speciesId];
     const ab0 = pair && pair[0] > 0 ? (profile.abilities[pair[0]] ?? null) : null;
     const ab1 =
       pair && pair[1] > 0 && pair[1] !== pair[0] ? (profile.abilities[pair[1]] ?? null) : null;

@@ -1,6 +1,5 @@
 import {
   DEFAULT_RUN_RULES,
-  DEFAULT_SOUL_LINK_RULES,
   DEFAULT_SYNC_SERVER_URL,
   LEVEL_CAP_RULE_ADJUSTED_HARDCORE,
   type ApplyBagEditsInput,
@@ -343,6 +342,7 @@ function buildLiveGameState(
       boxedPokemon: buildBoxedPokemon(),
       battle: null,
       e4HealingItemCount: null,
+      repelSteps: 0,
       warning: null,
     };
   }
@@ -458,6 +458,7 @@ function buildLiveGameState(
         playerItemsUsed: 0,
       },
       e4HealingItemCount: null,
+      repelSteps: 0,
       warning: null,
     };
   }
@@ -528,6 +529,7 @@ function buildLiveGameState(
         playerItemsUsed: 0,
       },
       e4HealingItemCount: null,
+      repelSteps: 0,
       warning: "Single-frame RAM tear skipped while fast-forwarding (recovered automatically).",
     };
   }
@@ -627,6 +629,7 @@ function buildLiveGameState(
       playerItemsUsed: 0,
     },
     e4HealingItemCount: null,
+    repelSteps: 0,
     warning: null,
   };
 }
@@ -908,6 +911,8 @@ function buildTrackerView(
       { areaKey: "loc:65", areaName: "Wayward Cave" },
     ],
     excludedFamilyRootIds: [390, 396, 403, 418, 406, 436, 399, 443],
+    lockedBranchKeys: [],
+    occupiedSharedBaseRoots: [],
     wipes: [],
     warnings: isWarnings
       ? [
@@ -953,6 +958,7 @@ function buildTrackerView(
     e4ItemsUsed: 0,
     e4GauntletActive: false,
     fossilsClaimed: 0,
+    badgesReached: isDouble ? 2 : 1,
     linkedStatusByPokemonId: {
       "mon-1": "alive",
       "mon-2": "alive",
@@ -1067,7 +1073,7 @@ function buildActiveRoomSnapshot(
       roomCode: "PLTM-4829",
       roomName: "Platinum Chaos Link",
       runNumber: 3,
-      rules: DEFAULT_SOUL_LINK_RULES,
+      rules: DEFAULT_RUN_RULES,
       appliedServerSeq: 84,
       localMemberId: "member-luca",
       members: [
@@ -1640,7 +1646,7 @@ function buildLobbyRoomSnapshot(): SoulLinkRoomSnapshot {
       roomCode: "LINK-7391",
       roomName: "Weekend Platinum Link",
       runNumber: 0,
-      rules: DEFAULT_SOUL_LINK_RULES,
+      rules: DEFAULT_RUN_RULES,
       appliedServerSeq: 4,
       localMemberId: "member-luca",
       members: [
@@ -1697,6 +1703,7 @@ function buildLobbyRoomSnapshot(): SoulLinkRoomSnapshot {
       activeDeathEventIds: [],
       warnings: [],
       primaryTypeCoveragePartial: false,
+      partyLinkCoveragePartial: false,
     },
   };
 }
@@ -2097,11 +2104,7 @@ function createPreviewApi(scenario: PreviewScenario): LockinDesktopApi {
     pickFile: async () => null,
     getSettings: async () => settings,
     saveSettings: async (next) => {
-      settings = {
-        ...next,
-        showStatusEffects: next.showStatusEffects ?? false,
-        showAbilitiesAndItems: next.showAbilitiesAndItems ?? false,
-      };
+      settings = { ...next };
       return settings;
     },
     checkToolStatus: async () => toolStatus,
@@ -2154,7 +2157,7 @@ function createPreviewApi(scenario: PreviewScenario): LockinDesktopApi {
         randomizerSeed: input.randomizeFirstAttempt ? "123456789" : null,
         latestCheckpointPath: null,
         latestCheckpointAtMs: null,
-        initialRules: input.rules ?? DEFAULT_RUN_RULES,
+        initialRules: input.rules,
         createdAtMs: Date.now(),
         updatedAtMs: Date.now(),
       };
@@ -2169,7 +2172,7 @@ function createPreviewApi(scenario: PreviewScenario): LockinDesktopApi {
         baseRomPath: input.romPath,
         baseRomSha256: PLATINUM_SHA,
         presetPath: input.presetPath,
-        rules: input.rules ?? DEFAULT_RUN_RULES,
+        rules: input.rules,
         createdAtMs: Date.now(),
         updatedAtMs: Date.now(),
         attempts: [attempt],

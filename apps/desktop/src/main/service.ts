@@ -5,7 +5,6 @@ import { SqliteClient } from "@effect/sql-sqlite-node";
 import {
   DEFAULT_RUN_RULES,
   MAX_PRESET_DECODED_BYTES,
-  normalizeRunRules,
   resolveLiveLevelCapView,
   type ApplyBagEditsInput,
   type ApplySoulLinkOverrideInput,
@@ -107,7 +106,7 @@ function liveGameStateFingerprint(state: LiveGameState | null): string {
     warning: state.warning,
     party: state.party,
     battle: state.battle,
-    e4HealingItemCount: state.e4HealingItemCount ?? null,
+    e4HealingItemCount: state.e4HealingItemCount,
     repelActive: (state.repelSteps ?? 0) > 0,
   });
 }
@@ -406,7 +405,7 @@ export class LockinService {
     const progress = state?.trainer
       ? {
           badges: state.trainer.badges,
-          bossProgressMask: state.trainer.bossProgressMask ?? 0,
+          bossProgressMask: state.trainer.bossProgressMask,
         }
       : null;
 
@@ -791,13 +790,7 @@ export class LockinService {
   }
 
   async saveSettings(settings: ToolSettings): Promise<ToolSettings> {
-    const saved = await this.#runDb((db) =>
-      db.saveToolSettings({
-        ...settings,
-        showStatusEffects: settings.showStatusEffects ?? false,
-        showAbilitiesAndItems: settings.showAbilitiesAndItems ?? false,
-      }),
-    );
+    const saved = await this.#runDb((db) => db.saveToolSettings(settings));
     this.#autoCheckpointPolicy = resolveAutoCheckpointPolicy(saved);
     void this.#soulLink.refreshLobbyReadiness();
     return saved;
@@ -818,7 +811,7 @@ export class LockinService {
     const record: RulePresetRecord = {
       id: existing?.id ?? input.id ?? randomUUID(),
       name: trimmedName,
-      rules: normalizeRunRules(input.rules),
+      rules: input.rules,
       createdAtMs: existing?.createdAtMs ?? now,
       updatedAtMs: now,
     };
@@ -831,8 +824,7 @@ export class LockinService {
   }
 
   async updateChallengeRules(input: UpdateChallengeRulesInput): Promise<void> {
-    const normalized = normalizeRunRules(input.rules);
-    await this.#runDb((db) => db.updateChallengeRules(input.challengeId, normalized, Date.now()));
+    await this.#runDb((db) => db.updateChallengeRules(input.challengeId, input.rules, Date.now()));
     const targetAttemptId =
       input.attemptId !== undefined
         ? input.attemptId
@@ -843,8 +835,8 @@ export class LockinService {
       await this.appendPlayerCorrection(targetAttemptId, {
         type: "player_correction",
         action: "set_rules",
-        rules: normalized,
-        applyMode: input.applyMode ?? "retroactive",
+        rules: input.rules,
+        applyMode: input.applyMode,
       });
       if (this.#activeAttemptId === targetAttemptId) {
         const eff = this.#resolveEffectiveRulesForActiveAttempt(targetAttemptId);
@@ -973,7 +965,7 @@ export class LockinService {
           romPath: matchedRom.filePath,
           presetPath: syncedPresetPath,
           randomizeFirstAttempt: syncedPresetPath !== null,
-          rules: normalizeRunRules(freshRoom.rules),
+          rules: freshRoom.rules,
         },
         { linkSyncRoomId: freshRoom.id, firstAttemptNumber: runNumber },
       );
@@ -1217,7 +1209,7 @@ export class LockinService {
             baseRomPath: input.romPath,
             baseRomSha256: rom.sha256,
             presetPath: input.presetPath,
-            rules: normalizeRunRules(input.rules),
+            rules: input.rules,
             createdAtMs: now,
             updatedAtMs: now,
           },
@@ -1233,7 +1225,7 @@ export class LockinService {
             romSha256: prepared.romSha256,
             randomized: prepared.randomized,
             randomizerSeed: prepared.randomizerSeed,
-            initialRules: normalizeRunRules(input.rules),
+            initialRules: input.rules,
             createdAtMs: now,
             updatedAtMs: now,
           },

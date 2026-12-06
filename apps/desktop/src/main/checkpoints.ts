@@ -28,25 +28,12 @@ export const AUTO_CHECKPOINT_CATCH_COOLDOWN_MS = 15_000;
 export const AUTO_CHECKPOINT_BADGE_COOLDOWN_MS = 5_000;
 export const AUTO_CHECKPOINT_FAILURE_BACKOFF_MS = 30_000;
 
-export function resolveAutoCheckpointPolicy(
-  settings: Partial<ToolSettings> | null | undefined,
-): AutoCheckpointPolicy {
-  const rawInterval = settings?.autoCheckpointIntervalMinutes;
-  const intervalMinutes =
-    typeof rawInterval === "number" && Number.isInteger(rawInterval)
-      ? Math.max(0, Math.min(60, rawInterval))
-      : DEFAULT_AUTO_CHECKPOINT_POLICY.intervalMinutes;
-  const rawMaxCount = settings?.autoCheckpointMaxCount;
-  const maxCount =
-    typeof rawMaxCount === "number" && Number.isInteger(rawMaxCount)
-      ? Math.max(1, Math.min(20, rawMaxCount))
-      : DEFAULT_AUTO_CHECKPOINT_POLICY.maxCount;
+export function resolveAutoCheckpointPolicy(settings: ToolSettings): AutoCheckpointPolicy {
   return {
-    enabled: settings?.autoCheckpointEnabled ?? DEFAULT_AUTO_CHECKPOINT_POLICY.enabled,
-    intervalMinutes,
-    onMilestones:
-      settings?.autoCheckpointOnMilestones ?? DEFAULT_AUTO_CHECKPOINT_POLICY.onMilestones,
-    maxCount,
+    enabled: settings.autoCheckpointEnabled,
+    intervalMinutes: Math.max(0, Math.min(60, Math.floor(settings.autoCheckpointIntervalMinutes))),
+    onMilestones: settings.autoCheckpointOnMilestones,
+    maxCount: Math.max(1, Math.min(20, Math.floor(settings.autoCheckpointMaxCount))),
   };
 }
 

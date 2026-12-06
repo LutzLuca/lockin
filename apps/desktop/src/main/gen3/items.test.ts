@@ -70,12 +70,17 @@ function makeStubProfile(): FireRedRomProfile {
     speciesPrimaryTypes: [],
     speciesAbilities: [],
     speciesGenderRatios: [],
+    speciesBaseStats: [],
+    speciesGrowthRates: [],
+    speciesBaseFriendship: [],
     abilities: [],
     items,
     moves,
+    movePps: [],
     tmHmMoves,
     locations: [],
     mapLocations: {},
+    trainerMaxLevels: [],
   };
 }
 

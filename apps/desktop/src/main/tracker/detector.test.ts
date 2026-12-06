@@ -87,7 +87,7 @@ function makeState(overrides?: Partial<LiveGameState>): LiveGameState {
     frame: 100,
     updatedAtMs: 1000,
     scene: "overworld",
-    trainer: { tid: 14295, sid: 16651, badges: 0, badgeCount: 0 },
+    trainer: { tid: 14295, sid: 16651, badges: 0, badgeCount: 0, bossProgressMask: 0 },
     location: { mapHeaderId: 411, locationId: 1, name: "Zweiblattdorf", settled: true },
     hasPokeballs: false,
     party: [],
@@ -95,6 +95,8 @@ function makeState(overrides?: Partial<LiveGameState>): LiveGameState {
     currentBox: 0,
     boxedPokemon: [],
     battle: null,
+    e4HealingItemCount: null,
+    repelSteps: 0,
     warning: null,
     ...overrides,
   };
@@ -111,6 +113,7 @@ function makeWildBattle(overrides?: Partial<LiveBattleState>): LiveBattleState {
     outcome: "in_progress",
     rawOutcomeCode: 0,
     mapHeaderId: 3, // Route 201 -> location 16
+    locationId: 16,
     locationName: "Route 201",
     caughtBattlerIdx: 1,
     activeSlots: [0, 0, 6, 6],
@@ -125,6 +128,8 @@ function makeWildBattle(overrides?: Partial<LiveBattleState>): LiveBattleState {
       }),
     ],
     activeEnemyIndices: [0],
+    seenEnemyIndices: [0],
+    trainerId: null,
     ...overrides,
   };
 }
@@ -368,6 +373,8 @@ describe("LiveObservationDetector", () => {
       source: "auto",
       epoch: e.epoch,
       frame: e.frame,
+      observedServerSeq: 0,
+      observedRoomKey: null,
       createdAtMs: e.createdAtMs,
       payload: e.payload,
     }));
@@ -530,6 +537,8 @@ describe("LiveObservationDetector", () => {
       source: "auto",
       epoch: e.epoch,
       frame: e.frame,
+      observedServerSeq: 0,
+      observedRoomKey: null,
       createdAtMs: e.createdAtMs,
       payload: e.payload,
     }));
@@ -585,6 +594,7 @@ describe("LiveObservationDetector", () => {
     const b2 = makeWildBattle({
       dtoAddr: 0x022c7000,
       mapHeaderId: 356,
+      locationId: 17,
       locationName: "Route 202",
       outcome: "captured",
       rawOutcomeCode: 4,
@@ -725,6 +735,8 @@ describe("LiveObservationDetector", () => {
         source: "auto",
         epoch: 1,
         frame: 100,
+        observedServerSeq: 0,
+        observedRoomKey: null,
         createdAtMs: 1000,
         payload: {
           type: "pokemon_obtained",

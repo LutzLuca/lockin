@@ -20,7 +20,7 @@ function makeLiveState(
     frame: 600,
     updatedAtMs: 1_700_000_000_000,
     scene: "overworld",
-    trainer: { tid: 12345, sid: 54321, badges: 0, badgeCount: 0 },
+    trainer: { tid: 12345, sid: 54321, badges: 0, badgeCount: 0, bossProgressMask: 0 },
     location: { mapHeaderId: 1, locationId: 1, name: "Home", settled: true },
     hasPokeballs: false,
     party: [],
@@ -28,6 +28,8 @@ function makeLiveState(
     currentBox: 0,
     boxedPokemon: [],
     battle: null,
+    e4HealingItemCount: null,
+    repelSteps: 0,
     warning: null,
     ...overrides,
   };

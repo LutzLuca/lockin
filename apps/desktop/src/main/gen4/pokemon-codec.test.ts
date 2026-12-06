@@ -110,6 +110,7 @@ function makeProfile(): PlatinumRomProfile {
     speciesAbilities,
     speciesGenderRatios,
     speciesBaseFriendship: Array.from({ length: 508 }, () => 70),
+    trainerMaxLevels: [],
   };
 }
 

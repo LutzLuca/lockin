@@ -83,7 +83,7 @@ export function projectBattleEnemies(params: {
 
   return battle.enemies.map((enemy): ProjectedBattleEnemy => {
     const isActive = battle.activeEnemyIndices.includes(enemy.slot);
-    const isSeen = isActive || (battle.seenEnemyIndices?.includes(enemy.slot) ?? false);
+    const isSeen = isActive || battle.seenEnemyIndices.includes(enemy.slot);
 
     if (hideUnseenTrainerPokemon && battle.kind === "trainer" && !isSeen) {
       return { kind: "unseen", slot: enemy.slot };

@@ -56,7 +56,6 @@ import {
 } from "./gen3/pokemon-codec.ts";
 import { FIRERED_BOSS_MILESTONES, type RomBossMilestoneSpec } from "./gen3/progression.ts";
 import type { ActiveTrainerIdentity } from "./pokemon-math.ts";
-import { platinumMapLabels } from "./gen4/tables.ts";
 import {
   GEN4_PC_BOX_COUNT,
   GEN4_PC_BOX_SLOTS,
@@ -98,30 +97,23 @@ import { inspectRomHeader, type RomHeaderInfo } from "./rom.ts";
 import type { SafeRamBytePatch } from "./safe-ram.ts";
 
 export interface GameRomProfile {
-  readonly profileId?: MemoryProfileId;
+  readonly profileId: MemoryProfileId;
   readonly gameCode: string;
   readonly revision: number;
   readonly speciesNames: readonly string[];
   readonly abilities: readonly string[];
   readonly items: readonly string[];
   readonly moves: readonly string[];
-  readonly movePps?: readonly number[];
+  readonly movePps: readonly number[];
   readonly tmHmMoves: readonly number[];
   readonly locations: readonly string[];
   readonly speciesPrimaryTypes: readonly number[];
-  readonly speciesBaseStats?: readonly (readonly [
-    number,
-    number,
-    number,
-    number,
-    number,
-    number,
-  ])[];
-  readonly speciesGrowthRates?: readonly number[];
-  readonly speciesAbilities?: readonly (readonly [number, number])[];
-  readonly speciesGenderRatios?: readonly number[];
-  readonly speciesBaseFriendship?: readonly number[];
-  readonly trainerMaxLevels?: readonly number[];
+  readonly speciesBaseStats: readonly (readonly [number, number, number, number, number, number])[];
+  readonly speciesGrowthRates: readonly number[];
+  readonly speciesAbilities: readonly (readonly [number, number])[];
+  readonly speciesGenderRatios: readonly number[];
+  readonly speciesBaseFriendship: readonly number[];
+  readonly trainerMaxLevels: readonly number[];
 }
 
 export interface LiveAssemblerTraceObserver {
@@ -310,16 +302,6 @@ export function isHealingBerryItem(itemId: number, profileId?: MemoryProfileId |
     return itemId >= 149 && itemId <= 163;
   }
   return false;
-}
-
-export function resolveBattleMapLocationId(
-  mapHeaderId: number,
-  profileId?: MemoryProfileId | null,
-): number | undefined {
-  if (profileId === "cpud_rev0") {
-    return platinumMapLabels[mapHeaderId];
-  }
-  return undefined;
 }
 
 export function resolveProfileAreaName(

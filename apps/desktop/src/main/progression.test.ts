@@ -50,9 +50,15 @@ describe("Boss milestone tables & ROM trainer ace level extraction", () => {
       abilities: [],
       items: [],
       moves: [],
+      movePps: [],
       tmHmMoves: [],
       locations: [],
       speciesPrimaryTypes: [],
+      speciesBaseStats: [],
+      speciesGrowthRates: [],
+      speciesAbilities: [],
+      speciesGenderRatios: [],
+      speciesBaseFriendship: [],
       trainerMaxLevels,
     };
 
@@ -69,10 +75,10 @@ describe("Boss milestone tables & ROM trainer ace level extraction", () => {
       Effect.gen(function* () {
         if (!existsSync(LOCAL_FR_ROM)) return;
         const profile = yield* loadFireRedRomProfile(LOCAL_FR_ROM);
-        expect(profile.trainerMaxLevels?.length).toBe(743);
+        expect(profile.trainerMaxLevels.length).toBe(743);
         for (const spec of FIRERED_BOSS_MILESTONES) {
           const romMax = Math.max(
-            ...spec.trainerIds.map((id) => profile.trainerMaxLevels?.[id] ?? 0),
+            ...spec.trainerIds.map((id) => profile.trainerMaxLevels[id] ?? 0),
           );
           expect(romMax, `FireRed ${spec.id}`).toBe(spec.aceLevel);
         }
@@ -85,10 +91,10 @@ describe("Boss milestone tables & ROM trainer ace level extraction", () => {
       Effect.gen(function* () {
         if (!existsSync(LOCAL_PT_ROM)) return;
         const profile = yield* loadPlatinumRomProfile(LOCAL_PT_ROM);
-        expect(profile.trainerMaxLevels?.length).toBeGreaterThan(920);
+        expect(profile.trainerMaxLevels.length).toBeGreaterThan(920);
         for (const spec of PLATINUM_BOSS_MILESTONES) {
           const romMax = Math.max(
-            ...spec.trainerIds.map((id) => profile.trainerMaxLevels?.[id] ?? 0),
+            ...spec.trainerIds.map((id) => profile.trainerMaxLevels[id] ?? 0),
           );
           expect(romMax, `Platinum ${spec.id}`).toBe(spec.aceLevel);
         }

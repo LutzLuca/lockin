@@ -1,22 +1,11 @@
 import { Schema } from "effect";
 import {
-  LEVEL_CAP_RULE_ADJUSTED_HARDCORE,
-  LEVEL_CAP_RULE_OFF,
-  LevelCapRuleSchema,
   NonEmptyStringSchema,
   RuleApplyModeSchema,
   RunRulesSchema,
   type LevelCapRule,
   type RunRules,
 } from "./rules.ts";
-
-export {
-  LEVEL_CAP_RULE_ADJUSTED_HARDCORE,
-  LEVEL_CAP_RULE_OFF,
-  LevelCapRuleSchema,
-  NonEmptyStringSchema,
-};
-export type { LevelCapRule };
 
 export const GameSystemSchema = Schema.Literals(["gba", "nds"]);
 export type GameSystem = Schema.Schema.Type<typeof GameSystemSchema>;
@@ -130,18 +119,20 @@ export const ToolSettingsSchema = Schema.Struct({
   bizhawkPath: Schema.NullOr(Schema.String),
   randomizerJarPath: Schema.NullOr(Schema.String),
   javaPath: Schema.String,
-  syncServerUrl: Schema.optionalKey(Schema.String),
-  hideUnseenTrainerPokemon: Schema.optionalKey(Schema.Boolean),
-  showStatusEffects: Schema.optionalKey(Schema.Boolean),
-  showAbilitiesAndItems: Schema.optionalKey(Schema.Boolean),
-  spriteStyle: Schema.optionalKey(SpriteStyleSchema),
-  autoCheckpointEnabled: Schema.optionalKey(Schema.Boolean),
-  autoCheckpointIntervalMinutes: Schema.optionalKey(
-    Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(60)),
+  syncServerUrl: Schema.String,
+  hideUnseenTrainerPokemon: Schema.Boolean,
+  showStatusEffects: Schema.Boolean,
+  showAbilitiesAndItems: Schema.Boolean,
+  spriteStyle: SpriteStyleSchema,
+  autoCheckpointEnabled: Schema.Boolean,
+  autoCheckpointIntervalMinutes: Schema.Int.check(
+    Schema.isGreaterThanOrEqualTo(0),
+    Schema.isLessThanOrEqualTo(60),
   ),
-  autoCheckpointOnMilestones: Schema.optionalKey(Schema.Boolean),
-  autoCheckpointMaxCount: Schema.optionalKey(
-    Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(20)),
+  autoCheckpointOnMilestones: Schema.Boolean,
+  autoCheckpointMaxCount: Schema.Int.check(
+    Schema.isGreaterThanOrEqualTo(1),
+    Schema.isLessThanOrEqualTo(20),
   ),
 });
 export type ToolSettings = Schema.Schema.Type<typeof ToolSettingsSchema>;
@@ -152,7 +143,7 @@ export const CreateChallengeInputSchema = Schema.Struct({
   romPath: Schema.String,
   presetPath: Schema.NullOr(Schema.String),
   randomizeFirstAttempt: Schema.Boolean,
-  rules: Schema.optionalKey(RunRulesSchema),
+  rules: RunRulesSchema,
 });
 export type CreateChallengeInput = Schema.Schema.Type<typeof CreateChallengeInputSchema>;
 
@@ -655,14 +646,14 @@ export interface LiveBattleState {
   readonly outcome: BattleOutcome;
   readonly rawOutcomeCode: number;
   readonly mapHeaderId: number;
-  readonly locationId?: number | null;
+  readonly locationId: number | null;
   readonly locationName: string;
   readonly caughtBattlerIdx: number;
   readonly activeSlots: readonly number[] | null;
   readonly enemies: readonly DecodedPartyPokemon[];
   readonly activeEnemyIndices: readonly number[];
-  readonly seenEnemyIndices?: readonly number[];
-  readonly trainerId?: number | null;
+  readonly seenEnemyIndices: readonly number[];
+  readonly trainerId: number | null;
   readonly trainerId2?: number | null;
   readonly trainerItemsUsed?: number;
   readonly playerItemsUsed?: number;
@@ -673,7 +664,7 @@ export interface LiveTrainerInfo {
   readonly sid: number;
   readonly badges: number;
   readonly badgeCount: number;
-  readonly bossProgressMask?: number;
+  readonly bossProgressMask: number;
 }
 
 export interface LiveLocationInfo {
@@ -698,8 +689,8 @@ export interface LiveGameState {
   readonly currentBox: number | null;
   readonly boxedPokemon: readonly DecodedBoxPokemon[];
   readonly battle: LiveBattleState | null;
-  readonly e4HealingItemCount?: number | null;
-  readonly repelSteps?: number | null;
+  readonly e4HealingItemCount: number | null;
+  readonly repelSteps: number | null;
   readonly warning: string | null;
 }
 
@@ -928,8 +919,8 @@ export interface AttemptEventRecord {
   readonly epoch: number | null;
   readonly frame: number | null;
   readonly createdAtMs: number;
-  readonly observedServerSeq?: number;
-  readonly observedRoomKey?: string | null;
+  readonly observedServerSeq: number;
+  readonly observedRoomKey: string | null;
   readonly payload: AttemptEventPayload;
 }
 
@@ -1095,9 +1086,9 @@ export interface LiveEncounterHint {
   readonly encounterKind: EncounterTrackKind;
   readonly slotStatus: AreaSlotStatus;
   readonly challengeStarted: boolean;
-  readonly attemptsUsed?: number;
-  readonly maxAttempts?: number | null;
-  readonly exemptFromDupes?: boolean;
+  readonly attemptsUsed: number;
+  readonly maxAttempts: number | null;
+  readonly exemptFromDupes: boolean;
   readonly linkBrokenReason?: string | null;
   readonly enemies: readonly LiveEncounterEnemyHint[];
 }
@@ -1176,18 +1167,18 @@ export interface AttemptTrackerView {
   readonly areaSlots: readonly AreaSlotView[];
   readonly availableAreas: readonly AreaChoice[];
   readonly excludedFamilyRootIds: readonly number[];
-  readonly lockedBranchKeys?: readonly number[];
-  readonly occupiedSharedBaseRoots?: readonly number[];
+  readonly lockedBranchKeys: readonly number[];
+  readonly occupiedSharedBaseRoots: readonly number[];
   readonly wipes: readonly WipeEventView[];
   readonly warnings: readonly TrackerWarning[];
   readonly liveEncounterHint: LiveEncounterHint | null;
   readonly currentAreaKey: string | null;
   readonly currentAreaName: string | null;
-  readonly activeRules?: RunRules;
-  readonly e4ItemsUsed?: number;
-  readonly e4GauntletActive?: boolean;
-  readonly fossilsClaimed?: number;
-  readonly badgesReached?: number | null;
+  readonly activeRules: RunRules;
+  readonly e4ItemsUsed: number;
+  readonly e4GauntletActive: boolean;
+  readonly fossilsClaimed: number;
+  readonly badgesReached: number | null;
   readonly linkedStatusByPokemonId?: Readonly<Record<string, SoulLinkPokemonEffectiveStatus>>;
   readonly levelCap?: LiveLevelCapView | null;
 }

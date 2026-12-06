@@ -938,21 +938,13 @@ export class FireRedLiveAssembler implements LiveStateAssembler {
         .toSorted((a, bIdx) => a - bIdx);
 
       if (kind === "trainer") {
-        if (
-          b.trainerItemsUsed !== null &&
-          b.trainerItemsUsed !== undefined &&
-          b.trainerItemsUsed >= 0
-        ) {
+        if (b.trainerItemsUsed !== null && b.trainerItemsUsed >= 0) {
           this.#latchedTrainerItemsUsed = Math.max(
             this.#latchedTrainerItemsUsed,
             b.trainerItemsUsed,
           );
         }
-        if (
-          b.playerBagConsumableCount !== null &&
-          b.playerBagConsumableCount !== undefined &&
-          b.playerBagConsumableCount >= 0
-        ) {
+        if (b.playerBagConsumableCount !== null && b.playerBagConsumableCount >= 0) {
           if (this.#battleStartBagConsumableCount === null) {
             this.#battleStartBagConsumableCount = b.playerBagConsumableCount;
           } else if (b.playerBagConsumableCount < this.#battleStartBagConsumableCount) {
@@ -982,7 +974,7 @@ export class FireRedLiveAssembler implements LiveStateAssembler {
         enemies,
         activeEnemyIndices,
         seenEnemyIndices,
-        ...(b.trainerId !== undefined ? { trainerId: b.trainerId } : {}),
+        trainerId: b.trainerId,
         ...(kind === "trainer"
           ? {
               trainerItemsUsed: this.#latchedTrainerItemsUsed,
@@ -1065,9 +1057,7 @@ export class FireRedLiveAssembler implements LiveStateAssembler {
             sid: snap.trainer.sid,
             badges: snap.trainer.badges,
             badgeCount: countSetBits8(snap.trainer.badges),
-            ...(snap.trainer.bossProgressMask !== undefined
-              ? { bossProgressMask: snap.trainer.bossProgressMask }
-              : {}),
+            bossProgressMask: snap.trainer.bossProgressMask,
           }
         : null;
 
@@ -1081,16 +1071,14 @@ export class FireRedLiveAssembler implements LiveStateAssembler {
       scene,
       trainer,
       location,
-      hasPokeballs: snap.hasPokeballs ?? null,
+      hasPokeballs: snap.hasPokeballs,
       party,
       boxedCount: boxedPokemon.length,
       currentBox: this.#currentBox,
       boxedPokemon,
       battle: battleState,
-      ...(snap.e4HealingItemCount !== undefined
-        ? { e4HealingItemCount: snap.e4HealingItemCount }
-        : {}),
-      ...(snap.repelSteps !== undefined ? { repelSteps: snap.repelSteps } : {}),
+      e4HealingItemCount: snap.e4HealingItemCount,
+      repelSteps: snap.repelSteps,
       warning,
     };
     this.#lastState = state;

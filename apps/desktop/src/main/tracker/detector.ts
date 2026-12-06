@@ -12,15 +12,8 @@ import {
   type PlayerCorrectionPayload,
   type PokemonOriginKind,
 } from "@lockin/domain";
-import {
-  getAreaKeyNamespace,
-  isHealingBerryItem,
-  isTrackableLocationId,
-  resolveBattleMapLocationId,
-} from "../game-profile.ts";
+import { getAreaKeyNamespace, isHealingBerryItem, isTrackableLocationId } from "../game-profile.ts";
 import { getSpeciesFamilyRoot } from "../gen4/families.ts";
-
-export { formatCanonicalAreaKey };
 
 const SHEDINJA_SPECIES_ID = 292;
 const RECENT_CAPTURE_WINDOW_FRAMES = 180;
@@ -164,14 +157,7 @@ function resolveBattleArea(
   readonly mapHeaderId: number;
   readonly locationId: number | null;
 } {
-  const mappedLocId =
-    battle.locationId !== undefined
-      ? battle.locationId
-      : resolveBattleMapLocationId(battle.mapHeaderId, state.profile);
-  const locationId =
-    mappedLocId !== undefined && mappedLocId !== null
-      ? mappedLocId
-      : (state.location?.locationId ?? null);
+  const locationId = battle.locationId ?? state.location?.locationId ?? null;
   const areaNamespace = getAreaKeyNamespace(state.profile);
   const areaKey =
     formatCanonicalAreaKey(locationId, battle.mapHeaderId, areaNamespace) ??

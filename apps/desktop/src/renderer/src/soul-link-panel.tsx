@@ -4,6 +4,7 @@ import {
   type RomLibraryEntry,
   type RuleApplyMode,
   type RulePresetRecord,
+  type RunRules,
   type SaveRulePresetInput,
   type SoulLinkGroupStatus,
   type SoulLinkGroupView,
@@ -11,7 +12,6 @@ import {
   type SoulLinkOverridePayload,
   type SoulLinkRoomSnapshot,
   type SoulLinkRoomStats,
-  type SoulLinkRules,
   type SyncConnectionState,
   type UpdateRoomSetupInput,
 } from "@lockin/domain";
@@ -669,7 +669,7 @@ export function SoulLinkPanel({
   readonly onVoteNextRun: (expectedActiveRunNumber: number, ready: boolean) => Promise<boolean>;
   readonly onRetryProvisioning: () => Promise<boolean>;
   readonly onLaunchAttempt: (attemptId: string) => Promise<boolean>;
-  readonly onUpdateRules: (rules: SoulLinkRules, applyMode: RuleApplyMode) => Promise<boolean>;
+  readonly onUpdateRules: (rules: RunRules, applyMode: RuleApplyMode) => Promise<boolean>;
   readonly onApplyOverride: (
     runNumber: number,
     override: SoulLinkOverridePayload,

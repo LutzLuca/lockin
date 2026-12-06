@@ -20,8 +20,8 @@ import {
   type RoomPresetPayload,
   type RoomSummary,
   type RuleApplyMode,
+  type RunRules,
   type SoulLinkOverridePayload,
-  type SoulLinkRules,
   type SyncClientMessage,
   type SyncConnectionState,
   type SyncServerMessage,
@@ -100,7 +100,7 @@ export async function createRemoteRoom(params: {
   readonly displayName: string;
   readonly memberId: string;
   readonly memberToken: string;
-  readonly rules?: SoulLinkRules;
+  readonly rules?: RunRules;
 }): Promise<RoomJoinResponse> {
   const baseUrl = normalizeSyncServerUrl(params.serverUrl);
   const response = await fetch(`${baseUrl}/api/rooms`, {
@@ -349,7 +349,7 @@ export class SoulLinkRoomConnection {
     readonly gameLabel: string | null;
     readonly preferredRomSha256: string | null;
     readonly preset: RoomPresetPayload | null;
-    readonly rules?: SoulLinkRules;
+    readonly rules?: RunRules;
   }): Promise<number> {
     const entryId = randomUUID();
     return this.#sendMutation(entryId, {
@@ -392,13 +392,13 @@ export class SoulLinkRoomConnection {
     });
   }
 
-  async updateRules(rules: SoulLinkRules, applyMode?: RuleApplyMode): Promise<number> {
+  async updateRules(rules: RunRules, applyMode: RuleApplyMode): Promise<number> {
     const entryId = randomUUID();
     return this.#sendMutation(entryId, {
       type: "update_rules",
       entryId,
       rules,
-      ...(applyMode !== undefined ? { applyMode } : {}),
+      applyMode,
     });
   }
 
@@ -847,9 +847,7 @@ export class SoulLinkRoomConnection {
         frame: ev.frame,
         createdAtMs: ev.createdAtMs,
         observedServerSeq:
-          ev.observedRoomKey && ev.observedRoomKey !== this.#roomKey
-            ? 0
-            : (ev.observedServerSeq ?? 0),
+          ev.observedRoomKey && ev.observedRoomKey !== this.#roomKey ? 0 : ev.observedServerSeq,
         payload: ev.payload,
       }));
       const sent = this.#send({

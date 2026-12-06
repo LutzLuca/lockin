@@ -79,18 +79,18 @@ export function decodeFireRedTrainerInfo(bytes: Uint8Array): ActiveTrainerIdenti
 
 function getMoveBasePp(moveId: number, profile: FireRedRomProfile | null): number {
   if (moveId <= 0) return 0;
-  const romPp = profile?.movePps?.[moveId];
+  const romPp = profile?.movePps[moveId];
   return romPp !== undefined && romPp > 0 ? romPp : DEFAULT_FALLBACK_MOVE_PP;
 }
 
 function getSpeciesBaseStats(speciesId: number, profile: FireRedRomProfile | null): BaseStatTuple {
-  const stats = profile?.speciesBaseStats?.[speciesId];
+  const stats = profile?.speciesBaseStats[speciesId];
   if (stats && stats[0] > 0) return stats;
   return DEFAULT_FALLBACK_BASE_STATS;
 }
 
 function getSpeciesGrowthRate(speciesId: number, profile: FireRedRomProfile | null): number {
-  return profile?.speciesGrowthRates?.[speciesId] ?? 0;
+  return profile?.speciesGrowthRates[speciesId] ?? 0;
 }
 
 function unpackGen3Ivs(ivWord: number): PokemonIvSpread {
@@ -209,7 +209,7 @@ export function encodeGen3BoxedPokemon(params: {
     true,
   );
   blockG[0x08] = 0; // ppBonuses
-  blockG[0x09] = profile?.speciesBaseFriendship?.[input.speciesId] ?? 70;
+  blockG[0x09] = profile?.speciesBaseFriendship[input.speciesId] ?? 70;
 
   const blockA = new Uint8Array(12);
   const viewA = new DataView(blockA.buffer);

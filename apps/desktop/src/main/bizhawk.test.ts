@@ -2,11 +2,11 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { deflateRawSync } from "node:zlib";
+import { DEFAULT_RUN_RULES, DEFAULT_SYNC_SERVER_URL } from "@lockin/domain";
 import { describe, expect, it } from "@effect/vitest";
-import { Effect, Exit, Option, Schema } from "effect";
+import { Effect, Exit, Schema } from "effect";
 import {
   BizHawkFrameParser,
-  parseBizHawkBridgeLine,
   prepareAttemptBizHawkConfig,
   readCheckpointSyncSettings,
   syncBackBizHawkPreferences,
@@ -78,52 +78,61 @@ function makeTestZip(entryName: string, content: Buffer, deflate: boolean): Buff
   return Buffer.concat([local, payload, cd, eocd]);
 }
 
+function frameMessage(json: string): Buffer {
+  const wire = `${json}\n`;
+  return Buffer.from(`${Buffer.byteLength(wire, "utf8")} ${wire}`, "utf8");
+}
+
+function parseSingleMessage(json: string) {
+  const parser = new BizHawkFrameParser();
+  return parser.push(frameMessage(json));
+}
+
 describe("BizHawk bridge schema, wire framing & preference persistence", () => {
   it("validates exact UTF-8 byte-length prefixes and decodes restore/checkpoint failure messages", () => {
     const helloPayload = '{"type":"hello","system":"NDS","game":"game","frame":12}';
-    const hello = parseBizHawkBridgeLine(
-      `${Buffer.byteLength(helloPayload, "utf8")} ${helloPayload}`,
-    );
-    expect(Option.isSome(hello)).toBe(true);
-    if (Option.isSome(hello)) {
-      expect(hello.value).toEqual({ type: "hello", system: "NDS", game: "game", frame: 12 });
-    }
+    const hello = parseSingleMessage(helloPayload);
+    expect(hello.protocolError).toBeNull();
+    expect(hello.messages).toEqual([{ type: "hello", system: "NDS", game: "game", frame: 12 }]);
 
-    expect(Option.isNone(parseBizHawkBridgeLine(`999 ${helloPayload}`))).toBe(true);
+    const badLenParser = new BizHawkFrameParser();
+    const badLen = badLenParser.push(Buffer.from(`999 ${helloPayload}\n`, "utf8"));
+    expect(badLen.messages).toHaveLength(0);
 
-    const restoreFailPayload =
-      '{"type":"checkpoint_restore_failed","path":"C:/cp.state","message":"missing"}';
-    const restoreFail = parseBizHawkBridgeLine(
-      `${Buffer.byteLength(restoreFailPayload, "utf8") + 1} ${restoreFailPayload}`,
-    );
-    expect(Option.isSome(restoreFail)).toBe(true);
-    if (Option.isSome(restoreFail)) {
-      expect(restoreFail.value.type).toBe("checkpoint_restore_failed");
-    }
+    const rawJsonParser = new BizHawkFrameParser();
+    const rawJson = rawJsonParser.push(Buffer.from(`${helloPayload}\n`, "utf8"));
+    expect(rawJson.messages).toHaveLength(0);
+    expect(rawJson.droppedFrames).toBe(1);
 
-    const timedLoadFailPayload =
-      '{"type":"checkpoint_restore_failed","path":"C:/cp.state","message":"expired","reqId":"load_2"}';
-    const timedLoadFail = parseBizHawkBridgeLine(
-      `${Buffer.byteLength(timedLoadFailPayload, "utf8")} ${timedLoadFailPayload}`,
+    const restoreFail = parseSingleMessage(
+      '{"type":"checkpoint_restore_failed","path":"C:/cp.state","message":"missing","reqId":null}',
     );
-    expect(Option.isSome(timedLoadFail)).toBe(true);
-    if (Option.isSome(timedLoadFail)) {
-      expect(timedLoadFail.value).toEqual({
+    expect(restoreFail.messages).toEqual([
+      {
+        type: "checkpoint_restore_failed",
+        path: "C:/cp.state",
+        message: "missing",
+        reqId: null,
+      },
+    ]);
+
+    const timedLoadFail = parseSingleMessage(
+      '{"type":"checkpoint_restore_failed","path":"C:/cp.state","message":"expired","reqId":"load_2"}',
+    );
+    expect(timedLoadFail.messages).toEqual([
+      {
         type: "checkpoint_restore_failed",
         path: "C:/cp.state",
         message: "expired",
         reqId: "load_2",
-      });
-    }
+      },
+    ]);
 
-    const optionsDataPayload =
-      '{"type":"region_data","reqId":"reg_1","region":"options","epoch":2,"regionHash":"abcd","auxKey":null,"canEdit":true,"reason":null,"dataB64":"AQA="}';
-    const optionsData = parseBizHawkBridgeLine(
-      `${Buffer.byteLength(optionsDataPayload, "utf8")} ${optionsDataPayload}`,
+    const optionsData = parseSingleMessage(
+      '{"type":"region_data","reqId":"reg_1","region":"options","epoch":2,"regionHash":"abcd","auxKey":null,"canEdit":true,"reason":null,"dataB64":"AQA="}',
     );
-    expect(Option.isSome(optionsData)).toBe(true);
-    if (Option.isSome(optionsData)) {
-      expect(optionsData.value).toEqual({
+    expect(optionsData.messages).toEqual([
+      {
         type: "region_data",
         reqId: "reg_1",
         region: "options",
@@ -133,17 +142,14 @@ describe("BizHawk bridge schema, wire framing & preference persistence", () => {
         canEdit: true,
         reason: null,
         dataB64: "AQA=",
-      });
-    }
+      },
+    ]);
 
-    const steadyRepelPayload =
-      '{"type":"steady_repel_state","reqId":"repel_1","enabled":true,"applied":true,"pending":false,"repelSteps":250,"reason":null}';
-    const steadyRepel = parseBizHawkBridgeLine(
-      `${Buffer.byteLength(steadyRepelPayload, "utf8")} ${steadyRepelPayload}`,
+    const steadyRepel = parseSingleMessage(
+      '{"type":"steady_repel_state","reqId":"repel_1","enabled":true,"applied":true,"pending":false,"repelSteps":250,"reason":null}',
     );
-    expect(Option.isSome(steadyRepel)).toBe(true);
-    if (Option.isSome(steadyRepel)) {
-      expect(steadyRepel.value).toEqual({
+    expect(steadyRepel.messages).toEqual([
+      {
         type: "steady_repel_state",
         reqId: "repel_1",
         enabled: true,
@@ -151,41 +157,34 @@ describe("BizHawk bridge schema, wire framing & preference persistence", () => {
         pending: false,
         repelSteps: 250,
         reason: null,
-      });
-    }
+      },
+    ]);
 
-    const regionErrWithCodePayload =
-      '{"type":"region_error","reqId":"reg_2","region":"pc_box_0","message":"Game memory changed","code":"cas_conflict"}';
-    const regionErrWithCode = parseBizHawkBridgeLine(
-      `${Buffer.byteLength(regionErrWithCodePayload, "utf8")} ${regionErrWithCodePayload}`,
+    const regionErrWithCode = parseSingleMessage(
+      '{"type":"region_error","reqId":"reg_2","region":"pc_box_0","message":"Game memory changed","code":"cas_conflict"}',
     );
-    expect(Option.isSome(regionErrWithCode)).toBe(true);
-    if (Option.isSome(regionErrWithCode)) {
-      expect(regionErrWithCode.value).toEqual({
+    expect(regionErrWithCode.messages).toEqual([
+      {
         type: "region_error",
         reqId: "reg_2",
         region: "pc_box_0",
         message: "Game memory changed",
         code: "cas_conflict",
-      });
-    }
+      },
+    ]);
 
-    const legacyRegionErrPayload =
-      '{"type":"region_error","reqId":"reg_3","region":"party","message":"Legacy error without code"}';
-    const legacyRegionErr = parseBizHawkBridgeLine(
-      `${Buffer.byteLength(legacyRegionErrPayload, "utf8")} ${legacyRegionErrPayload}`,
+    const optionsErr = parseSingleMessage(
+      '{"type":"region_error","reqId":"reg_2","region":"options","message":"Rejected Options write outside Battle Style bit.","code":"pre_write_rejected"}',
     );
-    expect(Option.isSome(legacyRegionErr)).toBe(true);
-
-    const optionsErrPayload =
-      '{"type":"region_error","reqId":"reg_2","region":"options","message":"Rejected Options write outside Battle Style bit."}';
-    const optionsErr = parseBizHawkBridgeLine(
-      `${Buffer.byteLength(optionsErrPayload, "utf8")} ${optionsErrPayload}`,
-    );
-    expect(Option.isSome(optionsErr)).toBe(true);
-    if (Option.isSome(optionsErr)) {
-      expect(optionsErr.value.type).toBe("region_error");
-    }
+    expect(optionsErr.messages).toEqual([
+      {
+        type: "region_error",
+        reqId: "reg_2",
+        region: "options",
+        message: "Rejected Options write outside Battle Style bit.",
+        code: "pre_write_rejected",
+      },
+    ]);
   });
 
   it("incrementally decodes split, coalesced, UTF-8, and RAM snapshot length-prefixed frames", () => {
@@ -200,8 +199,11 @@ describe("BizHawk bridge schema, wire framing & preference persistence", () => {
       saveValid: true,
       fieldActive: true,
       runningFieldMap: 1,
-      trainer: { tid: 14295, sid: 16651, badges: 0 },
+      trainer: { tid: 14295, sid: 16651, badges: 0, bossProgressMask: 0 },
       location: { mapHeaderId: 411, warpId: 0, x: 111, z: 870, facing: 1 },
+      hasPokeballs: true,
+      e4HealingItemCount: null,
+      repelSteps: 0,
       partyB64: "AAAA",
       battle: null,
     });
@@ -275,9 +277,11 @@ describe("BizHawk bridge schema, wire framing & preference persistence", () => {
       saveValid: true,
       fieldActive: true,
       inOverworld: true,
-      trainer: { tid: 23371, sid: 2117, badges: 255 },
+      trainer: { tid: 23371, sid: 2117, badges: 255, bossProgressMask: 0 },
       location: { mapGroup: 3, mapNum: 0, x: 5, y: 4 },
       hasPokeballs: true,
+      e4HealingItemCount: null,
+      repelSteps: 0,
       partyCount: 1,
       partyB64: "AAAA",
       battle: null,
@@ -530,6 +534,7 @@ describe("BizHawk bridge schema, wire framing & preference persistence", () => {
           romPath,
           presetPath: join(dataDir, "missing.rnqs"),
           randomizeFirstAttempt: true,
+          rules: DEFAULT_RUN_RULES,
         }),
       ).rejects.toThrow(/PokeRandoZX\.jar/i);
       expect(await svc.listChallenges()).toHaveLength(0);
@@ -540,11 +545,21 @@ describe("BizHawk bridge schema, wire framing & preference persistence", () => {
         romPath,
         presetPath: null,
         randomizeFirstAttempt: false,
+        rules: DEFAULT_RUN_RULES,
       });
       await svc.saveSettings({
         bizhawkPath: join(dataDir, "missing-EmuHawk.exe"),
         randomizerJarPath: null,
         javaPath: "java",
+        syncServerUrl: DEFAULT_SYNC_SERVER_URL,
+        hideUnseenTrainerPokemon: true,
+        showStatusEffects: false,
+        showAbilitiesAndItems: false,
+        spriteStyle: "gen5-animated",
+        autoCheckpointEnabled: true,
+        autoCheckpointIntervalMinutes: 5,
+        autoCheckpointOnMilestones: true,
+        autoCheckpointMaxCount: 5,
       });
 
       await expect(svc.launchAttempt(attempt.id)).rejects.toThrow(/not found/i);

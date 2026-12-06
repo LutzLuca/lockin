@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import { DEFAULT_SOUL_LINK_RULES, MAX_PRESET_DECODED_BYTES } from "@lockin/domain";
+import { DEFAULT_RUN_RULES, MAX_PRESET_DECODED_BYTES } from "@lockin/domain";
 import { describe, expect, it } from "vitest";
 import {
   formatRoomCode,
@@ -106,7 +106,7 @@ describe("RoomEngine Protocol v2 state machine", () => {
     expect(created.room.activeRunNumber).toBe(0);
     expect(created.room.setup.setupRevision).toBe(0);
     expect(created.room.setup.gameId).toBeNull();
-    expect(created.room.rules).toEqual(DEFAULT_SOUL_LINK_RULES);
+    expect(created.room.rules).toEqual(DEFAULT_RUN_RULES);
     expect(created.bindings).toHaveLength(0);
 
     const retryCreate = engine.initRoom({
@@ -306,7 +306,7 @@ describe("RoomEngine Protocol v2 state machine", () => {
         bytesBase64: presetBase64,
       },
       verifiedPresetSha256: presetSha,
-      rules: { ...DEFAULT_SOUL_LINK_RULES, primaryTypeClause: true },
+      rules: { ...DEFAULT_RUN_RULES, primaryTypeClause: true },
       nowMs: 1030,
     });
     expect(setupOk.ok).toBe(true);

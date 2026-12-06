@@ -112,41 +112,6 @@ export const RunRulesSchema = Schema.Struct({
 });
 export type RunRules = Schema.Schema.Type<typeof RunRulesSchema>;
 
-export const PartialRunRulesSchema = Schema.Struct({
-  dupesMode: Schema.optionalKey(DupesModeSchema),
-  sharedDupesClause: Schema.optionalKey(Schema.Boolean),
-  maxEncounterAttempts: Schema.optionalKey(
-    Schema.NullOr(
-      Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(99)),
-    ),
-  ),
-  failedEncounterExcludesSpecies: Schema.optionalKey(Schema.Boolean),
-  exemptSpecialFromDupes: Schema.optionalKey(Schema.Boolean),
-  maxFossils: Schema.optionalKey(
-    Schema.NullOr(
-      Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(20)),
-    ),
-  ),
-  shinyClause: Schema.optionalKey(ShinyClauseSchema),
-  levelCapRule: Schema.optionalKey(LevelCapRuleSchema),
-  levelCapScope: Schema.optionalKey(LevelCapScopeSchema),
-  battleStyleSet: Schema.optionalKey(Schema.Boolean),
-  inBattleItems: Schema.optionalKey(InBattleItemsRuleSchema),
-  eliteFourOutOfBattleItemCap: Schema.optionalKey(
-    Schema.NullOr(
-      Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(99)),
-    ),
-  ),
-  maxLegendariesInParty: Schema.optionalKey(
-    Schema.NullOr(
-      Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(6)),
-    ),
-  ),
-  primaryTypeClause: Schema.optionalKey(Schema.Boolean),
-  starterRareCandies: Schema.optionalKey(Schema.Boolean),
-});
-export type PartialRunRules = Schema.Schema.Type<typeof PartialRunRulesSchema>;
-
 export const DEFAULT_RUN_RULES: RunRules = {
   dupesMode: "family",
   sharedDupesClause: true,
@@ -165,44 +130,10 @@ export const DEFAULT_RUN_RULES: RunRules = {
   starterRareCandies: false,
 };
 
-export function normalizeRunRules(partial?: Partial<RunRules> | null): RunRules {
-  if (!partial) return { ...DEFAULT_RUN_RULES };
-  return {
-    dupesMode: partial.dupesMode ?? DEFAULT_RUN_RULES.dupesMode,
-    sharedDupesClause: partial.sharedDupesClause ?? DEFAULT_RUN_RULES.sharedDupesClause,
-    maxEncounterAttempts:
-      partial.maxEncounterAttempts !== undefined
-        ? partial.maxEncounterAttempts
-        : DEFAULT_RUN_RULES.maxEncounterAttempts,
-    failedEncounterExcludesSpecies:
-      partial.failedEncounterExcludesSpecies ?? DEFAULT_RUN_RULES.failedEncounterExcludesSpecies,
-    exemptSpecialFromDupes:
-      partial.exemptSpecialFromDupes ?? DEFAULT_RUN_RULES.exemptSpecialFromDupes,
-    maxFossils:
-      partial.maxFossils !== undefined ? partial.maxFossils : DEFAULT_RUN_RULES.maxFossils,
-    shinyClause: partial.shinyClause ?? DEFAULT_RUN_RULES.shinyClause,
-    levelCapRule: partial.levelCapRule ?? DEFAULT_RUN_RULES.levelCapRule,
-    levelCapScope: partial.levelCapScope ?? DEFAULT_RUN_RULES.levelCapScope,
-    battleStyleSet: partial.battleStyleSet ?? DEFAULT_RUN_RULES.battleStyleSet,
-    inBattleItems: partial.inBattleItems ?? DEFAULT_RUN_RULES.inBattleItems,
-    eliteFourOutOfBattleItemCap:
-      partial.eliteFourOutOfBattleItemCap !== undefined
-        ? partial.eliteFourOutOfBattleItemCap
-        : DEFAULT_RUN_RULES.eliteFourOutOfBattleItemCap,
-    maxLegendariesInParty:
-      partial.maxLegendariesInParty !== undefined
-        ? partial.maxLegendariesInParty
-        : DEFAULT_RUN_RULES.maxLegendariesInParty,
-    primaryTypeClause: partial.primaryTypeClause ?? DEFAULT_RUN_RULES.primaryTypeClause,
-    starterRareCandies: partial.starterRareCandies ?? DEFAULT_RUN_RULES.starterRareCandies,
-  };
-}
-
 export function formatRunRulesSummaryParts(
-  rulesInput: Partial<RunRules> | null | undefined,
+  r: RunRules,
   options?: { readonly includeSoulLink?: boolean },
 ): readonly string[] {
-  const r = normalizeRunRules(rulesInput);
   const includeSoulLink = options?.includeSoulLink ?? true;
   const parts: string[] = [];
 
@@ -280,7 +211,7 @@ export type DeleteRulePresetInput = Schema.Schema.Type<typeof DeleteRulePresetIn
 export const UpdateChallengeRulesInputSchema = Schema.Struct({
   challengeId: NonEmptyStringSchema,
   rules: RunRulesSchema,
-  applyMode: Schema.optionalKey(RuleApplyModeSchema),
+  applyMode: RuleApplyModeSchema,
   attemptId: Schema.optionalKey(Schema.NullOr(NonEmptyStringSchema)),
 });
 export type UpdateChallengeRulesInput = Schema.Schema.Type<typeof UpdateChallengeRulesInputSchema>;

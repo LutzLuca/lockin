@@ -1,10 +1,10 @@
 import type {
   RomLibraryEntry,
   RulePresetRecord,
+  RunRules,
   SaveRulePresetInput,
   SoulLinkMemberProjection,
   SoulLinkRoomSnapshot,
-  SoulLinkRules,
   SyncConnectionState,
   UpdateRoomSetupInput,
 } from "@lockin/domain";
@@ -253,7 +253,7 @@ export function SoulLinkLobby({
     });
   };
 
-  const handleApplyRules = async (nextRules: SoulLinkRules) => {
+  const handleApplyRules = async (nextRules: RunRules) => {
     const ok = await onUpdateSetup({
       roomId: snapshot.roomId,
       expectedSetupRevision: snapshot.setup.setupRevision,

@@ -1,6 +1,6 @@
 import {
   DEFAULT_RUN_RULES,
-  normalizeRunRules,
+  formatCanonicalAreaKey,
   type AreaChoice,
   type AreaSlotStatus,
   type AreaSlotView,
@@ -31,10 +31,8 @@ import {
   isE4GauntletActive,
   isTrackableLocationId,
   isTrackableLocationIdForPrefix,
-  resolveBattleMapLocationId,
 } from "../game-profile.ts";
 import { getSpeciesFamilyRoot } from "../gen4/families.ts";
-import { formatCanonicalAreaKey } from "./detector.ts";
 import {
   getEvolutionBranchInfo,
   getPartySpeciesConflictKey,
@@ -172,7 +170,7 @@ function removeFromList(list: string[], value: string): boolean {
 }
 
 export interface ProjectAttemptOptions {
-  readonly rules?: Partial<RunRules> | null;
+  readonly rules?: RunRules | null;
   readonly getRulesAtEvent?: (event: AttemptEventRecord) => RunRules | null;
   readonly liveRules?: RunRules | null;
   readonly liveState?: LiveGameState | null;
@@ -186,10 +184,10 @@ export interface ProjectAttemptOptions {
 }
 
 export function resolveLocalEffectiveRules(
-  initialRules: Partial<RunRules> | null | undefined,
+  initialRules: RunRules,
   events: readonly AttemptEventRecord[],
 ): RunRules {
-  let active = normalizeRunRules(initialRules ?? DEFAULT_RUN_RULES);
+  let active = initialRules;
   let lastRetroSeq = -1;
   for (const ev of events) {
     if (
@@ -197,7 +195,7 @@ export function resolveLocalEffectiveRules(
       ev.payload.action === "set_rules" &&
       ev.payload.applyMode === "retroactive"
     ) {
-      active = normalizeRunRules(ev.payload.rules);
+      active = ev.payload.rules;
       lastRetroSeq = ev.seq;
     }
   }
@@ -208,49 +206,18 @@ export function resolveLocalEffectiveRules(
       ev.payload.applyMode === "from_now" &&
       ev.seq > lastRetroSeq
     ) {
-      active = normalizeRunRules(ev.payload.rules);
+      active = ev.payload.rules;
     }
   }
   return active;
 }
 
 export function computeDupesStateFromTrackerView(view: AttemptTrackerView): DupesExclusionState {
-  if (view.lockedBranchKeys !== undefined && view.occupiedSharedBaseRoots !== undefined) {
-    return {
-      excludedFamilyRoots: new Set(view.excludedFamilyRootIds),
-      lockedBranchKeys: new Set(view.lockedBranchKeys),
-      occupiedSharedBaseRoots: new Set(view.occupiedSharedBaseRoots),
-    };
-  }
-  const excludedFamilyRoots = new Set<number>(view.excludedFamilyRootIds);
-  const lockedBranchKeys = new Set<number>();
-  const occupiedSharedBaseRoots = new Set<number>();
-
-  for (const mon of view.pokemon) {
-    if (mon.status === "ignored") continue;
-    for (const step of mon.speciesHistory) {
-      if (step.speciesId > 0) {
-        excludedFamilyRoots.add(getSpeciesFamilyRoot(step.speciesId));
-        const stepInfo = getEvolutionBranchInfo(step.speciesId);
-        if (!stepInfo.isSharedBase && stepInfo.branchKey !== null) {
-          lockedBranchKeys.add(stepInfo.branchKey);
-        }
-      }
-    }
-    if (mon.currentSpeciesId > 0) {
-      excludedFamilyRoots.add(getSpeciesFamilyRoot(mon.currentSpeciesId));
-      const curInfo = getEvolutionBranchInfo(mon.currentSpeciesId);
-      if (curInfo.isSharedBase) {
-        if (mon.status === "alive") {
-          occupiedSharedBaseRoots.add(curInfo.familyRootId);
-        }
-      } else if (curInfo.branchKey !== null) {
-        lockedBranchKeys.add(curInfo.branchKey);
-      }
-    }
-  }
-
-  return { excludedFamilyRoots, lockedBranchKeys, occupiedSharedBaseRoots };
+  return {
+    excludedFamilyRoots: new Set(view.excludedFamilyRootIds),
+    lockedBranchKeys: new Set(view.lockedBranchKeys),
+    occupiedSharedBaseRoots: new Set(view.occupiedSharedBaseRoots),
+  };
 }
 
 export function projectAttemptState(
@@ -273,7 +240,7 @@ export function projectAttemptState(
   } = options;
   const locKeyPrefix = areaKeyNamespace ? `${areaKeyNamespace}:loc:` : "loc:";
 
-  let baselineRules = normalizeRunRules(initialRulesInput ?? DEFAULT_RUN_RULES);
+  let baselineRules: RunRules = initialRulesInput ?? DEFAULT_RUN_RULES;
   let lastRetroactiveRuleSeq = -1;
   if (!getRulesAtEvent) {
     for (const record of events) {
@@ -282,7 +249,7 @@ export function projectAttemptState(
         record.payload.action === "set_rules" &&
         record.payload.applyMode === "retroactive"
       ) {
-        baselineRules = normalizeRunRules(record.payload.rules);
+        baselineRules = record.payload.rules;
         lastRetroactiveRuleSeq = record.seq;
       }
     }
@@ -1365,7 +1332,7 @@ export function projectAttemptState(
               payload.applyMode === "from_now" &&
               record.seq > lastRetroactiveRuleSeq
             ) {
-              activeRules = normalizeRunRules(payload.rules);
+              activeRules = payload.rules;
             }
             break;
           }
@@ -1630,14 +1597,7 @@ export function projectAttemptState(
   if (liveState?.battle && liveState.battle.outcome === "in_progress") {
     const encounterKind = BATTLE_KIND_TO_ENCOUNTER_KIND[liveState.battle.kind];
     if (encounterKind) {
-      const mappedLocId =
-        liveState.battle.locationId !== undefined
-          ? liveState.battle.locationId
-          : resolveBattleMapLocationId(liveState.battle.mapHeaderId, liveState.profile);
-      const battleLocId =
-        mappedLocId !== undefined && mappedLocId !== null
-          ? mappedLocId
-          : (liveState.location?.locationId ?? null);
+      const battleLocId = liveState.battle.locationId ?? liveState.location?.locationId ?? null;
       const battleAreaKey =
         formatCanonicalAreaKey(
           battleLocId,

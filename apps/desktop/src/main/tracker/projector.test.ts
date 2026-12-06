@@ -1,9 +1,15 @@
-import type {
-  AttemptEventPayload,
-  AttemptEventRecord,
-  DecodedPartyPokemon,
-  LiveGameState,
+import {
+  DEFAULT_RUN_RULES,
+  type AttemptEventPayload,
+  type AttemptEventRecord,
+  type DecodedPartyPokemon,
+  type LiveGameState,
+  type RunRules,
 } from "@lockin/domain";
+
+function makeRules(overrides: Partial<RunRules> = {}): RunRules {
+  return { ...DEFAULT_RUN_RULES, ...overrides };
+}
 import { describe, expect, it } from "vitest";
 import { gen4FamilyRoots, getGen4FamilyRoot } from "../gen4/families.ts";
 import { projectAttemptState } from "./projector.ts";
@@ -22,6 +28,8 @@ function makeEvent(
     epoch: 1,
     frame: seq * 60,
     createdAtMs: 1_700_000_000_000 + seq * 1000,
+    observedServerSeq: 0,
+    observedRoomKey: null,
     payload,
     ...overrides,
   };
@@ -72,9 +80,11 @@ function makeLiveState(overrides: Partial<LiveGameState> = {}): LiveGameState {
     frame: 100,
     updatedAtMs: 1_700_000_050_000,
     scene: "overworld",
-    trainer: { tid: 12345, sid: 54321, badges: 0, badgeCount: 0 },
+    trainer: { tid: 12345, sid: 54321, badges: 0, badgeCount: 0, bossProgressMask: 0 },
     location: { mapHeaderId: 356, locationId: 17, name: "Route 202", settled: true },
     hasPokeballs: true,
+    e4HealingItemCount: null,
+    repelSteps: 0,
     party: [],
     boxedCount: 0,
     currentBox: 0,
@@ -256,7 +266,7 @@ describe("projectAttemptState", () => {
     expect(postView.excludedFamilyRootIds).toEqual([393, 396]);
 
     const caughtOnlyView = projectAttemptState("attempt-1", events, {
-      rules: { failedEncounterExcludesSpecies: false },
+      rules: makeRules({ failedEncounterExcludesSpecies: false }),
     });
     expect(caughtOnlyView.excludedFamilyRootIds).toEqual([393]);
   });
@@ -358,7 +368,7 @@ describe("projectAttemptState", () => {
     ];
 
     const view = projectAttemptState("attempt-1", events, {
-      rules: { failedEncounterExcludesSpecies: true },
+      rules: makeRules({ failedEncounterExcludesSpecies: true }),
     });
     const route202 = view.areaSlots.find((s) => s.areaKey === "loc:17");
     const route203 = view.areaSlots.find((s) => s.areaKey === "loc:18");
@@ -463,7 +473,7 @@ describe("projectAttemptState", () => {
     ];
 
     const view = projectAttemptState("attempt-1", events, {
-      rules: { shinyClause: "route_alternative" },
+      rules: makeRules({ shinyClause: "route_alternative" }),
     });
     const wildSlot = view.areaSlots.find((s) => s.slotKey === "loc:50:wild:0");
     const staticSlot = view.areaSlots.find((s) => s.slotKey === "loc:50:static:0");
@@ -618,7 +628,9 @@ describe("projectAttemptState", () => {
         outcome: "in_progress",
         rawOutcomeCode: 0,
         mapHeaderId: 356,
+        locationId: 17,
         locationName: "Route 202",
+        trainerId: 0,
         caughtBattlerIdx: 0,
         activeSlots: [0, 0],
         enemies: [
@@ -630,6 +642,7 @@ describe("projectAttemptState", () => {
           }),
         ],
         activeEnemyIndices: [0],
+        seenEnemyIndices: [0],
       },
     });
 
@@ -890,7 +903,7 @@ describe("projectAttemptState", () => {
     expect(viewBeforeFail.warnings.some((w) => w.code === "duplicate_family_capture")).toBe(true);
 
     const finalView = projectAttemptState("attempt-1", events, {
-      rules: { shinyClause: "route_alternative" },
+      rules: makeRules({ shinyClause: "route_alternative" }),
     });
     const route202 = finalView.areaSlots.find((s) => s.areaKey === "loc:17");
     expect(route202?.status).toBe("open");
@@ -1225,19 +1238,19 @@ describe("projectAttemptState", () => {
     ];
 
     const viewAfter2 = projectAttemptState("att-1", events.slice(0, 4), {
-      rules: { maxEncounterAttempts: 3 },
+      rules: makeRules({ maxEncounterAttempts: 3 }),
     });
     expect(viewAfter2.areaSlots.find((s) => s.areaKey === "loc:17")?.status).toBe("open");
     expect(viewAfter2.areaSlots.find((s) => s.areaKey === "loc:17")?.rerolls).toHaveLength(2);
 
     const viewAfter3 = projectAttemptState("att-1", events, {
-      rules: { maxEncounterAttempts: 3 },
+      rules: makeRules({ maxEncounterAttempts: 3 }),
     });
     expect(viewAfter3.areaSlots.find((s) => s.areaKey === "loc:17")?.status).toBe("failed");
     expect(viewAfter3.areaSlots.find((s) => s.areaKey === "loc:17")?.rerolls).toHaveLength(3);
 
     const viewInfinite = projectAttemptState("att-1", events, {
-      rules: { maxEncounterAttempts: null },
+      rules: makeRules({ maxEncounterAttempts: null }),
     });
     expect(viewInfinite.areaSlots.find((s) => s.areaKey === "loc:17")?.status).toBe("open");
     expect(viewInfinite.areaSlots.find((s) => s.areaKey === "loc:17")?.rerolls).toHaveLength(3);
@@ -1527,18 +1540,20 @@ describe("projectAttemptState", () => {
       boxedCount: 0,
       currentBox: 0,
       boxedPokemon: [],
+      e4HealingItemCount: null,
+      repelSteps: 0,
       battle: null,
       warning: null,
     };
 
     const view = projectAttemptState("att-rules", events, {
-      rules: {
+      rules: makeRules({
         shinyClause: "joker",
         exemptSpecialFromDupes: true,
         maxFossils: 1,
         maxLegendariesInParty: 1,
         eliteFourOutOfBattleItemCap: 15,
-      },
+      }),
       liveState: liveWithDupesAndLegis,
     });
 
@@ -1693,7 +1708,7 @@ describe("projectAttemptState", () => {
     ];
 
     const view = projectAttemptState("att-cap-gift", events, {
-      rules: { maxEncounterAttempts: 2, exemptSpecialFromDupes: false },
+      rules: makeRules({ maxEncounterAttempts: 2, exemptSpecialFromDupes: false }),
     });
     const route202 = view.areaSlots.find((s) => s.areaKey === "loc:17");
     expect(route202?.status).toBe("failed");
@@ -1795,7 +1810,7 @@ describe("projectAttemptState", () => {
     ];
 
     const view = projectAttemptState("att-reopen", events, {
-      rules: { maxEncounterAttempts: 2 },
+      rules: makeRules({ maxEncounterAttempts: 2 }),
     });
     const route202 = view.areaSlots.find((s) => s.areaKey === "loc:17");
     expect(route202?.status).toBe("open");

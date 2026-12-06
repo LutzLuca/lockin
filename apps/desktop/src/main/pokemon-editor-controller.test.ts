@@ -227,7 +227,7 @@ function createHarness(options?: {
     frame: 100,
     updatedAtMs: 1_700_000_000_000,
     scene: "overworld",
-    trainer: { tid: 123, sid: 456, badges: 0, badgeCount: 0 },
+    trainer: { tid: 123, sid: 456, badges: 0, badgeCount: 0, bossProgressMask: 0 },
     location: null,
     hasPokeballs: true,
     party: [],
@@ -235,6 +235,8 @@ function createHarness(options?: {
     currentBox: 0,
     boxedPokemon: [],
     battle: null,
+    e4HealingItemCount: null,
+    repelSteps: 0,
     warning: null,
   };
 

@@ -5,20 +5,16 @@ import {
   ChallengeModeSchema,
   CheckpointKindSchema,
   CheckpointReasonSchema,
-  DEFAULT_RUN_RULES,
   DEFAULT_SYNC_SERVER_URL,
   GameIdSchema,
   GameSystemSchema,
   LevelCapOverrideSchema,
-  PartialRunRulesSchema,
   RomLanguageSchema,
   RoomLogPayloadSchema,
   RoomPhaseSchema,
   RoomSetupSchema,
   RunRulesSchema,
-  SoulLinkRulesSchema,
   SpriteStyleSchema,
-  normalizeRunRules,
   type AttemptCheckpointRecord,
   type AttemptEventPayload,
   type AttemptEventRecord,
@@ -39,7 +35,6 @@ import {
   type RulePresetRecord,
   type RunRules,
   type SoulLinkBattleGraceRecord,
-  type SoulLinkRules,
   type SpriteStyle,
   type ToolSettings,
 } from "@lockin/domain";
@@ -63,7 +58,7 @@ const ChallengeRowSchema = Schema.Struct({
   baseRomPath: Schema.String,
   baseRomSha256: Schema.String,
   presetPath: Schema.NullOr(Schema.String),
-  rulesJson: Schema.NullOr(Schema.String),
+  rules: Schema.fromJsonString(RunRulesSchema),
   createdAtMs: Schema.Number,
   updatedAtMs: Schema.Number,
 });
@@ -80,7 +75,7 @@ const AttemptRowSchema = Schema.Struct({
   randomizerSeed: Schema.NullOr(Schema.String),
   latestCheckpointPath: Schema.NullOr(Schema.String),
   latestCheckpointAtMs: Schema.NullOr(Schema.Number),
-  initialRulesJson: Schema.NullOr(Schema.String),
+  initialRules: Schema.fromJsonString(RunRulesSchema),
   createdAtMs: Schema.Number,
   updatedAtMs: Schema.Number,
 });
@@ -88,7 +83,7 @@ const AttemptRowSchema = Schema.Struct({
 const RulePresetRowSchema = Schema.Struct({
   id: Schema.String,
   name: Schema.String,
-  rulesJson: Schema.String,
+  rules: Schema.fromJsonString(RunRulesSchema),
   createdAtMs: Schema.Number,
   updatedAtMs: Schema.Number,
 });
@@ -169,10 +164,6 @@ const MaxEventSeqRowSchema = Schema.Struct({
   maxSeq: Schema.NullOr(Schema.Number),
 });
 
-const TableInfoRowSchema = Schema.Struct({
-  name: Schema.String,
-});
-
 const NextRunVotesJsonSchema = Schema.fromJsonString(Schema.Array(Schema.String));
 
 const SyncRoomRowSchema = Schema.Struct({
@@ -184,7 +175,7 @@ const SyncRoomRowSchema = Schema.Struct({
   hostMemberId: Schema.String,
   phase: RoomPhaseSchema,
   setup: Schema.fromJsonString(RoomSetupSchema),
-  rules: Schema.fromJsonString(SoulLinkRulesSchema),
+  rules: Schema.fromJsonString(RunRulesSchema),
   activeRunNumber: Schema.Number,
   nextRunVotes: NextRunVotesJsonSchema,
   localMemberId: Schema.String,
@@ -265,62 +256,9 @@ export type StoredRomLibraryRow = Schema.Schema.Type<typeof RomLibraryRowSchema>
 
 const encodeEventPayloadJson = Schema.encodeSync(Schema.fromJsonString(AttemptEventPayloadSchema));
 const encodeRoomLogPayloadJson = Schema.encodeSync(Schema.fromJsonString(RoomLogPayloadSchema));
-const encodeSoulLinkRulesJson = Schema.encodeSync(Schema.fromJsonString(SoulLinkRulesSchema));
 const encodeRoomSetupJson = Schema.encodeSync(Schema.fromJsonString(RoomSetupSchema));
 const encodeNextRunVotesJson = Schema.encodeSync(NextRunVotesJsonSchema);
 const encodeRunRulesJson = Schema.encodeSync(Schema.fromJsonString(RunRulesSchema));
-const decodePartialRunRulesJson = Schema.decodeUnknownOption(
-  Schema.fromJsonString(PartialRunRulesSchema),
-);
-
-function parseStoredRunRules(raw: string | null | undefined, fallback?: RunRules): RunRules {
-  if (!raw) return fallback ? { ...fallback } : { ...DEFAULT_RUN_RULES };
-  const parsed = decodePartialRunRulesJson(raw);
-  return Option.match(parsed, {
-    onNone: () => (fallback ? { ...fallback } : { ...DEFAULT_RUN_RULES }),
-    onSome: (val) => normalizeRunRules(val),
-  });
-}
-
-function toChallengeRecord(row: Schema.Schema.Type<typeof ChallengeRowSchema>): ChallengeRecord {
-  return {
-    id: row.id,
-    name: row.name,
-    mode: row.mode,
-    gameId: row.gameId,
-    gameCode: row.gameCode,
-    system: row.system,
-    language: row.language,
-    baseRomPath: row.baseRomPath,
-    baseRomSha256: row.baseRomSha256,
-    presetPath: row.presetPath,
-    rules: parseStoredRunRules(row.rulesJson),
-    createdAtMs: row.createdAtMs,
-    updatedAtMs: row.updatedAtMs,
-  };
-}
-
-function toAttemptRecord(
-  row: Schema.Schema.Type<typeof AttemptRowSchema>,
-  fallbackRules?: RunRules,
-): AttemptRecord {
-  return {
-    id: row.id,
-    challengeId: row.challengeId,
-    attemptNumber: row.attemptNumber,
-    status: row.status,
-    attemptDir: row.attemptDir,
-    romPath: row.romPath,
-    romSha256: row.romSha256,
-    randomized: row.randomized,
-    randomizerSeed: row.randomizerSeed,
-    latestCheckpointPath: row.latestCheckpointPath,
-    latestCheckpointAtMs: row.latestCheckpointAtMs,
-    initialRules: parseStoredRunRules(row.initialRulesJson, fallbackRules),
-    createdAtMs: row.createdAtMs,
-    updatedAtMs: row.updatedAtMs,
-  };
-}
 
 export interface NewAttemptEventInput {
   readonly id: string;
@@ -405,7 +343,7 @@ const makeLockinDb = Effect.gen(function* () {
         base_rom_path AS baseRomPath,
         base_rom_sha256 AS baseRomSha256,
         preset_path AS presetPath,
-        rules_json AS rulesJson,
+        rules_json AS rules,
         created_at_ms AS createdAtMs,
         updated_at_ms AS updatedAtMs
       FROM challenges
@@ -428,7 +366,7 @@ const makeLockinDb = Effect.gen(function* () {
         base_rom_path AS baseRomPath,
         base_rom_sha256 AS baseRomSha256,
         preset_path AS presetPath,
-        rules_json AS rulesJson,
+        rules_json AS rules,
         created_at_ms AS createdAtMs,
         updated_at_ms AS updatedAtMs
       FROM challenges
@@ -452,7 +390,7 @@ const makeLockinDb = Effect.gen(function* () {
         randomizer_seed AS randomizerSeed,
         latest_checkpoint_path AS latestCheckpointPath,
         latest_checkpoint_at_ms AS latestCheckpointAtMs,
-        initial_rules_json AS initialRulesJson,
+        initial_rules_json AS initialRules,
         created_at_ms AS createdAtMs,
         updated_at_ms AS updatedAtMs
       FROM attempts
@@ -476,7 +414,7 @@ const makeLockinDb = Effect.gen(function* () {
         randomizer_seed AS randomizerSeed,
         latest_checkpoint_path AS latestCheckpointPath,
         latest_checkpoint_at_ms AS latestCheckpointAtMs,
-        initial_rules_json AS initialRulesJson,
+        initial_rules_json AS initialRules,
         created_at_ms AS createdAtMs,
         updated_at_ms AS updatedAtMs
       FROM attempts
@@ -503,7 +441,7 @@ const makeLockinDb = Effect.gen(function* () {
         randomizer_seed AS randomizerSeed,
         latest_checkpoint_path AS latestCheckpointPath,
         latest_checkpoint_at_ms AS latestCheckpointAtMs,
-        initial_rules_json AS initialRulesJson,
+        initial_rules_json AS initialRules,
         created_at_ms AS createdAtMs,
         updated_at_ms AS updatedAtMs
       FROM attempts
@@ -529,7 +467,7 @@ const makeLockinDb = Effect.gen(function* () {
         ${record.id}, ${record.name}, ${record.mode}, ${record.gameId},
         ${record.gameCode}, ${record.system}, ${record.language},
         ${record.baseRomPath}, ${record.baseRomSha256}, ${record.presetPath},
-        ${record.rulesJson}, ${record.createdAtMs}, ${record.updatedAtMs}
+        ${record.rules}, ${record.createdAtMs}, ${record.updatedAtMs}
       )
     `,
   });
@@ -546,7 +484,7 @@ const makeLockinDb = Effect.gen(function* () {
         ${record.attemptDir}, ${record.romPath}, ${record.romSha256},
         ${record.randomized}, ${record.randomizerSeed},
         ${record.latestCheckpointPath}, ${record.latestCheckpointAtMs},
-        ${record.initialRulesJson}, ${record.createdAtMs}, ${record.updatedAtMs}
+        ${record.initialRules}, ${record.createdAtMs}, ${record.updatedAtMs}
       )
     `,
   });
@@ -558,24 +496,12 @@ const makeLockinDb = Effect.gen(function* () {
       SELECT
         id,
         name,
-        rules_json AS rulesJson,
+        rules_json AS rules,
         created_at_ms AS createdAtMs,
         updated_at_ms AS updatedAtMs
       FROM rule_presets
       ORDER BY updated_at_ms DESC, name ASC
     `,
-  });
-
-  const selectChallengeTableInfo = SqlSchema.findAll({
-    Request: Schema.Void,
-    Result: TableInfoRowSchema,
-    execute: () => sql`PRAGMA table_info(challenges)`,
-  });
-
-  const selectAttemptTableInfo = SqlSchema.findAll({
-    Request: Schema.Void,
-    Result: TableInfoRowSchema,
-    execute: () => sql`PRAGMA table_info(attempts)`,
   });
 
   const updateCheckpointQuery = SqlSchema.void({
@@ -715,7 +641,7 @@ const makeLockinDb = Effect.gen(function* () {
         randomizer_seed AS randomizerSeed,
         latest_checkpoint_path AS latestCheckpointPath,
         latest_checkpoint_at_ms AS latestCheckpointAtMs,
-        initial_rules_json AS initialRulesJson,
+        initial_rules_json AS initialRules,
         created_at_ms AS createdAtMs,
         updated_at_ms AS updatedAtMs
       FROM attempts
@@ -768,18 +694,6 @@ const makeLockinDb = Effect.gen(function* () {
         ${row.epoch}, ${row.frame}, ${row.observedServerSeq}, ${row.observedRoomKey}, ${row.payloadJson}, ${row.createdAtMs}
       )
     `,
-  });
-
-  const selectAttemptEventTableInfo = SqlSchema.findAll({
-    Request: Schema.Void,
-    Result: TableInfoRowSchema,
-    execute: () => sql`PRAGMA table_info(attempt_events)`,
-  });
-
-  const selectSyncRoomTableInfo = SqlSchema.findAll({
-    Request: Schema.Void,
-    Result: TableInfoRowSchema,
-    execute: () => sql`PRAGMA table_info(sync_rooms)`,
   });
 
   const selectAllSyncRooms = SqlSchema.findAll({
@@ -1022,15 +936,11 @@ const makeLockinDb = Effect.gen(function* () {
         base_rom_path TEXT NOT NULL,
         base_rom_sha256 TEXT NOT NULL,
         preset_path TEXT,
-        rules_json TEXT,
+        rules_json TEXT NOT NULL,
         created_at_ms INTEGER NOT NULL,
         updated_at_ms INTEGER NOT NULL
       )
     `;
-    const challengeColumns = yield* selectChallengeTableInfo(undefined);
-    if (!challengeColumns.some((col) => col.name === "rules_json")) {
-      yield* sql`ALTER TABLE challenges ADD COLUMN rules_json TEXT`;
-    }
     yield* sql`
       CREATE TABLE IF NOT EXISTS attempts (
         id TEXT PRIMARY KEY,
@@ -1044,23 +954,11 @@ const makeLockinDb = Effect.gen(function* () {
         randomizer_seed TEXT,
         latest_checkpoint_path TEXT,
         latest_checkpoint_at_ms INTEGER,
-        initial_rules_json TEXT,
+        initial_rules_json TEXT NOT NULL,
         created_at_ms INTEGER NOT NULL,
         updated_at_ms INTEGER NOT NULL,
         UNIQUE(challenge_id, attempt_number)
       )
-    `;
-    const attemptColumns = yield* selectAttemptTableInfo(undefined);
-    if (!attemptColumns.some((col) => col.name === "initial_rules_json")) {
-      yield* sql`ALTER TABLE attempts ADD COLUMN initial_rules_json TEXT`;
-    }
-    yield* sql`
-      UPDATE attempts
-      SET initial_rules_json = COALESCE(
-        (SELECT rules_json FROM challenges WHERE challenges.id = attempts.challenge_id),
-        ${encodeRunRulesJson(DEFAULT_RUN_RULES)}
-      )
-      WHERE initial_rules_json IS NULL
     `;
     yield* sql`
       CREATE TABLE IF NOT EXISTS rule_presets (
@@ -1105,27 +1003,10 @@ const makeLockinDb = Effect.gen(function* () {
         UNIQUE(attempt_id, seq)
       )
     `;
-    const eventColumns = yield* selectAttemptEventTableInfo(undefined);
-    if (!eventColumns.some((col) => col.name === "observed_server_seq")) {
-      yield* sql`ALTER TABLE attempt_events ADD COLUMN observed_server_seq INTEGER NOT NULL DEFAULT 0`;
-    }
-    if (!eventColumns.some((col) => col.name === "observed_room_key")) {
-      yield* sql`ALTER TABLE attempt_events ADD COLUMN observed_room_key TEXT`;
-    }
     yield* sql`
       CREATE INDEX IF NOT EXISTS idx_attempt_events_attempt_seq
       ON attempt_events(attempt_id, seq)
     `;
-    const syncRoomColumns = yield* selectSyncRoomTableInfo(undefined);
-    if (syncRoomColumns.length > 0 && !syncRoomColumns.some((col) => col.name === "phase")) {
-      // Protocol v2 replaces challenge-first sync tables cleanly without touching local challenges/attempts.
-      yield* sql`DROP TABLE IF EXISTS sync_battle_grace`;
-      yield* sql`DROP TABLE IF EXISTS sync_room_log`;
-      yield* sql`DROP TABLE IF EXISTS sync_room_bindings`;
-      yield* sql`DROP TABLE IF EXISTS sync_room_members`;
-      yield* sql`DROP TABLE IF EXISTS sync_pending_joins`;
-      yield* sql`DROP TABLE IF EXISTS sync_rooms`;
-    }
     yield* sql`
       CREATE TABLE IF NOT EXISTS sync_rooms (
         id TEXT PRIMARY KEY,
@@ -1229,26 +1110,6 @@ const makeLockinDb = Effect.gen(function* () {
       CREATE INDEX IF NOT EXISTS idx_attempt_checkpoints_attempt_time
       ON attempt_checkpoints(attempt_id, created_at_ms DESC)
     `;
-    yield* sql`
-      INSERT OR IGNORE INTO attempt_checkpoints (
-        id, attempt_id, kind, reason, label, file_path, file_size_bytes, created_at_ms
-      )
-      SELECT
-        'legacy-' || id,
-        id,
-        'manual',
-        'manual',
-        'Manual',
-        latest_checkpoint_path,
-        0,
-        COALESCE(latest_checkpoint_at_ms, updated_at_ms)
-      FROM attempts
-      WHERE latest_checkpoint_path IS NOT NULL
-        AND NOT EXISTS (
-          SELECT 1 FROM attempt_checkpoints ac
-          WHERE ac.attempt_id = attempts.id AND ac.file_path = attempts.latest_checkpoint_path
-        )
-    `;
   });
 
   const getToolSettings = selectToolSettings(undefined).pipe(
@@ -1296,49 +1157,21 @@ const makeLockinDb = Effect.gen(function* () {
       Effect.gen(function* () {
         const autoInterval = Math.max(
           0,
-          Math.min(
-            60,
-            Math.floor(
-              settings.autoCheckpointIntervalMinutes ??
-                DEFAULT_AUTO_CHECKPOINT_POLICY.intervalMinutes,
-            ),
-          ),
+          Math.min(60, Math.floor(settings.autoCheckpointIntervalMinutes)),
         );
-        const autoMaxCount = Math.max(
-          1,
-          Math.min(
-            20,
-            Math.floor(settings.autoCheckpointMaxCount ?? DEFAULT_AUTO_CHECKPOINT_POLICY.maxCount),
-          ),
-        );
+        const autoMaxCount = Math.max(1, Math.min(20, Math.floor(settings.autoCheckpointMaxCount)));
         const entries: readonly (readonly [string, string | null])[] = [
           ["bizhawkPath", settings.bizhawkPath],
           ["randomizerJarPath", settings.randomizerJarPath],
           ["javaPath", settings.javaPath.trim() || "java"],
-          [
-            "syncServerUrl",
-            settings.syncServerUrl?.trim()
-              ? settings.syncServerUrl.trim()
-              : DEFAULT_SYNC_SERVER_URL,
-          ],
-          [
-            "hideUnseenTrainerPokemon",
-            settings.hideUnseenTrainerPokemon === false ? "false" : "true",
-          ],
-          ["showStatusEffects", String(settings.showStatusEffects ?? false)],
-          ["showAbilitiesAndItems", String(settings.showAbilitiesAndItems ?? false)],
-          ["spriteStyle", settings.spriteStyle ?? "gen5-animated"],
-          [
-            "autoCheckpointEnabled",
-            String(settings.autoCheckpointEnabled ?? DEFAULT_AUTO_CHECKPOINT_POLICY.enabled),
-          ],
+          ["syncServerUrl", settings.syncServerUrl.trim() || DEFAULT_SYNC_SERVER_URL],
+          ["hideUnseenTrainerPokemon", String(settings.hideUnseenTrainerPokemon)],
+          ["showStatusEffects", String(settings.showStatusEffects)],
+          ["showAbilitiesAndItems", String(settings.showAbilitiesAndItems)],
+          ["spriteStyle", settings.spriteStyle],
+          ["autoCheckpointEnabled", String(settings.autoCheckpointEnabled)],
           ["autoCheckpointIntervalMinutes", String(autoInterval)],
-          [
-            "autoCheckpointOnMilestones",
-            String(
-              settings.autoCheckpointOnMilestones ?? DEFAULT_AUTO_CHECKPOINT_POLICY.onMilestones,
-            ),
-          ],
+          ["autoCheckpointOnMilestones", String(settings.autoCheckpointOnMilestones)],
           ["autoCheckpointMaxCount", String(autoMaxCount)],
         ];
         for (const [key, value] of entries) {
@@ -1356,36 +1189,23 @@ const makeLockinDb = Effect.gen(function* () {
     );
 
   const listChallengesWithAttempts = Effect.gen(function* () {
-    const [challengeRows, attemptRows] = yield* Effect.all([
+    const [challenges, attempts] = yield* Effect.all([
       selectAllChallenges(undefined),
       selectAllAttempts(undefined),
     ]);
-    const challenges = challengeRows.map(toChallengeRecord);
-    const challengeById = new Map(challenges.map((ch) => [ch.id, ch]));
     const byChallenge = new Map<string, AttemptRecord[]>();
-    for (const row of attemptRows) {
-      const parent = challengeById.get(row.challengeId);
-      const attempt = toAttemptRecord(row, parent?.rules);
+    for (const attempt of attempts) {
       const list = byChallenge.get(attempt.challengeId) ?? [];
       list.push(attempt);
       byChallenge.set(attempt.challengeId, list);
     }
-    const result: ChallengeWithAttempts[] = challenges.map((ch) => ({
-      id: ch.id,
-      name: ch.name,
-      mode: ch.mode,
-      gameId: ch.gameId,
-      gameCode: ch.gameCode,
-      system: ch.system,
-      language: ch.language,
-      baseRomPath: ch.baseRomPath,
-      baseRomSha256: ch.baseRomSha256,
-      presetPath: ch.presetPath,
-      rules: ch.rules,
-      createdAtMs: ch.createdAtMs,
-      updatedAtMs: ch.updatedAtMs,
-      attempts: byChallenge.get(ch.id) ?? [],
-    }));
+    const result: ChallengeWithAttempts[] = [];
+    for (const ch of challenges) {
+      result.push({
+        ...ch,
+        attempts: byChallenge.get(ch.id) ?? [],
+      });
+    }
     return result;
   });
 
@@ -1397,11 +1217,11 @@ const makeLockinDb = Effect.gen(function* () {
             ? payload.attemptNumber
             : ((yield* selectMaxAttemptNumber(payload.challengeId)).maxNum ?? 0) + 1;
         const parentRowOpt = yield* selectChallengeById(payload.challengeId);
-        const parentRules = Option.match(parentRowOpt, {
-          onNone: () => DEFAULT_RUN_RULES,
-          onSome: (row) => parseStoredRunRules(row.rulesJson),
-        });
-        const initialRules = normalizeRunRules(payload.initialRules ?? parentRules);
+        const parent = Option.getOrNull(parentRowOpt);
+        if (!parent) {
+          return yield* Effect.fail(new Error(`Challenge ${payload.challengeId} does not exist.`));
+        }
+        const initialRules = payload.initialRules ?? parent.rules;
         const record: AttemptRecord = {
           id: payload.id,
           challengeId: payload.challengeId,
@@ -1418,10 +1238,7 @@ const makeLockinDb = Effect.gen(function* () {
           createdAtMs: payload.createdAtMs,
           updatedAtMs: payload.updatedAtMs,
         };
-        yield* insertAttemptRowQuery({
-          ...record,
-          initialRulesJson: encodeRunRulesJson(initialRules),
-        });
+        yield* insertAttemptRowQuery(record);
         yield* sql`
           UPDATE challenges SET updated_at_ms = ${record.updatedAtMs}
           WHERE id = ${record.challengeId}
@@ -1451,20 +1268,11 @@ const makeLockinDb = Effect.gen(function* () {
             );
           }
         }
-        const normalizedRules = normalizeRunRules(challenge.rules);
-        const challengeRecord: ChallengeRecord = {
-          ...challenge,
-          rules: normalizedRules,
-        };
-        const rulesJson = encodeRunRulesJson(normalizedRules);
-        yield* insertChallengeQuery({
-          ...challengeRecord,
-          rulesJson,
-        });
-        const initialRules = normalizeRunRules(firstAttempt.initialRules ?? normalizedRules);
+        yield* insertChallengeQuery(challenge);
+        const initialRules = firstAttempt.initialRules ?? challenge.rules;
         const attemptRecord: AttemptRecord = {
           id: firstAttempt.id,
-          challengeId: challengeRecord.id,
+          challengeId: challenge.id,
           attemptNumber: firstAttempt.attemptNumber ?? 1,
           status: firstAttempt.status,
           attemptDir: firstAttempt.attemptDir,
@@ -1478,20 +1286,17 @@ const makeLockinDb = Effect.gen(function* () {
           createdAtMs: firstAttempt.createdAtMs,
           updatedAtMs: firstAttempt.updatedAtMs,
         };
-        yield* insertAttemptRowQuery({
-          ...attemptRecord,
-          initialRulesJson: encodeRunRulesJson(initialRules),
-        });
+        yield* insertAttemptRowQuery(attemptRecord);
         if (options?.linkSyncRoomId) {
           yield* sql`
             UPDATE sync_rooms
-            SET challenge_id = ${challengeRecord.id}, updated_at_ms = ${challengeRecord.updatedAtMs}
+            SET challenge_id = ${challenge.id}, updated_at_ms = ${challenge.updatedAtMs}
             WHERE id = ${options.linkSyncRoomId} AND challenge_id IS NULL
           `;
         }
         return {
           challenge: {
-            ...challengeRecord,
+            ...challenge,
             attempts: [attemptRecord],
           } satisfies ChallengeWithAttempts,
           attempt: attemptRecord,
@@ -1534,36 +1339,14 @@ const makeLockinDb = Effect.gen(function* () {
     `.pipe(Effect.asVoid);
 
   const updateChallengeRules = (challengeId: string, rules: RunRules, updatedAtMs: number) =>
-    sql.withTransaction(
-      Effect.gen(function* () {
-        yield* sql`
-          UPDATE attempts
-          SET initial_rules_json = COALESCE(
-            (SELECT rules_json FROM challenges WHERE challenges.id = attempts.challenge_id),
-            ${encodeRunRulesJson(DEFAULT_RUN_RULES)}
-          )
-          WHERE challenge_id = ${challengeId} AND initial_rules_json IS NULL
-        `;
-        yield* sql`
-          UPDATE challenges
-          SET rules_json = ${encodeRunRulesJson(normalizeRunRules(rules))},
-              updated_at_ms = ${updatedAtMs}
-          WHERE id = ${challengeId}
-        `;
-      }),
-    );
+    sql`
+      UPDATE challenges
+      SET rules_json = ${encodeRunRulesJson(rules)},
+          updated_at_ms = ${updatedAtMs}
+      WHERE id = ${challengeId}
+    `.pipe(Effect.asVoid);
 
-  const listRulePresets = selectAllRulePresets(undefined).pipe(
-    Effect.map((rows): readonly RulePresetRecord[] =>
-      rows.map((row) => ({
-        id: row.id,
-        name: row.name,
-        rules: parseStoredRunRules(row.rulesJson),
-        createdAtMs: row.createdAtMs,
-        updatedAtMs: row.updatedAtMs,
-      })),
-    ),
-  );
+  const listRulePresets = selectAllRulePresets(undefined);
 
   const saveRulePreset = (preset: RulePresetRecord) =>
     sql`
@@ -1571,7 +1354,7 @@ const makeLockinDb = Effect.gen(function* () {
       VALUES (
         ${preset.id},
         ${preset.name},
-        ${encodeRunRulesJson(normalizeRunRules(preset.rules))},
+        ${encodeRunRulesJson(preset.rules)},
         ${preset.createdAtMs},
         ${preset.updatedAtMs}
       )
@@ -1670,7 +1453,7 @@ const makeLockinDb = Effect.gen(function* () {
       Effect.gen(function* () {
         const r = params.room;
         const setupJson = encodeRoomSetupJson(r.setup);
-        const rulesJson = encodeSoulLinkRulesJson(r.rules);
+        const rulesJson = encodeRunRulesJson(r.rules);
         const nextRunVotesJson = encodeNextRunVotesJson(r.nextRunVotes);
         yield* sql`
           INSERT INTO sync_rooms (
@@ -1723,7 +1506,7 @@ const makeLockinDb = Effect.gen(function* () {
       readonly hostMemberId: string;
       readonly phase: RoomPhase;
       readonly setup: RoomSetup;
-      readonly rules: SoulLinkRules;
+      readonly rules: RunRules;
       readonly activeRunNumber: number;
       readonly nextRunVotes: readonly string[];
       readonly updatedAtMs: number;
@@ -1825,7 +1608,7 @@ const makeLockinDb = Effect.gen(function* () {
         }
 
         const setupJson = encodeRoomSetupJson(setup);
-        const rulesJson = encodeSoulLinkRulesJson(rules);
+        const rulesJson = encodeRunRulesJson(rules);
         const nextRunVotesJson = encodeNextRunVotesJson(nextRunVotes);
         yield* sql`
           UPDATE sync_rooms
@@ -2053,33 +1836,13 @@ const makeLockinDb = Effect.gen(function* () {
     saveToolSettings,
     listChallengesWithAttempts,
     getChallengeById: (id: string) =>
-      selectChallengeById(id).pipe(
-        Effect.map((opt) => Option.match(opt, { onNone: () => null, onSome: toChallengeRecord })),
-      ),
+      selectChallengeById(id).pipe(Effect.map((opt) => Option.getOrNull(opt))),
     getAttemptById: (id: string) =>
-      Effect.gen(function* () {
-        const rowOpt = yield* selectAttemptById(id);
-        if (Option.isNone(rowOpt)) return null;
-        const row = rowOpt.value;
-        const chOpt = yield* selectChallengeById(row.challengeId);
-        const fallback = Option.match(chOpt, {
-          onNone: () => undefined,
-          onSome: (ch) => parseStoredRunRules(ch.rulesJson),
-        });
-        return toAttemptRecord(row, fallback);
-      }),
+      selectAttemptById(id).pipe(Effect.map((opt) => Option.getOrNull(opt))),
     getAttemptByChallengeAndNumber: (challengeId: string, attemptNumber: number) =>
-      Effect.gen(function* () {
-        const rowOpt = yield* selectAttemptByChallengeAndNumber({ challengeId, attemptNumber });
-        if (Option.isNone(rowOpt)) return null;
-        const row = rowOpt.value;
-        const chOpt = yield* selectChallengeById(row.challengeId);
-        const fallback = Option.match(chOpt, {
-          onNone: () => undefined,
-          onSome: (ch) => parseStoredRunRules(ch.rulesJson),
-        });
-        return toAttemptRecord(row, fallback);
-      }),
+      selectAttemptByChallengeAndNumber({ challengeId, attemptNumber }).pipe(
+        Effect.map((opt) => Option.getOrNull(opt)),
+      ),
     createChallengeWithFirstAttempt,
     deleteChallenge,
     updateChallengeBaseRom,
@@ -2088,8 +1851,6 @@ const makeLockinDb = Effect.gen(function* () {
     saveRulePreset,
     deleteRulePreset,
     allocateAndInsertAttempt,
-    updateAttemptCheckpoint: (attemptId: string, checkpointPath: string, atMs: number) =>
-      updateCheckpointQuery({ attemptId, checkpointPath, atMs, updatedAtMs: atMs }),
     setAttemptLatestCheckpoint: (
       attemptId: string,
       checkpointPath: string | null,
@@ -2174,10 +1935,7 @@ const makeLockinDb = Effect.gen(function* () {
       updateStatusQuery({ attemptId, status, atMs }),
     listAttemptEvents: (attemptId: string) => selectAttemptEvents(attemptId),
     listAllAttemptEvents: () => selectAllAttemptEvents(undefined),
-    listAttemptsByChallengeId: (challengeId: string) =>
-      selectAttemptsByChallengeId(challengeId).pipe(
-        Effect.map((rows) => rows.map((row) => toAttemptRecord(row))),
-      ),
+    listAttemptsByChallengeId: (challengeId: string) => selectAttemptsByChallengeId(challengeId),
     listAttemptEventsAfterSeq: (attemptId: string, afterSeq: number, limit: number) =>
       selectAttemptEventsAfterSeq({ attemptId, afterSeq, limit }),
     appendAttemptEvents,

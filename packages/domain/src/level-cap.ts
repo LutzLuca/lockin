@@ -6,14 +6,7 @@ import type {
   LevelCapViolation,
   LiveLevelCapView,
 } from "./core.ts";
-import {
-  formatLevelCapRuleLabel,
-  levelCapRulesEqual,
-  type LevelCapRule,
-  type LevelCapScope,
-} from "./rules.ts";
-
-export { formatLevelCapRuleLabel, levelCapRulesEqual };
+import { formatLevelCapRuleLabel, type LevelCapRule, type LevelCapScope } from "./rules.ts";
 
 export interface BossMilestoneDefinition {
   readonly id: string;

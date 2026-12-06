@@ -45,24 +45,17 @@ export interface FireRedRomProfile {
   readonly speciesPrimaryTypes: readonly number[];
   readonly speciesAbilities: readonly (readonly [number, number])[];
   readonly speciesGenderRatios: readonly number[];
-  readonly speciesBaseStats?: readonly (readonly [
-    number,
-    number,
-    number,
-    number,
-    number,
-    number,
-  ])[];
-  readonly speciesGrowthRates?: readonly number[];
-  readonly speciesBaseFriendship?: readonly number[];
+  readonly speciesBaseStats: readonly (readonly [number, number, number, number, number, number])[];
+  readonly speciesGrowthRates: readonly number[];
+  readonly speciesBaseFriendship: readonly number[];
   readonly abilities: readonly string[];
   readonly items: readonly string[];
   readonly moves: readonly string[];
-  readonly movePps?: readonly number[];
+  readonly movePps: readonly number[];
   readonly tmHmMoves: readonly number[];
   readonly locations: readonly string[];
   readonly mapLocations: Readonly<Record<number, number>>;
-  readonly trainerMaxLevels?: readonly number[];
+  readonly trainerMaxLevels: readonly number[];
 }
 
 function readRomOffset(rom: Buffer, pointerOffset: number, size: number, label: string): number {

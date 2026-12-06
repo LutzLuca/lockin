@@ -643,7 +643,7 @@ export function TrackerPanel({
       </div>
 
       <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-slate-300">
-        {view.badgesReached !== null && view.badgesReached !== undefined && (
+        {view.badgesReached !== null && (
           <span className="rounded bg-slate-950/70 px-2.5 py-1">
             Badges: <strong className="font-mono text-slate-100">{view.badgesReached}/8</strong>
           </span>

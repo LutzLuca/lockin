@@ -61,28 +61,28 @@ const BridgeCheckpointSaved = Schema.Struct({
   type: Schema.Literal("checkpoint_saved"),
   path: Schema.String,
   frame: Schema.Number,
-  reqId: Schema.optional(Schema.NullOr(Schema.String)),
+  reqId: Schema.String,
 });
 
 const BridgeCheckpointFailed = Schema.Struct({
   type: Schema.Literal("checkpoint_failed"),
   path: Schema.String,
   message: Schema.String,
-  reqId: Schema.optional(Schema.NullOr(Schema.String)),
+  reqId: Schema.String,
 });
 
 const BridgeCheckpointLoaded = Schema.Struct({
   type: Schema.Literal("checkpoint_loaded"),
   path: Schema.String,
   frame: Schema.Number,
-  reqId: Schema.optional(Schema.NullOr(Schema.String)),
+  reqId: Schema.NullOr(Schema.String),
 });
 
 const BridgeCheckpointRestoreFailed = Schema.Struct({
   type: Schema.Literal("checkpoint_restore_failed"),
   path: Schema.String,
   message: Schema.String,
-  reqId: Schema.optional(Schema.NullOr(Schema.String)),
+  reqId: Schema.NullOr(Schema.String),
 });
 
 const BridgeFlushed = Schema.Struct({
@@ -104,7 +104,7 @@ const BridgeTrainerSchema = Schema.Struct({
   tid: Schema.Number,
   sid: Schema.Number,
   badges: Schema.Number,
-  bossProgressMask: Schema.optional(Schema.Number),
+  bossProgressMask: Schema.Number,
 });
 
 const BridgeLocationSchema = Schema.Struct({
@@ -133,10 +133,10 @@ const BridgeBattleSchema = Schema.Struct({
   caughtBattlerIdx: Schema.Number,
   battleStatusFlags: Schema.Number,
   activeSlots: Schema.NullOr(Schema.Array(Schema.Number)),
-  trainerId: Schema.optional(Schema.NullOr(Schema.Number)),
-  trainerId2: Schema.optional(Schema.NullOr(Schema.Number)),
-  trainerItemsUsed: Schema.optional(Schema.NullOr(Schema.Number)),
-  playerBagConsumableCount: Schema.optional(Schema.NullOr(Schema.Number)),
+  trainerId: Schema.NullOr(Schema.Number),
+  trainerId2: Schema.NullOr(Schema.Number),
+  trainerItemsUsed: Schema.NullOr(Schema.Number),
+  playerBagConsumableCount: Schema.NullOr(Schema.Number),
   playerPartyB64: Schema.NullOr(Schema.String),
   enemyPartyB64: Schema.NullOr(Schema.String),
   partnerPartyB64: Schema.NullOr(Schema.String),
@@ -155,9 +155,9 @@ export const BridgeCpudRamSnapshot = Schema.Struct({
   runningFieldMap: Schema.Number,
   trainer: Schema.NullOr(BridgeTrainerSchema),
   location: Schema.NullOr(BridgeLocationSchema),
-  hasPokeballs: Schema.optional(Schema.NullOr(Schema.Boolean)),
-  e4HealingItemCount: Schema.optional(Schema.NullOr(Schema.Number)),
-  repelSteps: Schema.optional(Schema.NullOr(Schema.Number)),
+  hasPokeballs: Schema.NullOr(Schema.Boolean),
+  e4HealingItemCount: Schema.NullOr(Schema.Number),
+  repelSteps: Schema.NullOr(Schema.Number),
   partyB64: Schema.NullOr(Schema.String),
   battle: Schema.NullOr(BridgeBattleSchema),
 });
@@ -180,9 +180,9 @@ const BridgeBprdBattleSchema = Schema.Struct({
   battlersCount: Schema.Number,
   activeSlots: Schema.NullOr(Schema.Array(Schema.Number)),
   caughtBattlerIdx: Schema.Number,
-  trainerId: Schema.optional(Schema.NullOr(Schema.Number)),
-  trainerItemsUsed: Schema.optional(Schema.NullOr(Schema.Number)),
-  playerBagConsumableCount: Schema.optional(Schema.NullOr(Schema.Number)),
+  trainerId: Schema.NullOr(Schema.Number),
+  trainerItemsUsed: Schema.NullOr(Schema.Number),
+  playerBagConsumableCount: Schema.NullOr(Schema.Number),
   enemyPartyCount: Schema.Number,
   enemyPartyB64: Schema.NullOr(Schema.String),
 });
@@ -199,9 +199,9 @@ export const BridgeBprdRamSnapshot = Schema.Struct({
   inOverworld: Schema.Boolean,
   trainer: Schema.NullOr(BridgeTrainerSchema),
   location: Schema.NullOr(BridgeBprdLocationSchema),
-  hasPokeballs: Schema.optional(Schema.NullOr(Schema.Boolean)),
-  e4HealingItemCount: Schema.optional(Schema.NullOr(Schema.Number)),
-  repelSteps: Schema.optional(Schema.NullOr(Schema.Number)),
+  hasPokeballs: Schema.NullOr(Schema.Boolean),
+  e4HealingItemCount: Schema.NullOr(Schema.Number),
+  repelSteps: Schema.NullOr(Schema.Number),
   partyCount: Schema.Number,
   partyB64: Schema.NullOr(Schema.String),
   battle: Schema.NullOr(BridgeBprdBattleSchema),
@@ -235,7 +235,7 @@ const BridgeRegionData = Schema.Struct({
   region: SafeRamRegionNameSchema,
   epoch: Schema.Number,
   regionHash: Schema.NullOr(Schema.String),
-  auxKey: Schema.optional(Schema.NullOr(Schema.Number)),
+  auxKey: Schema.NullOr(Schema.Number),
   canEdit: Schema.Boolean,
   reason: Schema.NullOr(Schema.String),
   dataB64: Schema.NullOr(Schema.String),
@@ -244,9 +244,9 @@ const BridgeRegionData = Schema.Struct({
 const BridgeRegionError = Schema.Struct({
   type: Schema.Literal("region_error"),
   reqId: Schema.String,
-  region: Schema.optional(Schema.String),
+  region: Schema.String,
   message: Schema.String,
-  code: Schema.optional(SafeRamErrorCodeSchema),
+  code: SafeRamErrorCodeSchema,
 });
 
 const BridgeSteadyRepelState = Schema.Struct({
@@ -279,30 +279,6 @@ export const BizHawkBridgeMessage = Schema.Union([
 export type BizHawkBridgeMessage = Schema.Schema.Type<typeof BizHawkBridgeMessage>;
 
 const decodeBridgeMessage = Schema.decodeUnknownOption(Schema.fromJsonString(BizHawkBridgeMessage));
-
-/** Parses BizHawk SocketServer lines: `"<utf8ByteLen> <json>"` (length may include trailing `\n`) or raw `<json>`. */
-export function parseBizHawkBridgeLine(line: string): Option.Option<BizHawkBridgeMessage> {
-  const trimmed = line.replace(/\r$/, "");
-  if (trimmed.length === 0) return Option.none();
-
-  const prefixed = /^(\d+) (\{.*)$/.exec(trimmed);
-  if (prefixed) {
-    const declaredLen = Number(prefixed[1]);
-    const payload = prefixed[2];
-    if (!payload) return Option.none();
-    const byteLen = Buffer.byteLength(payload, "utf8");
-    if (declaredLen !== byteLen && declaredLen !== byteLen + 1) {
-      return Option.none();
-    }
-    return decodeBridgeMessage(payload);
-  }
-
-  if (trimmed.startsWith("{")) {
-    return decodeBridgeMessage(trimmed);
-  }
-
-  return Option.none();
-}
 
 export interface FrameParseResult {
   readonly messages: readonly BizHawkBridgeMessage[];
@@ -429,21 +405,6 @@ export class BizHawkFrameParser {
         }
         messages.push(parsed.value);
         offset = payloadEnd;
-        continue;
-      }
-
-      // Raw newline-delimited JSON fallback
-      if (firstByte === 0x7b) {
-        const nlIdx = this.#buf.indexOf(0x0a, offset);
-        if (nlIdx === -1) break;
-        const line = this.#buf.subarray(offset, nlIdx).toString("utf8").trim();
-        const parsed = decodeBridgeMessage(line);
-        if (Option.isSome(parsed)) {
-          messages.push(parsed.value);
-        } else {
-          droppedFrames += 1;
-        }
-        offset = nlIdx + 1;
         continue;
       }
 
@@ -1603,7 +1564,7 @@ export class BizHawkSession implements SafeRamRegionClient {
         kind: "parser_drop",
         overflow: false,
         droppedFrames,
-        reason: "Dropped malformed fallback frame from BizHawk bridge.",
+        reason: "Dropped malformed frame from BizHawk bridge.",
       });
     }
   }
@@ -1643,12 +1604,7 @@ export class BizHawkSession implements SafeRamRegionClient {
       }
       case "checkpoint_saved": {
         const pending = this.#pendingCheckpoint;
-        const msgReqId = typeof msg.reqId === "string" ? msg.reqId : null;
-        const matches =
-          pending !== null &&
-          pending.path === msg.path &&
-          (msgReqId === null || pending.reqId === msgReqId);
-        if (!matches) {
+        if (!pending || pending.path !== msg.path || pending.reqId !== msg.reqId) {
           return;
         }
         clearTimeout(pending.timer);
@@ -1662,20 +1618,16 @@ export class BizHawkSession implements SafeRamRegionClient {
           event: "checkpoint_failed",
         });
         const pending = this.#pendingCheckpoint;
-        const msgReqId = typeof msg.reqId === "string" ? msg.reqId : null;
         const matches =
-          pending !== null &&
-          pending.path === msg.path &&
-          (msgReqId === null || pending.reqId === msgReqId);
-        const isAuto = matches && pending.kind === "auto";
-        if (matches) {
-          clearTimeout(pending.timer);
-          this.#pendingCheckpoint = null;
-          pending.reject(new Error(`BizHawk failed to save checkpoint: ${msg.message}`));
-        } else if (msgReqId !== null) {
+          pending !== null && pending.path === msg.path && pending.reqId === msg.reqId;
+        if (!matches) {
           // Late reply for an already timed-out save request.
           return;
         }
+        const isAuto = pending.kind === "auto";
+        clearTimeout(pending.timer);
+        this.#pendingCheckpoint = null;
+        pending.reject(new Error(`BizHawk failed to save checkpoint: ${msg.message}`));
         if (!isAuto) {
           this.#emit({ errorMessage: `Checkpoint save failed: ${msg.message}` });
         }
@@ -1688,7 +1640,7 @@ export class BizHawkSession implements SafeRamRegionClient {
           event: "checkpoint_loaded",
           frame: msg.frame,
         });
-        if (typeof msg.reqId === "string") {
+        if (msg.reqId !== null) {
           const pendingLoad = this.#pendingLoad;
           if (pendingLoad && pendingLoad.reqId === msg.reqId) {
             clearTimeout(pendingLoad.timer);
@@ -1720,7 +1672,7 @@ export class BizHawkSession implements SafeRamRegionClient {
           kind: "lifecycle",
           event: "checkpoint_restore_failed",
         });
-        if (typeof msg.reqId === "string") {
+        if (msg.reqId !== null) {
           const pendingLoad = this.#pendingLoad;
           if (pendingLoad && pendingLoad.reqId === msg.reqId) {
             clearTimeout(pendingLoad.timer);
@@ -1764,7 +1716,7 @@ export class BizHawkSession implements SafeRamRegionClient {
           region: msg.region,
           epoch: msg.epoch,
           regionHash: msg.regionHash,
-          auxKey: msg.auxKey ?? null,
+          auxKey: msg.auxKey,
           canEdit: msg.canEdit,
           reason: msg.reason,
           bytes: msg.dataB64 ? Buffer.from(msg.dataB64, "base64") : null,
@@ -1776,9 +1728,7 @@ export class BizHawkSession implements SafeRamRegionClient {
         if (!pending) return;
         this.#pendingRegionReqs.delete(msg.reqId);
         clearTimeout(pending.timer);
-        const code =
-          msg.code ?? (pending.kind === "write" ? "uncertain_write" : "pre_write_rejected");
-        pending.reject(new SafeRamError(code, msg.message));
+        pending.reject(new SafeRamError(msg.code, msg.message));
         return;
       }
       case "steady_repel_state": {

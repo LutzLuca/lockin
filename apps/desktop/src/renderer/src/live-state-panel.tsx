@@ -534,19 +534,17 @@ export const LiveStatePanel = memo(function LiveStatePanel({
                       Dupes Exempt
                     </span>
                   )}
-                  {!encounterHint.exemptFromDupes &&
-                    encounterHint.maxAttempts !== undefined &&
-                    encounterHint.maxAttempts !== null && (
-                      <span
-                        className={`rounded border px-2 py-0.5 font-mono ${
-                          (encounterHint.attemptsUsed ?? 1) >= encounterHint.maxAttempts
-                            ? "border-amber-500/40 bg-amber-950/40 text-amber-200"
-                            : "border-slate-700 bg-slate-900 text-slate-300"
-                        }`}
-                      >
-                        Attempt {encounterHint.attemptsUsed ?? 1}/{encounterHint.maxAttempts}
-                      </span>
-                    )}
+                  {!encounterHint.exemptFromDupes && encounterHint.maxAttempts !== null && (
+                    <span
+                      className={`rounded border px-2 py-0.5 font-mono ${
+                        encounterHint.attemptsUsed >= encounterHint.maxAttempts
+                          ? "border-amber-500/40 bg-amber-950/40 text-amber-200"
+                          : "border-slate-700 bg-slate-900 text-slate-300"
+                      }`}
+                    >
+                      Attempt {encounterHint.attemptsUsed}/{encounterHint.maxAttempts}
+                    </span>
+                  )}
                 </>
               ) : (
                 <span className="rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-slate-300">

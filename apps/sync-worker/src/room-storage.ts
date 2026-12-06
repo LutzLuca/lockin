@@ -1,6 +1,6 @@
 import {
   DEFAULT_ROOM_SETUP,
-  DEFAULT_SOUL_LINK_RULES,
+  DEFAULT_RUN_RULES,
   MAX_PRESET_DECODED_BYTES,
   MAX_PUSH_EVENTS_PER_BATCH,
   MAX_ROOM_MEMBERS,
@@ -9,7 +9,7 @@ import {
   RoomLogPayloadSchema,
   RoomPhaseSchema,
   RoomSetupSchema,
-  SoulLinkRulesSchema,
+  RunRulesSchema,
   type MemberRunBinding,
   type PushAttemptEventItem,
   type PushEventAckItem,
@@ -20,8 +20,8 @@ import {
   type RoomSetup,
   type RoomSummary,
   type RuleApplyMode,
+  type RunRules,
   type SoulLinkOverridePayload,
-  type SoulLinkRules,
   type SyncErrorCode,
 } from "@lockin/domain";
 import { Schema } from "effect";
@@ -111,7 +111,7 @@ const RoomMetaRowSchema = Schema.Struct({
   create_request_id: Schema.String,
   phase: RoomPhaseSchema,
   setup_json: Schema.fromJsonString(RoomSetupSchema),
-  rules_json: Schema.fromJsonString(SoulLinkRulesSchema),
+  rules_json: Schema.fromJsonString(RunRulesSchema),
   active_run_number: Schema.Number,
   next_run_votes_json: NextRunVotesJsonSchema,
   created_at_ms: Schema.Number,
@@ -184,7 +184,7 @@ const decodeCountRow = Schema.decodeUnknownSync(CountRowSchema);
 const decodeLastInsertRow = Schema.decodeUnknownSync(LastInsertRowSchema);
 const decodeLogPayloadJson = Schema.decodeUnknownSync(Schema.fromJsonString(RoomLogPayloadSchema));
 const encodeLogPayloadJson = Schema.encodeSync(Schema.fromJsonString(RoomLogPayloadSchema));
-const encodeRulesJson = Schema.encodeSync(Schema.fromJsonString(SoulLinkRulesSchema));
+const encodeRulesJson = Schema.encodeSync(Schema.fromJsonString(RunRulesSchema));
 const encodeSetupJson = Schema.encodeSync(Schema.fromJsonString(RoomSetupSchema));
 const encodeNextRunVotesJson = Schema.encodeSync(NextRunVotesJsonSchema);
 
@@ -582,7 +582,7 @@ export class RoomEngine {
     readonly displayName: string;
     readonly memberId: string;
     readonly tokenHash: string;
-    readonly rules?: SoulLinkRules;
+    readonly rules?: RunRules;
     readonly nowMs: number;
   }): RoomEngineResult<{
     readonly room: RoomSummary;
@@ -618,7 +618,7 @@ export class RoomEngine {
         };
       }
 
-      const rules = params.rules ?? DEFAULT_SOUL_LINK_RULES;
+      const rules = params.rules ?? DEFAULT_RUN_RULES;
       const roomName = params.roomName.trim();
       const displayName = params.displayName.trim();
       if (!roomName || !displayName) {
@@ -809,7 +809,7 @@ export class RoomEngine {
     readonly preferredRomSha256: string | null;
     readonly preset: RoomPresetPayload | null;
     readonly verifiedPresetSha256?: string;
-    readonly rules?: SoulLinkRules;
+    readonly rules?: RunRules;
     readonly nowMs: number;
   }): RoomEngineResult<{
     readonly room: RoomSummary;
@@ -1062,6 +1062,7 @@ export class RoomEngine {
           kind: "room_rules_updated",
           rules: meta.rules_json,
           updatedByMemberId: params.memberId,
+          applyMode: "from_now",
         },
         params.nowMs,
         null,
@@ -1432,8 +1433,8 @@ export class RoomEngine {
   updateRules(params: {
     readonly entryId: string;
     readonly memberId: string;
-    readonly rules: SoulLinkRules;
-    readonly applyMode?: RuleApplyMode;
+    readonly rules: RunRules;
+    readonly applyMode: RuleApplyMode;
     readonly nowMs: number;
   }): RoomEngineResult<{
     readonly entry: RoomLogEntry;
@@ -1461,7 +1462,7 @@ export class RoomEngine {
         kind: "room_rules_updated",
         rules: params.rules,
         updatedByMemberId: params.memberId,
-        ...(params.applyMode !== undefined ? { applyMode: params.applyMode } : {}),
+        applyMode: params.applyMode,
       };
       const expectedJson = encodeLogPayloadJson(payload);
       const existing = this.#findLogByEntryId(params.entryId);

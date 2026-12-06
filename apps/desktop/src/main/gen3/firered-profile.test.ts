@@ -198,10 +198,10 @@ describe("deriveFireRedRomProfile", () => {
     expect(profile.speciesAbilities[252]).toEqual([65, 77]);
     expect(profile.speciesGenderRatios[0]).toBe(0xff);
     expect(profile.speciesGenderRatios[252]).toBe(31);
-    expect(profile.speciesBaseStats?.[252]).toEqual([40, 45, 35, 65, 55, 70]);
-    expect(profile.speciesGrowthRates?.[252]).toBe(3);
-    expect(profile.speciesBaseFriendship?.[252]).toBe(70);
-    expect(profile.movePps?.[354]).toBe(5);
+    expect(profile.speciesBaseStats[252]).toEqual([40, 45, 35, 65, 55, 70]);
+    expect(profile.speciesGrowthRates[252]).toBe(3);
+    expect(profile.speciesBaseFriendship[252]).toBe(70);
+    expect(profile.movePps[354]).toBe(5);
   });
 
   it("extracts localized names and randomized TM and HM moves from the ROM tables", () => {

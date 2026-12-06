@@ -74,15 +74,20 @@ function makeTestProfile(): FireRedRomProfile {
     speciesPrimaryTypes,
     speciesAbilities,
     speciesGenderRatios,
+    speciesBaseStats: [],
+    speciesGrowthRates: [],
+    speciesBaseFriendship: [],
     abilities,
     items,
     moves: ["-", "PFUND", "KRATZER"],
+    movePps: [],
     tmHmMoves: Array.from({ length: 58 }, () => 1),
     locations,
     mapLocations: {
       [(3 << 8) | 0]: 0x58, // Pallet Town
       [(3 << 8) | 19]: 0x65, // Route 1
     },
+    trainerMaxLevels: [],
   };
 }
 
@@ -291,9 +296,11 @@ describe("Gen III PK3 decoder & FireRed live assembler", () => {
       saveValid: true,
       fieldActive: true,
       inOverworld: true,
-      trainer: { tid: 2, sid: 1, badges: 0b00000101 },
+      trainer: { tid: 2, sid: 1, badges: 0b00000101, bossProgressMask: 0 },
       location: { mapGroup: 3, mapNum: 19, x: 10, y: 12 },
       hasPokeballs: true,
+      e4HealingItemCount: null,
+      repelSteps: 0,
       partyCount: 1,
       partyB64: Buffer.from(realParty).toString("base64"),
       battle: null,
@@ -368,6 +375,7 @@ describe("Gen III PK3 decoder & FireRed live assembler", () => {
         battlersCount: 2,
         activeSlots: [0, 0, 6, 6],
         caughtBattlerIdx: 0,
+        trainerId: null,
         trainerItemsUsed: null,
         playerBagConsumableCount: null,
         enemyPartyCount: 1,
@@ -426,6 +434,7 @@ describe("Gen III PK3 decoder & FireRed live assembler", () => {
           battlersCount: 2,
           activeSlots: [0, 0, 6, 6],
           caughtBattlerIdx: 0,
+          trainerId: null,
           trainerItemsUsed: null,
           playerBagConsumableCount: null,
           enemyPartyCount: 6,

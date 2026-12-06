@@ -1,5 +1,4 @@
 import {
-  normalizeRunRules,
   formatFailedEncounterReason,
   type AreaChoice,
   type AreaSlotView,
@@ -836,8 +835,8 @@ export function prepareSoulLinkHistory(
       if (entry.serverSeq < nextRunStartSeq) {
         rulesTimeline.push({
           serverSeq: entry.serverSeq,
-          rules: normalizeRunRules(p.rules),
-          applyMode: p.applyMode ?? "from_now",
+          rules: p.rules,
+          applyMode: p.applyMode,
         });
       }
     } else if (p.kind === "member_binding" && p.runNumber === input.runNumber) {
@@ -867,6 +866,7 @@ export function prepareSoulLinkHistory(
           frame: p.frame,
           createdAtMs: p.createdAtMs,
           observedServerSeq: p.observedServerSeq,
+          observedRoomKey: null,
           payload: p.payload,
         },
       });
@@ -894,7 +894,7 @@ export function prepareSoulLinkHistory(
         input.localRoomKey &&
         pending.observedRoomKey !== input.localRoomKey
           ? 0
-          : (pending.observedServerSeq ?? 0);
+          : pending.observedServerSeq;
       existingList.push({
         serverSeq: Number.POSITIVE_INFINITY,
         record: {
@@ -942,8 +942,8 @@ export function prepareSoulLinkHistory(
   }
   const normalizedRoomRules =
     nextRunStartSeq < Number.POSITIVE_INFINITY && rulesTimeline.length > 0
-      ? (rulesTimeline.at(-1)?.rules ?? normalizeRunRules(input.room.rules))
-      : normalizeRunRules(input.room.rules);
+      ? (rulesTimeline.at(-1)?.rules ?? input.room.rules)
+      : input.room.rules;
 
   const getRulesAt = (cutoffServerSeq: number): RunRules => {
     if (rulesTimeline.length === 0) {
@@ -976,7 +976,7 @@ export function prepareSoulLinkHistory(
   ): ((event: AttemptEventRecord) => RunRules) => {
     return (event: AttemptEventRecord): RunRules => {
       const ownServerSeq = serverSeqByRecordId.get(event.id) ?? Number.POSITIVE_INFINITY;
-      const observed = event.observedServerSeq ?? 0;
+      const observed = event.observedServerSeq;
       const effectiveRuleSeq =
         observed > 0
           ? Math.min(cutoffServerSeq, observed, ownServerSeq)
@@ -991,7 +991,7 @@ export function prepareSoulLinkHistory(
     serverSeqByRecordId: ReadonlyMap<string, number>,
   ): ((event: AttemptEventRecord) => DupesExclusionState | null) => {
     return (event: AttemptEventRecord): DupesExclusionState | null => {
-      const observed = event.observedServerSeq ?? 0;
+      const observed = event.observedServerSeq;
       if (observed <= 0) return null;
       const ownServerSeq = serverSeqByRecordId.get(event.id) ?? Number.POSITIVE_INFINITY;
       const effectiveCutoff = Math.min(observed, cutoffServerSeq, ownServerSeq - 1);
@@ -1733,6 +1733,7 @@ export function projectSoulLinkWithLive(
       slotKey: group.slotKey,
       areaKey: group.areaKey,
       status,
+      partyStatus: "none",
       statusOverride: group.statusOverride,
       overridden: group.statusOverride !== null || group.manualMembers.size > 0,
       overrideReason: group.overrideReason,

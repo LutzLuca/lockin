@@ -1,10 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
-  DEFAULT_SOUL_LINK_RULES,
+  DEFAULT_RUN_RULES,
   MAX_PRESET_DECODED_BYTES,
   formatCanonicalAreaKey,
   normalizeRoomCode,
-  normalizeRunRules,
   type ApplySoulLinkOverrideInput,
   type AreaChoice,
   type AttemptEventRecord,
@@ -306,14 +305,9 @@ function buildTelemetryFromLive(
           statusConditions: [...mon.statusConditions],
         };
       }),
-    ...(() => {
-      const filteredOverCap = (ctx.overLevelCapInstanceKeys ?? []).filter(
-        (key) => !ctx.debugIgnoredInstanceKeys?.has(key),
-      );
-      return filteredOverCap.length > 0
-        ? { overLevelCapInstanceKeys: filteredOverCap.slice(0, 6) }
-        : {};
-    })(),
+    overLevelCapInstanceKeys: (ctx.overLevelCapInstanceKeys ?? [])
+      .filter((key) => !ctx.debugIgnoredInstanceKeys?.has(key))
+      .slice(0, 6),
     updatedAtMs: live.updatedAtMs,
   };
 }
@@ -444,7 +438,7 @@ export class SoulLinkManager {
     }
     return {
       boundToRoom: true,
-      rules: normalizeRunRules(snap.projected.rules),
+      rules: snap.projected.rules,
     };
   }
 
@@ -617,7 +611,7 @@ export class SoulLinkManager {
       const requestId = randomUUID();
       const memberId = randomUUID();
       const memberToken = generateMemberToken();
-      const rules = input.rules ?? DEFAULT_SOUL_LINK_RULES;
+      const rules = input.rules ?? DEFAULT_RUN_RULES;
       const displayName = input.displayName.trim();
 
       const joined = await createRemoteRoom({

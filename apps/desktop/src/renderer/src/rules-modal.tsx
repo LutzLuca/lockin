@@ -1,7 +1,6 @@
 import {
   DEFAULT_RUN_RULES,
   formatRunRulesSummaryParts,
-  normalizeRunRules,
   type DupesMode,
   type InBattleItemsRule,
   type LevelCapRule,
@@ -27,7 +26,7 @@ export function RulesSummaryBar({
   buttonLabel = "Configure Rules…",
   onConfigure,
 }: {
-  readonly rules: Partial<RunRules>;
+  readonly rules: RunRules;
   readonly includeSoulLink: boolean;
   readonly disabled?: boolean;
   readonly buttonLabel?: string;
@@ -73,7 +72,7 @@ export function RulesModal({
 }: {
   readonly title: string;
   readonly mode: "solo" | "soul_link";
-  readonly initialRules: Partial<RunRules>;
+  readonly initialRules: RunRules;
   readonly presets: readonly RulePresetRecord[];
   readonly showApplyMode?: boolean;
   readonly busy?: boolean;
@@ -82,7 +81,7 @@ export function RulesModal({
   readonly onApply: (rules: RunRules, applyMode: RuleApplyMode) => Promise<void> | void;
   readonly onClose: () => void;
 }) {
-  const [draft, setDraft] = useState<RunRules>(() => normalizeRunRules(initialRules));
+  const [draft, setDraft] = useState<RunRules>(() => ({ ...initialRules }));
   const [applyMode, setApplyMode] = useState<RuleApplyMode>("retroactive");
   const [selectedPresetId, setSelectedPresetId] = useState<string>("");
   const [presetNameDraft, setPresetNameDraft] = useState<string>("");
@@ -111,7 +110,7 @@ export function RulesModal({
     setPresetFeedback(null);
     const found = presets.find((p) => p.id === id);
     if (found) {
-      setDraft(normalizeRunRules(found.rules));
+      setDraft({ ...found.rules });
       setPresetNameDraft(found.name);
     }
   };

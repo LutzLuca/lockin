@@ -12,11 +12,14 @@ const singleBattle: LiveBattleState = {
   outcome: "in_progress",
   rawOutcomeCode: 0,
   mapHeaderId: 1,
+  locationId: null,
   locationName: "Route 202",
   caughtBattlerIdx: -1,
   activeSlots: [2, 0, 6, 6],
   enemies: [],
   activeEnemyIndices: [],
+  seenEnemyIndices: [],
+  trainerId: null,
 };
 
 describe("normalizeLocalActiveSlots", () => {

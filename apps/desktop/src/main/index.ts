@@ -305,10 +305,7 @@ function registerIpcHandlers(): void {
     getService().joinSyncRoom(decodeJoinSyncRoom(rawInput)),
   );
   handleIpc("lockin:leaveSyncRoom", (_event, rawInput: unknown) => {
-    const input =
-      typeof rawInput === "string"
-        ? { roomId: decodeNonEmptyString(rawInput) }
-        : decodeLeaveSyncRoom(rawInput);
+    const input = decodeLeaveSyncRoom(rawInput);
     return getService().leaveSyncRoom(input.roomId, input.forceLocal ?? false);
   });
   handleIpc("lockin:updateRoomSetup", (_event, rawInput: unknown) => {
