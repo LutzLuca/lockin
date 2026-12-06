@@ -478,7 +478,7 @@ export function App() {
         {inspectedTracker && !inspectedIsActive && (
           <div hidden={currentWorkspace !== "inspection"}>
             <TrackerPanel
-              title={`Attempt Tracker — ${inspectedTracker.label}`}
+              title={`Attempt Tracker: ${inspectedTracker.label}`}
               view={inspectedTracker.view}
               linkedStatusByPokemonId={inspectedTracker.view.linkedStatusByPokemonId}
               busy={Boolean(busy)}
@@ -1134,7 +1134,7 @@ export function App() {
               : (ch.attempts[0]?.id ?? null);
           return (
             <RulesModal
-              title={`Rules — ${ch.name}`}
+              title={`Rules: ${ch.name}`}
               mode={ch.mode}
               initialRules={ch.rules}
               presets={rulePresets}

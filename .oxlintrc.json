@@ -1,6 +1,7 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
   "plugins": ["typescript", "react", "unicorn", "import", "oxc"],
+  "jsPlugins": ["./oxlint-plugin-lockin/index.ts"],
   "categories": {
     "correctness": "error",
     "suspicious": "error",
@@ -23,14 +24,28 @@
     "import/no-duplicates": "error",
     "import/no-unassigned-import": ["error", { "allow": ["**/*.css"] }],
     "react/react-in-jsx-scope": "off",
-    "unicorn/prefer-node-protocol": "error"
+    "unicorn/prefer-node-protocol": "error",
+    "lockin/no-section-banner-comments": "error",
+    "lockin/require-disable-reason": "error",
+    "lockin/no-inline-schema-codec": "error"
   },
   "ignorePatterns": ["tmp/**", "dist/**", "out/**", "node_modules/**", ".wrangler/**"],
   "overrides": [
     {
+      "files": ["apps/desktop/src/renderer/src/**/*.ts", "apps/desktop/src/renderer/src/**/*.tsx"],
+      "rules": {
+        "lockin/no-typographic-dash-copy": "error",
+        "lockin/no-continuous-animations": "error",
+        "lockin/no-sync-setstate-in-effect": "error",
+        "lockin/no-hookless-use-prefix": "error"
+      }
+    },
+    {
       "files": ["**/*.test.ts", "**/*.test.tsx"],
       "rules": {
-        "no-console": "off"
+        "no-console": "off",
+        "lockin/no-typographic-dash-copy": "off",
+        "lockin/no-inline-schema-codec": "off"
       }
     }
   ]

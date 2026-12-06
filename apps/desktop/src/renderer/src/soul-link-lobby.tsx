@@ -270,7 +270,7 @@ export function SoulLinkLobby({
         <div>
           <div className="flex flex-wrap items-center gap-2">
             <h2 className="text-sm font-semibold uppercase tracking-wider text-indigo-300">
-              Soul Link Lobby — {snapshot.roomName}
+              Soul Link Lobby: {snapshot.roomName}
             </h2>
             <button
               type="button"
@@ -629,7 +629,7 @@ export function SoulLinkLobby({
               ) : (
                 <p className="text-center text-xs text-slate-400">
                   {startGate.canStart
-                    ? `All players ready — waiting for ${hostMember?.displayName ?? "the host"} to start Run #1.`
+                    ? `All players ready, waiting for ${hostMember?.displayName ?? "the host"} to start Run #1.`
                     : (startGate.reason ?? "Waiting for host setup…")}
                 </p>
               )}
@@ -640,7 +640,7 @@ export function SoulLinkLobby({
 
       {rulesModalOpen && isHost && (
         <RulesModal
-          title={`Lobby Rules — ${snapshot.roomName}`}
+          title={`Lobby Rules: ${snapshot.roomName}`}
           mode="soul_link"
           initialRules={snapshot.projected.rules}
           presets={rulePresets}

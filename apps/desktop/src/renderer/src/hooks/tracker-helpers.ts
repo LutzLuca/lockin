@@ -21,7 +21,7 @@ export const CLASSIFY_KIND_OPTIONS: readonly {
 ];
 
 export const WIPE_RESET_CONFIRMATION_MESSAGE =
-  "You were wiped and lost — skill issue, get better; I hope you know what you are doing in resetting to before the wipe";
+  "You were wiped and lost, skill issue, get better; I hope you know what you are doing in resetting to before the wipe";
 
 export function formatLineage(mon: TrackedPokemonView): string {
   if (mon.speciesHistory.length <= 1) {

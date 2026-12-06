@@ -368,7 +368,7 @@ export const LiveStatePanel = memo(function LiveStatePanel({
     >
       {isDisconnected && (
         <div className="rounded-md border border-amber-500/40 bg-amber-950/35 px-3 py-1.5 text-xs text-amber-200">
-          Bridge disconnected — displaying last known state until BizHawk reconnects.
+          Bridge disconnected. Displaying last known state until BizHawk reconnects.
         </div>
       )}
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">

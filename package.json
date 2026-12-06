@@ -7,7 +7,7 @@
     "dev:ui": "pnpm --filter @lockin/desktop dev:ui",
     "dev:sync": "pnpm --filter @lockin/sync-worker dev",
     "build": "pnpm --filter @lockin/desktop build",
-    "typecheck": "pnpm -r run typecheck",
+    "typecheck": "pnpm -r run typecheck && tsc -p oxlint-plugin-lockin/tsconfig.json --noEmit",
     "test": "vitest run",
     "lint": "oxlint --type-aware --report-unused-disable-directives",
     "lint:fix": "oxlint --type-aware --fix",

@@ -186,7 +186,7 @@ function PokemonRow({
           {mon.status === "dead" && mon.death && (
             <div className="mt-1 text-[11px] text-rose-300">
               {mon.death.manual
-                ? `Marked dead manually${mon.death.reason ? ` — ${mon.death.reason}` : ""}`
+                ? `Marked dead manually${mon.death.reason ? `: ${mon.death.reason}` : ""}`
                 : `Fainted${mon.death.level !== null ? ` at Lv.${mon.death.level}` : ""}${
                     mon.death.areaName ? ` in ${mon.death.areaName}` : ""
                   }${mon.death.opponentSpeciesName ? ` vs ${mon.death.opponentSpeciesName}` : ""}`}
@@ -687,7 +687,7 @@ export function TrackerPanel({
               Needs Classification ({unresolvedMons.length})
             </h3>
             <span className="text-[11px] text-amber-300/80">
-              Classify when convenient — gameplay is never blocked
+              Classify when convenient; gameplay is never blocked
             </span>
           </div>
           <div className="flex flex-col gap-2">

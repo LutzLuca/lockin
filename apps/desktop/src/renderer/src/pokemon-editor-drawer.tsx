@@ -260,7 +260,7 @@ export const PokemonEditorDrawer = memo(function PokemonEditorDrawer({
 
                 <label className="flex flex-col gap-1">
                   <span className="text-[10px] font-medium uppercase tracking-wider text-slate-400">
-                    Level (1–100)
+                    Level (1-100)
                   </span>
                   <input
                     type="number"
@@ -433,7 +433,7 @@ export const PokemonEditorDrawer = memo(function PokemonEditorDrawer({
                 <div className="rounded border border-slate-800/90 bg-slate-900/40 p-2">
                   <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
                     <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                      IVs (0–31) &amp; EVs (0–255, total {spawnEvTotal}/510)
+                      IVs (0-31) &amp; EVs (0-255, total {spawnEvTotal}/510)
                     </span>
                     <div className="flex flex-wrap gap-1">
                       <button

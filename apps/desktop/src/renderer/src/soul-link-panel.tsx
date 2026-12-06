@@ -619,7 +619,7 @@ export function SoulLinkPanel({
         <div>
           <div className="flex flex-wrap items-center gap-2">
             <h2 className="text-sm font-semibold uppercase tracking-wider text-indigo-300">
-              Soul Link — {snapshot.roomName}
+              Soul Link: {snapshot.roomName}
             </h2>
             <button
               type="button"
@@ -754,7 +754,7 @@ export function SoulLinkPanel({
       {votedNames.length > 0 && (
         <div className="mt-2 rounded-lg border border-amber-500/35 bg-amber-950/25 px-3 py-1.5 text-xs text-amber-200">
           Run #{snapshot.activeRunNumber + 1} vote: {votedNames.join(", ")} ready
-          {waitingVoteNames.length > 0 ? ` — waiting for ${waitingVoteNames.join(", ")}` : ""}.
+          {waitingVoteNames.length > 0 ? `, waiting for ${waitingVoteNames.join(", ")}` : ""}.
         </div>
       )}
 
@@ -768,14 +768,14 @@ export function SoulLinkPanel({
         />
         {projected.rules.primaryTypeClause && projected.primaryTypeCoveragePartial && (
           <span className="text-[11px] text-slate-400">
-            (Partial type coverage — waiting for offline/unknown party telemetry)
+            (Partial type coverage: waiting for offline/unknown party telemetry)
           </span>
         )}
         {projected.partyLinkCoveragePartial &&
           activeMembers.length >= 2 &&
           projected.groups.some((g) => g.status === "linked") && (
             <span className="text-[11px] text-slate-400">
-              (Partial party link check — waiting for offline/unloaded partner)
+              (Partial party link check: waiting for offline/unloaded partner)
             </span>
           )}
       </div>
@@ -918,7 +918,7 @@ export function SoulLinkPanel({
 
       {rulesModalOpen && (
         <RulesModal
-          title={`Room Rules — ${snapshot.roomName}`}
+          title={`Room Rules: ${snapshot.roomName}`}
           mode="soul_link"
           initialRules={projected.rules}
           presets={rulePresets}
