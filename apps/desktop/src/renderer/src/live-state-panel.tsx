@@ -14,7 +14,30 @@ import type {
   SpriteStyle,
 } from "@lockin/domain";
 import { memo, useState } from "react";
+import { BadgeSprite } from "./components/badge-sprite.tsx";
 import { PokemonSprite } from "./components/pokemon-sprite.tsx";
+import { projectBadgeProgress } from "./lib/badges.ts";
+import { normalizeLocalActiveSlots } from "./lib/battle-slots.ts";
+import {
+  deriveBattleItemAllowance,
+  findNextSkippableMilestone,
+  projectBattleEnemies,
+  resolveLiveGameId,
+  type BattleEnemyBadgeTone,
+  type BattleItemAllowanceView,
+} from "./lib/live-state-view.ts";
+
+const ITEM_ALLOWANCE_TONES: Readonly<Record<BattleItemAllowanceView["tone"], string>> = {
+  neutral: "border-slate-700 bg-slate-900 text-slate-300",
+  positive: "border-emerald-500/40 bg-emerald-500/15 text-emerald-200",
+  danger: "border-rose-500/45 bg-rose-500/20 text-rose-200",
+};
+
+const ENEMY_BADGE_TONES: Readonly<Record<BattleEnemyBadgeTone, string>> = {
+  shiny: "border-amber-400/40 bg-amber-500/15 text-amber-200",
+  duplicate: "border-amber-500/35 bg-amber-950/35 text-amber-200",
+  new: "border-emerald-500/35 bg-emerald-950/35 text-emerald-200",
+};
 
 const STATUS_LABELS: Readonly<Record<PokemonStatusCondition, { label: string; tone: string }>> = {
   sleep: { label: "SLP", tone: "bg-slate-700 text-slate-200" },
@@ -306,6 +329,28 @@ export const LiveStatePanel = memo(function LiveStatePanel({
   }
 
   const isDisconnected = sessionState === "disconnected";
+  const resolvedGameId = resolveLiveGameId(gameId, liveState.profile);
+  const badgeProgress = projectBadgeProgress({
+    gameId: resolvedGameId,
+    badgeMask: liveState.trainer?.badges ?? null,
+    levelCap: levelCap ?? null,
+  });
+  const battleItemAllowance = liveState.battle
+    ? deriveBattleItemAllowance(liveState.battle, activeRules)
+    : null;
+  const projectedEnemies = liveState.battle
+    ? projectBattleEnemies({
+        battle: liveState.battle,
+        encounterHint,
+        activeRules,
+        hideUnseenTrainerPokemon,
+      })
+    : [];
+  const activePartySlots = new Set(
+    normalizeLocalActiveSlots(liveState.battle, liveState.party.length),
+  );
+  const violationByInstance = new Map((levelCap?.violations ?? []).map((v) => [v.instanceKey, v]));
+  const nextSkippableMilestone = findNextSkippableMilestone(levelCap);
   const sceneLabel =
     liveState.scene === "battle"
       ? "In Battle"
@@ -339,7 +384,35 @@ export const LiveStatePanel = memo(function LiveStatePanel({
           {liveState.trainer && (
             <>
               <span>TID {String(liveState.trainer.tid).padStart(5, "0")}</span>
-              <span>Badges {liveState.trainer.badgeCount}/8</span>
+              {badgeProgress.badges.length > 0 ? (
+                <div
+                  className="inline-flex items-center gap-1 rounded-md border border-slate-800 bg-slate-950/70 px-1.5 py-0.5"
+                  aria-label={`Badges ${liveState.trainer.badgeCount} of ${badgeProgress.badges.length}`}
+                >
+                  {badgeProgress.badges.map((badge) => (
+                    <span
+                      key={badge.badgeId}
+                      title={`${badge.badgeName} Badge (${badge.leaderName}, Lv ${badge.aceLevel})`}
+                      className={`inline-flex h-6 w-6 items-center justify-center rounded-full ${
+                        badge.status === "next"
+                          ? "bg-sky-950/60 ring-1 ring-sky-400/70"
+                          : badge.status === "earned"
+                            ? "bg-slate-800/80"
+                            : "bg-slate-900/50"
+                      }`}
+                    >
+                      <BadgeSprite
+                        badgeId={badge.badgeId}
+                        badgeName={badge.badgeName}
+                        size={18}
+                        className={badge.status === "locked" ? "opacity-30 grayscale" : ""}
+                      />
+                    </span>
+                  ))}
+                </div>
+              ) : (
+                <span>Badges {liveState.trainer.badgeCount}/8</span>
+              )}
             </>
           )}
           <span>PC Boxed: {liveState.boxedCount}</span>
@@ -420,45 +493,14 @@ export const LiveStatePanel = memo(function LiveStatePanel({
               <span className="text-xs text-slate-400">@ {liveState.battle.locationName}</span>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              {liveState.battle.kind === "trainer" &&
-                (activeRules?.inBattleItems ?? "mirror_opponent") !== "unlimited" &&
-                (() => {
-                  const mode = activeRules?.inBattleItems ?? "mirror_opponent";
-                  const trainerUsed = liveState.battle.trainerItemsUsed ?? 0;
-                  const playerUsed = liveState.battle.playerItemsUsed ?? 0;
-                  if (mode === "none") {
-                    const violated = playerUsed > 0;
-                    return (
-                      <span
-                        title={`In-battle items banned · You used ${playerUsed}`}
-                        className={`rounded border px-2 py-0.5 font-mono text-[11px] font-medium ${
-                          violated
-                            ? "border-rose-500/45 bg-rose-500/20 text-rose-200"
-                            : "border-slate-700 bg-slate-900 text-slate-300"
-                        }`}
-                      >
-                        {violated
-                          ? `Battle Items Used: ${playerUsed} (Banned)`
-                          : "Battle Items: None"}
-                      </span>
-                    );
-                  }
-                  const remaining = trainerUsed - playerUsed;
-                  const tone =
-                    remaining > 0
-                      ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-200"
-                      : remaining < 0
-                        ? "border-rose-500/45 bg-rose-500/20 text-rose-200"
-                        : "border-slate-700 bg-slate-900 text-slate-300";
-                  return (
-                    <span
-                      title={`Trainer used ${trainerUsed} · You used ${playerUsed}`}
-                      className={`rounded border px-2 py-0.5 font-mono text-[11px] font-medium ${tone}`}
-                    >
-                      Usable Items: {remaining > 0 ? `+${remaining}` : remaining}
-                    </span>
-                  );
-                })()}
+              {battleItemAllowance && (
+                <span
+                  title={battleItemAllowance.title}
+                  className={`rounded border px-2 py-0.5 font-mono text-[11px] font-medium ${ITEM_ALLOWANCE_TONES[battleItemAllowance.tone]}`}
+                >
+                  {battleItemAllowance.label}
+                </span>
+              )}
               <span
                 className={`rounded px-2 py-0.5 text-[11px] font-medium ${
                   BATTLE_OUTCOME_LABELS[liveState.battle.outcome].tone
@@ -514,22 +556,13 @@ export const LiveStatePanel = memo(function LiveStatePanel({
             </div>
           )}
 
-          {liveState.battle.enemies.length > 0 && (
+          {projectedEnemies.length > 0 && (
             <div className="mt-1.5 grid gap-1.5 sm:grid-cols-2 lg:grid-cols-3">
-              {liveState.battle.enemies.map((enemy) => {
-                const isActiveEnemy =
-                  liveState.battle?.activeEnemyIndices.includes(enemy.slot) ?? false;
-                const isSeenEnemy =
-                  isActiveEnemy ||
-                  (liveState.battle?.seenEnemyIndices?.includes(enemy.slot) ?? false);
-                if (
-                  hideUnseenTrainerPokemon &&
-                  liveState.battle?.kind === "trainer" &&
-                  !isSeenEnemy
-                ) {
+              {projectedEnemies.map((entry) => {
+                if (entry.kind === "unseen") {
                   return (
                     <div
-                      key={`hidden-enemy-${enemy.slot}`}
+                      key={`hidden-enemy-${entry.slot}`}
                       className="flex flex-col justify-between rounded-lg border border-slate-800/90 bg-slate-950/60 px-2.5 py-1.5"
                     >
                       <div className="flex items-center justify-between gap-2">
@@ -545,40 +578,22 @@ export const LiveStatePanel = memo(function LiveStatePanel({
                     </div>
                   );
                 }
-                const enemyHint = encounterHint?.enemies.find((e) => e.slot === enemy.slot);
-                let badge: { readonly label: string; readonly tone: string } | null = null;
-                if (encounterHint && enemyHint) {
-                  const shinyClause = activeRules?.shinyClause ?? "joker";
-                  if (enemyHint.isShiny && shinyClause !== "off") {
-                    badge = {
-                      label: shinyClause === "joker" ? "Shiny Joker" : "Shiny exception",
-                      tone: "border-amber-400/40 bg-amber-500/15 text-amber-200",
-                    };
-                  } else if (enemyHint.isDuplicateFamily) {
-                    badge = {
-                      label: "Duplicate family",
-                      tone: "border-amber-500/35 bg-amber-950/35 text-amber-200",
-                    };
-                  } else if (
-                    encounterHint.challengeStarted &&
-                    encounterHint.slotStatus === "open" &&
-                    !encounterHint.linkBrokenReason
-                  ) {
-                    badge = {
-                      label: "New family",
-                      tone: "border-emerald-500/35 bg-emerald-950/35 text-emerald-200",
-                    };
-                  }
-                }
                 return (
                   <PokemonCard
-                    key={`${enemy.instanceKey}-${enemy.slot}`}
-                    mon={enemy}
-                    highlight={isActiveEnemy}
+                    key={`${entry.enemy.instanceKey}-${entry.enemy.slot}`}
+                    mon={entry.enemy}
+                    highlight={entry.isActive}
                     compact
-                    badge={badge}
+                    badge={
+                      entry.badge
+                        ? {
+                            label: entry.badge.label,
+                            tone: ENEMY_BADGE_TONES[entry.badge.tone],
+                          }
+                        : null
+                    }
                     spriteStyle={spriteStyle}
-                    gameId={gameId}
+                    gameId={resolvedGameId}
                   />
                 );
               })}
@@ -701,33 +716,21 @@ export const LiveStatePanel = memo(function LiveStatePanel({
                     </option>
                   ))}
                 </select>
-                {(() => {
-                  const currentIdx = levelCap.milestoneId
-                    ? levelCap.milestones.findIndex((m) => m.id === levelCap.milestoneId)
-                    : -1;
-                  const nextUndefeated =
-                    currentIdx >= 0
-                      ? levelCap.milestones
-                          .slice(currentIdx + 1)
-                          .find((m) => !m.defeated && !m.optional)
-                      : null;
-                  if (!nextUndefeated) return null;
-                  return (
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() =>
-                        void onSetLevelCapOverride({
-                          kind: "milestone",
-                          milestoneId: nextUndefeated.id,
-                        })
-                      }
-                      className="rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-300 hover:bg-slate-800 disabled:opacity-40"
-                    >
-                      Skip to {nextUndefeated.label}
-                    </button>
-                  );
-                })()}
+                {nextSkippableMilestone && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() =>
+                      void onSetLevelCapOverride({
+                        kind: "milestone",
+                        milestoneId: nextSkippableMilestone.id,
+                      })
+                    }
+                    className="rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-300 hover:bg-slate-800 disabled:opacity-40"
+                  >
+                    Skip to {nextSkippableMilestone.label}
+                  </button>
+                )}
                 <div className="flex items-center gap-1">
                   <input
                     type="number"
@@ -800,33 +803,29 @@ export const LiveStatePanel = memo(function LiveStatePanel({
           </p>
         ) : (
           <div className="grid gap-1.5 sm:grid-cols-2 lg:grid-cols-3">
-            {(() => {
-              const violationByInstance = new Map(
-                (levelCap?.violations ?? []).map((v) => [v.instanceKey, v]),
+            {liveState.party.map((mon, idx) => {
+              const capViolation = violationByInstance.get(mon.instanceKey);
+              return (
+                <PokemonCard
+                  key={`${mon.instanceKey}-${mon.slot}`}
+                  mon={mon}
+                  highlight={activePartySlots.has(idx)}
+                  markedDead={deadInstanceKeys?.has(mon.instanceKey) ?? false}
+                  linkedDeadLabel={linkedDeadLabelsByInstance?.get(mon.instanceKey) ?? null}
+                  partyMismatchReason={partyMismatchesByInstance?.get(mon.instanceKey) ?? null}
+                  spriteStyle={spriteStyle}
+                  gameId={resolvedGameId}
+                  badge={
+                    capViolation
+                      ? {
+                          label: `OVER CAP (≤${capViolation.maxAllowedLevel})`,
+                          tone: "bg-amber-500/20 text-amber-200 border border-amber-500/40",
+                        }
+                      : null
+                  }
+                />
               );
-              return liveState.party.map((mon) => {
-                const capViolation = violationByInstance.get(mon.instanceKey);
-                return (
-                  <PokemonCard
-                    key={`${mon.instanceKey}-${mon.slot}`}
-                    mon={mon}
-                    markedDead={deadInstanceKeys?.has(mon.instanceKey) ?? false}
-                    linkedDeadLabel={linkedDeadLabelsByInstance?.get(mon.instanceKey) ?? null}
-                    partyMismatchReason={partyMismatchesByInstance?.get(mon.instanceKey) ?? null}
-                    spriteStyle={spriteStyle}
-                    gameId={gameId}
-                    badge={
-                      capViolation
-                        ? {
-                            label: `OVER CAP (≤${capViolation.maxAllowedLevel})`,
-                            tone: "bg-amber-500/20 text-amber-200 border border-amber-500/40",
-                          }
-                        : null
-                    }
-                  />
-                );
-              });
-            })()}
+            })}
           </div>
         )}
       </div>
