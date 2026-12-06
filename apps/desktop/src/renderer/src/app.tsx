@@ -6,6 +6,7 @@ import {
 } from "@lockin/domain";
 import { useState } from "react";
 import { BagEditorDrawer } from "./bag-editor-drawer.tsx";
+import { CheckpointBackupsPanel } from "./checkpoint-backups-panel.tsx";
 import { useLockinApp } from "./hooks/use-lockin-app.ts";
 import { LiveStatePanel } from "./live-state-panel.tsx";
 import { PokemonEditorDrawer } from "./pokemon-editor-drawer.tsx";
@@ -44,6 +45,8 @@ export function App() {
     setBagDrawerOpen,
     pokemonDrawerOpen,
     setPokemonDrawerOpen,
+    checkpointDrawerOpen,
+    setCheckpointDrawerOpen,
     steadyRepelBusy,
     setOpenRoomId,
     session,
@@ -113,6 +116,10 @@ export function App() {
     handleCloseInspection,
     handleApplyCorrection,
     handleSaveCheckpoint,
+    handleListAttemptCheckpoints,
+    handleRestoreAttemptCheckpoint,
+    handleRestoreAndLaunchCheckpoint,
+    handleDeleteAttemptCheckpoint,
     handleCloseSession,
     handleCreateAttempt,
     handleSetAttemptStatus,
@@ -136,6 +143,7 @@ export function App() {
   const [lobbyRoomName, setLobbyRoomName] = useState("");
   const [lobbyRoomCode, setLobbyRoomCode] = useState("");
   const [confirmDeleteChallengeId, setConfirmDeleteChallengeId] = useState<string | null>(null);
+  const [expandedBackupsAttemptId, setExpandedBackupsAttemptId] = useState<string | null>(null);
 
   const computeChallengeKilledTotals = (
     attemptId: string,
@@ -340,6 +348,15 @@ export function App() {
                 {session.lastCheckpointAtMs && (
                   <p className="mt-0.5 text-xs text-slate-400">
                     Last checkpoint saved at {formatTime(session.lastCheckpointAtMs)}
+                    {session.lastCheckpointKind && (
+                      <span className="ml-1.5 text-slate-500">
+                        (
+                        {session.lastCheckpointKind === "auto"
+                          ? `Auto${session.lastCheckpointLabel ? ` · ${session.lastCheckpointLabel}` : ""}`
+                          : (session.lastCheckpointLabel ?? "Manual")}
+                        )
+                      </span>
+                    )}
                   </p>
                 )}
                 {session.errorMessage && (
@@ -437,6 +454,21 @@ export function App() {
                 >
                   Save Checkpoint
                 </button>
+                {session.attemptId && (
+                  <button
+                    type="button"
+                    aria-expanded={checkpointDrawerOpen}
+                    disabled={session.state !== "connected"}
+                    onClick={() => setCheckpointDrawerOpen((prev) => !prev)}
+                    className={`rounded-lg border px-3 py-1.5 text-xs font-medium disabled:opacity-40 ${
+                      checkpointDrawerOpen
+                        ? "border-cyan-500/60 bg-cyan-950/60 text-cyan-100"
+                        : "border-slate-700 bg-slate-900 text-slate-200 hover:bg-slate-800"
+                    }`}
+                  >
+                    {checkpointDrawerOpen ? "Hide Backups" : "Backups"}
+                  </button>
+                )}
                 <button
                   type="button"
                   disabled={!canSaveCheckpoint}
@@ -495,6 +527,21 @@ export function App() {
                 onEditPartyPokemon={handleEditPartyPokemon}
                 onUndoLastEdit={handleUndoLastPokemonEdit}
                 onSetDebugIgnored={handleSetDebugPokemonIgnored}
+              />
+            )}
+            {checkpointDrawerOpen && session.attemptId && (
+              <CheckpointBackupsPanel
+                attemptId={session.attemptId}
+                isRunningAttempt
+                isConnected={session.state === "connected"}
+                canLaunch={false}
+                busy={Boolean(busy)}
+                refreshKey={`${session.lastCheckpointPath ?? ""}:${session.lastCheckpointAtMs ?? ""}`}
+                settings={settings}
+                onList={handleListAttemptCheckpoints}
+                onRestore={handleRestoreAttemptCheckpoint}
+                onDelete={handleDeleteAttemptCheckpoint}
+                onClose={() => setCheckpointDrawerOpen(false)}
               />
             )}
           </section>
@@ -734,6 +781,89 @@ export function App() {
             <span className="text-[11px] text-slate-500">
               Cached locally on disk after first view
             </span>
+          </div>
+
+          <div className="mt-3 rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2.5 text-xs text-slate-300">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="flex items-center gap-2 font-semibold text-slate-200">
+                <input
+                  type="checkbox"
+                  disabled={Boolean(busy)}
+                  checked={settings.autoCheckpointEnabled ?? true}
+                  onChange={(e) =>
+                    void handleSaveSettingsPatch("Saving auto-checkpoint preference...", {
+                      autoCheckpointEnabled: e.target.checked,
+                    })
+                  }
+                />
+                Auto-Checkpoints &amp; Rolling Backups
+              </label>
+              <span className="text-[11px] text-slate-500">
+                Manual checkpoints are always kept separate and never auto-deleted
+              </span>
+            </div>
+            {(settings.autoCheckpointEnabled ?? true) && (
+              <div className="mt-2.5 flex flex-wrap items-center gap-3 border-t border-slate-800/80 pt-2.5">
+                <div className="flex items-center gap-1.5">
+                  <label htmlFor="auto-cp-interval-select" className="text-slate-400">
+                    Periodic
+                  </label>
+                  <select
+                    id="auto-cp-interval-select"
+                    disabled={Boolean(busy)}
+                    value={settings.autoCheckpointIntervalMinutes ?? 5}
+                    onChange={(e) => {
+                      const minutes = Number.parseInt(e.target.value, 10);
+                      void handleSaveSettingsPatch("Saving auto-checkpoint interval...", {
+                        autoCheckpointIntervalMinutes: Number.isInteger(minutes) ? minutes : 5,
+                      });
+                    }}
+                    className="rounded border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-white disabled:opacity-40"
+                  >
+                    <option value={0}>Off (milestones only)</option>
+                    <option value={3}>Every 3 min</option>
+                    <option value={5}>Every 5 min</option>
+                    <option value={10}>Every 10 min</option>
+                    <option value={15}>Every 15 min</option>
+                  </select>
+                </div>
+                <label className="flex items-center gap-1.5 text-slate-300">
+                  <input
+                    type="checkbox"
+                    disabled={Boolean(busy)}
+                    checked={settings.autoCheckpointOnMilestones ?? true}
+                    onChange={(e) =>
+                      void handleSaveSettingsPatch("Saving milestone auto-checkpoint setting...", {
+                        autoCheckpointOnMilestones: e.target.checked,
+                      })
+                    }
+                  />
+                  Save on milestones (badges &amp; catches)
+                </label>
+                <div className="flex items-center gap-1.5">
+                  <label htmlFor="auto-cp-max-select" className="text-slate-400">
+                    Retention
+                  </label>
+                  <select
+                    id="auto-cp-max-select"
+                    disabled={Boolean(busy)}
+                    value={settings.autoCheckpointMaxCount ?? 5}
+                    onChange={(e) => {
+                      const count = Number.parseInt(e.target.value, 10);
+                      void handleSaveSettingsPatch("Saving backup retention limit...", {
+                        autoCheckpointMaxCount: Number.isInteger(count) ? count : 5,
+                      });
+                    }}
+                    className="rounded border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-white disabled:opacity-40"
+                  >
+                    <option value={3}>Keep last 3 auto</option>
+                    <option value={5}>Keep last 5 auto</option>
+                    <option value={8}>Keep last 8 auto</option>
+                    <option value={10}>Keep last 10 auto</option>
+                  </select>
+                </div>
+              </div>
+            )}
           </div>
 
           <div className="mt-4 border-t border-slate-800 pt-3">
@@ -1170,102 +1300,145 @@ export function App() {
                     <div className="mt-3 flex flex-col gap-2">
                       {ch.attempts.map((att) => {
                         const isThisRunning = session?.attemptId === att.id && activeRunning;
+                        const backupsExpanded = expandedBackupsAttemptId === att.id;
                         return (
                           <div
                             key={att.id}
-                            className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-800/80 bg-slate-900/70 px-3 py-2 text-xs"
+                            className="rounded-md border border-slate-800/80 bg-slate-900/70 px-3 py-2 text-xs"
                           >
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span className="font-semibold text-white">
-                                Attempt #{att.attemptNumber}
-                              </span>
-                              <select
-                                aria-label={`Attempt #${att.attemptNumber} status`}
-                                value={att.status}
-                                disabled={Boolean(busy)}
-                                onChange={(e) => {
-                                  const v = e.target.value;
-                                  const nextStatus: AttemptStatus =
-                                    v === "completed" || v === "failed" ? v : "active";
-                                  void handleSetAttemptStatus(att.id, nextStatus);
-                                }}
-                                className="rounded border border-slate-700 bg-slate-800 px-1.5 py-0.5 text-[11px] text-slate-200 disabled:opacity-40"
-                              >
-                                <option value="active">active</option>
-                                <option value="completed">completed</option>
-                                <option value="failed">failed</option>
-                              </select>
-                              {att.summary &&
-                                (att.summary.badgesReached !== null ||
-                                  att.summary.caughtCount > 0 ||
-                                  att.summary.directDeaths > 0 ||
-                                  att.summary.linkedLosses > 0 ||
-                                  att.summary.wipeCount > 0) && (
-                                  <span className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400">
-                                    {att.summary.badgesReached !== null && (
-                                      <span className="rounded bg-slate-800/80 px-1.5 py-0.5 font-mono text-slate-200">
-                                        {att.summary.badgesReached}/8 badges
-                                      </span>
-                                    )}
-                                    {att.summary.caughtCount > 0 && (
-                                      <span>{att.summary.caughtCount} caught</span>
-                                    )}
-                                    {att.summary.directDeaths + att.summary.linkedLosses > 0 ? (
-                                      <span className="text-rose-300">
-                                        {att.summary.directDeaths + att.summary.linkedLosses} killed
-                                        {att.summary.linkedLosses > 0
-                                          ? ` (${att.summary.directDeaths} direct, ${att.summary.linkedLosses} partner)`
-                                          : ""}
-                                      </span>
-                                    ) : att.summary.caughtCount > 0 ? (
-                                      <span className="text-emerald-300/80">0 killed</span>
-                                    ) : null}
-                                    {att.summary.wipeCount > 0 && (
-                                      <span className="text-amber-300">
-                                        {att.summary.wipeCount} wipe
-                                        {att.summary.wipeCount === 1 ? "" : "s"}
-                                      </span>
-                                    )}
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="font-semibold text-white">
+                                  Attempt #{att.attemptNumber}
+                                </span>
+                                <select
+                                  aria-label={`Attempt #${att.attemptNumber} status`}
+                                  value={att.status}
+                                  disabled={Boolean(busy)}
+                                  onChange={(e) => {
+                                    const v = e.target.value;
+                                    const nextStatus: AttemptStatus =
+                                      v === "completed" || v === "failed" ? v : "active";
+                                    void handleSetAttemptStatus(att.id, nextStatus);
+                                  }}
+                                  className="rounded border border-slate-700 bg-slate-800 px-1.5 py-0.5 text-[11px] text-slate-200 disabled:opacity-40"
+                                >
+                                  <option value="active">active</option>
+                                  <option value="completed">completed</option>
+                                  <option value="failed">failed</option>
+                                </select>
+                                {att.summary &&
+                                  (att.summary.badgesReached !== null ||
+                                    att.summary.caughtCount > 0 ||
+                                    att.summary.directDeaths > 0 ||
+                                    att.summary.linkedLosses > 0 ||
+                                    att.summary.wipeCount > 0) && (
+                                    <span className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400">
+                                      {att.summary.badgesReached !== null && (
+                                        <span className="rounded bg-slate-800/80 px-1.5 py-0.5 font-mono text-slate-200">
+                                          {att.summary.badgesReached}/8 badges
+                                        </span>
+                                      )}
+                                      {att.summary.caughtCount > 0 && (
+                                        <span>{att.summary.caughtCount} caught</span>
+                                      )}
+                                      {att.summary.directDeaths + att.summary.linkedLosses > 0 ? (
+                                        <span className="text-rose-300">
+                                          {att.summary.directDeaths + att.summary.linkedLosses}{" "}
+                                          killed
+                                          {att.summary.linkedLosses > 0
+                                            ? ` (${att.summary.directDeaths} direct, ${att.summary.linkedLosses} partner)`
+                                            : ""}
+                                        </span>
+                                      ) : att.summary.caughtCount > 0 ? (
+                                        <span className="text-emerald-300/80">0 killed</span>
+                                      ) : null}
+                                      {att.summary.wipeCount > 0 && (
+                                        <span className="text-amber-300">
+                                          {att.summary.wipeCount} wipe
+                                          {att.summary.wipeCount === 1 ? "" : "s"}
+                                        </span>
+                                      )}
+                                    </span>
+                                  )}
+                                {att.randomized && (
+                                  <span className="font-mono text-emerald-300">
+                                    Seed: {att.randomizerSeed ?? "generated"}
                                   </span>
                                 )}
-                              {att.randomized && (
-                                <span className="font-mono text-emerald-300">
-                                  Seed: {att.randomizerSeed ?? "generated"}
-                                </span>
-                              )}
-                              {att.latestCheckpointAtMs && (
-                                <span className="text-slate-400">
-                                  Checkpoint: {formatTime(att.latestCheckpointAtMs)}
-                                </span>
-                              )}
+                                {att.latestCheckpointAtMs && (
+                                  <span className="text-slate-400">
+                                    Checkpoint: {formatTime(att.latestCheckpointAtMs)}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                {att.latestCheckpointPath && (
+                                  <button
+                                    type="button"
+                                    aria-expanded={backupsExpanded}
+                                    disabled={Boolean(busy)}
+                                    onClick={() =>
+                                      setExpandedBackupsAttemptId((prev) =>
+                                        prev === att.id ? null : att.id,
+                                      )
+                                    }
+                                    className={`rounded border px-2.5 py-1 text-xs font-medium disabled:opacity-40 ${
+                                      backupsExpanded
+                                        ? "border-cyan-500/50 bg-cyan-950/40 text-cyan-200"
+                                        : "border-slate-700 bg-slate-800 text-slate-300 hover:bg-slate-700"
+                                    }`}
+                                  >
+                                    Backups
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  disabled={Boolean(busy)}
+                                  onClick={() =>
+                                    void handleInspectAttempt(
+                                      att.id,
+                                      `${ch.name} • Attempt #${att.attemptNumber}`,
+                                    )
+                                  }
+                                  className="rounded border border-slate-700 bg-slate-800 px-2.5 py-1 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-40"
+                                >
+                                  Tracker
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={
+                                    Boolean(busy) || activeRunning || !toolStatus?.bizhawkOk
+                                  }
+                                  onClick={() => void handleLaunchAttempt(att.id)}
+                                  className="rounded bg-emerald-600 px-3 py-1 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-40"
+                                >
+                                  {isThisRunning
+                                    ? "Running"
+                                    : att.latestCheckpointPath
+                                      ? "Continue"
+                                      : "Play"}
+                                </button>
+                              </div>
                             </div>
-                            <div className="flex items-center gap-1.5">
-                              <button
-                                type="button"
-                                disabled={Boolean(busy)}
-                                onClick={() =>
-                                  void handleInspectAttempt(
-                                    att.id,
-                                    `${ch.name} • Attempt #${att.attemptNumber}`,
-                                  )
+                            {backupsExpanded && (
+                              <CheckpointBackupsPanel
+                                attemptId={att.id}
+                                isRunningAttempt={isThisRunning}
+                                isConnected={isThisRunning && session.state === "connected"}
+                                canLaunch={!activeRunning && Boolean(toolStatus?.bizhawkOk)}
+                                busy={Boolean(busy)}
+                                refreshKey={`${att.latestCheckpointPath ?? ""}:${att.latestCheckpointAtMs ?? ""}`}
+                                settings={settings}
+                                onList={handleListAttemptCheckpoints}
+                                onRestore={handleRestoreAttemptCheckpoint}
+                                onRestoreAndLaunch={
+                                  isThisRunning ? undefined : handleRestoreAndLaunchCheckpoint
                                 }
-                                className="rounded border border-slate-700 bg-slate-800 px-2.5 py-1 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-40"
-                              >
-                                Tracker
-                              </button>
-                              <button
-                                type="button"
-                                disabled={Boolean(busy) || activeRunning || !toolStatus?.bizhawkOk}
-                                onClick={() => void handleLaunchAttempt(att.id)}
-                                className="rounded bg-emerald-600 px-3 py-1 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-40"
-                              >
-                                {isThisRunning
-                                  ? "Running"
-                                  : att.latestCheckpointPath
-                                    ? "Continue"
-                                    : "Play"}
-                              </button>
-                            </div>
+                                onDelete={handleDeleteAttemptCheckpoint}
+                                onClose={() => setExpandedBackupsAttemptId(null)}
+                              />
+                            )}
                           </div>
                         );
                       })}

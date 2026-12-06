@@ -56,6 +56,12 @@ const api: LockinDesktopApi = {
     ipcRenderer.invoke("lockin:setAttemptStatus", { attemptId, status }),
   launchAttempt: (attemptId: string) => ipcRenderer.invoke("lockin:launchAttempt", attemptId),
   saveCheckpoint: () => ipcRenderer.invoke("lockin:saveCheckpoint"),
+  listAttemptCheckpoints: (attemptId: string) =>
+    ipcRenderer.invoke("lockin:listAttemptCheckpoints", attemptId),
+  restoreAttemptCheckpoint: (attemptId: string, checkpointId: string) =>
+    ipcRenderer.invoke("lockin:restoreAttemptCheckpoint", { attemptId, checkpointId }),
+  deleteAttemptCheckpoint: (attemptId: string, checkpointId: string) =>
+    ipcRenderer.invoke("lockin:deleteAttemptCheckpoint", { attemptId, checkpointId }),
   closeSession: (saveBeforeClose: boolean) =>
     ipcRenderer.invoke("lockin:closeSession", saveBeforeClose),
   getSessionStatus: () => ipcRenderer.invoke("lockin:getSessionStatus"),

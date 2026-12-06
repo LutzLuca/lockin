@@ -630,6 +630,29 @@ local function handleWriteRegion(payload)
   sendRegionData(reqId, regionName, nextBin, nextHash, nextAuxKey, freshCanEdit, freshReason)
 end
 
+local function parseTimedCheckpointArgs(argStr)
+  local reqId, deadlineStr, target = argStr:match("^([^|]+)|(%d+)|(.+)$")
+  if reqId and deadlineStr and target then
+    return reqId, tonumber(deadlineStr), target
+  end
+  return nil, nil, argStr
+end
+
+local function isDeadlineExpired(deadlineSec)
+  if not deadlineSec then
+    return false
+  end
+  local ok, nowSec = pcall(os.time)
+  return ok and type(nowSec) == "number" and nowSec > deadlineSec
+end
+
+local function reqIdField(reqId)
+  if reqId then
+    return ',"reqId":"' .. escapeJson(reqId) .. '"'
+  end
+  return ""
+end
+
 local function handleCommand(raw)
   if not raw or raw == "" then
     return
@@ -640,7 +663,17 @@ local function handleCommand(raw)
   end
 
   if line:sub(1, 5) == "SAVE:" then
-    local target = line:sub(6)
+    local reqId, deadlineSec, target = parseTimedCheckpointArgs(line:sub(6))
+    if isDeadlineExpired(deadlineSec) then
+      sendJson(
+        '{"type":"checkpoint_failed","path":"'
+          .. escapeJson(target)
+          .. '","message":"Checkpoint save request expired before BizHawk executed it"'
+          .. reqIdField(reqId)
+          .. "}"
+      )
+      return
+    end
     local ok, result = pcall(function()
       local saved = savestate.save(target)
       if saved == false then
@@ -655,6 +688,7 @@ local function handleCommand(raw)
           .. escapeJson(target)
           .. '","frame":'
           .. tostring(emu.framecount())
+          .. reqIdField(reqId)
           .. "}"
       )
     else
@@ -664,7 +698,56 @@ local function handleCommand(raw)
           .. escapeJson(target)
           .. '","message":"'
           .. escapeJson(msg)
-          .. '"}'
+          .. '"'
+          .. reqIdField(reqId)
+          .. "}"
+      )
+    end
+  elseif line:sub(1, 5) == "LOAD:" then
+    local reqId, deadlineSec, target = parseTimedCheckpointArgs(line:sub(6))
+    if isDeadlineExpired(deadlineSec) then
+      sendJson(
+        '{"type":"checkpoint_restore_failed","path":"'
+          .. escapeJson(target)
+          .. '","message":"Checkpoint load request expired before BizHawk executed it"'
+          .. reqIdField(reqId)
+          .. "}"
+      )
+      return
+    end
+    local ok, result = pcall(function()
+      local didLoad = savestate.load(target)
+      if didLoad == false then
+        return false
+      end
+      return true
+    end)
+    if ok and result == true then
+      if not stateLoadPending then
+        epoch = epoch + 1
+        resetTrackingState()
+      end
+      stateLoadPending = true
+      local loadedFrame = emu.framecount()
+      lastFrame = loadedFrame
+      sendJson(
+        '{"type":"checkpoint_loaded","path":"'
+          .. escapeJson(target)
+          .. '","frame":'
+          .. tostring(loadedFrame)
+          .. reqIdField(reqId)
+          .. "}"
+      )
+    else
+      local msg = ok and "BizHawk savestate.load returned false (missing or incompatible checkpoint)" or tostring(result)
+      sendJson(
+        '{"type":"checkpoint_restore_failed","path":"'
+          .. escapeJson(target)
+          .. '","message":"'
+          .. escapeJson(msg)
+          .. '"'
+          .. reqIdField(reqId)
+          .. "}"
       )
     end
   elseif line:sub(1, 12) == "READ_REGION:" then

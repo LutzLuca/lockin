@@ -2,6 +2,7 @@ import {
   DEFAULT_RUN_RULES,
   DEFAULT_SYNC_SERVER_URL,
   formatGameDisplayName,
+  type AttemptCheckpointRecord,
   type AttemptStatus,
   type AttemptTrackerView,
   type ChallengeWithAttempts,
@@ -41,6 +42,10 @@ export function useLockinApp() {
     showStatusEffects: false,
     showAbilitiesAndItems: false,
     spriteStyle: "gen5-animated",
+    autoCheckpointEnabled: true,
+    autoCheckpointIntervalMinutes: 5,
+    autoCheckpointOnMilestones: true,
+    autoCheckpointMaxCount: 5,
   });
   const [syncUrlDraft, setSyncUrlDraft] = useState(DEFAULT_SYNC_SERVER_URL);
   const [toolStatus, setToolStatus] = useState<ToolStatus | null>(null);
@@ -52,6 +57,7 @@ export function useLockinApp() {
   const [livePane, setLivePane] = useState<LivePane | null>(null);
   const [bagDrawerOpen, setBagDrawerOpen] = useState(false);
   const [pokemonDrawerOpen, setPokemonDrawerOpen] = useState(false);
+  const [checkpointDrawerOpen, setCheckpointDrawerOpen] = useState(false);
   const [steadyRepelBusy, setSteadyRepelBusy] = useState(false);
   const [openRoomId, setOpenRoomId] = useState<string | null>(null);
   const [session, setSession] = useState<LiveSessionStatus | null>(null);
@@ -144,6 +150,7 @@ export function useLockinApp() {
       if (next.state === "idle" || next.state === "error") {
         setBagDrawerOpen(false);
         setPokemonDrawerOpen(false);
+        setCheckpointDrawerOpen(false);
       }
       const cpChanged = next.lastCheckpointPath !== lastSeenCheckpointPath.current;
       if (cpChanged) {
@@ -696,6 +703,60 @@ export function useLockinApp() {
     });
   }, [api, runAction]);
 
+  const handleListAttemptCheckpoints = useCallback(
+    async (attemptId: string): Promise<readonly AttemptCheckpointRecord[]> => {
+      if (!api) return [];
+      return api.listAttemptCheckpoints(attemptId);
+    },
+    [api],
+  );
+
+  const connectedAttemptId = session?.state === "connected" ? session.attemptId : null;
+
+  const handleRestoreAttemptCheckpoint = useCallback(
+    (attemptId: string, checkpointId: string) => {
+      if (!api) return Promise.resolve(false);
+      const isLive = connectedAttemptId === attemptId;
+      return runAction(
+        isLive ? "Loading checkpoint into BizHawk..." : "Setting active checkpoint...",
+        async () => {
+          const restored = await api.restoreAttemptCheckpoint(attemptId, checkpointId);
+          setNotice(
+            isLive
+              ? `Loaded checkpoint (${restored.label ?? restored.kind}).`
+              : `Active checkpoint set to ${restored.label ?? restored.kind}.`,
+          );
+        },
+      );
+    },
+    [api, connectedAttemptId, runAction],
+  );
+
+  const handleRestoreAndLaunchCheckpoint = useCallback(
+    (attemptId: string, checkpointId: string) => {
+      if (!api) return Promise.resolve(false);
+      return runAction("Restoring checkpoint and launching BizHawk...", async () => {
+        await api.restoreAttemptCheckpoint(attemptId, checkpointId);
+        await api.launchAttempt(attemptId);
+        setLivePane(null);
+        setWorkspace(null);
+        window.scrollTo(0, 0);
+      });
+    },
+    [api, runAction],
+  );
+
+  const handleDeleteAttemptCheckpoint = useCallback(
+    (attemptId: string, checkpointId: string) => {
+      if (!api) return Promise.resolve(false);
+      return runAction("Deleting checkpoint...", async () => {
+        await api.deleteAttemptCheckpoint(attemptId, checkpointId);
+        setNotice("Checkpoint deleted.");
+      });
+    },
+    [api, runAction],
+  );
+
   const handleCloseSession = useCallback(
     (saveBeforeClose: boolean) => {
       if (!api) return Promise.resolve(false);
@@ -952,6 +1013,8 @@ export function useLockinApp() {
     setBagDrawerOpen,
     pokemonDrawerOpen,
     setPokemonDrawerOpen,
+    checkpointDrawerOpen,
+    setCheckpointDrawerOpen,
     steadyRepelBusy,
     openRoomId,
     setOpenRoomId,
@@ -1025,6 +1088,10 @@ export function useLockinApp() {
     handleCloseInspection,
     handleApplyCorrection,
     handleSaveCheckpoint,
+    handleListAttemptCheckpoints,
+    handleRestoreAttemptCheckpoint,
+    handleRestoreAndLaunchCheckpoint,
+    handleDeleteAttemptCheckpoint,
     handleCloseSession,
     handleCreateAttempt,
     handleSetAttemptStatus,

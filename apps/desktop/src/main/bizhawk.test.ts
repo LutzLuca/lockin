@@ -101,6 +101,21 @@ describe("BizHawk bridge schema, wire framing & preference persistence", () => {
       expect(restoreFail.value.type).toBe("checkpoint_restore_failed");
     }
 
+    const timedLoadFailPayload =
+      '{"type":"checkpoint_restore_failed","path":"C:/cp.state","message":"expired","reqId":"load_2"}';
+    const timedLoadFail = parseBizHawkBridgeLine(
+      `${Buffer.byteLength(timedLoadFailPayload, "utf8")} ${timedLoadFailPayload}`,
+    );
+    expect(Option.isSome(timedLoadFail)).toBe(true);
+    if (Option.isSome(timedLoadFail)) {
+      expect(timedLoadFail.value).toEqual({
+        type: "checkpoint_restore_failed",
+        path: "C:/cp.state",
+        message: "expired",
+        reqId: "load_2",
+      });
+    }
+
     const optionsDataPayload =
       '{"type":"region_data","reqId":"reg_1","region":"options","epoch":2,"regionHash":"abcd","auxKey":null,"canEdit":true,"reason":null,"dataB64":"AQA="}';
     const optionsData = parseBizHawkBridgeLine(

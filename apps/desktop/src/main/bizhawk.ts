@@ -5,6 +5,8 @@ import { dirname, join } from "node:path";
 import { inflateRawSync } from "node:zlib";
 import {
   MemoryProfileIdSchema,
+  type CheckpointKind,
+  type CheckpointReason,
   type LiveSessionStatus,
   type MemoryProfileId,
   type SteadyRepelStatus,
@@ -59,24 +61,28 @@ const BridgeCheckpointSaved = Schema.Struct({
   type: Schema.Literal("checkpoint_saved"),
   path: Schema.String,
   frame: Schema.Number,
+  reqId: Schema.optional(Schema.NullOr(Schema.String)),
 });
 
 const BridgeCheckpointFailed = Schema.Struct({
   type: Schema.Literal("checkpoint_failed"),
   path: Schema.String,
   message: Schema.String,
+  reqId: Schema.optional(Schema.NullOr(Schema.String)),
 });
 
 const BridgeCheckpointLoaded = Schema.Struct({
   type: Schema.Literal("checkpoint_loaded"),
   path: Schema.String,
   frame: Schema.Number,
+  reqId: Schema.optional(Schema.NullOr(Schema.String)),
 });
 
 const BridgeCheckpointRestoreFailed = Schema.Struct({
   type: Schema.Literal("checkpoint_restore_failed"),
   path: Schema.String,
   message: Schema.String,
+  reqId: Schema.optional(Schema.NullOr(Schema.String)),
 });
 
 const BridgeFlushed = Schema.Struct({
@@ -933,6 +939,22 @@ function buildBridgeConfigLua(
 
 export type PersistedSteadyRepelMode = "off" | "on" | "pending_clear";
 
+export interface CheckpointSaveOptions {
+  readonly kind?: CheckpointKind;
+  readonly reason?: CheckpointReason;
+  readonly label?: string | null;
+}
+
+export interface CheckpointSavedInfo {
+  readonly checkpointPath: string;
+  readonly sizeBytes: number;
+  readonly atMs: number;
+  readonly frame: number;
+  readonly kind: CheckpointKind;
+  readonly reason: CheckpointReason;
+  readonly label: string | null;
+}
+
 export interface BizHawkLaunchOptions {
   readonly bizhawkExePath: string;
   readonly dataDir: string;
@@ -945,7 +967,7 @@ export interface BizHawkLaunchOptions {
   readonly initialSteadyRepelMode?: PersistedSteadyRepelMode;
   readonly headlessMute?: boolean;
   readonly onStatusChange: (status: LiveSessionStatus) => void;
-  readonly onCheckpointSaved: (checkpointPath: string, atMs: number) => Promise<void>;
+  readonly onCheckpointSaved: (info: CheckpointSavedInfo) => Promise<void>;
   readonly onRamSnapshot?: (snapshot: BizHawkRamSnapshot) => void;
   readonly onPcBoxesDelta?: (delta: BizHawkPcBoxesDelta) => void;
   readonly onBridgeEvent?: (event: BizHawkBridgeDiagnosticEvent) => void;
@@ -964,6 +986,8 @@ export function createIdleSessionStatus(): LiveSessionStatus {
     lastHeartbeatMs: null,
     lastCheckpointPath: null,
     lastCheckpointAtMs: null,
+    lastCheckpointKind: null,
+    lastCheckpointLabel: null,
     restoreFailed: false,
     errorMessage: null,
     steadyRepel: {
@@ -994,6 +1018,7 @@ export class BizHawkSession implements SafeRamRegionClient {
   #steadyRepelSyncMode: PersistedSteadyRepelMode;
   #regionReqSeq = 0;
   #steadyRepelReqSeq = 0;
+  #checkpointSeq = 0;
   readonly #pendingRegionReqs = new Map<
     string,
     {
@@ -1013,8 +1038,22 @@ export class BizHawkSession implements SafeRamRegionClient {
     }
   >();
   #pendingCheckpoint: {
+    readonly reqId: string;
     readonly path: string;
+    readonly kind: CheckpointKind;
+    readonly reason: CheckpointReason;
+    readonly label: string | null;
     readonly resolve: (path: string) => void;
+    readonly reject: (err: Error) => void;
+    readonly timer: NodeJS.Timeout;
+  } | null = null;
+  #pendingLoad: {
+    readonly reqId: string;
+    readonly path: string;
+    readonly kind: CheckpointKind | null;
+    readonly label: string | null;
+    readonly createdAtMs: number | null;
+    readonly resolve: (result: { readonly frame: number; readonly atMs: number }) => void;
     readonly reject: (err: Error) => void;
     readonly timer: NodeJS.Timeout;
   } | null = null;
@@ -1043,6 +1082,10 @@ export class BizHawkSession implements SafeRamRegionClient {
 
   get status(): LiveSessionStatus {
     return this.#status;
+  }
+
+  isCheckpointBusy(): boolean {
+    return this.#pendingCheckpoint !== null || this.#pendingLoad !== null;
   }
 
   requestResync(): void {
@@ -1268,66 +1311,131 @@ export class BizHawkSession implements SafeRamRegionClient {
     });
   }
 
-  async saveCheckpoint(): Promise<string> {
-    const socket = this.#socket;
-    if (!socket || socket.destroyed || this.#status.state !== "connected") {
-      throw new Error("BizHawk bridge is not connected.");
+  #assertReadyForCheckpoint(requireRestoreOk: boolean, disconnectedMessage: string): void {
+    if (!this.#socket || this.#socket.destroyed || this.#status.state !== "connected") {
+      throw new Error(disconnectedMessage);
     }
-    if (this.#status.restoreFailed) {
+    if (requireRestoreOk && this.#status.restoreFailed) {
       throw new Error(
         "Checkpoint restore failed on startup. Refusing to overwrite progress; close without saving first.",
       );
     }
-    if (this.#pendingCheckpoint) {
-      throw new Error("A checkpoint save is already in progress.");
+    if (this.#pendingCheckpoint || this.#pendingLoad) {
+      throw new Error("A checkpoint operation is already in progress.");
     }
+  }
 
+  async saveCheckpoint(options?: CheckpointSaveOptions): Promise<string> {
+    this.#assertReadyForCheckpoint(true, "BizHawk bridge is not connected.");
+
+    const kind: CheckpointKind = options?.kind ?? "manual";
+    const reason: CheckpointReason = options?.reason ?? (kind === "auto" ? "periodic" : "manual");
+    const label = options?.label ?? (kind === "auto" ? "Periodic" : "Manual");
+    const prefix = kind === "auto" ? "auto" : "cp";
     const checkpointsDir = join(this.#options.attemptDir, "checkpoints");
-    const targetPath = join(checkpointsDir, `cp-${Date.now()}.state`).replaceAll("\\", "/");
+    await mkdir(checkpointsDir, { recursive: true });
 
-    let resolvePending!: (path: string) => void;
-    let rejectPending!: (err: Error) => void;
-    const promise = new Promise<string>((res, rej) => {
-      resolvePending = res;
-      rejectPending = rej;
-    });
+    this.#assertReadyForCheckpoint(true, "BizHawk disconnected before save command was sent.");
 
-    const timer = setTimeout(() => {
-      if (this.#pendingCheckpoint?.path === targetPath) {
+    const seq = ++this.#checkpointSeq;
+    const reqId = `save_${seq}`;
+    const targetPath = join(checkpointsDir, `${prefix}-${Date.now()}-${seq}.state`).replaceAll(
+      "\\",
+      "/",
+    );
+    // Use a 9s Lua deadline strictly under the 10s Node timeout so paused queued commands expire safely.
+    const deadlineSec = Math.floor(Date.now() / 1000) + 9;
+
+    return new Promise<string>((resolvePending, rejectPending) => {
+      const timer = setTimeout(() => {
+        if (this.#pendingCheckpoint?.reqId === reqId) {
+          this.#pendingCheckpoint = null;
+          rejectPending(
+            new Error(
+              "Checkpoint save timed out waiting for BizHawk (make sure emulation is not paused).",
+            ),
+          );
+        }
+      }, 10_000);
+
+      this.#pendingCheckpoint = {
+        reqId,
+        path: targetPath,
+        kind,
+        reason,
+        label,
+        resolve: resolvePending,
+        reject: rejectPending,
+        timer,
+      };
+
+      try {
+        this.#sendCommand(`SAVE:${reqId}|${deadlineSec}|${targetPath}`);
+      } catch (err) {
+        clearTimeout(timer);
         this.#pendingCheckpoint = null;
-        rejectPending(
-          new Error(
-            "Checkpoint save timed out waiting for BizHawk (make sure emulation is not paused).",
-          ),
-        );
+        rejectPending(err instanceof Error ? err : new Error(String(err)));
       }
-    }, 10_000);
+    });
+  }
 
-    this.#pendingCheckpoint = {
-      path: targetPath,
-      resolve: resolvePending,
-      reject: rejectPending,
-      timer,
-    };
-
-    try {
-      await mkdir(checkpointsDir, { recursive: true });
-      if (!this.#socket || this.#socket.destroyed) {
-        throw new Error("BizHawk disconnected before save command was sent.");
-      }
-      this.#sendCommand(`SAVE:${targetPath}`);
-    } catch (err) {
-      clearTimeout(timer);
-      this.#pendingCheckpoint = null;
-      throw err;
+  async loadCheckpoint(
+    checkpointPath: string,
+    metadata?: {
+      readonly kind?: CheckpointKind | null;
+      readonly label?: string | null;
+      readonly createdAtMs?: number | null;
+    },
+  ): Promise<{ readonly frame: number; readonly atMs: number }> {
+    this.#assertReadyForCheckpoint(false, "BizHawk bridge is not connected.");
+    const info = await stat(checkpointPath).catch(() => null);
+    if (!info?.isFile() || info.size === 0) {
+      throw new Error("Checkpoint file is missing or empty.");
     }
+    this.#assertReadyForCheckpoint(false, "BizHawk disconnected before load command was sent.");
 
-    return promise;
+    const reqId = `load_${++this.#checkpointSeq}`;
+    const normalizedPath = checkpointPath.replaceAll("\\", "/");
+    const deadlineSec = Math.floor(Date.now() / 1000) + 9;
+
+    return new Promise<{ readonly frame: number; readonly atMs: number }>(
+      (resolvePending, rejectPending) => {
+        const timer = setTimeout(() => {
+          if (this.#pendingLoad?.reqId === reqId) {
+            this.#pendingLoad = null;
+            rejectPending(
+              new Error(
+                "Checkpoint load timed out waiting for BizHawk (make sure emulation is not paused).",
+              ),
+            );
+          }
+        }, 10_000);
+
+        this.#pendingLoad = {
+          reqId,
+          path: normalizedPath,
+          kind: metadata?.kind ?? null,
+          label: metadata?.label ?? null,
+          createdAtMs: metadata?.createdAtMs ?? null,
+          resolve: resolvePending,
+          reject: rejectPending,
+          timer,
+        };
+
+        try {
+          this.#sendCommand(`LOAD:${reqId}|${deadlineSec}|${normalizedPath}`);
+        } catch (err) {
+          clearTimeout(timer);
+          this.#pendingLoad = null;
+          rejectPending(err instanceof Error ? err : new Error(String(err)));
+        }
+      },
+    );
   }
 
   async close(saveBeforeClose = false): Promise<void> {
     if (saveBeforeClose) {
-      await this.saveCheckpoint();
+      await this.saveCheckpoint({ kind: "manual", reason: "close", label: "Save & Close" });
     }
 
     const child = this.#child;
@@ -1535,7 +1643,12 @@ export class BizHawkSession implements SafeRamRegionClient {
       }
       case "checkpoint_saved": {
         const pending = this.#pendingCheckpoint;
-        if (!pending || pending.path !== msg.path) {
+        const msgReqId = typeof msg.reqId === "string" ? msg.reqId : null;
+        const matches =
+          pending !== null &&
+          pending.path === msg.path &&
+          (msgReqId === null || pending.reqId === msgReqId);
+        if (!matches) {
           return;
         }
         clearTimeout(pending.timer);
@@ -1549,12 +1662,23 @@ export class BizHawkSession implements SafeRamRegionClient {
           event: "checkpoint_failed",
         });
         const pending = this.#pendingCheckpoint;
-        if (pending && pending.path === msg.path) {
+        const msgReqId = typeof msg.reqId === "string" ? msg.reqId : null;
+        const matches =
+          pending !== null &&
+          pending.path === msg.path &&
+          (msgReqId === null || pending.reqId === msgReqId);
+        const isAuto = matches && pending.kind === "auto";
+        if (matches) {
           clearTimeout(pending.timer);
           this.#pendingCheckpoint = null;
           pending.reject(new Error(`BizHawk failed to save checkpoint: ${msg.message}`));
+        } else if (msgReqId !== null) {
+          // Late reply for an already timed-out save request.
+          return;
         }
-        this.#emit({ errorMessage: `Checkpoint save failed: ${msg.message}` });
+        if (!isAuto) {
+          this.#emit({ errorMessage: `Checkpoint save failed: ${msg.message}` });
+        }
         return;
       }
       case "checkpoint_loaded": {
@@ -1564,6 +1688,25 @@ export class BizHawkSession implements SafeRamRegionClient {
           event: "checkpoint_loaded",
           frame: msg.frame,
         });
+        if (typeof msg.reqId === "string") {
+          const pendingLoad = this.#pendingLoad;
+          if (pendingLoad && pendingLoad.reqId === msg.reqId) {
+            clearTimeout(pendingLoad.timer);
+            this.#pendingLoad = null;
+            this.#emit({
+              frameCount: msg.frame,
+              lastHeartbeatMs: now,
+              lastCheckpointPath: msg.path,
+              lastCheckpointAtMs: pendingLoad.createdAtMs ?? now,
+              lastCheckpointKind: pendingLoad.kind,
+              lastCheckpointLabel: pendingLoad.label,
+              restoreFailed: false,
+              errorMessage: this.#profileLoadError,
+            });
+            pendingLoad.resolve({ frame: msg.frame, atMs: now });
+          }
+          return;
+        }
         this.#emit({
           frameCount: msg.frame,
           lastHeartbeatMs: now,
@@ -1577,6 +1720,16 @@ export class BizHawkSession implements SafeRamRegionClient {
           kind: "lifecycle",
           event: "checkpoint_restore_failed",
         });
+        if (typeof msg.reqId === "string") {
+          const pendingLoad = this.#pendingLoad;
+          if (pendingLoad && pendingLoad.reqId === msg.reqId) {
+            clearTimeout(pendingLoad.timer);
+            this.#pendingLoad = null;
+            pendingLoad.reject(new Error(`BizHawk failed to load checkpoint: ${msg.message}`));
+          }
+          // Never treat an on-demand load failure (active or late) as a startup restore failure.
+          return;
+        }
         this.#emit({
           restoreFailed: true,
           errorMessage: `Failed to restore saved checkpoint (${msg.message}). Saving is paused to avoid overwriting progress.`,
@@ -1682,6 +1835,9 @@ export class BizHawkSession implements SafeRamRegionClient {
 
   async #finalizeCheckpointSave(
     pending: {
+      readonly kind: CheckpointKind;
+      readonly reason: CheckpointReason;
+      readonly label: string | null;
       readonly resolve: (path: string) => void;
       readonly reject: (err: Error) => void;
     },
@@ -1694,23 +1850,36 @@ export class BizHawkSession implements SafeRamRegionClient {
       if (!info.isFile() || info.size === 0) {
         throw new Error("Saved checkpoint file is missing or empty.");
       }
-      await this.#options.onCheckpointSaved(savedPath, atMs);
+      await this.#options.onCheckpointSaved({
+        checkpointPath: savedPath,
+        sizeBytes: info.size,
+        atMs,
+        frame,
+        kind: pending.kind,
+        reason: pending.reason,
+        label: pending.label,
+      });
       this.#options.onBridgeEvent?.({
         kind: "lifecycle",
         event: "checkpoint_saved",
         frame,
+        detail: `${pending.kind}:${pending.reason}`,
       });
       this.#emit({
         frameCount: frame,
         lastHeartbeatMs: atMs,
         lastCheckpointPath: savedPath,
         lastCheckpointAtMs: atMs,
+        lastCheckpointKind: pending.kind,
+        lastCheckpointLabel: pending.label,
         errorMessage: null,
       });
       pending.resolve(savedPath);
     } catch (err) {
       const error = err instanceof Error ? err : new Error(String(err));
-      this.#emit({ errorMessage: `Failed to commit checkpoint: ${error.message}` });
+      if (pending.kind !== "auto") {
+        this.#emit({ errorMessage: `Failed to commit checkpoint: ${error.message}` });
+      }
       pending.reject(error);
     }
   }
@@ -1731,6 +1900,12 @@ export class BizHawkSession implements SafeRamRegionClient {
       clearTimeout(pendingRepel.timer);
       this.#pendingSteadyRepelReqs.delete(reqId);
       pendingRepel.reject(error);
+    }
+    if (this.#pendingLoad) {
+      clearTimeout(this.#pendingLoad.timer);
+      const pendingLoad = this.#pendingLoad;
+      this.#pendingLoad = null;
+      pendingLoad.reject(error);
     }
     if (!this.#pendingCheckpoint) return;
     clearTimeout(this.#pendingCheckpoint.timer);

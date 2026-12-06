@@ -8,6 +8,7 @@ import {
   CreateChallengeInputSchema,
   CreateSyncRoomInputSchema,
   DeleteChallengeInputSchema,
+  DeleteCheckpointInputSchema,
   DeleteRulePresetInputSchema,
   EditPartyPokemonInputSchema,
   FilePickerKindSchema,
@@ -16,6 +17,7 @@ import {
   LeaveSyncRoomInputSchema,
   NonEmptyStringSchema,
   PromoteSyncRoomInputSchema,
+  RestoreCheckpointInputSchema,
   RetryRoomProvisioningInputSchema,
   SaveRulePresetInputSchema,
   SetAttemptLevelCapOverrideInputSchema,
@@ -147,6 +149,8 @@ const decodeVoteNextRun = Schema.decodeUnknownSync(VoteNextRunInputSchema);
 const decodeRetryRoomProvisioning = Schema.decodeUnknownSync(RetryRoomProvisioningInputSchema);
 const decodeUpdateSyncRules = Schema.decodeUnknownSync(UpdateSyncRulesInputSchema);
 const decodeApplySoulLinkOverride = Schema.decodeUnknownSync(ApplySoulLinkOverrideInputSchema);
+const decodeRestoreCheckpoint = Schema.decodeUnknownSync(RestoreCheckpointInputSchema);
+const decodeDeleteCheckpoint = Schema.decodeUnknownSync(DeleteCheckpointInputSchema);
 
 function handleIpc<R>(
   channel: string,
@@ -247,6 +251,17 @@ function registerIpcHandlers(): void {
     getService().launchAttempt(decodeNonEmptyString(rawAttemptId)),
   );
   handleIpc("lockin:saveCheckpoint", () => getService().saveCheckpoint());
+  handleIpc("lockin:listAttemptCheckpoints", (_event, rawAttemptId: unknown) =>
+    getService().listAttemptCheckpoints(decodeNonEmptyString(rawAttemptId)),
+  );
+  handleIpc("lockin:restoreAttemptCheckpoint", (_event, rawInput: unknown) => {
+    const { attemptId, checkpointId } = decodeRestoreCheckpoint(rawInput);
+    return getService().restoreAttemptCheckpoint(attemptId, checkpointId);
+  });
+  handleIpc("lockin:deleteAttemptCheckpoint", (_event, rawInput: unknown) => {
+    const { attemptId, checkpointId } = decodeDeleteCheckpoint(rawInput);
+    return getService().deleteAttemptCheckpoint(attemptId, checkpointId);
+  });
   handleIpc("lockin:closeSession", (_event, rawSaveBeforeClose: unknown) =>
     getService().closeSession(decodeBoolean(rawSaveBeforeClose)),
   );

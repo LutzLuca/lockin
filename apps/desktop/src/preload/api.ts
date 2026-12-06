@@ -1,6 +1,7 @@
 import type {
   ApplyBagEditsInput,
   ApplySoulLinkOverrideInput,
+  AttemptCheckpointRecord,
   AttemptRecord,
   AttemptStatus,
   AttemptTrackerView,
@@ -61,6 +62,14 @@ export interface LockinDesktopApi {
   readonly setAttemptStatus: (attemptId: string, status: AttemptStatus) => Promise<void>;
   readonly launchAttempt: (attemptId: string) => Promise<LiveSessionStatus>;
   readonly saveCheckpoint: () => Promise<string>;
+  readonly listAttemptCheckpoints: (
+    attemptId: string,
+  ) => Promise<readonly AttemptCheckpointRecord[]>;
+  readonly restoreAttemptCheckpoint: (
+    attemptId: string,
+    checkpointId: string,
+  ) => Promise<AttemptCheckpointRecord>;
+  readonly deleteAttemptCheckpoint: (attemptId: string, checkpointId: string) => Promise<void>;
   readonly closeSession: (saveBeforeClose: boolean) => Promise<void>;
   readonly getSessionStatus: () => Promise<LiveSessionStatus>;
   readonly onSessionStatus: (listener: (status: LiveSessionStatus) => void) => () => void;

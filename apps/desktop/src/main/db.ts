@@ -3,6 +3,8 @@ import {
   AttemptEventSourceSchema,
   AttemptStatusSchema,
   ChallengeModeSchema,
+  CheckpointKindSchema,
+  CheckpointReasonSchema,
   DEFAULT_RUN_RULES,
   DEFAULT_SYNC_SERVER_URL,
   GameIdSchema,
@@ -17,6 +19,7 @@ import {
   SoulLinkRulesSchema,
   SpriteStyleSchema,
   normalizeRunRules,
+  type AttemptCheckpointRecord,
   type AttemptEventPayload,
   type AttemptEventRecord,
   type AttemptEventSource,
@@ -24,6 +27,8 @@ import {
   type AttemptStatus,
   type ChallengeRecord,
   type ChallengeWithAttempts,
+  type CheckpointKind,
+  type CheckpointReason,
   type DebugPokemonRecord,
   type LevelCapOverride,
   type MemberRunBinding,
@@ -40,6 +45,7 @@ import {
 } from "@lockin/domain";
 import { Context, Effect, Layer, Option, Schema } from "effect";
 import { SqlClient, SqlSchema } from "effect/sql";
+import { DEFAULT_AUTO_CHECKPOINT_POLICY } from "./checkpoints.ts";
 
 const SettingRowSchema = Schema.Struct({
   key: Schema.String,
@@ -93,8 +99,37 @@ const MaxAttemptRowSchema = Schema.Struct({
 
 const SaveCheckpointInputSchema = Schema.Struct({
   attemptId: Schema.String,
-  checkpointPath: Schema.String,
-  atMs: Schema.Number,
+  checkpointPath: Schema.NullOr(Schema.String),
+  atMs: Schema.NullOr(Schema.Number),
+  updatedAtMs: Schema.Number,
+});
+
+const AttemptCheckpointRowSchema = Schema.Struct({
+  id: Schema.String,
+  attemptId: Schema.String,
+  kind: CheckpointKindSchema,
+  reason: CheckpointReasonSchema,
+  label: Schema.NullOr(Schema.String),
+  filePath: Schema.String,
+  fileSizeBytes: Schema.Number,
+  createdAtMs: Schema.Number,
+  isLatest: Schema.BooleanFromBit,
+});
+
+const AttemptCheckpointByIdInputSchema = Schema.Struct({
+  attemptId: Schema.String,
+  checkpointId: Schema.String,
+});
+
+const InsertAttemptCheckpointInputSchema = Schema.Struct({
+  id: Schema.String,
+  attemptId: Schema.String,
+  kind: CheckpointKindSchema,
+  reason: CheckpointReasonSchema,
+  label: Schema.NullOr(Schema.String),
+  filePath: Schema.String,
+  fileSizeBytes: Schema.Number,
+  createdAtMs: Schema.Number,
 });
 
 const UpdateAttemptStatusInputSchema = Schema.Struct({
@@ -318,6 +353,18 @@ const decodeLevelCapOverrideJson = Schema.decodeUnknownOption(
 );
 const decodeSpriteStyle = Schema.decodeUnknownOption(SpriteStyleSchema);
 
+function parseBoundedIntSetting(
+  raw: string | undefined,
+  fallback: number,
+  min: number,
+  max: number,
+): number {
+  if (raw === undefined) return fallback;
+  const parsed = Number.parseInt(raw, 10);
+  if (!Number.isInteger(parsed)) return fallback;
+  return Math.max(min, Math.min(max, parsed));
+}
+
 const makeLockinDb = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
 
@@ -334,7 +381,11 @@ const makeLockinDb = Effect.gen(function* () {
         'hideUnseenTrainerPokemon',
         'showStatusEffects',
         'showAbilitiesAndItems',
-        'spriteStyle'
+        'spriteStyle',
+        'autoCheckpointEnabled',
+        'autoCheckpointIntervalMinutes',
+        'autoCheckpointOnMilestones',
+        'autoCheckpointMaxCount'
       )
     `,
   });
@@ -533,8 +584,68 @@ const makeLockinDb = Effect.gen(function* () {
       UPDATE attempts
       SET latest_checkpoint_path = ${input.checkpointPath},
           latest_checkpoint_at_ms = ${input.atMs},
-          updated_at_ms = ${input.atMs}
+          updated_at_ms = ${input.updatedAtMs}
       WHERE id = ${input.attemptId}
+    `,
+  });
+
+  const insertAttemptCheckpointQuery = SqlSchema.void({
+    Request: InsertAttemptCheckpointInputSchema,
+    execute: (input) => sql`
+      INSERT INTO attempt_checkpoints (
+        id, attempt_id, kind, reason, label, file_path, file_size_bytes, created_at_ms
+      )
+      VALUES (
+        ${input.id},
+        ${input.attemptId},
+        ${input.kind},
+        ${input.reason},
+        ${input.label},
+        ${input.filePath},
+        ${input.fileSizeBytes},
+        ${input.createdAtMs}
+      )
+    `,
+  });
+
+  const selectAttemptCheckpoints = SqlSchema.findAll({
+    Request: Schema.String,
+    Result: AttemptCheckpointRowSchema,
+    execute: (attemptId) => sql`
+      SELECT
+        ac.id,
+        ac.attempt_id AS attemptId,
+        ac.kind,
+        ac.reason,
+        ac.label,
+        ac.file_path AS filePath,
+        ac.file_size_bytes AS fileSizeBytes,
+        ac.created_at_ms AS createdAtMs,
+        CASE WHEN a.latest_checkpoint_path = ac.file_path THEN 1 ELSE 0 END AS isLatest
+      FROM attempt_checkpoints ac
+      INNER JOIN attempts a ON a.id = ac.attempt_id
+      WHERE ac.attempt_id = ${attemptId}
+      ORDER BY ac.created_at_ms DESC, ac.id DESC
+    `,
+  });
+
+  const selectAttemptCheckpointById = SqlSchema.findOneOption({
+    Request: AttemptCheckpointByIdInputSchema,
+    Result: AttemptCheckpointRowSchema,
+    execute: (input) => sql`
+      SELECT
+        ac.id,
+        ac.attempt_id AS attemptId,
+        ac.kind,
+        ac.reason,
+        ac.label,
+        ac.file_path AS filePath,
+        ac.file_size_bytes AS fileSizeBytes,
+        ac.created_at_ms AS createdAtMs,
+        CASE WHEN a.latest_checkpoint_path = ac.file_path THEN 1 ELSE 0 END AS isLatest
+      FROM attempt_checkpoints ac
+      INNER JOIN attempts a ON a.id = ac.attempt_id
+      WHERE ac.attempt_id = ${input.attemptId} AND ac.id = ${input.checkpointId}
     `,
   });
 
@@ -1102,6 +1213,42 @@ const makeLockinDb = Effect.gen(function* () {
         PRIMARY KEY (attempt_id, instance_key)
       )
     `;
+    yield* sql`
+      CREATE TABLE IF NOT EXISTS attempt_checkpoints (
+        id TEXT PRIMARY KEY,
+        attempt_id TEXT NOT NULL REFERENCES attempts(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        label TEXT,
+        file_path TEXT NOT NULL,
+        file_size_bytes INTEGER NOT NULL,
+        created_at_ms INTEGER NOT NULL
+      )
+    `;
+    yield* sql`
+      CREATE INDEX IF NOT EXISTS idx_attempt_checkpoints_attempt_time
+      ON attempt_checkpoints(attempt_id, created_at_ms DESC)
+    `;
+    yield* sql`
+      INSERT OR IGNORE INTO attempt_checkpoints (
+        id, attempt_id, kind, reason, label, file_path, file_size_bytes, created_at_ms
+      )
+      SELECT
+        'legacy-' || id,
+        id,
+        'manual',
+        'manual',
+        'Manual',
+        latest_checkpoint_path,
+        0,
+        COALESCE(latest_checkpoint_at_ms, updated_at_ms)
+      FROM attempts
+      WHERE latest_checkpoint_path IS NOT NULL
+        AND NOT EXISTS (
+          SELECT 1 FROM attempt_checkpoints ac
+          WHERE ac.attempt_id = attempts.id AND ac.file_path = attempts.latest_checkpoint_path
+        )
+    `;
   });
 
   const getToolSettings = selectToolSettings(undefined).pipe(
@@ -1120,6 +1267,26 @@ const makeLockinDb = Effect.gen(function* () {
         showStatusEffects: map.get("showStatusEffects") === "true",
         showAbilitiesAndItems: map.get("showAbilitiesAndItems") === "true",
         spriteStyle,
+        autoCheckpointEnabled:
+          map.get("autoCheckpointEnabled") !== undefined
+            ? map.get("autoCheckpointEnabled") !== "false"
+            : DEFAULT_AUTO_CHECKPOINT_POLICY.enabled,
+        autoCheckpointIntervalMinutes: parseBoundedIntSetting(
+          map.get("autoCheckpointIntervalMinutes"),
+          DEFAULT_AUTO_CHECKPOINT_POLICY.intervalMinutes,
+          0,
+          60,
+        ),
+        autoCheckpointOnMilestones:
+          map.get("autoCheckpointOnMilestones") !== undefined
+            ? map.get("autoCheckpointOnMilestones") !== "false"
+            : DEFAULT_AUTO_CHECKPOINT_POLICY.onMilestones,
+        autoCheckpointMaxCount: parseBoundedIntSetting(
+          map.get("autoCheckpointMaxCount"),
+          DEFAULT_AUTO_CHECKPOINT_POLICY.maxCount,
+          1,
+          20,
+        ),
       };
     }),
   );
@@ -1127,6 +1294,23 @@ const makeLockinDb = Effect.gen(function* () {
   const saveToolSettings = (settings: ToolSettings) =>
     sql.withTransaction(
       Effect.gen(function* () {
+        const autoInterval = Math.max(
+          0,
+          Math.min(
+            60,
+            Math.floor(
+              settings.autoCheckpointIntervalMinutes ??
+                DEFAULT_AUTO_CHECKPOINT_POLICY.intervalMinutes,
+            ),
+          ),
+        );
+        const autoMaxCount = Math.max(
+          1,
+          Math.min(
+            20,
+            Math.floor(settings.autoCheckpointMaxCount ?? DEFAULT_AUTO_CHECKPOINT_POLICY.maxCount),
+          ),
+        );
         const entries: readonly (readonly [string, string | null])[] = [
           ["bizhawkPath", settings.bizhawkPath],
           ["randomizerJarPath", settings.randomizerJarPath],
@@ -1144,6 +1328,18 @@ const makeLockinDb = Effect.gen(function* () {
           ["showStatusEffects", String(settings.showStatusEffects ?? false)],
           ["showAbilitiesAndItems", String(settings.showAbilitiesAndItems ?? false)],
           ["spriteStyle", settings.spriteStyle ?? "gen5-animated"],
+          [
+            "autoCheckpointEnabled",
+            String(settings.autoCheckpointEnabled ?? DEFAULT_AUTO_CHECKPOINT_POLICY.enabled),
+          ],
+          ["autoCheckpointIntervalMinutes", String(autoInterval)],
+          [
+            "autoCheckpointOnMilestones",
+            String(
+              settings.autoCheckpointOnMilestones ?? DEFAULT_AUTO_CHECKPOINT_POLICY.onMilestones,
+            ),
+          ],
+          ["autoCheckpointMaxCount", String(autoMaxCount)],
         ];
         for (const [key, value] of entries) {
           if (value === null || value.trim().length === 0) {
@@ -1893,7 +2089,87 @@ const makeLockinDb = Effect.gen(function* () {
     deleteRulePreset,
     allocateAndInsertAttempt,
     updateAttemptCheckpoint: (attemptId: string, checkpointPath: string, atMs: number) =>
-      updateCheckpointQuery({ attemptId, checkpointPath, atMs }),
+      updateCheckpointQuery({ attemptId, checkpointPath, atMs, updatedAtMs: atMs }),
+    setAttemptLatestCheckpoint: (
+      attemptId: string,
+      checkpointPath: string | null,
+      atMs: number | null,
+      updatedAtMs = Date.now(),
+    ) => updateCheckpointQuery({ attemptId, checkpointPath, atMs, updatedAtMs }),
+    recordAttemptCheckpoint: (input: {
+      readonly id: string;
+      readonly attemptId: string;
+      readonly kind: CheckpointKind;
+      readonly reason: CheckpointReason;
+      readonly label: string | null;
+      readonly filePath: string;
+      readonly fileSizeBytes: number;
+      readonly createdAtMs: number;
+    }): Effect.Effect<AttemptCheckpointRecord, unknown> =>
+      sql.withTransaction(
+        Effect.gen(function* () {
+          yield* insertAttemptCheckpointQuery(input);
+          yield* updateCheckpointQuery({
+            attemptId: input.attemptId,
+            checkpointPath: input.filePath,
+            atMs: input.createdAtMs,
+            updatedAtMs: input.createdAtMs,
+          });
+          return {
+            id: input.id,
+            attemptId: input.attemptId,
+            kind: input.kind,
+            reason: input.reason,
+            label: input.label,
+            filePath: input.filePath,
+            fileSizeBytes: input.fileSizeBytes,
+            createdAtMs: input.createdAtMs,
+            isLatest: true,
+          };
+        }),
+      ),
+    listAttemptCheckpoints: (attemptId: string) => selectAttemptCheckpoints(attemptId),
+    getAttemptCheckpointById: (attemptId: string, checkpointId: string) =>
+      selectAttemptCheckpointById({ attemptId, checkpointId }).pipe(
+        Effect.map((opt) => Option.getOrNull(opt)),
+      ),
+    deleteAttemptCheckpoints: (attemptId: string, checkpointIds: readonly string[]) =>
+      checkpointIds.length === 0
+        ? Effect.void
+        : sql.withTransaction(
+            Effect.gen(function* () {
+              for (const id of checkpointIds) {
+                yield* sql`
+                  DELETE FROM attempt_checkpoints
+                  WHERE attempt_id = ${attemptId} AND id = ${id}
+                `;
+              }
+            }),
+          ),
+    deleteAttemptCheckpointWithLatest: (input: {
+      readonly attemptId: string;
+      readonly checkpointId: string;
+      readonly updateLatest: boolean;
+      readonly nextLatestPath: string | null;
+      readonly nextLatestAtMs: number | null;
+      readonly updatedAtMs: number;
+    }) =>
+      sql.withTransaction(
+        Effect.gen(function* () {
+          yield* sql`
+            DELETE FROM attempt_checkpoints
+            WHERE attempt_id = ${input.attemptId} AND id = ${input.checkpointId}
+          `;
+          if (input.updateLatest) {
+            yield* updateCheckpointQuery({
+              attemptId: input.attemptId,
+              checkpointPath: input.nextLatestPath,
+              atMs: input.nextLatestAtMs,
+              updatedAtMs: input.updatedAtMs,
+            });
+          }
+        }),
+      ),
     updateAttemptStatus: (attemptId: string, status: AttemptStatus, atMs: number) =>
       updateStatusQuery({ attemptId, status, atMs }),
     listAttemptEvents: (attemptId: string) => selectAttemptEvents(attemptId),

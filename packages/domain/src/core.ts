@@ -90,6 +90,42 @@ export type SetAttemptLevelCapOverrideInput = Schema.Schema.Type<
 export const SpriteStyleSchema = Schema.Literals(["gen5-animated", "gen5-static", "game-native"]);
 export type SpriteStyle = Schema.Schema.Type<typeof SpriteStyleSchema>;
 
+export const CheckpointKindSchema = Schema.Literals(["manual", "auto"]);
+export type CheckpointKind = Schema.Schema.Type<typeof CheckpointKindSchema>;
+
+export const CheckpointReasonSchema = Schema.Literals([
+  "manual",
+  "close",
+  "periodic",
+  "badge",
+  "catch",
+]);
+export type CheckpointReason = Schema.Schema.Type<typeof CheckpointReasonSchema>;
+
+export const RestoreCheckpointInputSchema = Schema.Struct({
+  attemptId: NonEmptyStringSchema,
+  checkpointId: NonEmptyStringSchema,
+});
+export type RestoreCheckpointInput = Schema.Schema.Type<typeof RestoreCheckpointInputSchema>;
+
+export const DeleteCheckpointInputSchema = Schema.Struct({
+  attemptId: NonEmptyStringSchema,
+  checkpointId: NonEmptyStringSchema,
+});
+export type DeleteCheckpointInput = Schema.Schema.Type<typeof DeleteCheckpointInputSchema>;
+
+export interface AttemptCheckpointRecord {
+  readonly id: string;
+  readonly attemptId: string;
+  readonly kind: CheckpointKind;
+  readonly reason: CheckpointReason;
+  readonly label: string | null;
+  readonly filePath: string;
+  readonly fileSizeBytes: number;
+  readonly createdAtMs: number;
+  readonly isLatest: boolean;
+}
+
 export const ToolSettingsSchema = Schema.Struct({
   bizhawkPath: Schema.NullOr(Schema.String),
   randomizerJarPath: Schema.NullOr(Schema.String),
@@ -99,6 +135,14 @@ export const ToolSettingsSchema = Schema.Struct({
   showStatusEffects: Schema.optionalKey(Schema.Boolean),
   showAbilitiesAndItems: Schema.optionalKey(Schema.Boolean),
   spriteStyle: Schema.optionalKey(SpriteStyleSchema),
+  autoCheckpointEnabled: Schema.optionalKey(Schema.Boolean),
+  autoCheckpointIntervalMinutes: Schema.optionalKey(
+    Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(60)),
+  ),
+  autoCheckpointOnMilestones: Schema.optionalKey(Schema.Boolean),
+  autoCheckpointMaxCount: Schema.optionalKey(
+    Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(20)),
+  ),
 });
 export type ToolSettings = Schema.Schema.Type<typeof ToolSettingsSchema>;
 
@@ -518,6 +562,8 @@ export interface LiveSessionStatus {
   readonly lastHeartbeatMs: number | null;
   readonly lastCheckpointPath: string | null;
   readonly lastCheckpointAtMs: number | null;
+  readonly lastCheckpointKind: CheckpointKind | null;
+  readonly lastCheckpointLabel: string | null;
   readonly restoreFailed: boolean;
   readonly errorMessage: string | null;
   readonly steadyRepel: SteadyRepelStatus;

@@ -9,6 +9,7 @@ import {
   resolveLiveLevelCapView,
   type ApplyBagEditsInput,
   type ApplySoulLinkOverrideInput,
+  type AttemptCheckpointRecord,
   type AttemptEventRecord,
   type AttemptRecord,
   type AttemptStatus,
@@ -51,6 +52,13 @@ import {
 import { Effect, Layer, ManagedRuntime } from "effect";
 import { AutoBattleStyleController } from "./battle-style-auto.ts";
 import { BizHawkSession, createIdleSessionStatus } from "./bizhawk.ts";
+import {
+  AutoCheckpointTracker,
+  DEFAULT_AUTO_CHECKPOINT_POLICY,
+  resolveAutoCheckpointPolicy,
+  selectAutoCheckpointsToPrune,
+  type AutoCheckpointPolicy,
+} from "./checkpoints.ts";
 import { LockinDb, type LockinDbService, type SyncRoomRecord } from "./db.ts";
 import { DebugTraceRecorder, type DebugTraceExport } from "./debug-trace.ts";
 import {
@@ -126,6 +134,12 @@ export class LockinService {
   #debugTrace: DebugTraceRecorder | null = null;
   #eventWriteChain: Promise<void> = Promise.resolve();
   #ramOpChain: Promise<void> = Promise.resolve();
+  #ramOpActiveCount = 0;
+  #checkpointOpChain: Promise<void> = Promise.resolve();
+  #checkpointOpActiveCount = 0;
+  #autoCheckpointPolicy: AutoCheckpointPolicy = DEFAULT_AUTO_CHECKPOINT_POLICY;
+  readonly #autoCheckpointTracker = new AutoCheckpointTracker();
+  #autoCheckpointTimer: NodeJS.Timeout | null = null;
   readonly #starterCandyPersistedAttempts = new Set<string>();
   readonly #starterCandyGrantedInSession = new Set<string>();
   readonly #starterCandyFailedAttempts = new Set<string>();
@@ -253,10 +267,28 @@ export class LockinService {
   async init(): Promise<void> {
     await mkdir(this.#dataDir, { recursive: true });
     await this.#runDb((db) => db.initSchema);
+    const settings = await this.getSettings();
+    this.#autoCheckpointPolicy = resolveAutoCheckpointPolicy(settings);
     await this.#soulLink.init();
   }
 
+  #startAutoCheckpointTimer(): void {
+    this.#stopAutoCheckpointTimer();
+    this.#autoCheckpointTimer = setInterval(() => {
+      this.#maybeRunAutoCheckpoint();
+    }, 5_000);
+  }
+
+  #stopAutoCheckpointTimer(): void {
+    if (this.#autoCheckpointTimer) {
+      clearInterval(this.#autoCheckpointTimer);
+      this.#autoCheckpointTimer = null;
+    }
+  }
+
   #resetActiveSessionState(): void {
+    this.#stopAutoCheckpointTimer();
+    this.#autoCheckpointTracker.reset();
     this.#activeSession = null;
     this.#activeChallengeId = null;
     this.#activeAttemptId = null;
@@ -290,6 +322,7 @@ export class LockinService {
   }
 
   async dispose(): Promise<void> {
+    this.#stopAutoCheckpointTimer();
     this.#soulLink.dispose();
     const session = this.#activeSession;
     if (session) {
@@ -649,6 +682,11 @@ export class LockinService {
           if (this.#activeAttemptId === attemptId) {
             this.#activeEvents.push(...rows);
             this.#recomputeActiveTrackerView();
+            this.#autoCheckpointTracker.observeAppendedEvents(
+              rows,
+              this.#autoCheckpointPolicy,
+              Date.now(),
+            );
           }
           this.#soulLink.notifyLocalEventsAppended(attemptId);
           for (const listener of this.#eventListeners) {
@@ -760,6 +798,7 @@ export class LockinService {
         showAbilitiesAndItems: settings.showAbilitiesAndItems ?? false,
       }),
     );
+    this.#autoCheckpointPolicy = resolveAutoCheckpointPolicy(saved);
     void this.#soulLink.refreshLobbyReadiness();
     return saved;
   }
@@ -1291,6 +1330,7 @@ export class LockinService {
     let session: BizHawkSession | null = null;
     try {
       const settings = await this.getSettings();
+      this.#autoCheckpointPolicy = resolveAutoCheckpointPolicy(settings);
       if (!settings.bizhawkPath) {
         throw new Error("BizHawk (EmuHawk.exe) path is not configured in Tool Setup.");
       }
@@ -1386,17 +1426,34 @@ export class LockinService {
             listener(status);
           }
         },
-        onCheckpointSaved: async (checkpointPath, atMs) => {
-          await this.#runDb((db) => db.updateAttemptCheckpoint(attempt.id, checkpointPath, atMs));
+        onCheckpointSaved: async (info) => {
+          await this.#runDb((db) =>
+            db.recordAttemptCheckpoint({
+              id: randomUUID(),
+              attemptId: attempt.id,
+              kind: info.kind,
+              reason: info.reason,
+              label: info.label,
+              filePath: info.checkpointPath,
+              fileSizeBytes: info.sizeBytes,
+              createdAtMs: info.atMs,
+            }),
+          );
+          if (this.#activeSession === session) {
+            this.#autoCheckpointTracker.onCheckpointSaved(info.atMs, info.frame);
+          }
           if (this.#starterCandyGrantedInSession.has(attempt.id)) {
-            await this.#runDb((db) => db.markStarterRareCandiesGranted(attempt.id, atMs));
+            await this.#runDb((db) => db.markStarterRareCandiesGranted(attempt.id, info.atMs));
             this.#starterCandyPersistedAttempts.add(attempt.id);
           }
-          await this.#autoBattleStyle.onCheckpointSaved(attempt.id, atMs);
+          await this.#autoBattleStyle.onCheckpointSaved(attempt.id, info.atMs);
           if (session) {
             const { enabled, pending } = session.status.steadyRepel;
             const persistedMode = enabled ? "on" : pending ? "pending_clear" : "off";
             await this.#runDb((db) => db.setAttemptSteadyRepel(attempt.id, persistedMode));
+          }
+          if (info.kind === "auto") {
+            await this.#pruneAutoCheckpoints(attempt.id, info.checkpointPath);
           }
         },
         onRamSnapshot: (snapshot) => {
@@ -1408,6 +1465,7 @@ export class LockinService {
           }
           const decoded = assembler.applyRamSnapshot(snapshot);
           if (decoded) {
+            this.#autoCheckpointTracker.observeLiveState(decoded, snapshot.reason === "restore");
             const fp = liveGameStateFingerprint(decoded);
             if (
               snapshot.reason === "heartbeat" &&
@@ -1512,6 +1570,7 @@ export class LockinService {
           this.#activeAttemptInitialRules = attempt.initialRules;
           this.#activeLevelCapOverride = savedLevelCapOverride;
           this.#pokemonEditor.prepareAttemptSession(savedDebugPokemon);
+          this.#autoCheckpointTracker.reset(existingEvents);
           this.#resetBattleEntryTracking();
           this.#activeSession = session;
           this.#activeAttemptId = attempt.id;
@@ -1529,6 +1588,7 @@ export class LockinService {
 
       await session.start();
       this.#debugTrace = traceRecorder;
+      this.#startAutoCheckpointTimer();
       return session.status;
     } catch (err) {
       if (this.#activeSession === session) {
@@ -1540,12 +1600,194 @@ export class LockinService {
     }
   }
 
-  async saveCheckpoint(): Promise<string> {
-    await this.#ramOpChain.catch(() => undefined);
-    if (!this.#activeSession) {
-      throw new Error("No active emulator session.");
+  #serializeCheckpointOp<T>(fn: () => Promise<T>): Promise<T> {
+    this.#checkpointOpActiveCount += 1;
+    const run = this.#checkpointOpChain
+      .catch(() => undefined)
+      .then(fn)
+      .finally(() => {
+        this.#checkpointOpActiveCount = Math.max(0, this.#checkpointOpActiveCount - 1);
+      });
+    this.#checkpointOpChain = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  saveCheckpoint(): Promise<string> {
+    return this.#serializeCheckpointOp(async () => {
+      await this.#ramOpChain.catch(() => undefined);
+      if (!this.#activeSession) {
+        throw new Error("No active emulator session.");
+      }
+      return this.#activeSession.saveCheckpoint({
+        kind: "manual",
+        reason: "manual",
+        label: "Manual",
+      });
+    });
+  }
+
+  async listAttemptCheckpoints(attemptId: string): Promise<readonly AttemptCheckpointRecord[]> {
+    const rows = await this.#runDb((db) => db.listAttemptCheckpoints(attemptId));
+    const stats = await Promise.all(rows.map((cp) => stat(cp.filePath).catch(() => null)));
+    const result: AttemptCheckpointRecord[] = [];
+    for (let i = 0; i < rows.length; i += 1) {
+      const cp = rows[i];
+      const info = stats[i];
+      if (!cp || !info?.isFile() || info.size === 0) continue;
+      result.push({
+        id: cp.id,
+        attemptId: cp.attemptId,
+        kind: cp.kind,
+        reason: cp.reason,
+        label: cp.label,
+        filePath: cp.filePath,
+        fileSizeBytes: info.size,
+        createdAtMs: cp.createdAtMs,
+        isLatest: cp.isLatest,
+      });
     }
-    return this.#activeSession.saveCheckpoint();
+    return result;
+  }
+
+  restoreAttemptCheckpoint(
+    attemptId: string,
+    checkpointId: string,
+  ): Promise<AttemptCheckpointRecord> {
+    return this.#serializeCheckpointOp(async () => {
+      await this.#ramOpChain.catch(() => undefined);
+      const cp = await this.#runDb((db) => db.getAttemptCheckpointById(attemptId, checkpointId));
+      if (!cp) {
+        throw new Error("Checkpoint not found.");
+      }
+      const info = await stat(cp.filePath).catch(() => null);
+      if (!info?.isFile() || info.size === 0) {
+        throw new Error("Checkpoint file is missing from disk.");
+      }
+      if (this.#activeSession && this.#activeAttemptId === attemptId) {
+        if (this.#activeSession.status.state !== "connected") {
+          throw new Error(
+            "Reconnect or close the active BizHawk session before changing its checkpoint.",
+          );
+        }
+        const loaded = await this.#activeSession.loadCheckpoint(cp.filePath, {
+          kind: cp.kind,
+          label: cp.label,
+          createdAtMs: cp.createdAtMs,
+        });
+        await this.#runDb((db) =>
+          db.setAttemptLatestCheckpoint(attemptId, cp.filePath, cp.createdAtMs),
+        );
+        this.#autoCheckpointTracker.onCheckpointRestored(loaded.atMs, loaded.frame);
+      } else {
+        await this.#runDb((db) =>
+          db.setAttemptLatestCheckpoint(attemptId, cp.filePath, cp.createdAtMs),
+        );
+      }
+      return {
+        id: cp.id,
+        attemptId: cp.attemptId,
+        kind: cp.kind,
+        reason: cp.reason,
+        label: cp.label,
+        filePath: cp.filePath,
+        fileSizeBytes: info.size,
+        createdAtMs: cp.createdAtMs,
+        isLatest: true,
+      };
+    });
+  }
+
+  deleteAttemptCheckpoint(attemptId: string, checkpointId: string): Promise<void> {
+    return this.#serializeCheckpointOp(async () => {
+      const cp = await this.#runDb((db) => db.getAttemptCheckpointById(attemptId, checkpointId));
+      if (!cp) return;
+      // Surface real filesystem errors (e.g. locked file) and keep the DB row tracked until removal succeeds.
+      await rm(cp.filePath, { force: true });
+      let nextLatest: AttemptCheckpointRecord | null = null;
+      if (cp.isLatest) {
+        const remaining = await this.listAttemptCheckpoints(attemptId);
+        nextLatest = remaining.find((item) => item.id !== checkpointId) ?? null;
+      }
+      await this.#runDb((db) =>
+        db.deleteAttemptCheckpointWithLatest({
+          attemptId,
+          checkpointId,
+          updateLatest: cp.isLatest,
+          nextLatestPath: nextLatest?.filePath ?? null,
+          nextLatestAtMs: nextLatest?.createdAtMs ?? null,
+          updatedAtMs: Date.now(),
+        }),
+      );
+    });
+  }
+
+  async #pruneAutoCheckpoints(attemptId: string, activePath: string): Promise<void> {
+    const [attempt, checkpoints] = await Promise.all([
+      this.#runDb((db) => db.getAttemptById(attemptId)),
+      this.#runDb((db) => db.listAttemptCheckpoints(attemptId)),
+    ]);
+    const protectedPaths = new Set<string>([activePath]);
+    if (attempt?.latestCheckpointPath) {
+      protectedPaths.add(attempt.latestCheckpointPath);
+    }
+    const toPrune = selectAutoCheckpointsToPrune(
+      checkpoints,
+      this.#autoCheckpointPolicy.maxCount,
+      protectedPaths,
+    );
+    if (toPrune.length === 0) return;
+    const results = await Promise.all(
+      toPrune.map((cp) =>
+        rm(cp.filePath, { force: true }).then(
+          () => cp.id,
+          () => null,
+        ),
+      ),
+    );
+    const deletedIds = results.filter((id): id is string => id !== null);
+    if (deletedIds.length === 0) return;
+    await this.#runDb((db) => db.deleteAttemptCheckpoints(attemptId, deletedIds));
+  }
+
+  #maybeRunAutoCheckpoint(): void {
+    const session = this.#activeSession;
+    if (!session || !this.#activeAttemptId) return;
+    const decision = this.#autoCheckpointTracker.evaluate({
+      nowMs: Date.now(),
+      policy: this.#autoCheckpointPolicy,
+      session: session.status,
+      liveState: this.#lastGameState,
+      busy:
+        this.#checkpointOpActiveCount > 0 ||
+        this.#ramOpActiveCount > 0 ||
+        session.isCheckpointBusy(),
+    });
+    if (!decision) return;
+    void this.#serializeCheckpointOp(async () => {
+      if (this.#activeSession !== session || !this.#activeAttemptId) return;
+      const recheck = this.#autoCheckpointTracker.evaluate({
+        nowMs: Date.now(),
+        policy: this.#autoCheckpointPolicy,
+        session: session.status,
+        liveState: this.#lastGameState,
+        busy: this.#ramOpActiveCount > 0 || session.isCheckpointBusy(),
+      });
+      if (!recheck) return;
+      try {
+        await session.saveCheckpoint({
+          kind: "auto",
+          reason: recheck.reason,
+          label: recheck.label,
+        });
+      } catch {
+        if (this.#activeSession === session) {
+          this.#autoCheckpointTracker.onAutoSaveFailed(Date.now());
+        }
+      }
+    });
   }
 
   #buildLiveBagState(bagAdapter: GameBagAdapter, read: SafeRamRegionReadResult): LiveBagState {
@@ -1562,7 +1804,13 @@ export class LockinService {
   }
 
   #serializeRamOp<T>(fn: () => Promise<T>): Promise<T> {
-    const run = this.#ramOpChain.catch(() => undefined).then(fn);
+    this.#ramOpActiveCount += 1;
+    const run = this.#ramOpChain
+      .catch(() => undefined)
+      .then(fn)
+      .finally(() => {
+        this.#ramOpActiveCount = Math.max(0, this.#ramOpActiveCount - 1);
+      });
     this.#ramOpChain = run.then(
       () => undefined,
       () => undefined,
@@ -1791,15 +2039,25 @@ export class LockinService {
   }
 
   async closeSession(saveBeforeClose = false): Promise<void> {
-    if (saveBeforeClose) {
-      await this.#ramOpChain.catch(() => undefined);
-    }
     const session = this.#activeSession;
     if (!session) return;
-    await session.close(saveBeforeClose);
-    await this.#eventWriteChain.catch(() => undefined);
-    if (this.#activeSession === session) {
-      this.#resetActiveSessionState();
+    this.#stopAutoCheckpointTimer();
+    try {
+      if (saveBeforeClose) {
+        await this.#ramOpChain.catch(() => undefined);
+        await this.#checkpointOpChain.catch(() => undefined);
+      }
+      if (this.#activeSession !== session) return;
+      await session.close(saveBeforeClose);
+      await this.#eventWriteChain.catch(() => undefined);
+      if (this.#activeSession === session) {
+        this.#resetActiveSessionState();
+      }
+    } catch (err) {
+      if (this.#activeSession === session) {
+        this.#startAutoCheckpointTimer();
+      }
+      throw err;
     }
   }
 }

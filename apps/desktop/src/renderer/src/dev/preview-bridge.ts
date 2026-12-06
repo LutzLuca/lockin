@@ -4,6 +4,7 @@ import {
   DEFAULT_SYNC_SERVER_URL,
   LEVEL_CAP_RULE_ADJUSTED_HARDCORE,
   type ApplyBagEditsInput,
+  type AttemptCheckpointRecord,
   type AttemptRecord,
   type AttemptTrackerView,
   type ChallengeWithAttempts,
@@ -1948,7 +1949,49 @@ function createPreviewApi(scenario: PreviewScenario): LockinDesktopApi {
     showStatusEffects: false,
     showAbilitiesAndItems: false,
     spriteStyle: "gen5-animated",
+    autoCheckpointEnabled: true,
+    autoCheckpointIntervalMinutes: 5,
+    autoCheckpointOnMilestones: true,
+    autoCheckpointMaxCount: 5,
   };
+
+  let mockCheckpoints: AttemptCheckpointRecord[] = isEmpty
+    ? []
+    : [
+        {
+          id: "cp-auto-3",
+          attemptId: "att-plat-3",
+          kind: "auto",
+          reason: "badge",
+          label: "Badge 2",
+          filePath: "C:\\Lockin\\attempts\\att-plat-3\\checkpoints\\auto-3.state",
+          fileSizeBytes: 6_410_240,
+          createdAtMs: NOW - 180_000,
+          isLatest: true,
+        },
+        {
+          id: "cp-auto-2",
+          attemptId: "att-plat-3",
+          kind: "auto",
+          reason: "periodic",
+          label: "Periodic",
+          filePath: "C:\\Lockin\\attempts\\att-plat-3\\checkpoints\\auto-2.state",
+          fileSizeBytes: 6_398_112,
+          createdAtMs: NOW - 480_000,
+          isLatest: false,
+        },
+        {
+          id: "cp-manual-1",
+          attemptId: "att-plat-3",
+          kind: "manual",
+          reason: "manual",
+          label: "Manual",
+          filePath: "C:\\Lockin\\attempts\\att-plat-3\\checkpoints\\cp-1.state",
+          fileSizeBytes: 6_380_000,
+          createdAtMs: NOW - 1_200_000,
+          isLatest: false,
+        },
+      ];
 
   const toolStatus: ToolStatus = isEmpty
     ? { bizhawkOk: false, randomizerOk: false, javaOk: true, javaVersion: "openjdk 21.0.4" }
@@ -1989,8 +2032,10 @@ function createPreviewApi(scenario: PreviewScenario): LockinDesktopApi {
         emulatorGameName: "Pokemon - Platinum Version (USA)",
         connectedAtMs: NOW - 3_600_000,
         lastHeartbeatMs: NOW,
-        lastCheckpointPath: "C:\\Lockin\\attempts\\att-plat-3\\latest.State",
+        lastCheckpointPath: "C:\\Lockin\\attempts\\att-plat-3\\checkpoints\\auto-3.state",
         lastCheckpointAtMs: NOW - 180_000,
+        lastCheckpointKind: "auto",
+        lastCheckpointLabel: "Badge 2",
         restoreFailed: false,
         errorMessage: null,
         steadyRepel: { enabled: false, pending: false, reason: null },
@@ -2007,6 +2052,8 @@ function createPreviewApi(scenario: PreviewScenario): LockinDesktopApi {
         lastHeartbeatMs: null,
         lastCheckpointPath: null,
         lastCheckpointAtMs: null,
+        lastCheckpointKind: null,
+        lastCheckpointLabel: null,
         restoreFailed: false,
         errorMessage: null,
         steadyRepel: { enabled: false, pending: false, reason: null },
@@ -2197,6 +2244,8 @@ function createPreviewApi(scenario: PreviewScenario): LockinDesktopApi {
         lastHeartbeatMs: Date.now(),
         lastCheckpointPath: null,
         lastCheckpointAtMs: null,
+        lastCheckpointKind: null,
+        lastCheckpointLabel: null,
         restoreFailed: false,
         errorMessage: null,
         steadyRepel: { enabled: false, pending: false, reason: null },
@@ -2209,14 +2258,97 @@ function createPreviewApi(scenario: PreviewScenario): LockinDesktopApi {
       return sessionStatus;
     },
     saveCheckpoint: async () => {
-      const path = `C:\\Lockin\\attempts\\checkpoint-${Date.now()}.State`;
+      const now = Date.now();
+      const path = `C:\\Lockin\\attempts\\checkpoint-${now}.state`;
+      const attemptId = sessionStatus.attemptId ?? "att-plat-3";
+      mockCheckpoints = [
+        {
+          id: `cp-manual-${now}`,
+          attemptId,
+          kind: "manual",
+          reason: "manual",
+          label: "Manual",
+          filePath: path,
+          fileSizeBytes: 6_420_000,
+          createdAtMs: now,
+          isLatest: true,
+        },
+        ...mockCheckpoints.map((cp) =>
+          cp.attemptId === attemptId
+            ? {
+                id: cp.id,
+                attemptId: cp.attemptId,
+                kind: cp.kind,
+                reason: cp.reason,
+                label: cp.label,
+                filePath: cp.filePath,
+                fileSizeBytes: cp.fileSizeBytes,
+                createdAtMs: cp.createdAtMs,
+                isLatest: false,
+              }
+            : cp,
+        ),
+      ];
       sessionStatus = {
         ...sessionStatus,
         lastCheckpointPath: path,
-        lastCheckpointAtMs: Date.now(),
+        lastCheckpointAtMs: now,
+        lastCheckpointKind: "manual",
+        lastCheckpointLabel: "Manual",
       };
       emitSession();
       return path;
+    },
+    listAttemptCheckpoints: async (attemptId) =>
+      mockCheckpoints.filter((cp) => cp.attemptId === attemptId),
+    restoreAttemptCheckpoint: async (attemptId, checkpointId) => {
+      const target = mockCheckpoints.find(
+        (cp) => cp.attemptId === attemptId && cp.id === checkpointId,
+      );
+      if (!target) {
+        throw new Error("Checkpoint not found.");
+      }
+      mockCheckpoints = mockCheckpoints.map((cp) =>
+        cp.attemptId === attemptId
+          ? {
+              id: cp.id,
+              attemptId: cp.attemptId,
+              kind: cp.kind,
+              reason: cp.reason,
+              label: cp.label,
+              filePath: cp.filePath,
+              fileSizeBytes: cp.fileSizeBytes,
+              createdAtMs: cp.createdAtMs,
+              isLatest: cp.id === checkpointId,
+            }
+          : cp,
+      );
+      if (sessionStatus.attemptId === attemptId) {
+        sessionStatus = {
+          ...sessionStatus,
+          lastCheckpointPath: target.filePath,
+          lastCheckpointAtMs: target.createdAtMs,
+          lastCheckpointKind: target.kind,
+          lastCheckpointLabel: target.label,
+        };
+        emitSession();
+      }
+      return {
+        id: target.id,
+        attemptId: target.attemptId,
+        kind: target.kind,
+        reason: target.reason,
+        label: target.label,
+        filePath: target.filePath,
+        fileSizeBytes: target.fileSizeBytes,
+        createdAtMs: target.createdAtMs,
+        isLatest: true,
+      };
+    },
+    deleteAttemptCheckpoint: async (attemptId, checkpointId) => {
+      mockCheckpoints = mockCheckpoints.filter(
+        (cp) => !(cp.attemptId === attemptId && cp.id === checkpointId),
+      );
     },
     closeSession: async () => {
       sessionStatus = {

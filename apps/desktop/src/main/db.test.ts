@@ -46,6 +46,10 @@ describe("LockinDb (Effect SqlSchema)", () => {
           showStatusEffects: false,
           showAbilitiesAndItems: false,
           spriteStyle: "gen5-animated",
+          autoCheckpointEnabled: true,
+          autoCheckpointIntervalMinutes: 5,
+          autoCheckpointOnMilestones: true,
+          autoCheckpointMaxCount: 5,
         });
 
         const saved = yield* db.saveToolSettings({
@@ -56,10 +60,18 @@ describe("LockinDb (Effect SqlSchema)", () => {
           showStatusEffects: true,
           showAbilitiesAndItems: true,
           spriteStyle: "game-native",
+          autoCheckpointEnabled: false,
+          autoCheckpointIntervalMinutes: 10,
+          autoCheckpointOnMilestones: false,
+          autoCheckpointMaxCount: 3,
         });
         expect(saved.bizhawkPath).toBe("C:\\BizHawk\\EmuHawk.exe");
         expect(saved.hideUnseenTrainerPokemon).toBe(false);
         expect(saved.spriteStyle).toBe("game-native");
+        expect(saved.autoCheckpointEnabled).toBe(false);
+        expect(saved.autoCheckpointIntervalMinutes).toBe(10);
+        expect(saved.autoCheckpointOnMilestones).toBe(false);
+        expect(saved.autoCheckpointMaxCount).toBe(3);
         expect(yield* db.getToolSettings).toMatchObject({
           showStatusEffects: true,
           showAbilitiesAndItems: true,
@@ -287,5 +299,121 @@ describe("LockinDb (Effect SqlSchema)", () => {
         expect(yield* db.hasBattleStyleSetApplied("att-1")).toBe(false);
         expect(yield* db.getAttemptSteadyRepel("att-1")).toBe("off");
       }).pipe(Effect.provide(TestDbLayer)),
+  );
+
+  it.effect("records, lists, restores, deletes, and backfills attempt checkpoints cleanly", () =>
+    Effect.gen(function* () {
+      const db = yield* LockinDb;
+      const sql = yield* SqliteClient.SqliteClient;
+      yield* db.initSchema;
+
+      const now = 1_700_000_000_000;
+      yield* db.createChallengeWithFirstAttempt(
+        {
+          id: "ch-cp",
+          name: "Checkpoint Test",
+          mode: "solo",
+          gameId: "firered",
+          gameCode: "BPRD",
+          system: "gba",
+          language: "de",
+          baseRomPath: "C:\\ROMs\\firered.gba",
+          baseRomSha256: "abc123",
+          presetPath: null,
+          rules: { ...DEFAULT_RUN_RULES },
+          createdAtMs: now,
+          updatedAtMs: now,
+        },
+        {
+          id: "att-cp",
+          challengeId: "ch-cp",
+          status: "active",
+          attemptDir: "C:\\Data\\ch-cp\\att-1",
+          romPath: "C:\\Data\\ch-cp\\att-1\\rom.gba",
+          romSha256: "abc123",
+          randomized: false,
+          randomizerSeed: null,
+          createdAtMs: now,
+          updatedAtMs: now,
+        },
+      );
+
+      // Simulate a legacy attempt that had latest_checkpoint_path before attempt_checkpoints existed.
+      yield* sql`
+          UPDATE attempts
+          SET latest_checkpoint_path = 'C:/Data/ch-cp/att-1/checkpoints/cp-legacy.state',
+              latest_checkpoint_at_ms = ${now + 100}
+          WHERE id = 'att-cp'
+        `;
+      yield* db.initSchema;
+
+      const backfilled = yield* db.listAttemptCheckpoints("att-cp");
+      expect(backfilled).toHaveLength(1);
+      expect(backfilled[0]).toMatchObject({
+        id: "legacy-att-cp",
+        kind: "manual",
+        reason: "manual",
+        filePath: "C:/Data/ch-cp/att-1/checkpoints/cp-legacy.state",
+        isLatest: true,
+      });
+
+      yield* db.recordAttemptCheckpoint({
+        id: "cp-auto-1",
+        attemptId: "att-cp",
+        kind: "auto",
+        reason: "badge",
+        label: "Badge 1",
+        filePath: "C:/Data/ch-cp/att-1/checkpoints/auto-1.state",
+        fileSizeBytes: 420_000,
+        createdAtMs: now + 500,
+      });
+      yield* db.recordAttemptCheckpoint({
+        id: "cp-auto-2",
+        attemptId: "att-cp",
+        kind: "auto",
+        reason: "periodic",
+        label: "Periodic",
+        filePath: "C:/Data/ch-cp/att-1/checkpoints/auto-2.state",
+        fileSizeBytes: 421_000,
+        createdAtMs: now + 1000,
+      });
+
+      const list = yield* db.listAttemptCheckpoints("att-cp");
+      expect(list.map((c) => [c.id, c.isLatest])).toEqual([
+        ["cp-auto-2", true],
+        ["cp-auto-1", false],
+        ["legacy-att-cp", false],
+      ]);
+
+      // Restoring an older checkpoint flips isLatest cleanly.
+      yield* db.setAttemptLatestCheckpoint(
+        "att-cp",
+        "C:/Data/ch-cp/att-1/checkpoints/auto-1.state",
+        now + 500,
+        now + 1200,
+      );
+      const afterRestore = yield* db.listAttemptCheckpoints("att-cp");
+      expect(afterRestore.map((c) => [c.id, c.isLatest])).toEqual([
+        ["cp-auto-2", false],
+        ["cp-auto-1", true],
+        ["legacy-att-cp", false],
+      ]);
+
+      yield* db.deleteAttemptCheckpoints("att-cp", ["cp-auto-2"]);
+      const afterDelete = yield* db.listAttemptCheckpoints("att-cp");
+      expect(afterDelete.map((c) => c.id)).toEqual(["cp-auto-1", "legacy-att-cp"]);
+
+      // Atomic delete of active checkpoint promotes the fallback pointer in the same transaction.
+      yield* db.deleteAttemptCheckpointWithLatest({
+        attemptId: "att-cp",
+        checkpointId: "cp-auto-1",
+        updateLatest: true,
+        nextLatestPath: "C:/Data/ch-cp/att-1/checkpoints/cp-legacy.state",
+        nextLatestAtMs: now + 100,
+        updatedAtMs: now + 1500,
+      });
+      const afterAtomicFallback = yield* db.listAttemptCheckpoints("att-cp");
+      expect(afterAtomicFallback.map((c) => [c.id, c.isLatest])).toEqual([["legacy-att-cp", true]]);
+    }).pipe(Effect.provide(TestDbLayer)),
   );
 });
