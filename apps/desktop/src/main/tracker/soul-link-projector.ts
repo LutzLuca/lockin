@@ -126,6 +126,10 @@ export interface PreparedSoulLinkHistory {
     string,
     { readonly attemptId: string; readonly view: AttemptTrackerView }
   >;
+  readonly departedTrackers: ReadonlyMap<
+    string,
+    { readonly attemptId: string; readonly view: AttemptTrackerView }
+  >;
   readonly finalGroupState: {
     readonly groups: ReadonlyMap<string, MutableGroupState>;
     readonly groupByPokemonKey: ReadonlyMap<string, string>;
@@ -1083,6 +1087,21 @@ export function prepareSoulLinkHistory(
     }
   }
 
+  // Keep departed members' historical trackers separate from active groups/dupes so death attribution stays intact.
+  const departedTrackers = new Map<
+    string,
+    { readonly attemptId: string; readonly view: AttemptTrackerView }
+  >();
+  for (const member of memberOrder) {
+    if (member.leftAtMs === null) continue;
+    const attemptId = boundAttemptByMember.get(member.memberId);
+    if (!attemptId) continue;
+    const view = projectMemberAttemptPrefix(member.memberId, attemptId, Number.POSITIVE_INFINITY);
+    if (view) {
+      departedTrackers.set(member.memberId, { attemptId, view });
+    }
+  }
+
   const currentRoomRules = getRulesAt(Number.POSITIVE_INFINITY);
 
   // Compute live external dupes state for the local member's live encounter hint.
@@ -1399,6 +1418,7 @@ export function prepareSoulLinkHistory(
     activeMembers,
     boundAttemptByMember,
     baseTrackers,
+    departedTrackers,
     finalGroupState,
     linkedDeathCausesByPokemonKey,
     unsuppressedDeadPokemonKeys,
@@ -1449,7 +1469,8 @@ export function projectSoulLinkWithLive(
   const primaryCauseByPokemonKey = new Map<string, LinkedDeathCause>();
 
   for (const member of history.memberOrder) {
-    const trackerEntry = finalTrackers.get(member.memberId);
+    const trackerEntry =
+      finalTrackers.get(member.memberId) ?? history.departedTrackers.get(member.memberId);
     const presence = live.presences?.get(member.memberId);
     const effectiveMap: Record<string, SoulLinkPokemonEffectiveStatus> = {};
     const linkedDetailsMap: Record<string, SoulLinkLinkedDeathDetail> = {};

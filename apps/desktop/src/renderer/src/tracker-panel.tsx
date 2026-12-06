@@ -503,10 +503,18 @@ function correctionTargetKey(payload: PlayerCorrectionPayload): string {
   return "challenge_started";
 }
 
+export interface TrackerChallengeKilledTotals {
+  readonly attemptCount: number;
+  readonly totalKilledMons: number;
+  readonly totalDirectDeaths: number;
+  readonly totalLinkedLosses: number;
+}
+
 export function TrackerPanel({
   title,
   view,
   linkedStatusByPokemonId,
+  challengeTotals,
   busy,
   onCorrect,
   onClose,
@@ -516,6 +524,7 @@ export function TrackerPanel({
   readonly linkedStatusByPokemonId?:
     | Readonly<Record<string, SoulLinkPokemonEffectiveStatus>>
     | undefined;
+  readonly challengeTotals?: TrackerChallengeKilledTotals | null | undefined;
   readonly busy: boolean;
   readonly onCorrect: (payload: PlayerCorrectionPayload) => Promise<void>;
   readonly onClose?: (() => void) | undefined;
@@ -568,6 +577,14 @@ export function TrackerPanel({
   const caughtSlots = view.areaSlots.filter((s) => s.status === "caught").length;
   const failedSlots = view.areaSlots.filter((s) => s.status === "failed").length;
   const openSlots = view.areaSlots.filter((s) => s.status === "open").length;
+
+  const directDeadCount = view.pokemon.filter((m) => m.status === "dead").length;
+  const linkedDeadCount = view.pokemon.filter((m) => {
+    if (m.status !== "alive") return false;
+    const linked = linkedStatusByPokemonId?.[m.pokemonId];
+    return linked === "linked_dead" || linked === "linked_dead_grace";
+  }).length;
+  const currentRunKilled = directDeadCount + linkedDeadCount;
 
   const isTargetDisabled = (key: string) => busy || pendingTargets.has(key);
 
@@ -625,13 +642,33 @@ export function TrackerPanel({
         </div>
       </div>
 
-      <div className="mt-2 flex flex-wrap gap-1.5 text-xs text-slate-300">
+      <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-slate-300">
+        {view.badgesReached !== null && view.badgesReached !== undefined && (
+          <span className="rounded bg-slate-950/70 px-2.5 py-1">
+            Badges: <strong className="font-mono text-slate-100">{view.badgesReached}/8</strong>
+          </span>
+        )}
         <span className="rounded bg-slate-950/70 px-2.5 py-1">
           Alive: <strong className="text-emerald-300">{aliveMons.length}</strong>
         </span>
-        <span className="rounded bg-slate-950/70 px-2.5 py-1">
-          Graveyard: <strong className="text-rose-300">{deadMons.length}</strong>
+        <span className="rounded border border-rose-500/30 bg-rose-950/25 px-2.5 py-1 text-rose-100">
+          Killed (Run): <strong className="font-mono text-rose-200">{currentRunKilled}</strong>
+          {linkedDeadCount > 0 && (
+            <span className="ml-1 text-[11px] text-rose-300/85">
+              ({directDeadCount} direct, {linkedDeadCount} partner)
+            </span>
+          )}
         </span>
+        {challengeTotals &&
+          (challengeTotals.attemptCount > 1 || challengeTotals.totalKilledMons > 0) && (
+            <span
+              title={`Total killed across all ${challengeTotals.attemptCount} attempt${challengeTotals.attemptCount === 1 ? "" : "s"} (${challengeTotals.totalDirectDeaths} direct, ${challengeTotals.totalLinkedLosses} partner-linked)`}
+              className="rounded bg-slate-950/50 px-2 py-1 text-[11px] text-slate-500"
+            >
+              All runs ({challengeTotals.attemptCount}):{" "}
+              <span className="font-mono text-slate-400">{challengeTotals.totalKilledMons}</span>
+            </span>
+          )}
         <span className="rounded bg-slate-950/70 px-2.5 py-1">
           Areas: <strong className="text-emerald-300">{caughtSlots}</strong> caught ·{" "}
           <strong className="text-rose-300">{failedSlots}</strong> failed ·{" "}

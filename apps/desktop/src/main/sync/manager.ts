@@ -8,6 +8,7 @@ import {
   type ApplySoulLinkOverrideInput,
   type AreaChoice,
   type AttemptEventRecord,
+  type AttemptStatus,
   type AttemptTrackerView,
   type AvailableGameSummary,
   type CreateSyncRoomInput,
@@ -20,11 +21,13 @@ import {
   type PromoteSyncRoomInput,
   type RomLibraryEntry,
   type RoomJoinResponse,
+  type RoomMemberInfo,
   type RoomPresetPayload,
   type RoomSummary,
   type RunRules,
   type SoulLinkBattleGraceRecord,
   type SoulLinkRoomSnapshot,
+  type SoulLinkRunSummary,
   type SyncConnectionState,
   type ToolStatus,
   type UpdateRoomSetupInput,
@@ -40,6 +43,7 @@ import {
 } from "../game-profile.ts";
 import { resolvePrimaryType } from "../gen4/types.ts";
 import { formatRomEntryLabel, matchRomInLibrary } from "../rom-library.ts";
+import { computeSoulLinkRoomStats, computeSoulLinkRunSummary } from "../tracker/history-stats.ts";
 import {
   prepareSoulLinkHistory,
   projectSoulLinkState,
@@ -77,7 +81,10 @@ interface CachedRoomHistory {
   readonly historyVersion: number;
   readonly romProfile: GameRomProfile | null;
   readonly room: SyncRoomRecord;
+  readonly members: readonly RoomMemberInfo[];
   readonly localBindingAttemptId: string | null;
+  readonly localAttemptStatusByRun: ReadonlyMap<number, AttemptStatus>;
+  readonly archivedRunSummaries: readonly SoulLinkRunSummary[];
   existingGrace: readonly SoulLinkBattleGraceRecord[];
   readonly prepared: PreparedSoulLinkHistory;
 }
@@ -518,6 +525,21 @@ export class SoulLinkManager {
       if (rt.localBoundAttemptIds.size === 0 || rt.localBoundAttemptIds.has(attemptId)) {
         rt.historyVersion += 1;
         rt.connection.notifyLocalEventsAppended();
+        anyMatched = true;
+      }
+    }
+    if (anyMatched) {
+      this.#scheduleRecompute();
+    }
+  }
+
+  notifyAttemptStatusChanged(challengeId: string): void {
+    let anyMatched = false;
+    for (const rt of this.#runtimes.values()) {
+      const linkedChallengeId =
+        rt.cachedHistory?.room.challengeId ?? rt.lastSnapshot?.challengeId ?? null;
+      if (linkedChallengeId === challengeId) {
+        rt.historyVersion += 1;
         anyMatched = true;
       }
     }
@@ -1187,12 +1209,32 @@ export class SoulLinkManager {
     const room = await this.#runDb((db) => db.getSyncRoomById(runtime.roomId));
     if (!room) return null;
 
-    const [members, bindings, logEntries, existingGrace] = await Promise.all([
-      this.#runDb((db) => db.listSyncRoomMembers(room.id)),
-      this.#runDb((db) => db.listSyncRoomBindings(room.id)),
-      this.#runDb((db) => db.listSyncRoomLog(room.id)),
-      this.#runDb((db) => db.listSyncBattleGrace(room.id)),
-    ]);
+    const [members, bindings, logEntries, existingGrace, localChallengeAttempts] =
+      await Promise.all([
+        this.#runDb((db) => db.listSyncRoomMembers(room.id)),
+        this.#runDb((db) => db.listSyncRoomBindings(room.id)),
+        this.#runDb((db) => db.listSyncRoomLog(room.id)),
+        this.#runDb((db) => db.listSyncBattleGrace(room.id)),
+        room.challengeId
+          ? this.#runDb((db) => db.listAttemptsByChallengeId(room.challengeId ?? ""))
+          : Promise.resolve([]),
+      ]);
+
+    const localAttemptStatusById = new Map(
+      localChallengeAttempts.map((att) => [att.id, att.status]),
+    );
+    const localAttemptStatusByRun = new Map<number, AttemptStatus>();
+    for (const att of localChallengeAttempts) {
+      localAttemptStatusByRun.set(att.attemptNumber, att.status);
+    }
+    for (const b of bindings) {
+      if (b.memberId === room.localMemberId) {
+        const st = localAttemptStatusById.get(b.attemptId);
+        if (st) {
+          localAttemptStatusByRun.set(b.runNumber, st);
+        }
+      }
+    }
 
     runtime.localBoundAttemptIds.clear();
     for (const b of bindings) {
@@ -1211,28 +1253,81 @@ export class SoulLinkManager {
       ? await this.#runDb((db) => db.listAttemptEvents(localBinding.attemptId))
       : [];
 
+    const roomSummary = toRoomSummary(room);
+    const localRoomKey = makeSyncRoomKey(room.serverUrl, room.roomCode);
+    const areaKeyNamespace = getAreaKeyNamespace(liveCtx.romProfile?.profileId ?? null);
+    const checkTrackableLocation = (locId: number) =>
+      isTrackableLocationId(locId, liveCtx.romProfile?.profileId ?? null);
+
     const prepared = prepareSoulLinkHistory({
-      room: toRoomSummary(room),
+      room: roomSummary,
       runNumber: room.activeRunNumber,
       localMemberId: room.localMemberId,
-      localRoomKey: makeSyncRoomKey(room.serverUrl, room.roomCode),
+      localRoomKey,
       members,
       bindings,
       logEntries,
       appliedServerSeq: room.appliedServerSeq,
       localPendingEvents,
       resolveAreaName: liveCtx.resolveAreaName,
-      areaKeyNamespace: getAreaKeyNamespace(liveCtx.romProfile?.profileId ?? null),
-      isTrackableLocationId: (locId) =>
-        isTrackableLocationId(locId, liveCtx.romProfile?.profileId ?? null),
+      areaKeyNamespace,
+      isTrackableLocationId: checkTrackableLocation,
       knownAreas: liveCtx.knownAreas,
     });
+
+    const archivedRunSummaries: SoulLinkRunSummary[] = [];
+    if (room.phase === "active" && room.activeRunNumber > 1) {
+      const archivedRunNumbers = Array.from({ length: room.activeRunNumber - 1 }, (_, i) => i + 1);
+      const archivedPendingEventsList = await Promise.all(
+        archivedRunNumbers.map((runNum) => {
+          const archivedLocalBinding = bindings.find(
+            (b) => b.runNumber === runNum && b.memberId === room.localMemberId,
+          );
+          return archivedLocalBinding
+            ? this.#runDb((db) => db.listAttemptEvents(archivedLocalBinding.attemptId))
+            : Promise.resolve<readonly AttemptEventRecord[]>([]);
+        }),
+      );
+      for (let i = 0; i < archivedRunNumbers.length; i++) {
+        const runNum = archivedRunNumbers[i];
+        if (runNum === undefined) continue;
+        const archivedProjected = projectSoulLinkState({
+          room: roomSummary,
+          runNumber: runNum,
+          localMemberId: room.localMemberId,
+          localRoomKey,
+          members,
+          bindings,
+          logEntries,
+          appliedServerSeq: room.appliedServerSeq,
+          localPendingEvents: archivedPendingEventsList[i] ?? [],
+          resolveAreaName: liveCtx.resolveAreaName,
+          areaKeyNamespace,
+          isTrackableLocationId: checkTrackableLocation,
+          knownAreas: liveCtx.knownAreas,
+        });
+        const rawArchivedOutcome = localAttemptStatusByRun.get(runNum);
+        const archivedOutcome: AttemptStatus =
+          rawArchivedOutcome === "completed" ? "completed" : "failed";
+        archivedRunSummaries.push(
+          computeSoulLinkRunSummary({
+            runNumber: runNum,
+            isActive: false,
+            outcome: archivedOutcome,
+            projected: archivedProjected,
+          }),
+        );
+      }
+    }
 
     const nextCache: CachedRoomHistory = {
       historyVersion: targetVersion,
       romProfile: liveCtx.romProfile,
       room,
+      members,
       localBindingAttemptId: localBinding?.attemptId ?? null,
+      localAttemptStatusByRun,
+      archivedRunSummaries,
       existingGrace,
       prepared,
     };
@@ -1346,6 +1441,20 @@ export class SoulLinkManager {
       localMemberProj?.leftAtMs !== null,
     );
 
+    const stats =
+      room.phase === "active" && room.activeRunNumber > 0
+        ? computeSoulLinkRoomStats({
+            members: historyCache.members,
+            currentRun: computeSoulLinkRunSummary({
+              runNumber: room.activeRunNumber,
+              isActive: true,
+              outcome: historyCache.localAttemptStatusByRun.get(room.activeRunNumber) ?? "active",
+              projected,
+            }),
+            archivedRuns: historyCache.archivedRunSummaries,
+          })
+        : undefined;
+
     const snapshot: SoulLinkRoomSnapshot = {
       roomId: room.id,
       challengeId: room.challengeId,
@@ -1365,6 +1474,7 @@ export class SoulLinkManager {
       connectionState: runtime.connectionState,
       lastError: runtime.lastError,
       projected,
+      ...(stats ? { stats } : {}),
     };
     runtime.lastSnapshot = snapshot;
     return snapshot;

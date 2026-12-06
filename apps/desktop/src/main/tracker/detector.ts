@@ -255,6 +255,7 @@ export class LiveObservationDetector {
   #recentCapturedBattles: RecentCapturedBattle[] = [];
   #partyWipedInCurrentStreak = false;
   #lastE4HealingItemCount: number | null = null;
+  #lastRecordedBadgeCount: number | null = null;
 
   constructor(
     existingEvents: readonly AttemptEventRecord[] = [],
@@ -504,6 +505,10 @@ export class LiveObservationDetector {
             }
           }
         }
+        return;
+      }
+      case "badges_updated": {
+        this.#lastRecordedBadgeCount = payload.badgeCount;
         return;
       }
       case "pokemon_fainted":
@@ -940,6 +945,31 @@ export class LiveObservationDetector {
         payload: {
           type: "challenge_started",
           trigger: "pokeballs_obtained",
+          areaKey,
+          areaName,
+        },
+      });
+    }
+
+    if (
+      state.warning === null &&
+      state.trainer !== null &&
+      state.trainer.badgeCount > 0 &&
+      state.trainer.badgeCount <= 8 &&
+      state.trainer.badgeCount !== this.#lastRecordedBadgeCount
+    ) {
+      const badgeCount = state.trainer.badgeCount;
+      const badgesMask = state.trainer.badges & 0xff;
+      this.#lastRecordedBadgeCount = badgeCount;
+      emitted.push({
+        id: this.#nextId(),
+        epoch: state.epoch,
+        frame: state.frame,
+        createdAtMs: state.updatedAtMs,
+        payload: {
+          type: "badges_updated",
+          badgeCount,
+          badgesMask,
           areaKey,
           areaName,
         },

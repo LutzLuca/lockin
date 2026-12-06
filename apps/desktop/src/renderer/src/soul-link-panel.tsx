@@ -1,5 +1,6 @@
 import {
   formatFailedEncounterReason,
+  type AttemptStatus,
   type RomLibraryEntry,
   type RuleApplyMode,
   type RulePresetRecord,
@@ -9,6 +10,7 @@ import {
   type SoulLinkMemberProjection,
   type SoulLinkOverridePayload,
   type SoulLinkRoomSnapshot,
+  type SoulLinkRoomStats,
   type SoulLinkRules,
   type SyncConnectionState,
   type UpdateRoomSetupInput,
@@ -477,6 +479,156 @@ function GroupRow({
   );
 }
 
+const RUN_OUTCOME_STYLES: Readonly<Record<AttemptStatus, { label: string; badge: string }>> = {
+  active: {
+    label: "Active",
+    badge: "border-emerald-500/35 bg-emerald-500/15 text-emerald-300",
+  },
+  completed: {
+    label: "Completed",
+    badge: "border-sky-500/35 bg-sky-500/15 text-sky-300",
+  },
+  failed: {
+    label: "Failed",
+    badge: "border-rose-500/35 bg-rose-500/15 text-rose-300",
+  },
+};
+
+function SoulLinkStatsPanel({ stats }: { readonly stats: SoulLinkRoomStats }) {
+  const { currentRun, allRunsTotal, runs } = stats;
+  const hasMultipleRuns = allRunsTotal.runCount > 1;
+  const hasAnyTotalDeaths = allRunsTotal.totalKilledMons > 0;
+
+  return (
+    <div className="mt-2 rounded-lg border border-slate-800 bg-slate-950/65 px-3 py-2 text-xs">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-300">
+            Run #{currentRun.runNumber} Killed
+          </span>
+          <span
+            className={`rounded-md border px-2 py-0.5 font-mono text-sm font-semibold ${
+              currentRun.totalKilledMons > 0
+                ? "border-rose-500/45 bg-rose-500/20 text-rose-200"
+                : "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
+            }`}
+          >
+            {currentRun.totalKilledMons}
+          </span>
+          <span className="text-[11px] text-slate-400">
+            {currentRun.totalDirectDeaths} direct · {currentRun.totalLinkedLosses} linked
+          </span>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          {currentRun.memberAttribution.map((member) => (
+            <span
+              key={member.memberId}
+              title={`${member.displayName}: ${member.directDeaths} direct faint${member.directDeaths === 1 ? "" : "s"} (${member.partnerLossesCaused} partner mon${member.partnerLossesCaused === 1 ? "" : "s"} lost to link), ${member.linkedLossesSuffered} own mon${member.linkedLossesSuffered === 1 ? "" : "s"} lost from partner`}
+              className={`rounded border px-2 py-0.5 text-[11px] ${
+                member.directDeaths > 0
+                  ? "border-rose-500/35 bg-rose-950/30 text-rose-200"
+                  : "border-slate-800 bg-slate-900/80 text-slate-300"
+              }`}
+            >
+              <span className="font-medium text-white">{member.displayName}:</span>{" "}
+              <span className="font-mono font-semibold">{member.directDeaths}</span> direct
+              {member.partnerLossesCaused > 0 && (
+                <span className="text-rose-300/90"> (+{member.partnerLossesCaused} partner)</span>
+              )}
+              {member.linkedLossesSuffered > 0 && (
+                <span className="text-slate-400">
+                  {" "}
+                  · {member.linkedLossesSuffered} from partner
+                </span>
+              )}
+            </span>
+          ))}
+        </div>
+      </div>
+
+      {(hasMultipleRuns || hasAnyTotalDeaths) && (
+        <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/70 pt-1.5 text-[11px] text-slate-500">
+          <span>
+            All runs ({allRunsTotal.runCount}):{" "}
+            <span className="font-mono text-slate-400">{allRunsTotal.totalKilledMons}</span> total (
+            {allRunsTotal.totalDirectDeaths} direct, {allRunsTotal.totalLinkedLosses} linked)
+            {allRunsTotal.bestBadgesReached !== null && (
+              <>
+                {" "}
+                · Best: <span className="font-mono">{allRunsTotal.bestBadgesReached}/8</span> badges
+              </>
+            )}
+          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            {allRunsTotal.memberAttribution.map((member) => (
+              <span
+                key={member.memberId}
+                title={`All runs (${allRunsTotal.runCount}) - ${member.displayName}: ${member.directDeaths} direct deaths, ${member.partnerLossesCaused} partner mons taken down, ${member.linkedLossesSuffered} own mons lost from partner`}
+              >
+                {member.displayName}:{" "}
+                <span className="font-mono text-slate-400">{member.directDeaths}</span> direct
+                {member.partnerLossesCaused > 0 && ` (+${member.partnerLossesCaused}p)`}
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {runs.length > 1 && (
+        <details className="mt-1.5 border-t border-slate-800/70 pt-1.5">
+          <summary className="cursor-pointer text-[11px] font-medium text-slate-400 hover:text-slate-200">
+            Run History ({runs.length} runs)
+          </summary>
+          <div className="mt-1.5 flex flex-col gap-1">
+            {runs.map((run) => {
+              const outcomeStyle = RUN_OUTCOME_STYLES[run.outcome];
+              return (
+                <div
+                  key={run.runNumber}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded border border-slate-800/80 bg-slate-900/50 px-2.5 py-1 text-[11px]"
+                >
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-mono font-semibold text-slate-200">
+                      Run #{run.runNumber}
+                    </span>
+                    <span
+                      className={`rounded border px-1.5 py-0.5 text-[10px] font-medium ${outcomeStyle.badge}`}
+                    >
+                      {outcomeStyle.label}
+                    </span>
+                    {run.badgesReached !== null && (
+                      <span className="font-mono text-slate-300">{run.badgesReached}/8 badges</span>
+                    )}
+                    <span className="text-slate-400">
+                      {run.totalKilledMons} killed ({run.totalDirectDeaths} direct,{" "}
+                      {run.totalLinkedLosses} linked)
+                    </span>
+                    {run.wipeCount > 0 && (
+                      <span className="text-amber-300">
+                        {run.wipeCount} wipe{run.wipeCount === 1 ? "" : "s"}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 text-slate-400">
+                    {run.memberAttribution.map((m) => (
+                      <span key={m.memberId}>
+                        {m.displayName}:{" "}
+                        <span className="font-mono text-slate-200">{m.directDeaths}</span> direct
+                        {m.partnerLossesCaused > 0 && ` (+${m.partnerLossesCaused} partner)`}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </details>
+      )}
+    </div>
+  );
+}
+
 function createCustomGroupId(): string {
   return `custom:${crypto.randomUUID()}`;
 }
@@ -804,6 +956,8 @@ export function SoulLinkPanel({
           />
         ))}
       </div>
+
+      {snapshot.stats && <SoulLinkStatsPanel stats={snapshot.stats} />}
 
       <div className="mt-2">
         <div className="flex flex-wrap items-center justify-between gap-2">

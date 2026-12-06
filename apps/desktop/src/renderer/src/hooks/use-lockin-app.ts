@@ -194,7 +194,7 @@ export function useLockinApp() {
       const provisionKey = nextRooms
         .map(
           (r) =>
-            `${r.roomId}:${r.challengeId ?? ""}:${r.activeRunNumber}:${r.projected.members.find((m) => m.isLocal)?.boundAttemptId ?? ""}`,
+            `${r.roomId}:${r.challengeId ?? ""}:${r.activeRunNumber}:${r.projected.members.find((m) => m.isLocal)?.boundAttemptId ?? ""}:${r.stats?.allRunsTotal.totalKilledMons ?? 0}:${r.stats?.allRunsTotal.bestBadgesReached ?? -1}`,
         )
         .join("|");
       if (provisionKey !== lastSyncProvisionKey.current) {
@@ -314,10 +314,19 @@ export function useLockinApp() {
     return map.size > 0 ? map : undefined;
   }, [activeTracker, activeLocalLinkedStatus]);
 
-  const selectWorkspace = useCallback((next: Workspace) => {
-    setWorkspace(next);
-    window.scrollTo(0, 0);
-  }, []);
+  const selectWorkspace = useCallback(
+    (next: Workspace) => {
+      setWorkspace(next);
+      window.scrollTo(0, 0);
+      if (next === "challenges" && api) {
+        void api
+          .listChallenges()
+          .then((list) => setChallenges(list))
+          .catch(() => undefined);
+      }
+    },
+    [api],
+  );
 
   const selectLivePane = useCallback(
     (next: LivePane) => {
@@ -667,6 +676,10 @@ export function useLockinApp() {
         setInspectedTracker((prev) =>
           prev && prev.view.attemptId === attemptId ? { ...prev, view: updated } : prev,
         );
+        void api
+          .listChallenges()
+          .then((list) => setChallenges(list))
+          .catch(() => undefined);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         setError(msg);

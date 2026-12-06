@@ -80,6 +80,10 @@ import {
 import { applySafeRegionEdit, type SafeRamRegionReadResult } from "./safe-ram.ts";
 import { SoulLinkManager } from "./sync/manager.ts";
 import { LiveObservationDetector, type DetectedEvent } from "./tracker/detector.ts";
+import {
+  aggregateChallengeHistoryStats,
+  summarizeAttemptTracker,
+} from "./tracker/history-stats.ts";
 import { projectAttemptState, resolveLocalEffectiveRules } from "./tracker/projector.ts";
 
 function liveGameStateFingerprint(state: LiveGameState | null): string {
@@ -997,7 +1001,68 @@ export class LockinService {
   }
 
   async listChallenges(): Promise<readonly ChallengeWithAttempts[]> {
-    return this.#runDb((db) => db.listChallengesWithAttempts);
+    const [challenges, allEvents] = await Promise.all([
+      this.#runDb((db) => db.listChallengesWithAttempts),
+      this.#runDb((db) => db.listAllAttemptEvents()),
+    ]);
+    const eventsByAttempt = new Map<string, AttemptEventRecord[]>();
+    for (const ev of allEvents) {
+      const list = eventsByAttempt.get(ev.attemptId);
+      if (list) {
+        list.push(ev);
+      } else {
+        eventsByAttempt.set(ev.attemptId, [ev]);
+      }
+    }
+    const roomByChallengeId = new Map<string, SoulLinkRoomSnapshot>();
+    for (const room of this.#soulLink.getSnapshots()) {
+      if (room.challengeId) {
+        roomByChallengeId.set(room.challengeId, room);
+      }
+    }
+
+    const enrichedChallenges: ChallengeWithAttempts[] = [];
+    for (const challenge of challenges) {
+      const linkedRoom = roomByChallengeId.get(challenge.id);
+      const runByNumber = new Map(
+        (linkedRoom?.stats?.runs ?? []).map((run) => [run.runNumber, run]),
+      );
+      const enrichedAttempts: AttemptRecord[] = [];
+      for (const att of challenge.attempts) {
+        const events = eventsByAttempt.get(att.id) ?? [];
+        const view =
+          this.#lastTrackerView?.attemptId === att.id
+            ? this.#lastTrackerView
+            : projectAttemptState(att.id, events, { rules: att.initialRules });
+        const baseSummary = summarizeAttemptTracker(view);
+        const roomRun = runByNumber.get(att.attemptNumber);
+        const localRoomAttr = roomRun?.memberAttribution.find(
+          (m) => m.memberId === linkedRoom?.localMemberId,
+        );
+        const linkedLosses =
+          localRoomAttr !== undefined
+            ? localRoomAttr.linkedLossesSuffered
+            : baseSummary.linkedLosses;
+        const summary =
+          linkedLosses !== baseSummary.linkedLosses
+            ? {
+                ...baseSummary,
+                linkedLosses,
+                aliveCount: Math.max(
+                  0,
+                  baseSummary.aliveCount - Math.max(0, linkedLosses - baseSummary.linkedLosses),
+                ),
+              }
+            : baseSummary;
+        enrichedAttempts.push({ ...att, summary });
+      }
+      enrichedChallenges.push({
+        ...challenge,
+        attempts: enrichedAttempts,
+        historyStats: aggregateChallengeHistoryStats(enrichedAttempts),
+      });
+    }
+    return enrichedChallenges;
   }
 
   async #prepareAttemptFiles(params: {
@@ -1193,7 +1258,11 @@ export class LockinService {
   }
 
   async setAttemptStatus(attemptId: string, status: AttemptStatus): Promise<void> {
+    const attempt = await this.#runDb((db) => db.getAttemptById(attemptId));
     await this.#runDb((db) => db.updateAttemptStatus(attemptId, status, Date.now()));
+    if (attempt) {
+      this.#soulLink.notifyAttemptStatusChanged(attempt.challengeId);
+    }
   }
 
   async deleteChallenge(challengeId: string): Promise<void> {

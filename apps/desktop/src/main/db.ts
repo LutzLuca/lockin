@@ -568,6 +568,51 @@ const makeLockinDb = Effect.gen(function* () {
     `,
   });
 
+  const selectAllAttemptEvents = SqlSchema.findAll({
+    Request: Schema.Void,
+    Result: AttemptEventRowSchema,
+    execute: () => sql`
+      SELECT
+        id,
+        attempt_id AS attemptId,
+        seq,
+        source,
+        epoch,
+        frame,
+        observed_server_seq AS observedServerSeq,
+        observed_room_key AS observedRoomKey,
+        payload_json AS payload,
+        created_at_ms AS createdAtMs
+      FROM attempt_events
+      ORDER BY attempt_id ASC, seq ASC
+    `,
+  });
+
+  const selectAttemptsByChallengeId = SqlSchema.findAll({
+    Request: Schema.String,
+    Result: AttemptRowSchema,
+    execute: (challengeId) => sql`
+      SELECT
+        id,
+        challenge_id AS challengeId,
+        attempt_number AS attemptNumber,
+        status,
+        attempt_dir AS attemptDir,
+        rom_path AS romPath,
+        rom_sha256 AS romSha256,
+        randomized,
+        randomizer_seed AS randomizerSeed,
+        latest_checkpoint_path AS latestCheckpointPath,
+        latest_checkpoint_at_ms AS latestCheckpointAtMs,
+        initial_rules_json AS initialRulesJson,
+        created_at_ms AS createdAtMs,
+        updated_at_ms AS updatedAtMs
+      FROM attempts
+      WHERE challenge_id = ${challengeId}
+      ORDER BY attempt_number DESC
+    `,
+  });
+
   const selectAttemptEventsAfterSeq = SqlSchema.findAll({
     Request: Schema.Struct({
       attemptId: Schema.String,
@@ -1852,6 +1897,11 @@ const makeLockinDb = Effect.gen(function* () {
     updateAttemptStatus: (attemptId: string, status: AttemptStatus, atMs: number) =>
       updateStatusQuery({ attemptId, status, atMs }),
     listAttemptEvents: (attemptId: string) => selectAttemptEvents(attemptId),
+    listAllAttemptEvents: () => selectAllAttemptEvents(undefined),
+    listAttemptsByChallengeId: (challengeId: string) =>
+      selectAttemptsByChallengeId(challengeId).pipe(
+        Effect.map((rows) => rows.map((row) => toAttemptRecord(row))),
+      ),
     listAttemptEventsAfterSeq: (attemptId: string, afterSeq: number, limit: number) =>
       selectAttemptEventsAfterSeq({ attemptId, afterSeq, limit }),
     appendAttemptEvents,

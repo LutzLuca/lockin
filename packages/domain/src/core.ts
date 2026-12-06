@@ -420,6 +420,25 @@ export interface ChallengeRecord {
   readonly updatedAtMs: number;
 }
 
+export interface AttemptSummaryStats {
+  readonly badgesReached: number | null;
+  readonly caughtCount: number;
+  readonly aliveCount: number;
+  readonly directDeaths: number;
+  readonly linkedLosses: number;
+  readonly wipeCount: number;
+}
+
+export interface ChallengeHistoryStats {
+  readonly totalAttempts: number;
+  readonly completedAttempts: number;
+  readonly failedAttempts: number;
+  readonly bestBadgesReached: number | null;
+  readonly totalDirectDeaths: number;
+  readonly totalLinkedLosses: number;
+  readonly totalWipes: number;
+}
+
 export interface AttemptRecord {
   readonly id: string;
   readonly challengeId: string;
@@ -433,12 +452,14 @@ export interface AttemptRecord {
   readonly latestCheckpointPath: string | null;
   readonly latestCheckpointAtMs: number | null;
   readonly initialRules: RunRules;
+  readonly summary?: AttemptSummaryStats;
   readonly createdAtMs: number;
   readonly updatedAtMs: number;
 }
 
 export interface ChallengeWithAttempts extends ChallengeRecord {
   readonly attempts: readonly AttemptRecord[];
+  readonly historyStats?: ChallengeHistoryStats;
 }
 
 export type SessionState = "idle" | "launching" | "connected" | "disconnected" | "error";
@@ -775,6 +796,14 @@ export const E4ItemUsedPayloadSchema = Schema.Struct({
   areaName: Schema.NullOr(Schema.String),
 });
 
+export const BadgesUpdatedPayloadSchema = Schema.Struct({
+  type: Schema.Literal("badges_updated"),
+  badgeCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(8)),
+  badgesMask: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(255)),
+  areaKey: Schema.NullOr(Schema.String),
+  areaName: Schema.NullOr(Schema.String),
+});
+
 export const PlayerCorrectionPayloadSchema = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("player_correction"),
@@ -837,6 +866,7 @@ export const AttemptEventPayloadSchema = Schema.Union([
   PokemonFaintedPayloadSchema,
   PartyWipeDetectedPayloadSchema,
   E4ItemUsedPayloadSchema,
+  BadgesUpdatedPayloadSchema,
   PlayerCorrectionPayloadSchema,
 ]);
 export type AttemptEventPayload = Schema.Schema.Type<typeof AttemptEventPayloadSchema>;
@@ -1111,6 +1141,7 @@ export interface AttemptTrackerView {
   readonly e4ItemsUsed?: number;
   readonly e4GauntletActive?: boolean;
   readonly fossilsClaimed?: number;
+  readonly badgesReached?: number | null;
   readonly linkedStatusByPokemonId?: Readonly<Record<string, SoulLinkPokemonEffectiveStatus>>;
   readonly levelCap?: LiveLevelCapView | null;
 }

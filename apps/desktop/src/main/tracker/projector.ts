@@ -294,6 +294,7 @@ export function projectAttemptState(
   let challengeStartTrigger: "pokeballs_obtained" | "manual" | null = null;
   let challengeStartedAtSeq: number | null = null;
   let e4ItemsUsed = 0;
+  let badgesReached: number | null = null;
 
   const pokemonById = new Map<string, MutablePokemon>();
   const pokemonOrder: MutablePokemon[] = [];
@@ -1144,6 +1145,13 @@ export function projectAttemptState(
         break;
       }
 
+      case "badges_updated": {
+        rememberAreaName(payload.areaKey, payload.areaName);
+        badgesReached =
+          badgesReached === null ? payload.badgeCount : Math.max(badgesReached, payload.badgeCount);
+        break;
+      }
+
       case "player_correction": {
         switch (payload.action) {
           case "set_challenge_started": {
@@ -1676,6 +1684,13 @@ export function projectAttemptState(
     }
   }
 
+  const effectiveBadgesReached =
+    liveConfirmed && liveState.trainer
+      ? badgesReached === null
+        ? liveState.trainer.badgeCount
+        : Math.max(badgesReached, liveState.trainer.badgeCount)
+      : badgesReached;
+
   return {
     attemptId,
     eventCount: events.length,
@@ -1698,5 +1713,6 @@ export function projectAttemptState(
     e4ItemsUsed,
     e4GauntletActive,
     fossilsClaimed,
+    badgesReached: effectiveBadgesReached,
   };
 }

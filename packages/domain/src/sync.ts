@@ -6,6 +6,7 @@ import {
   BattleOutcomeSchema,
   LiveGameSceneSchema,
   PokemonStatusConditionSchema,
+  type AttemptStatus,
   type AttemptTrackerView,
   type BattleOutcome,
   type SoulLinkPokemonEffectiveStatus,
@@ -21,7 +22,7 @@ import {
   ShinyClauseSchema,
 } from "./rules.ts";
 
-export const SYNC_PROTOCOL_VERSION = 2 as const;
+export const SYNC_PROTOCOL_VERSION = 3 as const;
 export const DEFAULT_SYNC_SERVER_URL = "http://127.0.0.1:8787";
 export const MAX_ROOM_MEMBERS = 8;
 export const MAX_PUSH_EVENTS_PER_BATCH = 100;
@@ -644,6 +645,39 @@ export interface SoulLinkProjectedState {
   readonly partyLinkCoveragePartial?: boolean;
 }
 
+export interface MemberDeathAttribution {
+  readonly memberId: string;
+  readonly displayName: string;
+  readonly directDeaths: number;
+  readonly partnerLossesCaused: number;
+  readonly linkedLossesSuffered: number;
+}
+
+export interface SoulLinkRunSummary {
+  readonly runNumber: number;
+  readonly isActive: boolean;
+  readonly outcome: AttemptStatus;
+  readonly badgesReached: number | null;
+  readonly totalDirectDeaths: number;
+  readonly totalLinkedLosses: number;
+  readonly totalKilledMons: number;
+  readonly wipeCount: number;
+  readonly memberAttribution: readonly MemberDeathAttribution[];
+}
+
+export interface SoulLinkRoomStats {
+  readonly currentRun: SoulLinkRunSummary;
+  readonly allRunsTotal: {
+    readonly runCount: number;
+    readonly bestBadgesReached: number | null;
+    readonly totalDirectDeaths: number;
+    readonly totalLinkedLosses: number;
+    readonly totalKilledMons: number;
+    readonly memberAttribution: readonly MemberDeathAttribution[];
+  };
+  readonly runs: readonly SoulLinkRunSummary[];
+}
+
 export interface SoulLinkRoomSnapshot {
   readonly roomId: string;
   readonly challengeId: string | null;
@@ -663,6 +697,7 @@ export interface SoulLinkRoomSnapshot {
   readonly connectionState: SyncConnectionState;
   readonly lastError: string | null;
   readonly projected: SoulLinkProjectedState;
+  readonly stats?: SoulLinkRoomStats;
 }
 
 export const CreateSyncRoomInputSchema = Schema.Struct({

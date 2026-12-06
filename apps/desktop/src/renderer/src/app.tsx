@@ -11,7 +11,7 @@ import { LiveStatePanel } from "./live-state-panel.tsx";
 import { PokemonEditorDrawer } from "./pokemon-editor-drawer.tsx";
 import { RulesModal, RulesSummaryBar } from "./rules-modal.tsx";
 import { SoulLinkPanel } from "./soul-link-panel.tsx";
-import { TrackerPanel } from "./tracker-panel.tsx";
+import { TrackerPanel, type TrackerChallengeKilledTotals } from "./tracker-panel.tsx";
 
 const workspaceButtonClass = (selected: boolean) =>
   `rounded-md px-2.5 py-1 text-xs font-medium ${
@@ -136,6 +136,45 @@ export function App() {
   const [lobbyRoomName, setLobbyRoomName] = useState("");
   const [lobbyRoomCode, setLobbyRoomCode] = useState("");
   const [confirmDeleteChallengeId, setConfirmDeleteChallengeId] = useState<string | null>(null);
+
+  const computeChallengeKilledTotals = (
+    attemptId: string,
+    liveView: typeof activeTracker,
+    linkedStatus?: Readonly<
+      Record<
+        string,
+        "alive" | "dead" | "linked_dead" | "linked_dead_grace" | "link_broken" | "ignored"
+      >
+    >,
+  ): TrackerChallengeKilledTotals | null => {
+    const ch = challenges.find((c) => c.attempts.some((a) => a.id === attemptId));
+    if (!ch) return null;
+    let totalDirectDeaths = 0;
+    let totalLinkedLosses = 0;
+    for (const att of ch.attempts) {
+      if (att.id === attemptId && liveView) {
+        for (const mon of liveView.pokemon) {
+          if (mon.status === "dead") {
+            totalDirectDeaths += 1;
+          } else if (mon.status === "alive") {
+            const eff = (linkedStatus ?? liveView.linkedStatusByPokemonId)?.[mon.pokemonId];
+            if (eff === "linked_dead" || eff === "linked_dead_grace") {
+              totalLinkedLosses += 1;
+            }
+          }
+        }
+      } else if (att.summary) {
+        totalDirectDeaths += att.summary.directDeaths;
+        totalLinkedLosses += att.summary.linkedLosses;
+      }
+    }
+    return {
+      attemptCount: ch.attempts.length,
+      totalKilledMons: totalDirectDeaths + totalLinkedLosses,
+      totalDirectDeaths,
+      totalLinkedLosses,
+    };
+  };
 
   const availableLibraryRoms = romLibrary.filter((r) => r.available && r.memoryProfile !== null);
 
@@ -521,6 +560,11 @@ export function App() {
               title="Live Attempt Tracker"
               view={activeTracker}
               linkedStatusByPokemonId={activeLocalLinkedStatus}
+              challengeTotals={computeChallengeKilledTotals(
+                activeTracker.attemptId,
+                activeTracker,
+                activeLocalLinkedStatus,
+              )}
               busy={Boolean(busy)}
               onCorrect={(payload) => handleApplyCorrection(activeTracker.attemptId, payload)}
             />
@@ -533,6 +577,11 @@ export function App() {
               title={`Attempt Tracker: ${inspectedTracker.label}`}
               view={inspectedTracker.view}
               linkedStatusByPokemonId={inspectedTracker.view.linkedStatusByPokemonId}
+              challengeTotals={computeChallengeKilledTotals(
+                inspectedTracker.view.attemptId,
+                inspectedTracker.view,
+                inspectedTracker.view.linkedStatusByPokemonId,
+              )}
               busy={Boolean(busy)}
               onCorrect={(payload) =>
                 handleApplyCorrection(inspectedTracker.view.attemptId, payload)
@@ -1005,6 +1054,43 @@ export function App() {
                             {formatGameDisplayName(ch.gameId, ch.language)} [{ch.gameCode}]
                           </span>
                         </div>
+                        {ch.historyStats && (
+                          <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-500">
+                            <span>
+                              {ch.historyStats.totalAttempts} attempt
+                              {ch.historyStats.totalAttempts === 1 ? "" : "s"}
+                            </span>
+                            {ch.historyStats.bestBadgesReached !== null && (
+                              <span>
+                                · Best:{" "}
+                                <span className="font-mono text-slate-400">
+                                  {ch.historyStats.bestBadgesReached}/8
+                                </span>{" "}
+                                badges
+                              </span>
+                            )}
+                            <span>
+                              · Total killed:{" "}
+                              <span className="font-mono text-slate-400">
+                                {ch.historyStats.totalDirectDeaths +
+                                  ch.historyStats.totalLinkedLosses}
+                              </span>
+                              {ch.historyStats.totalLinkedLosses > 0 && (
+                                <>
+                                  {" "}
+                                  ({ch.historyStats.totalDirectDeaths} direct,{" "}
+                                  {ch.historyStats.totalLinkedLosses} partner)
+                                </>
+                              )}
+                            </span>
+                            {ch.historyStats.totalWipes > 0 && (
+                              <span>
+                                · {ch.historyStats.totalWipes} wipe
+                                {ch.historyStats.totalWipes === 1 ? "" : "s"}
+                              </span>
+                            )}
+                          </div>
+                        )}
                       </div>
                       <div className="flex flex-wrap items-center gap-2">
                         {room && (
@@ -1109,6 +1195,39 @@ export function App() {
                                 <option value="completed">completed</option>
                                 <option value="failed">failed</option>
                               </select>
+                              {att.summary &&
+                                (att.summary.badgesReached !== null ||
+                                  att.summary.caughtCount > 0 ||
+                                  att.summary.directDeaths > 0 ||
+                                  att.summary.linkedLosses > 0 ||
+                                  att.summary.wipeCount > 0) && (
+                                  <span className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400">
+                                    {att.summary.badgesReached !== null && (
+                                      <span className="rounded bg-slate-800/80 px-1.5 py-0.5 font-mono text-slate-200">
+                                        {att.summary.badgesReached}/8 badges
+                                      </span>
+                                    )}
+                                    {att.summary.caughtCount > 0 && (
+                                      <span>{att.summary.caughtCount} caught</span>
+                                    )}
+                                    {att.summary.directDeaths + att.summary.linkedLosses > 0 ? (
+                                      <span className="text-rose-300">
+                                        {att.summary.directDeaths + att.summary.linkedLosses} killed
+                                        {att.summary.linkedLosses > 0
+                                          ? ` (${att.summary.directDeaths} direct, ${att.summary.linkedLosses} partner)`
+                                          : ""}
+                                      </span>
+                                    ) : att.summary.caughtCount > 0 ? (
+                                      <span className="text-emerald-300/80">0 killed</span>
+                                    ) : null}
+                                    {att.summary.wipeCount > 0 && (
+                                      <span className="text-amber-300">
+                                        {att.summary.wipeCount} wipe
+                                        {att.summary.wipeCount === 1 ? "" : "s"}
+                                      </span>
+                                    )}
+                                  </span>
+                                )}
                               {att.randomized && (
                                 <span className="font-mono text-emerald-300">
                                   Seed: {att.randomizerSeed ?? "generated"}
