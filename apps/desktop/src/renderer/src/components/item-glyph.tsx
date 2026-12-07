@@ -78,6 +78,7 @@ const ITEM_SPRITE_RULES: readonly (readonly [RegExp, string])[] = [
 const POCKET_DEFAULT_SPRITE: Readonly<Record<BagPocketId, string | null>> = {
   pokeballs: "poke-ball",
   tms: "tm-normal",
+  hms: "hm-normal",
   berries: "oran-berry",
   medicine: "potion",
   battle_items: "x-attack",
@@ -120,11 +121,15 @@ function ItemFallbackGlyph({
   if (pocket === "pokeballs" || lower.includes("ball")) {
     return <PokeBallGlyph variant="catchable" size={size} className={className} />;
   }
-  if (pocket === "tms" || /^(tm|hm|vm)\d/i.test(name.trim())) {
+  if (pocket === "tms" || pocket === "hms" || /^(tm|hm|vm)\d/i.test(name.trim())) {
     return (
       <Disc3
         style={{ width: size, height: size }}
-        className={cn("shrink-0 text-info", className)}
+        className={cn(
+          "shrink-0",
+          pocket === "hms" || /^(hm|vm)\d/i.test(name.trim()) ? "text-shiny" : "text-info",
+          className,
+        )}
       />
     );
   }

@@ -15,6 +15,7 @@ describe("resolveItemSpriteSlug", () => {
   it("resolves TMs, HMs, berries, and common consumables", () => {
     expect(resolveItemSpriteSlug({ pocket: "tms", name: "TM01 — ERDBEBEN" })).toBe("tm-normal");
     expect(resolveItemSpriteSlug({ pocket: "tms", name: "VM01 — ZERSCHNEIDER" })).toBe("hm-normal");
+    expect(resolveItemSpriteSlug({ pocket: "hms" })).toBe("hm-normal");
     expect(resolveItemSpriteSlug({ name: "HM03 — Surf" })).toBe("hm-normal");
     expect(resolveItemSpriteSlug({ pocket: "items", name: "SONDERBONBON" })).toBe("rare-candy");
     expect(resolveItemSpriteSlug({ pocket: "items", name: "TOP-SCHUTZ" })).toBe("max-repel");

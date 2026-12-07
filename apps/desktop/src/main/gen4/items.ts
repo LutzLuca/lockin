@@ -12,6 +12,8 @@ import type { PlatinumRomProfile } from "./platinum-profile.ts";
 export const PLATINUM_BAG_BYTE_SIZE = 0x770;
 export const PLATINUM_RARE_CANDY_ID = 50;
 export const PLATINUM_STARTER_RARE_CANDY_QTY = 999;
+export const PLATINUM_HM_MIN_ID = 420;
+export const PLATINUM_HM_MAX_ID = 427;
 
 export interface PlatinumBagPocketSpec {
   readonly id: BagPocketId;
@@ -20,6 +22,7 @@ export interface PlatinumBagPocketSpec {
   readonly capacity: number;
   readonly maxQuantity: number;
   readonly sortByItemId: boolean;
+  readonly physicalPocketId?: BagPocketId;
 }
 
 export const PLATINUM_BAG_POCKETS: readonly PlatinumBagPocketSpec[] = [
@@ -71,11 +74,30 @@ export const PLATINUM_BAG_POCKETS: readonly PlatinumBagPocketSpec[] = [
     maxQuantity: 99,
     sortByItemId: true,
   },
+  {
+    id: "hms",
+    label: "HMs",
+    offset: 0x35c, // Shares the TM/HM RAM pocket with TMs
+    capacity: 8,
+    maxQuantity: 1,
+    sortByItemId: true,
+    physicalPocketId: "tms",
+  },
 ];
 
 const POCKET_SPEC_BY_ID = new Map<BagPocketId, PlatinumBagPocketSpec>(
   PLATINUM_BAG_POCKETS.map((spec) => [spec.id, spec]),
 );
+
+function isPlatinumHm(itemId: number): boolean {
+  return itemId >= PLATINUM_HM_MIN_ID && itemId <= PLATINUM_HM_MAX_ID;
+}
+
+function getPhysicalPocketSpec(pocketId: BagPocketId): PlatinumBagPocketSpec | undefined {
+  const spec = POCKET_SPEC_BY_ID.get(pocketId);
+  if (!spec) return undefined;
+  return spec.physicalPocketId ? POCKET_SPEC_BY_ID.get(spec.physicalPocketId) : spec;
+}
 
 function expandRanges(ranges: readonly (readonly [number, number])[]): readonly number[] {
   const ids: number[] = [];
@@ -87,7 +109,7 @@ function expandRanges(ranges: readonly (readonly [number, number])[]): readonly 
   return ids;
 }
 
-// Matches PKHeX ItemStorage4Pt legal pocket assignments; excludes Key Items, Mail, HMs (420..427),
+// Matches PKHeX ItemStorage4Pt legal pocket assignments; excludes Key Items, Mail,
 // Safari Ball (5), and unreleased Cherish Ball (16) so QoL edits cannot softlock progression.
 const EDITABLE_ITEM_IDS_BY_POCKET: Readonly<Record<BagPocketId, readonly number[]>> = {
   medicine: expandRanges([[17, 54]]),
@@ -103,6 +125,7 @@ const EDITABLE_ITEM_IDS_BY_POCKET: Readonly<Record<BagPocketId, readonly number[
   battle_items: expandRanges([[55, 67]]),
   berries: expandRanges([[149, 212]]),
   tms: expandRanges([[328, 419]]),
+  hms: expandRanges([[PLATINUM_HM_MIN_ID, PLATINUM_HM_MAX_ID]]),
 };
 
 const EDITABLE_POCKET_BY_ITEM_ID = new Map<number, BagPocketId>();
@@ -205,7 +228,7 @@ export function buildPlatinumItemCatalog(
         maxQuantity: spec.maxQuantity,
       }),
     );
-    if (spec.id !== "tms") {
+    if (spec.id !== "tms" && spec.id !== "hms") {
       pocketEntries.sort((a, b) => a.name.localeCompare(b.name, "de", { sensitivity: "base" }));
     }
     entries.push(...pocketEntries);
@@ -261,7 +284,12 @@ export function decodePlatinumBagPockets(
     );
   }
   return PLATINUM_BAG_POCKETS.map((spec) => {
-    const rawSlots = readRawPocketSlots(bagBytes, spec);
+    const physicalSpec = getPhysicalPocketSpec(spec.id) ?? spec;
+    const rawSlots = readRawPocketSlots(bagBytes, physicalSpec).filter((slot) => {
+      if (spec.id === "hms") return isPlatinumHm(slot.itemId);
+      if (spec.id === "tms") return !isPlatinumHm(slot.itemId);
+      return true;
+    });
     const items: BagSlotItem[] = rawSlots.map((slot) => ({
       slotIndex: slot.slotIndex,
       itemId: slot.itemId,
@@ -270,10 +298,11 @@ export function decodePlatinumBagPockets(
       maxQuantity: spec.maxQuantity,
       editable: EDITABLE_POCKET_BY_ITEM_ID.get(slot.itemId) === spec.id,
     }));
+    const displayCapacity = spec.id === "tms" ? 92 : spec.capacity;
     return {
       id: spec.id,
       label: spec.label,
-      capacity: spec.capacity,
+      capacity: displayCapacity,
       items,
     };
   });
@@ -282,7 +311,7 @@ export function decodePlatinumBagPockets(
 export function readPlatinumItemQuantity(bagBytes: Uint8Array, itemId: number): number {
   const pocketId = EDITABLE_POCKET_BY_ITEM_ID.get(itemId);
   if (!pocketId) return 0;
-  const spec = POCKET_SPEC_BY_ID.get(pocketId);
+  const spec = getPhysicalPocketSpec(pocketId);
   if (!spec || bagBytes.byteLength < spec.offset + spec.capacity * 4) return 0;
   const slots = readRawPocketSlots(bagBytes, spec);
   return slots.find((slot) => slot.itemId === itemId)?.quantity ?? 0;
@@ -313,15 +342,16 @@ export function computePlatinumBagPocketPatches(
     return [];
   }
 
-  // Group edits by target pocket, last edit per itemId wins.
-  const editsByPocket = new Map<BagPocketId, Map<number, number>>();
+  // Group edits by physical RAM pocket (HMs share the TM pocket), last edit per itemId wins.
+  const editsByPhysicalPocket = new Map<BagPocketId, Map<number, number>>();
   for (const edit of edits) {
     const pocketId = EDITABLE_POCKET_BY_ITEM_ID.get(edit.itemId);
     if (!pocketId) {
       throw new Error(`Item #${edit.itemId} is not editable in the Platinum QoL bag editor.`);
     }
     const spec = POCKET_SPEC_BY_ID.get(pocketId);
-    if (!spec) {
+    const physicalSpec = getPhysicalPocketSpec(pocketId);
+    if (!spec || !physicalSpec) {
       throw new Error(`Unknown bag pocket for item #${edit.itemId}.`);
     }
     if (!Number.isInteger(edit.quantity) || edit.quantity < 0 || edit.quantity > spec.maxQuantity) {
@@ -329,20 +359,20 @@ export function computePlatinumBagPocketPatches(
         `Invalid quantity ${edit.quantity} for item #${edit.itemId} (allowed 0..${spec.maxQuantity}).`,
       );
     }
-    let pocketMap = editsByPocket.get(pocketId);
+    let pocketMap = editsByPhysicalPocket.get(physicalSpec.id);
     if (!pocketMap) {
       pocketMap = new Map<number, number>();
-      editsByPocket.set(pocketId, pocketMap);
+      editsByPhysicalPocket.set(physicalSpec.id, pocketMap);
     }
     pocketMap.set(edit.itemId, edit.quantity);
   }
 
   const patches: PlatinumBagPocketPatch[] = [];
-  for (const [pocketId, itemEdits] of editsByPocket) {
+  for (const [pocketId, itemEdits] of editsByPhysicalPocket) {
     const spec = POCKET_SPEC_BY_ID.get(pocketId);
     if (!spec) continue;
 
-    // Start from existing non-empty slots (preserves read-only entries such as HMs in the TM pocket).
+    // Start from existing non-empty slots so read-only entries remain preserved.
     const existingSlots = readRawPocketSlots(bagBytes, spec);
     const seenIds = new Set<number>();
     for (const slot of existingSlots) {

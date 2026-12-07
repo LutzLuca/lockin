@@ -85,20 +85,21 @@ function makeStubProfile(): FireRedRomProfile {
 }
 
 describe("FireRed Gen III bag codec & catalog", () => {
-  it("decrypts XOR-masked bag slots, ignores empty keyLo slots, and marks HMs read-only", () => {
+  it("decrypts XOR-masked bag slots, ignores empty keyLo slots, and splits HMs into their own pocket", () => {
     const bagKey = 0x45c1;
     const profile = makeStubProfile();
     const bag = makeEncryptedBag(bagKey, [
       { offset: 0x000, itemId: 68, quantity: 12 }, // Items: Sonderbonbon
       { offset: 0x004, itemId: 121, quantity: 1 }, // Items: Mail (read-only)
       { offset: 0x120, itemId: 2, quantity: 15 }, // Poké Balls: Hyperball
-      { offset: 0x154, itemId: 339, quantity: 1 }, // TM Case: VM01 (read-only)
-      { offset: 0x158, itemId: 289, quantity: 3 }, // TM Case: TM01 (editable)
+      { offset: 0x154, itemId: 339, quantity: 1 }, // TM Case: VM01 (editable in HMs pocket)
+      { offset: 0x158, itemId: 289, quantity: 3 }, // TM Case: TM01 (editable in TMs pocket)
     ]);
 
     const pockets = decodeFireRedBagPockets(bag, profile, bagKey);
     const itemsPocket = pockets.find((p) => p.id === "items");
     const tmPocket = pockets.find((p) => p.id === "tms");
+    const hmPocket = pockets.find((p) => p.id === "hms");
 
     expect(itemsPocket?.items).toEqual([
       {
@@ -118,15 +119,8 @@ describe("FireRed Gen III bag codec & catalog", () => {
         editable: false,
       },
     ]);
+    expect(tmPocket?.capacity).toBe(50);
     expect(tmPocket?.items).toEqual([
-      {
-        slotIndex: 0,
-        itemId: 339,
-        quantity: 1,
-        name: "VM01 — ZERSCHNEIDER",
-        maxQuantity: 999,
-        editable: false,
-      },
       {
         slotIndex: 1,
         itemId: 289,
@@ -136,17 +130,29 @@ describe("FireRed Gen III bag codec & catalog", () => {
         editable: true,
       },
     ]);
+    expect(hmPocket?.capacity).toBe(7);
+    expect(hmPocket?.items).toEqual([
+      {
+        slotIndex: 0,
+        itemId: 339,
+        quantity: 1,
+        name: "VM01 — ZERSCHNEIDER",
+        maxQuantity: 1,
+        editable: true,
+      },
+    ]);
     expect(readFireRedItemQuantity(bag, FIRERED_RARE_CANDY_ID, bagKey)).toBe(12);
+    expect(readFireRedItemQuantity(bag, 339, bagKey)).toBe(1);
     expect(readFireRedItemQuantity(bag, 19, bagKey)).toBe(0);
   });
 
-  it("computes compacted pocket patches preserving HMs and Mail while rejecting non-editable items", () => {
+  it("computes compacted pocket patches merging TM and HM edits while preserving read-only items", () => {
     const bagKey = 0xbeef;
     const bag = makeEncryptedBag(bagKey, [
       { offset: 0x000, itemId: 13, quantity: 3 }, // Potion
       { offset: 0x004, itemId: 19, quantity: 2 }, // Full Restore
       { offset: 0x008, itemId: 121, quantity: 1 }, // Mail (read-only)
-      { offset: 0x154, itemId: 339, quantity: 1 }, // HM01 (read-only)
+      { offset: 0x154, itemId: 339, quantity: 1 }, // HM01
     ]);
 
     const patches = computeFireRedBagPocketPatches(
@@ -155,6 +161,7 @@ describe("FireRed Gen III bag codec & catalog", () => {
         { itemId: 19, quantity: 0 }, // Remove Full Restore
         { itemId: 68, quantity: 999 }, // Add Rare Candy
         { itemId: 289, quantity: 5 }, // Add TM01
+        { itemId: 340, quantity: 1 }, // Add HM02 into same physical TM/HM RAM pocket
       ],
       bagKey,
     );
@@ -168,6 +175,7 @@ describe("FireRed Gen III bag codec & catalog", () => {
     expect(patches.find((p) => p.pocketId === "tms")?.slots).toEqual([
       { itemId: 339, quantity: 1 },
       { itemId: 289, quantity: 5 },
+      { itemId: 340, quantity: 1 },
     ]);
 
     const bytePatches = encodeFireRedBagPocketPatches(patches, bagKey);
@@ -181,6 +189,7 @@ describe("FireRed Gen III bag codec & catalog", () => {
     expect(readFireRedItemQuantity(patchedBag, 19, bagKey)).toBe(0);
     expect(readFireRedItemQuantity(patchedBag, 68, bagKey)).toBe(999);
     expect(readFireRedItemQuantity(patchedBag, 289, bagKey)).toBe(5);
+    expect(readFireRedItemQuantity(patchedBag, 340, bagKey)).toBe(1);
     const cmd = serializeRegionWriteCommand("req_2", {
       region: "bag",
       expectedEpoch: 4,
@@ -190,8 +199,12 @@ describe("FireRed Gen III bag codec & catalog", () => {
     expect(cmd.startsWith("WRITE_REGION:req_2|bag|4|hash_45c1|0:")).toBe(true);
     expect(cmd).toContain("|340:");
 
+    // HMs enforce quantity 0..1; unused HM08 Dive (346) stays non-editable.
     expect(() =>
-      computeFireRedBagPocketPatches(bag, [{ itemId: 339, quantity: 1 }], bagKey),
+      computeFireRedBagPocketPatches(bag, [{ itemId: 339, quantity: 2 }], bagKey),
+    ).toThrow(/Invalid quantity/i);
+    expect(() =>
+      computeFireRedBagPocketPatches(bag, [{ itemId: 346, quantity: 1 }], bagKey),
     ).toThrow(/not editable/i);
     expect(() => computeFireRedBagPocketPatches(bag, [{ itemId: 5, quantity: 1 }], bagKey)).toThrow(
       /not editable/i,
@@ -222,10 +235,14 @@ describe("FireRed Gen III bag codec & catalog", () => {
     const earlyBag = makeEncryptedBag(bagKey, [], { includeContainers: false });
     const earlyPockets = decodeFireRedBagPockets(earlyBag, makeStubProfile(), bagKey);
     expect(earlyPockets.find((p) => p.id === "tms")?.lockedReason).toMatch(/TM Case/i);
+    expect(earlyPockets.find((p) => p.id === "hms")?.lockedReason).toMatch(/TM Case/i);
     expect(earlyPockets.find((p) => p.id === "berries")?.lockedReason).toMatch(/Berry Pouch/i);
     expect(earlyPockets.find((p) => p.id === "items")?.lockedReason).toBeUndefined();
     expect(() =>
       computeFireRedBagPocketPatches(earlyBag, [{ itemId: 289, quantity: 1 }], bagKey),
+    ).toThrow(/TM Case/i);
+    expect(() =>
+      computeFireRedBagPocketPatches(earlyBag, [{ itemId: 339, quantity: 1 }], bagKey),
     ).toThrow(/TM Case/i);
     expect(() =>
       computeFireRedBagPocketPatches(earlyBag, [{ itemId: 133, quantity: 5 }], bagKey),
@@ -251,7 +268,7 @@ describe("FireRed Gen III bag codec & catalog", () => {
     expect(swapPatches[0]?.slots.some((s) => s.itemId === 13)).toBe(false);
   });
 
-  it("builds localized quick presets and excludes HMs, Safari Ball, Key Items, and placeholders from catalog", () => {
+  it("builds localized quick presets, exposes FireRed HMs in their own pocket, and excludes Key Items and placeholders", () => {
     const profile = makeStubProfile();
     const presets = buildFireRedQuickPresets(profile);
     expect(presets[0]).toMatchObject({
@@ -265,7 +282,16 @@ describe("FireRed Gen III bag codec & catalog", () => {
     const catalog = buildFireRedItemCatalog(profile);
     expect(catalog.some((c) => c.itemId === 68 && c.pocket === "items")).toBe(true);
     expect(catalog.some((c) => c.itemId === 289 && c.name === "TM01 — ERDBEBEN")).toBe(true);
-    expect(catalog.some((c) => c.itemId === 339)).toBe(false);
+    expect(
+      catalog.some(
+        (c) =>
+          c.itemId === 339 &&
+          c.pocket === "hms" &&
+          c.maxQuantity === 1 &&
+          c.name === "VM01 — ZERSCHNEIDER",
+      ),
+    ).toBe(true);
+    expect(catalog.some((c) => c.itemId === 346)).toBe(false);
     expect(catalog.some((c) => c.itemId === 5)).toBe(false);
     expect(catalog.some((c) => c.itemId === 52)).toBe(false);
     expect(catalog.some((c) => c.itemId === 121)).toBe(false);

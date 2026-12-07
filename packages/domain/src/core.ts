@@ -174,6 +174,7 @@ export const BagPocketIdSchema = Schema.Literals([
   "berries",
   "battle_items",
   "tms",
+  "hms",
 ]);
 export type BagPocketId = Schema.Schema.Type<typeof BagPocketIdSchema>;
 

@@ -1,5 +1,5 @@
 import type { BagItemEdit, LiveBagState } from "@lockin/domain";
-import { RefreshCw, Trash2 } from "lucide-react";
+import { Check, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { memo, useMemo } from "react";
 import { formatGameName, ItemGlyph } from "../../components/item-glyph.tsx";
 import { Button } from "../../components/ui/button.tsx";
@@ -36,6 +36,7 @@ export const BagEditorDrawer = memo(function BagEditorDrawer({
     statusMessage,
     currentPocketState,
     effectiveActivePocket,
+    pocketCatalog,
     currentQtyByItemId,
     effectiveSelectedId,
     selectedCatalogEntry,
@@ -185,122 +186,207 @@ export const BagEditorDrawer = memo(function BagEditorDrawer({
               <p className="rounded-md border border-warn-border bg-warn-surface/60 px-3 py-2 text-xs text-warn-fg">
                 {currentPocketState.lockedReason}
               </p>
-            ) : (
-              <div className="flex items-center gap-2">
-                <div className="min-w-0 flex-1">
-                  <Combobox
-                    ariaLabel={`Search ${currentPocketState?.label ?? "items"}`}
-                    options={pocketCatalogOptions}
-                    value={effectiveSelectedId}
-                    onValueChange={setSelectedItemId}
-                    placeholder={`Add ${currentPocketState?.label ?? "item"}…`}
-                    searchPlaceholder={`Fuzzy search ${currentPocketState?.label ?? "items"}…`}
-                    disabled={pocketCatalogOptions.length === 0}
-                  />
-                </div>
-                <Input
-                  type="number"
-                  aria-label="Item quantity"
-                  min={1}
-                  max={selectedCatalogEntry?.maxQuantity ?? 999}
-                  value={addQty}
-                  onChange={(e) => setAddQty(e.target.value)}
-                  className="w-20 text-right font-mono tabular-nums"
-                />
-                <Button
-                  size="default"
-                  variant="default"
-                  disabled={!canWrite || !selectedCatalogEntry}
-                  onClick={handleAddSelected}
-                >
-                  Set
-                </Button>
-              </div>
-            )}
-
-            {currentPocketState && (
-              <div className="max-h-72 overflow-y-auto rounded-md border border-border bg-bg">
-                {currentPocketState.items.length === 0 ? (
-                  <p className="px-3 py-5 text-center text-xs text-fg-subtle">
-                    No items in {currentPocketState.label}.
-                  </p>
-                ) : (
-                  <div className="divide-y divide-border/60">
-                    {currentPocketState.items.map((item) => {
-                      const draft = qtyDrafts[item.itemId] ?? String(item.quantity);
-                      const changed = draft !== String(item.quantity);
-                      const label = formatGameName(item.name);
-                      return (
-                        <div
-                          key={`${item.itemId}-${item.slotIndex}`}
-                          className="flex items-center justify-between gap-2 px-3 py-1.5"
-                        >
-                          <div className="flex min-w-0 items-center gap-2">
-                            <ItemGlyph pocket={effectiveActivePocket} name={item.name} size={20} />
-                            <span className="truncate font-normal text-fg">{label}</span>
-                            {!item.editable && (
-                              <span className="text-[11px] text-fg-subtle">Read-only</span>
-                            )}
-                          </div>
-                          {item.editable ? (
-                            <div className="flex shrink-0 items-center gap-1.5">
-                              <Input
-                                type="number"
-                                aria-label={`Quantity for ${label}`}
-                                min={0}
-                                max={item.maxQuantity}
-                                disabled={!canWrite}
-                                value={draft}
-                                onChange={(e) =>
-                                  setQtyDrafts((prev) => ({
-                                    ...prev,
-                                    [item.itemId]: e.target.value,
-                                  }))
-                                }
-                                onKeyDown={(e) => {
-                                  if (e.key === "Enter" && canWrite) {
-                                    handleUpdateSlot(item.itemId, label, item.maxQuantity);
-                                  }
-                                }}
-                                className="h-7 w-16 text-right font-mono text-xs tabular-nums"
-                              />
-                              <Button
-                                size="xs"
-                                variant="secondary"
-                                disabled={!canWrite || !changed}
-                                onClick={() =>
-                                  handleUpdateSlot(item.itemId, label, item.maxQuantity)
-                                }
+            ) : effectiveActivePocket === "hms" ? (
+              <div className="space-y-2">
+                <p className="text-xs text-fg-muted">
+                  HMs are reusable key moves (max 1). Field use still requires the matching Gym
+                  Badge.
+                </p>
+                <div className="max-h-72 overflow-y-auto rounded-md border border-border bg-bg">
+                  {pocketCatalog.length === 0 ? (
+                    <p className="px-3 py-5 text-center text-xs text-fg-subtle">
+                      No HMs available for this ROM.
+                    </p>
+                  ) : (
+                    <div className="divide-y divide-border/60">
+                      {pocketCatalog.map((entry) => {
+                        const owned = (currentQtyByItemId.get(entry.itemId) ?? 0) > 0;
+                        const label = formatGameName(entry.name);
+                        return (
+                          <div
+                            key={entry.itemId}
+                            className="flex items-center justify-between gap-2 px-3 py-1.5"
+                          >
+                            <div className="flex min-w-0 items-center gap-2">
+                              <ItemGlyph pocket="hms" name={entry.name} size={20} />
+                              <span
+                                className={cn(
+                                  "truncate font-normal",
+                                  owned ? "text-fg" : "text-fg-muted",
+                                )}
                               >
-                                Apply
-                              </Button>
-                              <Button
-                                size="icon-xs"
-                                variant="ghost"
-                                disabled={!canWrite}
-                                title={`Remove ${label}`}
-                                aria-label={`Remove ${label}`}
-                                onClick={() =>
-                                  void submitEdits(
-                                    [{ itemId: item.itemId, quantity: 0 }],
-                                    `Removed ${label} from Bag.`,
-                                  )
-                                }
-                              >
-                                <Trash2 className="h-3.5 w-3.5 text-fg-subtle hover:text-danger" />
-                              </Button>
+                                {label}
+                              </span>
                             </div>
-                          ) : (
-                            <span className="font-mono text-xs text-fg-muted tabular-nums">
-                              x{item.quantity}
-                            </span>
-                          )}
-                        </div>
-                      );
-                    })}
+                            <div className="flex shrink-0 items-center gap-1.5">
+                              {owned ? (
+                                <>
+                                  <span className="inline-flex items-center gap-1 rounded bg-ok-surface px-1.5 py-0.5 text-[11px] font-medium text-ok-fg">
+                                    <Check className="h-3 w-3" />
+                                    Owned
+                                  </span>
+                                  <Button
+                                    size="icon-xs"
+                                    variant="ghost"
+                                    disabled={!canWrite}
+                                    title={`Remove ${label}`}
+                                    aria-label={`Remove ${label}`}
+                                    onClick={() =>
+                                      void submitEdits(
+                                        [{ itemId: entry.itemId, quantity: 0 }],
+                                        `Removed ${label} from Bag.`,
+                                      )
+                                    }
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5 text-fg-subtle hover:text-danger" />
+                                  </Button>
+                                </>
+                              ) : (
+                                <Button
+                                  size="xs"
+                                  variant="secondary"
+                                  disabled={!canWrite}
+                                  onClick={() =>
+                                    void submitEdits(
+                                      [{ itemId: entry.itemId, quantity: 1 }],
+                                      `Added ${label} to Bag.`,
+                                    )
+                                  }
+                                >
+                                  <Plus className="h-3 w-3" />
+                                  Add
+                                </Button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <>
+                <div className="flex items-center gap-2">
+                  <div className="min-w-0 flex-1">
+                    <Combobox
+                      ariaLabel={`Search ${currentPocketState?.label ?? "items"}`}
+                      options={pocketCatalogOptions}
+                      value={effectiveSelectedId}
+                      onValueChange={setSelectedItemId}
+                      placeholder={`Add ${currentPocketState?.label ?? "item"}…`}
+                      searchPlaceholder={`Fuzzy search ${currentPocketState?.label ?? "items"}…`}
+                      disabled={pocketCatalogOptions.length === 0}
+                    />
+                  </div>
+                  <Input
+                    type="number"
+                    aria-label="Item quantity"
+                    min={1}
+                    max={selectedCatalogEntry?.maxQuantity ?? 999}
+                    value={addQty}
+                    onChange={(e) => setAddQty(e.target.value)}
+                    className="w-20 text-right font-mono tabular-nums"
+                  />
+                  <Button
+                    size="default"
+                    variant="default"
+                    disabled={!canWrite || !selectedCatalogEntry}
+                    onClick={handleAddSelected}
+                  >
+                    Set
+                  </Button>
+                </div>
+
+                {currentPocketState && (
+                  <div className="max-h-72 overflow-y-auto rounded-md border border-border bg-bg">
+                    {currentPocketState.items.length === 0 ? (
+                      <p className="px-3 py-5 text-center text-xs text-fg-subtle">
+                        No items in {currentPocketState.label}.
+                      </p>
+                    ) : (
+                      <div className="divide-y divide-border/60">
+                        {currentPocketState.items.map((item) => {
+                          const draft = qtyDrafts[item.itemId] ?? String(item.quantity);
+                          const changed = draft !== String(item.quantity);
+                          const label = formatGameName(item.name);
+                          return (
+                            <div
+                              key={`${item.itemId}-${item.slotIndex}`}
+                              className="flex items-center justify-between gap-2 px-3 py-1.5"
+                            >
+                              <div className="flex min-w-0 items-center gap-2">
+                                <ItemGlyph
+                                  pocket={effectiveActivePocket}
+                                  name={item.name}
+                                  size={20}
+                                />
+                                <span className="truncate font-normal text-fg">{label}</span>
+                                {!item.editable && (
+                                  <span className="text-[11px] text-fg-subtle">Read-only</span>
+                                )}
+                              </div>
+                              {item.editable ? (
+                                <div className="flex shrink-0 items-center gap-1.5">
+                                  <Input
+                                    type="number"
+                                    aria-label={`Quantity for ${label}`}
+                                    min={0}
+                                    max={item.maxQuantity}
+                                    disabled={!canWrite}
+                                    value={draft}
+                                    onChange={(e) =>
+                                      setQtyDrafts((prev) => ({
+                                        ...prev,
+                                        [item.itemId]: e.target.value,
+                                      }))
+                                    }
+                                    onKeyDown={(e) => {
+                                      if (e.key === "Enter" && canWrite) {
+                                        handleUpdateSlot(item.itemId, label, item.maxQuantity);
+                                      }
+                                    }}
+                                    className="h-7 w-16 text-right font-mono text-xs tabular-nums"
+                                  />
+                                  <Button
+                                    size="xs"
+                                    variant="secondary"
+                                    disabled={!canWrite || !changed}
+                                    onClick={() =>
+                                      handleUpdateSlot(item.itemId, label, item.maxQuantity)
+                                    }
+                                  >
+                                    Apply
+                                  </Button>
+                                  <Button
+                                    size="icon-xs"
+                                    variant="ghost"
+                                    disabled={!canWrite}
+                                    title={`Remove ${label}`}
+                                    aria-label={`Remove ${label}`}
+                                    onClick={() =>
+                                      void submitEdits(
+                                        [{ itemId: item.itemId, quantity: 0 }],
+                                        `Removed ${label} from Bag.`,
+                                      )
+                                    }
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5 text-fg-subtle hover:text-danger" />
+                                  </Button>
+                                </div>
+                              ) : (
+                                <span className="font-mono text-xs text-fg-muted tabular-nums">
+                                  x{item.quantity}
+                                </span>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
                 )}
-              </div>
+              </>
             )}
           </section>
         </>

@@ -207,6 +207,7 @@ export function useBagEditor({ scene, disabled, onLoadBag, onApplyEdits }: UseBa
     statusMessage,
     currentPocketState,
     effectiveActivePocket,
+    pocketCatalog,
     currentQtyByItemId,
     effectiveSelectedId,
     selectedCatalogEntry,

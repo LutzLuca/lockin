@@ -19,6 +19,8 @@ export const FIRERED_KEY_ITEMS_OFFSET = 0x0a8; // SB1 + 0x3B8
 export const FIRERED_KEY_ITEMS_CAPACITY = 30;
 export const FIRERED_TM_CASE_ITEM_ID = 364;
 export const FIRERED_BERRY_POUCH_ITEM_ID = 365;
+export const FIRERED_HM_MIN_ID = 339;
+export const FIRERED_HM_MAX_ID = 345;
 
 export interface FireRedBagPocketSpec {
   readonly id: BagPocketId;
@@ -26,6 +28,7 @@ export interface FireRedBagPocketSpec {
   readonly offset: number;
   readonly capacity: number;
   readonly maxQuantity: number;
+  readonly physicalPocketId?: BagPocketId;
 }
 
 export const FIRERED_BAG_POCKETS: readonly FireRedBagPocketSpec[] = [
@@ -57,11 +60,29 @@ export const FIRERED_BAG_POCKETS: readonly FireRedBagPocketSpec[] = [
     capacity: 58,
     maxQuantity: 999,
   },
+  {
+    id: "hms",
+    label: "HMs",
+    offset: 0x154, // Shares SB1 + 0x464 (bagPocket_TMHM) with TMs
+    capacity: 7,
+    maxQuantity: 1,
+    physicalPocketId: "tms",
+  },
 ];
 
 const POCKET_SPEC_BY_ID = new Map<BagPocketId, FireRedBagPocketSpec>(
   FIRERED_BAG_POCKETS.map((spec) => [spec.id, spec]),
 );
+
+function isFireRedEditableHm(itemId: number): boolean {
+  return itemId >= FIRERED_HM_MIN_ID && itemId <= FIRERED_HM_MAX_ID;
+}
+
+function getPhysicalPocketSpec(pocketId: BagPocketId): FireRedBagPocketSpec | undefined {
+  const spec = POCKET_SPEC_BY_ID.get(pocketId);
+  if (!spec) return undefined;
+  return spec.physicalPocketId ? POCKET_SPEC_BY_ID.get(spec.physicalPocketId) : spec;
+}
 
 function expandRanges(ranges: readonly (readonly [number, number])[]): readonly number[] {
   const ids: number[] = [];
@@ -73,7 +94,7 @@ function expandRanges(ranges: readonly (readonly [number, number])[]): readonly 
   return ids;
 }
 
-// Excludes Key Items, Mail (121..132), HMs (339..346), Safari Ball (5), Enigma Berry (175),
+// Excludes Key Items, Mail (121..132), unused HM08 Dive (346), Safari Ball (5), Enigma Berry (175),
 // and unused placeholder slots ("????????") verified against BPRD rev 0 gItems.
 const EDITABLE_ITEM_IDS_BY_POCKET: Readonly<Partial<Record<BagPocketId, readonly number[]>>> = {
   items: expandRanges([
@@ -93,6 +114,7 @@ const EDITABLE_ITEM_IDS_BY_POCKET: Readonly<Partial<Record<BagPocketId, readonly
   ]),
   berries: expandRanges([[133, 174]]),
   tms: expandRanges([[289, 338]]),
+  hms: expandRanges([[FIRERED_HM_MIN_ID, FIRERED_HM_MAX_ID]]),
 };
 
 const EDITABLE_POCKET_BY_ITEM_ID = new Map<number, BagPocketId>();
@@ -196,7 +218,7 @@ export function buildFireRedItemCatalog(
       pocket: spec.id,
       maxQuantity: spec.maxQuantity,
     }));
-    if (spec.id !== "tms") {
+    if (spec.id !== "tms" && spec.id !== "hms") {
       pocketEntries.sort((a, b) => a.name.localeCompare(b.name, "de", { sensitivity: "base" }));
     }
     entries.push(...pocketEntries);
@@ -269,8 +291,11 @@ function getMissingContainerReason(
   bagBytes: Uint8Array,
   bagKey: number,
 ): string | null {
-  if (pocketId === "tms" && !hasFireRedKeyItem(bagBytes, FIRERED_TM_CASE_ITEM_ID, bagKey)) {
-    return "Obtain the TM Case in-game before editing TMs.";
+  if (
+    (pocketId === "tms" || pocketId === "hms") &&
+    !hasFireRedKeyItem(bagBytes, FIRERED_TM_CASE_ITEM_ID, bagKey)
+  ) {
+    return "Obtain the TM Case in-game before editing TMs & HMs.";
   }
   if (pocketId === "berries" && !hasFireRedKeyItem(bagBytes, FIRERED_BERRY_POUCH_ITEM_ID, bagKey)) {
     return "Obtain the Berry Pouch in-game before editing Berries.";
@@ -289,7 +314,12 @@ export function decodeFireRedBagPockets(
     );
   }
   return FIRERED_BAG_POCKETS.map((spec) => {
-    const rawSlots = readRawFireRedPocketSlots(bagBytes, spec, bagKey);
+    const physicalSpec = getPhysicalPocketSpec(spec.id) ?? spec;
+    const rawSlots = readRawFireRedPocketSlots(bagBytes, physicalSpec, bagKey).filter((slot) => {
+      if (spec.id === "hms") return isFireRedEditableHm(slot.itemId);
+      if (spec.id === "tms") return !isFireRedEditableHm(slot.itemId);
+      return true;
+    });
     const lockedReason = getMissingContainerReason(spec.id, bagBytes, bagKey);
     const items: BagSlotItem[] = rawSlots.map((slot) => ({
       slotIndex: slot.slotIndex,
@@ -299,11 +329,12 @@ export function decodeFireRedBagPockets(
       maxQuantity: spec.maxQuantity,
       editable: lockedReason === null && EDITABLE_POCKET_BY_ITEM_ID.get(slot.itemId) === spec.id,
     }));
+    const displayCapacity = spec.id === "tms" ? 50 : spec.capacity;
     if (lockedReason) {
       return {
         id: spec.id,
         label: spec.label,
-        capacity: spec.capacity,
+        capacity: displayCapacity,
         items,
         lockedReason,
       };
@@ -311,7 +342,7 @@ export function decodeFireRedBagPockets(
     return {
       id: spec.id,
       label: spec.label,
-      capacity: spec.capacity,
+      capacity: displayCapacity,
       items,
     };
   });
@@ -320,7 +351,7 @@ export function decodeFireRedBagPockets(
 export function readFireRedItemQuantity(bagBytes: Uint8Array, itemId: number, bagKey = 0): number {
   const pocketId = EDITABLE_POCKET_BY_ITEM_ID.get(itemId);
   if (!pocketId) return 0;
-  const spec = POCKET_SPEC_BY_ID.get(pocketId);
+  const spec = getPhysicalPocketSpec(pocketId);
   if (!spec || bagBytes.byteLength < spec.offset + spec.capacity * 4) return 0;
   const slots = readRawFireRedPocketSlots(bagBytes, spec, bagKey);
   return slots.find((slot) => slot.itemId === itemId)?.quantity ?? 0;
@@ -340,14 +371,15 @@ export function computeFireRedBagPocketPatches(
     return [];
   }
 
-  const editsByPocket = new Map<BagPocketId, Map<number, number>>();
+  const editsByPhysicalPocket = new Map<BagPocketId, Map<number, number>>();
   for (const edit of edits) {
     const pocketId = EDITABLE_POCKET_BY_ITEM_ID.get(edit.itemId);
     if (!pocketId) {
       throw new Error(`Item #${edit.itemId} is not editable in the FireRed QoL bag editor.`);
     }
     const spec = POCKET_SPEC_BY_ID.get(pocketId);
-    if (!spec) {
+    const physicalSpec = getPhysicalPocketSpec(pocketId);
+    if (!spec || !physicalSpec) {
       throw new Error(`Unknown bag pocket for item #${edit.itemId}.`);
     }
     if (!Number.isInteger(edit.quantity) || edit.quantity < 0 || edit.quantity > spec.maxQuantity) {
@@ -355,16 +387,16 @@ export function computeFireRedBagPocketPatches(
         `Invalid quantity ${edit.quantity} for item #${edit.itemId} (allowed 0..${spec.maxQuantity}).`,
       );
     }
-    let pocketMap = editsByPocket.get(pocketId);
+    let pocketMap = editsByPhysicalPocket.get(physicalSpec.id);
     if (!pocketMap) {
       pocketMap = new Map<number, number>();
-      editsByPocket.set(pocketId, pocketMap);
+      editsByPhysicalPocket.set(physicalSpec.id, pocketMap);
     }
     pocketMap.set(edit.itemId, edit.quantity);
   }
 
   const patches: BagPocketPatch[] = [];
-  for (const [pocketId, itemEdits] of editsByPocket) {
+  for (const [pocketId, itemEdits] of editsByPhysicalPocket) {
     const spec = POCKET_SPEC_BY_ID.get(pocketId);
     if (!spec) continue;
     const missingContainer = getMissingContainerReason(pocketId, bagBytes, bagKey);
@@ -372,7 +404,7 @@ export function computeFireRedBagPocketPatches(
       throw new Error(missingContainer);
     }
 
-    // Preserves read-only slots (e.g. HMs in TM Case, Mail in Items, Enigma Berry in Berries).
+    // Preserves read-only slots (e.g. unused HM08 Dive in TM Case, Mail in Items, Enigma Berry in Berries).
     const existingSlots = readRawFireRedPocketSlots(bagBytes, spec, bagKey);
     const seenIds = new Set<number>();
     for (const slot of existingSlots) {

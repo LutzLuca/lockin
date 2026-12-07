@@ -68,18 +68,19 @@ function makeStubProfile(): PlatinumRomProfile {
 }
 
 describe("Platinum Gen IV bag codec & catalog", () => {
-  it("decodes pockets, localizes names from ROM profile, and marks HMs read-only", () => {
+  it("decodes pockets, localizes names from ROM profile, and splits HMs into their own pocket", () => {
     const profile = makeStubProfile();
     const bag = makeBagWithEntries([
       { offset: 0x51c, itemId: 50, quantity: 12 }, // Medicine slot 0: Sonderbonbon
       { offset: 0x000, itemId: 77, quantity: 5 }, // Items slot 0: Top-Schutz
       { offset: 0x35c, itemId: 328, quantity: 1 }, // TMs slot 0: TM01
-      { offset: 0x35c + 4, itemId: 420, quantity: 1 }, // TMs slot 1: HM01 (read-only)
+      { offset: 0x35c + 4, itemId: 420, quantity: 1 }, // TMs slot 1: HM01 (decoded into HMs pocket)
     ]);
 
     const pockets = decodePlatinumBagPockets(bag, profile);
     const medicine = pockets.find((p) => p.id === "medicine");
     const tms = pockets.find((p) => p.id === "tms");
+    const hms = pockets.find((p) => p.id === "hms");
 
     expect(medicine?.items).toEqual([
       {
@@ -91,6 +92,7 @@ describe("Platinum Gen IV bag codec & catalog", () => {
         editable: true,
       },
     ]);
+    expect(tms?.capacity).toBe(92);
     expect(tms?.items).toEqual([
       {
         slotIndex: 0,
@@ -100,32 +102,37 @@ describe("Platinum Gen IV bag codec & catalog", () => {
         maxQuantity: 99,
         editable: true,
       },
+    ]);
+    expect(hms?.capacity).toBe(8);
+    expect(hms?.items).toEqual([
       {
         slotIndex: 1,
         itemId: 420,
         quantity: 1,
         name: "VM01 — Zerschneider",
-        maxQuantity: 99,
-        editable: false,
+        maxQuantity: 1,
+        editable: true,
       },
     ]);
     expect(readPlatinumItemQuantity(bag, PLATINUM_RARE_CANDY_ID)).toBe(12);
+    expect(readPlatinumItemQuantity(bag, 420)).toBe(1);
     expect(readPlatinumItemQuantity(bag, 23)).toBe(0);
   });
 
-  it("updates existing items, inserts new ones, compacts removals, and sorts TMs/Berries while preserving HMs", () => {
+  it("updates existing items, merges TM and HM edits, compacts removals, and sorts TMs/HMs ascending", () => {
     const bag = makeBagWithEntries([
       { offset: 0x51c, itemId: 17, quantity: 3 }, // Potion
       { offset: 0x51c + 4, itemId: 23, quantity: 2 }, // Full Restore
       { offset: 0x51c + 8, itemId: 27, quantity: 1 }, // Full Heal
       { offset: 0x35c, itemId: 350, quantity: 1 }, // TM23
-      { offset: 0x35c + 4, itemId: 420, quantity: 1 }, // HM01 (must remain untouched)
+      { offset: 0x35c + 4, itemId: 420, quantity: 1 }, // HM01
     ]);
 
     const patches = computePlatinumBagPocketPatches(bag, [
       { itemId: 23, quantity: 0 }, // Remove Full Restore -> compacts hole
       { itemId: 50, quantity: 900 }, // Add Rare Candy
-      { itemId: 328, quantity: 5 }, // Add TM01 -> sorted before TM23 & HM01
+      { itemId: 328, quantity: 5 }, // Add TM01 -> sorted before TM23 & HMs
+      { itemId: 422, quantity: 1 }, // Add HM03 -> merged into same physical TM/HM pocket
     ]);
 
     expect(patches).toHaveLength(2);
@@ -141,6 +148,7 @@ describe("Platinum Gen IV bag codec & catalog", () => {
       { itemId: 328, quantity: 5 },
       { itemId: 350, quantity: 1 },
       { itemId: 420, quantity: 1 },
+      { itemId: 422, quantity: 1 },
     ]);
 
     const bytePatches = encodePlatinumBagPocketPatches(patches);
@@ -153,6 +161,7 @@ describe("Platinum Gen IV bag codec & catalog", () => {
     expect(readPlatinumItemQuantity(patchedBag, 23)).toBe(0);
     expect(readPlatinumItemQuantity(patchedBag, 50)).toBe(900);
     expect(readPlatinumItemQuantity(patchedBag, 328)).toBe(5);
+    expect(readPlatinumItemQuantity(patchedBag, 422)).toBe(1);
     const cmd = serializeRegionWriteCommand("req_1", {
       region: "bag",
       expectedEpoch: 3,
@@ -178,10 +187,10 @@ describe("Platinum Gen IV bag codec & catalog", () => {
     );
   });
 
-  it("rejects Key Items, HMs, Safari/Cherish Balls, and out-of-range TM quantities", () => {
+  it("rejects Key Items, Safari/Cherish Balls, and out-of-range HM/TM quantities", () => {
     const bag = Buffer.alloc(PLATINUM_BAG_BYTE_SIZE, 0);
-    expect(() => computePlatinumBagPocketPatches(bag, [{ itemId: 420, quantity: 1 }])).toThrow(
-      /not editable/i,
+    expect(() => computePlatinumBagPocketPatches(bag, [{ itemId: 420, quantity: 2 }])).toThrow(
+      /Invalid quantity/i,
     );
     expect(() => computePlatinumBagPocketPatches(bag, [{ itemId: 428, quantity: 1 }])).toThrow(
       /not editable/i,
@@ -194,7 +203,7 @@ describe("Platinum Gen IV bag codec & catalog", () => {
     );
   });
 
-  it("builds localized quick presets and excludes non-editable items from catalog", () => {
+  it("builds localized quick presets, exposes HMs in their own pocket, and excludes non-editable items from catalog", () => {
     const profile = makeStubProfile();
     const presets = buildPlatinumQuickPresets(profile);
     expect(presets[0]).toMatchObject({
@@ -207,7 +216,15 @@ describe("Platinum Gen IV bag codec & catalog", () => {
     const catalog = buildPlatinumItemCatalog(profile);
     expect(catalog.some((c) => c.itemId === 50 && c.pocket === "medicine")).toBe(true);
     expect(catalog.some((c) => c.itemId === 328 && c.name === "TM01 — Erdbeben")).toBe(true);
-    expect(catalog.some((c) => c.itemId === 420)).toBe(false);
+    expect(
+      catalog.some(
+        (c) =>
+          c.itemId === 420 &&
+          c.pocket === "hms" &&
+          c.maxQuantity === 1 &&
+          c.name === "VM01 — Zerschneider",
+      ),
+    ).toBe(true);
     expect(catalog.some((c) => c.itemId === 428)).toBe(false);
     expect(catalog.some((c) => c.itemId === 5)).toBe(false);
   });

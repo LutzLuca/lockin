@@ -1858,12 +1858,31 @@ function buildLiveBagState(): LiveBagState {
           },
         ],
       },
+      {
+        id: "hms",
+        label: "HMs",
+        capacity: 8,
+        items: [
+          {
+            slotIndex: 0,
+            itemId: 420,
+            quantity: 1,
+            name: "HM01 - Cut",
+            maxQuantity: 1,
+            editable: true,
+          },
+        ],
+      },
     ],
     catalog: [
       { itemId: 50, name: "Rare Candy", pocket: "medicine", maxQuantity: 999 },
       { itemId: 26, name: "Super Potion", pocket: "medicine", maxQuantity: 999 },
       { itemId: 4, name: "Poké Ball", pocket: "pokeballs", maxQuantity: 999 },
       { itemId: 3, name: "Great Ball", pocket: "pokeballs", maxQuantity: 999 },
+      { itemId: 420, name: "HM01 - Cut", pocket: "hms", maxQuantity: 1 },
+      { itemId: 421, name: "HM02 - Fly", pocket: "hms", maxQuantity: 1 },
+      { itemId: 422, name: "HM03 - Surf", pocket: "hms", maxQuantity: 1 },
+      { itemId: 423, name: "HM04 - Strength", pocket: "hms", maxQuantity: 1 },
     ],
     quickPresets: [
       { id: "candies", label: "999× Rare Candy", itemId: 50, pocket: "medicine", quantity: 999 },
