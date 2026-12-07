@@ -19,10 +19,10 @@ import {
   WifiOff,
 } from "lucide-react";
 import { useMemo, useState } from "react";
-import { GameCover } from "./components/game-cover.tsx";
-import { Button } from "./components/ui/button.tsx";
-import { cn } from "./components/ui/cn.ts";
-import { RulesModal } from "./rules-modal.tsx";
+import { GameCover } from "../../components/game-cover.tsx";
+import { Button } from "../../components/ui/button.tsx";
+import { cn } from "../../components/ui/cn.ts";
+import { RulesModal } from "../challenges/rules-modal.tsx";
 
 interface LobbyGameOption {
   readonly gameId: string;

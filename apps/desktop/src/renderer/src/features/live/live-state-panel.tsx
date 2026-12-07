@@ -11,15 +11,15 @@ import type {
 } from "@lockin/domain";
 import { Award, Box, Swords, WifiOff } from "lucide-react";
 import { memo, useMemo } from "react";
-import { BattleStrip } from "./components/battle-strip.tsx";
-import { LinkedPartyGrid } from "./components/linked-party-grid.tsx";
-import { PokeBallGlyph } from "./components/pokeball-glyph.tsx";
-import { PokemonSprite } from "./components/pokemon-sprite.tsx";
-import { cn } from "./components/ui/cn.ts";
-import { Popover, PopoverContent, PopoverTrigger } from "./components/ui/popover.tsx";
-import { normalizeLocalActiveSlots } from "./lib/battle-slots.ts";
-import { projectLinkedParty } from "./lib/linked-party.ts";
-import { resolveLiveGameId } from "./lib/live-state-view.ts";
+import { PokeBallGlyph } from "../../components/pokeball-glyph.tsx";
+import { PokemonSprite } from "../../components/pokemon-sprite.tsx";
+import { cn } from "../../components/ui/cn.ts";
+import { Popover, PopoverContent, PopoverTrigger } from "../../components/ui/popover.tsx";
+import { normalizeLocalActiveSlots } from "../../lib/battle-slots.ts";
+import { projectLinkedParty } from "../../lib/linked-party.ts";
+import { resolveLiveGameId } from "../../lib/live-state-view.ts";
+import { BattleStrip } from "./battle-strip.tsx";
+import { LinkedPartyGrid } from "./linked-party-grid.tsx";
 
 export const LiveStatePanel = memo(function LiveStatePanel({
   sessionState,

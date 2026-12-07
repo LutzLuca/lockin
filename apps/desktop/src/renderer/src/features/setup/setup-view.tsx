@@ -8,15 +8,51 @@ import {
 } from "@lockin/domain";
 import { AlertTriangle, Check, FolderSearch, Plus, Trash2 } from "lucide-react";
 import { useState } from "react";
-import { GameCover } from "./game-cover.tsx";
-import { Button } from "./ui/button.tsx";
-import { Input, Select } from "./ui/input.tsx";
-import { Switch } from "./ui/switch.tsx";
+import { GameCover } from "../../components/game-cover.tsx";
+import { Button } from "../../components/ui/button.tsx";
+import { Input, Select } from "../../components/ui/input.tsx";
+import { Switch } from "../../components/ui/switch.tsx";
+
+function SyncServerRow({
+  initialUrl,
+  disabled,
+  saving,
+  onSave,
+}: {
+  readonly initialUrl: string;
+  readonly disabled: boolean;
+  readonly saving: boolean;
+  readonly onSave: (url: string) => void;
+}) {
+  const [draft, setDraft] = useState(initialUrl);
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+      <label htmlFor="sync-server-url" className="font-medium text-fg">
+        Soul Link Sync Server
+      </label>
+      <div className="flex min-w-64 flex-1 items-center gap-2 sm:max-w-md">
+        <Input
+          id="sync-server-url"
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          placeholder={DEFAULT_SYNC_SERVER_URL}
+          className="font-mono text-[13px]"
+        />
+        <Button
+          size="default"
+          variant="secondary"
+          disabled={disabled || saving}
+          onClick={() => onSave(draft.trim() || DEFAULT_SYNC_SERVER_URL)}
+        >
+          {saving ? "Saving…" : "Save"}
+        </Button>
+      </div>
+    </div>
+  );
+}
 
 export function SetupView({
   settings,
-  syncUrlDraft,
-  setSyncUrlDraft,
   toolStatus,
   romLibrary,
   busy,
@@ -27,8 +63,6 @@ export function SetupView({
   onRemoveRomFromLibrary,
 }: {
   readonly settings: ToolSettings;
-  readonly syncUrlDraft: string;
-  readonly setSyncUrlDraft: (v: string) => void;
   readonly toolStatus: ToolStatus | null;
   readonly romLibrary: readonly RomLibraryEntry[];
   readonly busy: boolean;
@@ -198,32 +232,15 @@ export function SetupView({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-            <label htmlFor="sync-server-url" className="font-medium text-fg">
-              Soul Link Sync Server
-            </label>
-            <div className="flex min-w-64 flex-1 items-center gap-2 sm:max-w-md">
-              <Input
-                id="sync-server-url"
-                value={syncUrlDraft}
-                onChange={(e) => setSyncUrlDraft(e.target.value)}
-                placeholder={DEFAULT_SYNC_SERVER_URL}
-                className="font-mono text-[13px]"
-              />
-              <Button
-                size="default"
-                variant="secondary"
-                disabled={busy || savingKey === "syncServerUrl"}
-                onClick={() =>
-                  void saveSetting("syncServerUrl", "Saving sync server URL...", {
-                    syncServerUrl: syncUrlDraft.trim() || DEFAULT_SYNC_SERVER_URL,
-                  })
-                }
-              >
-                {savingKey === "syncServerUrl" ? "Saving…" : "Save"}
-              </Button>
-            </div>
-          </div>
+          <SyncServerRow
+            key={settings.syncServerUrl}
+            initialUrl={settings.syncServerUrl}
+            disabled={busy}
+            saving={savingKey === "syncServerUrl"}
+            onSave={(syncServerUrl) =>
+              void saveSetting("syncServerUrl", "Saving sync server URL...", { syncServerUrl })
+            }
+          />
         </div>
       </section>
 

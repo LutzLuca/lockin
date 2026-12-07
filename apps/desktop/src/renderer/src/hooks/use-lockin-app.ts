@@ -1,11 +1,11 @@
 import {
-  DEFAULT_RUN_RULES,
   DEFAULT_SYNC_SERVER_URL,
   formatGameDisplayName,
   type AttemptCheckpointRecord,
   type AttemptStatus,
   type AttemptTrackerView,
   type ChallengeWithAttempts,
+  type CreateChallengeInput,
   type CreateSyncRoomInput,
   type EditPartyPokemonInput,
   type JoinSyncRoomInput,
@@ -28,7 +28,8 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 export type Workspace = "live" | "challenges" | "setup" | "room" | "inspection";
-export type LivePane = "soul-link" | "tracker";
+export type LiveSubTab = "live" | "links" | "tracker" | "graveyard";
+export type ToolDrawer = "bag" | "pokemon" | "checkpoints";
 
 export function useLockinApp() {
   const api = window.lockin;
@@ -46,17 +47,14 @@ export function useLockinApp() {
     autoCheckpointOnMilestones: true,
     autoCheckpointMaxCount: 5,
   });
-  const [syncUrlDraft, setSyncUrlDraft] = useState(DEFAULT_SYNC_SERVER_URL);
   const [toolStatus, setToolStatus] = useState<ToolStatus | null>(null);
   const [romLibrary, setRomLibrary] = useState<readonly RomLibraryEntry[]>([]);
   const [challenges, setChallenges] = useState<readonly ChallengeWithAttempts[]>([]);
   const [rulePresets, setRulePresets] = useState<readonly RulePresetRecord[]>([]);
   const [syncRooms, setSyncRooms] = useState<readonly SoulLinkRoomSnapshot[]>([]);
   const [workspace, setWorkspace] = useState<Workspace | null>(null);
-  const [livePane, setLivePane] = useState<LivePane | null>(null);
-  const [bagDrawerOpen, setBagDrawerOpen] = useState(false);
-  const [pokemonDrawerOpen, setPokemonDrawerOpen] = useState(false);
-  const [checkpointDrawerOpen, setCheckpointDrawerOpen] = useState(false);
+  const [liveTab, setLiveTab] = useState<LiveSubTab>("live");
+  const [activeToolDrawer, setActiveToolDrawer] = useState<ToolDrawer | null>(null);
   const [steadyRepelBusy, setSteadyRepelBusy] = useState(false);
   const [openRoomId, setOpenRoomId] = useState<string | null>(null);
   const [session, setSession] = useState<LiveSessionStatus | null>(null);
@@ -70,14 +68,7 @@ export function useLockinApp() {
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-
-  const [newName, setNewName] = useState("");
-  const [selectedLibraryRomId, setSelectedLibraryRomId] = useState<string>("");
-  const [newPresetPath, setNewPresetPath] = useState<string | null>(null);
-  const [newRules, setNewRules] = useState<RunRules>(() => ({ ...DEFAULT_RUN_RULES }));
-  const [newRulesModalOpen, setNewRulesModalOpen] = useState(false);
   const [editingChallengeRulesId, setEditingChallengeRulesId] = useState<string | null>(null);
-  const [randomizeFirst, setRandomizeFirst] = useState(true);
 
   const inspectReqSeq = useRef(0);
   const lastSeenCheckpointPath = useRef<string | null>(null);
@@ -108,7 +99,6 @@ export function useLockinApp() {
       api.listSyncRooms(),
     ]);
     setSettings(s);
-    setSyncUrlDraft(s.syncServerUrl);
     setToolStatus(ts);
     setRomLibrary(roms);
     setChallenges(ch);
@@ -147,9 +137,7 @@ export function useLockinApp() {
         setHasTrace(true);
       }
       if (next.state === "idle" || next.state === "error") {
-        setBagDrawerOpen(false);
-        setPokemonDrawerOpen(false);
-        setCheckpointDrawerOpen(false);
+        setActiveToolDrawer(null);
       }
       const cpChanged = next.lastCheckpointPath !== lastSeenCheckpointPath.current;
       if (cpChanged) {
@@ -246,7 +234,6 @@ export function useLockinApp() {
     ]).then(([s, ts, roms, ch, presets, traceAvailable]) => {
       if (cancelled) return;
       setSettings(s);
-      setSyncUrlDraft(s.syncServerUrl);
       setToolStatus(ts);
       setRomLibrary(roms);
       setChallenges(ch);
@@ -291,12 +278,6 @@ export function useLockinApp() {
     const map = new Map(Object.entries(record));
     return map.size > 0 ? map : undefined;
   }, [activeRoomBoundToAttempt]);
-  const partyLinkWarnings = useMemo(() => {
-    const warnings = activeRoomBoundToAttempt?.projected.warnings.filter(
-      (w) => w.code === "party_link_mismatch" || w.code === "party_location_conflict",
-    );
-    return warnings && warnings.length > 0 ? warnings : undefined;
-  }, [activeRoomBoundToAttempt]);
   const deadInstanceKeys = useMemo(() => {
     if (!activeTracker) return undefined;
     return new Set(
@@ -334,24 +315,17 @@ export function useLockinApp() {
     [api],
   );
 
-  const selectLivePane = useCallback(
-    (next: LivePane) => {
-      setLivePane(next);
-      selectWorkspace("live");
-    },
-    [selectWorkspace],
-  );
-
   const openRoom = useCallback(
     (room: SoulLinkRoomSnapshot) => {
       setOpenRoomId(room.roomId);
       if (activeRunning && room.challengeId === session?.challengeId) {
-        selectLivePane("soul-link");
+        setLiveTab("links");
+        selectWorkspace("live");
       } else {
         selectWorkspace("room");
       }
     },
-    [activeRunning, selectLivePane, selectWorkspace, session?.challengeId],
+    [activeRunning, selectWorkspace, session?.challengeId],
   );
 
   const handleSetLevelCapOverride = useCallback(
@@ -548,65 +522,25 @@ export function useLockinApp() {
       if (!api) return Promise.resolve(false);
       return runAction("Removing ROM from library...", async () => {
         await api.removeRomFromLibrary(id);
-        setSelectedLibraryRomId((curr) => (curr === id ? "" : curr));
       });
     },
     [api, runAction],
   );
 
-  const handleAddAndSelectRomForChallenge = useCallback(async () => {
-    const added = await handleAddRomToLibrary();
-    if (!added) return;
-    setSelectedLibraryRomId(added.id);
-    setNewName((prev) =>
-      prev.trim() ? prev : formatGameDisplayName(added.gameId, added.language),
-    );
-  }, [handleAddRomToLibrary]);
-
-  const handleSelectLibraryRom = useCallback(
-    (id: string) => {
-      setSelectedLibraryRomId(id);
-      const entry = romLibrary.find((r) => r.id === id);
-      if (entry) {
-        setNewName((prev) =>
-          prev.trim() ? prev : formatGameDisplayName(entry.gameId, entry.language),
-        );
-      }
-    },
-    [romLibrary],
-  );
-
-  const handlePickPreset = useCallback(async () => {
-    if (!api) return;
-    const picked = await api.pickFile("preset");
-    if (picked) setNewPresetPath(picked);
+  const handlePickPreset = useCallback(async (): Promise<string | null> => {
+    if (!api) return null;
+    return api.pickFile("preset");
   }, [api]);
 
-  const selectedLibraryRom = useMemo(
-    () =>
-      romLibrary.find(
-        (r) => r.id === selectedLibraryRomId && r.available && r.memoryProfile !== null,
-      ) ?? null,
-    [romLibrary, selectedLibraryRomId],
-  );
-
-  const handleCreateChallenge = useCallback(async () => {
-    if (!api || !selectedLibraryRom || !newName.trim()) return;
-    await runAction("Preparing Solo challenge & Attempt #1...", async () => {
-      await api.createChallenge({
-        name: newName,
-        mode: "solo",
-        romPath: selectedLibraryRom.filePath,
-        presetPath: newPresetPath,
-        randomizeFirstAttempt: randomizeFirst && Boolean(newPresetPath),
-        rules: newRules,
+  const handleCreateChallenge = useCallback(
+    (input: CreateChallengeInput) => {
+      if (!api) return Promise.resolve(false);
+      return runAction("Preparing Solo challenge & Attempt #1...", async () => {
+        await api.createChallenge(input);
       });
-      setNewName("");
-      setSelectedLibraryRomId("");
-      setNewPresetPath(null);
-      setNewRules({ ...DEFAULT_RUN_RULES });
-    });
-  }, [api, newName, newPresetPath, newRules, randomizeFirst, runAction, selectedLibraryRom]);
+    },
+    [api, runAction],
+  );
 
   const handleDeleteChallenge = useCallback(
     async (challengeId: string) => {
@@ -650,7 +584,8 @@ export function useLockinApp() {
       if (activeRunning && activeTracker?.attemptId === attemptId) {
         inspectReqSeq.current += 1;
         setInspectedTracker(null);
-        selectLivePane("tracker");
+        setLiveTab("tracker");
+        selectWorkspace("live");
         return;
       }
       const reqSeq = ++inspectReqSeq.current;
@@ -664,7 +599,7 @@ export function useLockinApp() {
         setError(err instanceof Error ? err.message : String(err));
       }
     },
-    [activeRunning, activeTracker?.attemptId, api, selectLivePane, selectWorkspace],
+    [activeRunning, activeTracker?.attemptId, api, selectWorkspace],
   );
 
   const handleCloseInspection = useCallback(() => {
@@ -737,7 +672,7 @@ export function useLockinApp() {
       return runAction("Restoring checkpoint and launching BizHawk...", async () => {
         await api.restoreAttemptCheckpoint(attemptId, checkpointId);
         await api.launchAttempt(attemptId);
-        setLivePane(null);
+        setLiveTab("live");
         setWorkspace(null);
         window.scrollTo(0, 0);
       });
@@ -794,7 +729,7 @@ export function useLockinApp() {
       if (!api) return Promise.resolve(false);
       return runAction("Launching BizHawk...", async () => {
         await api.launchAttempt(attemptId);
-        setLivePane(null);
+        setLiveTab("live");
         setWorkspace(null);
         window.scrollTo(0, 0);
       });
@@ -993,60 +928,42 @@ export function useLockinApp() {
     : activeRunning
       ? "live"
       : "challenges";
-  const currentLivePane: LivePane =
-    activeSessionRoom && (!activeTracker || livePane !== "tracker") ? "soul-link" : "tracker";
+  const effectiveLiveTab: LiveSubTab =
+    liveTab === "links" && !activeSessionRoom
+      ? "tracker"
+      : liveTab === "graveyard" && !activeTracker
+        ? "live"
+        : liveTab;
   const toolsMissing = Boolean(toolStatus && (!toolStatus.bizhawkOk || !toolStatus.javaOk));
 
   return {
     bridgeAvailable: Boolean(api),
     settings,
-    syncUrlDraft,
-    setSyncUrlDraft,
     toolStatus,
     romLibrary,
     challenges,
     rulePresets,
-    syncRooms,
     unlinkedRooms,
-    bagDrawerOpen,
-    setBagDrawerOpen,
-    pokemonDrawerOpen,
-    setPokemonDrawerOpen,
-    checkpointDrawerOpen,
-    setCheckpointDrawerOpen,
+    activeToolDrawer,
+    setActiveToolDrawer,
     steadyRepelBusy,
-    openRoomId,
     setOpenRoomId,
     session,
     liveState,
     activeTracker,
     inspectedTracker,
-    setInspectedTracker,
     hasTrace,
     notice,
     setNotice,
     busy,
     error,
     setError,
-    newName,
-    setNewName,
-    selectedLibraryRomId,
-    selectedLibraryRom,
-    newPresetPath,
-    setNewPresetPath,
-    newRules,
-    setNewRules,
-    newRulesModalOpen,
-    setNewRulesModalOpen,
     editingChallengeRulesId,
     setEditingChallengeRulesId,
-    randomizeFirst,
-    setRandomizeFirst,
     activeRunning,
     activeSessionRoom,
     activeLocalLinkedStatus,
     partyMismatchesByInstance,
-    partyLinkWarnings,
     deadInstanceKeys,
     linkedDeadLabelsByInstance,
     canSaveCheckpoint,
@@ -1055,10 +972,10 @@ export function useLockinApp() {
     otherRoom,
     workspaces,
     currentWorkspace,
-    currentLivePane,
+    liveTab: effectiveLiveTab,
+    setLiveTab,
     toolsMissing,
     selectWorkspace,
-    selectLivePane,
     openRoom,
     handleSetLevelCapOverride,
     handleLoadBag,
@@ -1077,8 +994,6 @@ export function useLockinApp() {
     handleAddRomToLibrary,
     handleScanRomFolder,
     handleRemoveRomFromLibrary,
-    handleSelectLibraryRom,
-    handleAddAndSelectRomForChallenge,
     handlePickPreset,
     handleCreateChallenge,
     handleDeleteChallenge,

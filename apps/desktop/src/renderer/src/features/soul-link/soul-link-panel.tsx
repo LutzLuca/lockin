@@ -31,20 +31,20 @@ import {
   WifiOff,
 } from "lucide-react";
 import { useState } from "react";
-import { PokemonSprite } from "./components/pokemon-sprite.tsx";
-import { Button } from "./components/ui/button.tsx";
-import { cn } from "./components/ui/cn.ts";
+import { PokemonSprite } from "../../components/pokemon-sprite.tsx";
+import { Button } from "../../components/ui/button.tsx";
+import { cn } from "../../components/ui/cn.ts";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
-} from "./components/ui/dropdown-menu.tsx";
-import { Input, Select } from "./components/ui/input.tsx";
-import { Popover, PopoverContent, PopoverTrigger } from "./components/ui/popover.tsx";
-import { Tooltip, TooltipContent, TooltipTrigger } from "./components/ui/tooltip.tsx";
-import { RulesModal } from "./rules-modal.tsx";
+} from "../../components/ui/dropdown-menu.tsx";
+import { Input, Select } from "../../components/ui/input.tsx";
+import { Popover, PopoverContent, PopoverTrigger } from "../../components/ui/popover.tsx";
+import { Tooltip, TooltipContent, TooltipTrigger } from "../../components/ui/tooltip.tsx";
+import { RulesModal } from "../challenges/rules-modal.tsx";
 import { SoulLinkLobby } from "./soul-link-lobby.tsx";
 
 type PairFilter = "linked" | "waiting" | "retired" | "all";

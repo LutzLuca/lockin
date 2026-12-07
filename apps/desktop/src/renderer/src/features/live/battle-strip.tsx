@@ -10,31 +10,18 @@ import type {
 } from "@lockin/domain";
 import { Sparkles, Swords } from "lucide-react";
 import { memo, useState } from "react";
-import { deriveWildCatchVerdict, type WildCatchVerdict } from "../lib/linked-party.ts";
+import { PokeBallGlyph, type PokeBallGlyphVariant } from "../../components/pokeball-glyph.tsx";
+import { PokemonSprite } from "../../components/pokemon-sprite.tsx";
+import { StatusTag } from "../../components/status-tag.tsx";
+import { cn } from "../../components/ui/cn.ts";
+import { Tooltip, TooltipContent, TooltipTrigger } from "../../components/ui/tooltip.tsx";
+import { deriveWildCatchVerdict, type WildCatchVerdict } from "../../lib/linked-party.ts";
 import {
   deriveBattleItemAllowance,
   projectBattleEnemies,
   type ProjectedBattleEnemy,
-} from "../lib/live-state-view.ts";
-import { PokeBallGlyph, type PokeBallGlyphVariant } from "./pokeball-glyph.tsx";
-import { PokemonSprite } from "./pokemon-sprite.tsx";
-import { StatusTag } from "./status-tag.tsx";
-import { cn } from "./ui/cn.ts";
-import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
-
-function hpBarColor(hp: number, maxHp: number): string {
-  if (hp <= 0) return "bg-danger";
-  const ratio = maxHp > 0 ? hp / maxHp : 0;
-  if (ratio <= 0.2) return "bg-danger";
-  if (ratio <= 0.5) return "bg-warn";
-  return "bg-ok";
-}
-
-function genderGlyph(gender: DecodedPartyPokemon["gender"]): string {
-  if (gender === "male") return "♂";
-  if (gender === "female") return "♀";
-  return "";
-}
+} from "../../lib/live-state-view.ts";
+import { genderGlyph, hpBarTone, hpPercent } from "../../lib/pokemon-display.ts";
 
 function isWildCatchableBattle(kind: LiveBattleState["kind"]): boolean {
   return kind === "wild" || kind === "safari" || kind === "roaming" || kind === "static";
@@ -84,8 +71,7 @@ function WildEnemyCell({
   readonly gameId: GameId | null;
 }) {
   const { enemy } = entry;
-  const pct =
-    enemy.maxHp > 0 ? Math.max(0, Math.min(100, Math.round((enemy.hp / enemy.maxHp) * 100))) : 0;
+  const pct = hpPercent(enemy.hp, enemy.maxHp);
 
   const ballVariant: PokeBallGlyphVariant = verdict.ball;
   const verdictTone =
@@ -136,7 +122,7 @@ function WildEnemyCell({
             <div
               className={cn(
                 "h-full transition-[width] duration-150",
-                hpBarColor(enemy.hp, enemy.maxHp),
+                hpBarTone(enemy.hp, enemy.maxHp),
               )}
               style={{ width: `${pct}%` }}
             />
@@ -176,8 +162,7 @@ function TrainerActiveFoe({
   readonly spriteStyle: SpriteStyle;
   readonly gameId: GameId | null;
 }) {
-  const pct =
-    enemy.maxHp > 0 ? Math.max(0, Math.min(100, Math.round((enemy.hp / enemy.maxHp) * 100))) : 0;
+  const pct = hpPercent(enemy.hp, enemy.maxHp);
   const fainted = enemy.hp <= 0;
 
   return (
@@ -206,7 +191,7 @@ function TrainerActiveFoe({
             <div
               className={cn(
                 "h-full transition-[width] duration-150",
-                hpBarColor(enemy.hp, enemy.maxHp),
+                hpBarTone(enemy.hp, enemy.maxHp),
               )}
               style={{ width: `${pct}%` }}
             />
@@ -241,8 +226,7 @@ function TrainerBenchSlot({
   }
 
   const { enemy, isActive } = entry;
-  const pct =
-    enemy.maxHp > 0 ? Math.max(0, Math.min(100, Math.round((enemy.hp / enemy.maxHp) * 100))) : 0;
+  const pct = hpPercent(enemy.hp, enemy.maxHp);
   const fainted = enemy.hp <= 0;
 
   return (
@@ -268,7 +252,7 @@ function TrainerBenchSlot({
           <div className="mt-0.5 flex w-full items-center justify-between gap-1 px-0.5">
             <div className="h-[3px] flex-1 overflow-hidden rounded-[1px] bg-surface-3">
               <div
-                className={cn("h-full", hpBarColor(enemy.hp, enemy.maxHp))}
+                className={cn("h-full", hpBarTone(enemy.hp, enemy.maxHp))}
                 style={{ width: `${pct}%` }}
               />
             </div>

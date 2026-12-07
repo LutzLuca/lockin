@@ -1,17 +1,17 @@
-import {
-  formatGameDisplayName,
-  type AttemptCheckpointRecord,
-  type AttemptStatus,
-  type ChallengeWithAttempts,
-  type LiveSessionStatus,
-  type RomLibraryEntry,
-  type RunRules,
-  type SoulLinkRoomSnapshot,
-  type ToolSettings,
+import type {
+  AttemptCheckpointRecord,
+  AttemptStatus,
+  ChallengeWithAttempts,
+  CreateChallengeInput,
+  LiveSessionStatus,
+  RomLibraryEntry,
+  RulePresetRecord,
+  SaveRulePresetInput,
+  SoulLinkRoomSnapshot,
+  ToolSettings,
 } from "@lockin/domain";
 import {
   Archive,
-  FolderPlus,
   History,
   Link2,
   MoreHorizontal,
@@ -22,26 +22,26 @@ import {
   Users,
 } from "lucide-react";
 import { useState } from "react";
-import { CheckpointBackupsPanel } from "../checkpoint-backups-panel.tsx";
-import { GameCover } from "./game-cover.tsx";
-import { Button } from "./ui/button.tsx";
-import { Checkbox } from "./ui/checkbox.tsx";
-import { cn } from "./ui/cn.ts";
+import { GameCover } from "../../components/game-cover.tsx";
+import { Button } from "../../components/ui/button.tsx";
+import { cn } from "../../components/ui/cn.ts";
 import {
   Dialog,
   DialogContent,
   DialogDescription,
   DialogHeader,
   DialogTitle,
-} from "./ui/dialog.tsx";
+} from "../../components/ui/dialog.tsx";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
-} from "./ui/dropdown-menu.tsx";
-import { Input, Select } from "./ui/input.tsx";
+} from "../../components/ui/dropdown-menu.tsx";
+import { Input, Select } from "../../components/ui/input.tsx";
+import { CheckpointBackupsPanel } from "../tools/checkpoint-backups-panel.tsx";
+import { NewSoloChallengeDialog } from "./new-solo-challenge-dialog.tsx";
 
 function formatTime(ms: number | null): string {
   if (!ms) return "Never";
@@ -56,22 +56,16 @@ export function ChallengesView({
   unlinkedRooms,
   syncRoomByChallengeId,
   romLibrary,
+  rulePresets,
   session,
   activeRunning,
   canLaunchBizhawk,
   settings,
   busy,
-  newName,
-  setNewName,
-  selectedLibraryRomId,
-  selectedLibraryRom,
-  newPresetPath,
-  randomizeFirst,
-  setRandomizeFirst,
-  onSelectLibraryRom,
-  onAddAndSelectRomForChallenge,
+  onAddRomToLibrary,
   onPickPreset,
-  onOpenNewRules,
+  onSaveRulePreset,
+  onDeleteRulePreset,
   onCreateChallenge,
   onEditChallengeRules,
   onCreateAttempt,
@@ -91,24 +85,17 @@ export function ChallengesView({
   readonly unlinkedRooms: readonly SoulLinkRoomSnapshot[];
   readonly syncRoomByChallengeId: ReadonlyMap<string, SoulLinkRoomSnapshot>;
   readonly romLibrary: readonly RomLibraryEntry[];
+  readonly rulePresets: readonly RulePresetRecord[];
   readonly session: LiveSessionStatus | null;
   readonly activeRunning: boolean;
   readonly canLaunchBizhawk: boolean;
   readonly settings: ToolSettings;
   readonly busy: boolean;
-  readonly newName: string;
-  readonly setNewName: (name: string) => void;
-  readonly selectedLibraryRomId: string;
-  readonly selectedLibraryRom: RomLibraryEntry | null;
-  readonly newPresetPath: string | null;
-  readonly newRules: RunRules;
-  readonly randomizeFirst: boolean;
-  readonly setRandomizeFirst: (v: boolean) => void;
-  readonly onSelectLibraryRom: (id: string) => void;
-  readonly onAddAndSelectRomForChallenge: () => Promise<void>;
-  readonly onPickPreset: () => Promise<void>;
-  readonly onOpenNewRules: () => void;
-  readonly onCreateChallenge: () => Promise<void>;
+  readonly onAddRomToLibrary: () => Promise<RomLibraryEntry | null>;
+  readonly onPickPreset: () => Promise<string | null>;
+  readonly onSaveRulePreset: (input: SaveRulePresetInput) => Promise<RulePresetRecord | null>;
+  readonly onDeleteRulePreset: (id: string) => Promise<boolean>;
+  readonly onCreateChallenge: (input: CreateChallengeInput) => Promise<boolean>;
   readonly onEditChallengeRules: (challengeId: string) => void;
   readonly onCreateAttempt: (challengeId: string, randomize: boolean) => Promise<boolean>;
   readonly onDeleteChallenge: (challengeId: string) => Promise<boolean>;
@@ -144,8 +131,6 @@ export function ChallengesView({
   const [lobbyRoomCode, setLobbyRoomCode] = useState("");
   const [confirmDeleteChallengeId, setConfirmDeleteChallengeId] = useState<string | null>(null);
   const [expandedBackupsAttemptId, setExpandedBackupsAttemptId] = useState<string | null>(null);
-
-  const availableLibraryRoms = romLibrary.filter((r) => r.available && r.memoryProfile !== null);
 
   const handleSubmitLobby = async () => {
     const trimmedName = lobbyDisplayName.trim();
@@ -568,116 +553,18 @@ export function ChallengesView({
         </DialogContent>
       </Dialog>
 
-      <Dialog open={soloDialogOpen} onOpenChange={setSoloDialogOpen}>
-        <DialogContent className="max-w-lg">
-          <DialogHeader>
-            <DialogTitle className="text-[15px]">New Solo Challenge</DialogTitle>
-            <DialogDescription className="text-xs">
-              Select a ROM from your library and configure optional randomization and rules.
-            </DialogDescription>
-          </DialogHeader>
-          <div className="space-y-3.5 p-4 text-[13px]">
-            <div className="space-y-1.5">
-              <label className="text-xs font-medium text-fg-muted">Challenge Name</label>
-              <Input
-                value={newName}
-                onChange={(e) => setNewName(e.target.value)}
-                placeholder="e.g. Platinum Hardcore"
-                className="text-[13px]"
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <label className="text-xs font-medium text-fg-muted">Base ROM</label>
-              <div className="flex items-center gap-2">
-                <Select
-                  aria-label="Select ROM from library"
-                  value={selectedLibraryRomId}
-                  onChange={(e) => onSelectLibraryRom(e.target.value)}
-                  className="flex-1 text-[13px]"
-                >
-                  <option value="">
-                    {availableLibraryRoms.length > 0
-                      ? "Choose ROM from Library…"
-                      : "No ROMs in Library yet"}
-                  </option>
-                  {availableLibraryRoms.map((entry) => (
-                    <option key={entry.id} value={entry.id}>
-                      {formatGameDisplayName(entry.gameId, entry.language)} [{entry.gameCode}]
-                    </option>
-                  ))}
-                </Select>
-                <Button
-                  size="default"
-                  variant="secondary"
-                  disabled={busy}
-                  onClick={() => void onAddAndSelectRomForChallenge()}
-                >
-                  <FolderPlus className="h-3.5 w-3.5" />
-                  Add ROM
-                </Button>
-              </div>
-              {selectedLibraryRom && (
-                <div className="mt-2 flex items-center gap-3 rounded-md border border-border bg-bg/70 px-3 py-2">
-                  <GameCover gameId={selectedLibraryRom.gameId} size="sm" />
-                  <div className="min-w-0">
-                    <div className="font-semibold text-fg">
-                      {formatGameDisplayName(
-                        selectedLibraryRom.gameId,
-                        selectedLibraryRom.language,
-                      )}
-                    </div>
-                    <div className="font-mono text-xs text-fg-subtle">
-                      {selectedLibraryRom.gameCode} · Rev {selectedLibraryRom.revision} ·{" "}
-                      {selectedLibraryRom.system.toUpperCase()}
-                    </div>
-                  </div>
-                </div>
-              )}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2 pt-1">
-              <Button size="sm" variant="outline" onClick={() => void onPickPreset()}>
-                .rnqs Preset (Optional)
-              </Button>
-              <Button size="sm" variant="outline" onClick={onOpenNewRules}>
-                <ScrollText className="h-3.5 w-3.5" />
-                Configure Rules
-              </Button>
-            </div>
-
-            {newPresetPath && (
-              <div className="space-y-2 rounded-md bg-bg/70 px-3 py-2">
-                <div className="truncate font-mono text-xs text-fg-muted">{newPresetPath}</div>
-                <label className="flex cursor-pointer items-center gap-2 text-xs text-fg">
-                  <Checkbox
-                    checked={randomizeFirst}
-                    onCheckedChange={(checked) => setRandomizeFirst(checked === true)}
-                  />
-                  Randomize Run #1 with preset
-                </label>
-              </div>
-            )}
-
-            <div className="flex justify-end gap-2 border-t border-border pt-3">
-              <Button variant="ghost" onClick={() => setSoloDialogOpen(false)}>
-                Cancel
-              </Button>
-              <Button
-                variant="default"
-                disabled={!selectedLibraryRom || !newName.trim() || busy}
-                onClick={() => {
-                  void onCreateChallenge().then(() => {
-                    setSoloDialogOpen(false);
-                  });
-                }}
-              >
-                Create Challenge
-              </Button>
-            </div>
-          </div>
-        </DialogContent>
-      </Dialog>
+      <NewSoloChallengeDialog
+        open={soloDialogOpen}
+        onOpenChange={setSoloDialogOpen}
+        romLibrary={romLibrary}
+        rulePresets={rulePresets}
+        busy={busy}
+        onAddRomToLibrary={onAddRomToLibrary}
+        onPickPreset={onPickPreset}
+        onSaveRulePreset={onSaveRulePreset}
+        onDeleteRulePreset={onDeleteRulePreset}
+        onCreateChallenge={onCreateChallenge}
+      />
     </div>
   );
 }

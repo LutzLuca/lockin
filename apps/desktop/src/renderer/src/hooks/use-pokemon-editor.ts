@@ -186,16 +186,13 @@ export function usePokemonEditor({
   const [tab, setTab] = useState<"party" | "spawn">("spawn");
   const [statusMessage, setStatusMessage] = useState<PokemonEditorStatusMessage | null>(null);
 
-  const [speciesSearch, setSpeciesSearch] = useState("");
   const [speciesId, setSpeciesId] = useState<number>(6);
   const [spawnLevel, setSpawnLevel] = useState<string>("50");
   const [nickname, setNickname] = useState<string>("");
   const [shiny, setShiny] = useState<boolean>(false);
   const [natureId, setNatureId] = useState<number>(3);
   const [abilitySlot, setAbilitySlot] = useState<0 | 1>(0);
-  const [heldItemSearch, setHeldItemSearch] = useState("");
   const [spawnHeldItemId, setSpawnHeldItemId] = useState<number>(0);
-  const [spawnMoveSearch, setSpawnMoveSearch] = useState("");
   const [spawnMoves, setSpawnMoves] = useState<readonly [number, number, number, number]>([
     33, 0, 0, 0,
   ]);
@@ -207,8 +204,6 @@ export function usePokemonEditor({
   const [showSpawnStats, setShowSpawnStats] = useState<boolean>(false);
 
   const [partyDraft, setPartyDraft] = useState<PartyEditDraft | null>(null);
-  const [partyMoveSearch, setPartyMoveSearch] = useState("");
-  const [partyItemSearch, setPartyItemSearch] = useState("");
   const [showPartyStats, setShowPartyStats] = useState(false);
 
   const refreshEditor = useCallback(async () => {
@@ -266,71 +261,17 @@ export function usePokemonEditor({
     };
   }, [disabled, onLoadEditor, saving, waitingForMenuClose]);
 
-  const filteredSpecies = useMemo(() => {
-    if (!editor) return [];
-    const q = speciesSearch.trim().toLowerCase();
-    if (!q) return editor.speciesCatalog;
-    return editor.speciesCatalog.filter(
-      (s) => s.name.toLowerCase().includes(q) || String(s.speciesId).includes(q),
-    );
-  }, [editor, speciesSearch]);
-
   const effectiveSpeciesId = useMemo(() => {
-    if (filteredSpecies.some((s) => s.speciesId === speciesId)) return speciesId;
-    return filteredSpecies[0]?.speciesId ?? speciesId;
-  }, [filteredSpecies, speciesId]);
+    const catalog = editor?.speciesCatalog ?? [];
+    if (catalog.some((s) => s.speciesId === speciesId)) return speciesId;
+    return catalog[0]?.speciesId ?? speciesId;
+  }, [editor, speciesId]);
 
   const selectedSpecies = useMemo(
     () => editor?.speciesCatalog.find((s) => s.speciesId === effectiveSpeciesId) ?? null,
     [editor, effectiveSpeciesId],
   );
   const effectiveAbilitySlot: 0 | 1 = selectedSpecies?.abilities[1] ? abilitySlot : 0;
-
-  const filterMoves = useCallback(
-    (query: string, selectedIds: readonly number[]) => {
-      if (!editor) return [];
-      const q = query.trim().toLowerCase();
-      if (!q) return editor.moveCatalog;
-      const keep = new Set(selectedIds);
-      return editor.moveCatalog.filter(
-        (m) =>
-          keep.has(m.moveId) || m.name.toLowerCase().includes(q) || String(m.moveId).includes(q),
-      );
-    },
-    [editor],
-  );
-
-  const filterItems = useCallback(
-    (query: string, selectedId: number) => {
-      if (!editor) return [];
-      const q = query.trim().toLowerCase();
-      if (!q) return editor.itemCatalog;
-      return editor.itemCatalog.filter(
-        (item) =>
-          item.itemId === selectedId ||
-          item.name.toLowerCase().includes(q) ||
-          String(item.itemId).includes(q),
-      );
-    },
-    [editor],
-  );
-
-  const spawnFilteredMoves = useMemo(
-    () => filterMoves(spawnMoveSearch, spawnMoves),
-    [filterMoves, spawnMoveSearch, spawnMoves],
-  );
-  const spawnFilteredItems = useMemo(
-    () => filterItems(heldItemSearch, spawnHeldItemId),
-    [filterItems, heldItemSearch, spawnHeldItemId],
-  );
-  const partyFilteredMoves = useMemo(
-    () => filterMoves(partyMoveSearch, partyDraft?.moves ?? []),
-    [filterMoves, partyMoveSearch, partyDraft],
-  );
-  const partyFilteredItems = useMemo(
-    () => filterItems(partyItemSearch, partyDraft?.heldItemId ?? 0),
-    [filterItems, partyItemSearch, partyDraft],
-  );
 
   const selectedBoxSummary = useMemo(() => {
     if (!editor || spawnBoxIdx === "auto") return null;
@@ -594,8 +535,6 @@ export function usePokemonEditor({
     tab,
     setTab,
     statusMessage,
-    speciesSearch,
-    setSpeciesSearch,
     speciesId,
     setSpeciesId,
     spawnLevel,
@@ -608,12 +547,8 @@ export function usePokemonEditor({
     setNatureId,
     abilitySlot,
     setAbilitySlot,
-    heldItemSearch,
-    setHeldItemSearch,
     spawnHeldItemId,
     setSpawnHeldItemId,
-    spawnMoveSearch,
-    setSpawnMoveSearch,
     spawnMoves,
     setSpawnMoves,
     spawnIvs,
@@ -630,20 +565,11 @@ export function usePokemonEditor({
     setShowSpawnStats,
     partyDraft,
     setPartyDraft,
-    partyMoveSearch,
-    setPartyMoveSearch,
-    partyItemSearch,
-    setPartyItemSearch,
     showPartyStats,
     setShowPartyStats,
-    filteredSpecies,
     effectiveSpeciesId,
     selectedSpecies,
     effectiveAbilitySlot,
-    spawnFilteredMoves,
-    spawnFilteredItems,
-    partyFilteredMoves,
-    partyFilteredItems,
     selectedBoxSummary,
     effectiveCanEdit,
     effectiveDisabledReason,

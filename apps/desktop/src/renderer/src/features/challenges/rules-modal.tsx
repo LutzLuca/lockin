@@ -1,6 +1,5 @@
 import {
   DEFAULT_RUN_RULES,
-  formatRunRulesSummaryParts,
   type DupesMode,
   type InBattleItemsRule,
   type LevelCapRule,
@@ -12,53 +11,23 @@ import {
   type ShinyClause,
 } from "@lockin/domain";
 import { useState } from "react";
-import { Button } from "./components/ui/button.tsx";
-import { Checkbox } from "./components/ui/checkbox.tsx";
+import { Button } from "../../components/ui/button.tsx";
+import { Checkbox } from "../../components/ui/checkbox.tsx";
 import {
   Dialog,
   DialogContent,
   DialogDescription,
   DialogHeader,
   DialogTitle,
-} from "./components/ui/dialog.tsx";
-import { Input, Select } from "./components/ui/input.tsx";
-import { Switch } from "./components/ui/switch.tsx";
+} from "../../components/ui/dialog.tsx";
+import { Input, Select } from "../../components/ui/input.tsx";
+import { Switch } from "../../components/ui/switch.tsx";
 import {
   formatCustomLevelCapOption,
   LEVEL_CAP_PRESETS,
   matchLevelCapPresetId,
   resolveLevelCapPresetRule,
-} from "./level-cap-presets.ts";
-
-export function RulesSummaryBar({
-  rules,
-  includeSoulLink,
-  disabled,
-  buttonLabel = "Configure Rules",
-  onConfigure,
-}: {
-  readonly rules: RunRules;
-  readonly includeSoulLink: boolean;
-  readonly disabled?: boolean;
-  readonly buttonLabel?: string;
-  readonly onConfigure: () => void;
-}) {
-  const parts = formatRunRulesSummaryParts(rules, { includeSoulLink });
-  return (
-    <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-bg px-3 py-2 text-xs">
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-fg-muted">
-        {parts.map((part) => (
-          <span key={part} className="text-fg">
-            {part}
-          </span>
-        ))}
-      </div>
-      <Button size="sm" variant="secondary" disabled={disabled} onClick={onConfigure}>
-        {buttonLabel}
-      </Button>
-    </div>
-  );
-}
+} from "../../lib/level-cap-presets.ts";
 
 export function RulesModal({
   title,

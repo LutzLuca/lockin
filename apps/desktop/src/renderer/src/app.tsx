@@ -1,13 +1,4 @@
 import { useEffect, useMemo, useState } from "react";
-import { BagEditorDrawer } from "./bag-editor-drawer.tsx";
-import { CheckpointBackupsPanel } from "./checkpoint-backups-panel.tsx";
-import { ChallengesView } from "./components/challenges-view.tsx";
-import {
-  LiveHeaderBar,
-  type AttentionItem,
-  type LiveSubTab,
-} from "./components/live-header-bar.tsx";
-import { SetupView } from "./components/setup-view.tsx";
 import {
   Sheet,
   SheetContent,
@@ -17,30 +8,30 @@ import {
 } from "./components/ui/sheet.tsx";
 import { cleanIpcErrorMessage, ToastStack, type ToastItem } from "./components/ui/toast-stack.tsx";
 import { TooltipProvider } from "./components/ui/tooltip.tsx";
+import { ChallengesView } from "./features/challenges/challenges-view.tsx";
+import { RulesModal } from "./features/challenges/rules-modal.tsx";
+import { LiveHeaderBar, type AttentionItem } from "./features/live/live-header-bar.tsx";
+import { LiveStatePanel } from "./features/live/live-state-panel.tsx";
+import { SetupView } from "./features/setup/setup-view.tsx";
+import { SoulLinkPanel } from "./features/soul-link/soul-link-panel.tsx";
+import { BagEditorDrawer } from "./features/tools/bag-editor-drawer.tsx";
+import { CheckpointBackupsPanel } from "./features/tools/checkpoint-backups-panel.tsx";
+import { PokemonEditorDrawer } from "./features/tools/pokemon-editor-drawer.tsx";
+import { computeChallengeKilledTotals } from "./features/tracker/tracker-helpers.ts";
+import { TrackerPanel } from "./features/tracker/tracker-panel.tsx";
 import { useLockinApp } from "./hooks/use-lockin-app.ts";
-import { LiveStatePanel } from "./live-state-panel.tsx";
-import { PokemonEditorDrawer } from "./pokemon-editor-drawer.tsx";
-import { RulesModal } from "./rules-modal.tsx";
-import { SoulLinkPanel } from "./soul-link-panel.tsx";
-import { TrackerPanel, type TrackerChallengeKilledTotals } from "./tracker-panel.tsx";
 
 export function App() {
   const {
     bridgeAvailable,
     settings,
-    syncUrlDraft,
-    setSyncUrlDraft,
     toolStatus,
     romLibrary,
     challenges,
     rulePresets,
     unlinkedRooms,
-    bagDrawerOpen,
-    setBagDrawerOpen,
-    pokemonDrawerOpen,
-    setPokemonDrawerOpen,
-    checkpointDrawerOpen,
-    setCheckpointDrawerOpen,
+    activeToolDrawer,
+    setActiveToolDrawer,
     steadyRepelBusy,
     setOpenRoomId,
     session,
@@ -53,19 +44,8 @@ export function App() {
     busy,
     error,
     setError,
-    newName,
-    setNewName,
-    selectedLibraryRomId,
-    selectedLibraryRom,
-    newPresetPath,
-    newRules,
-    setNewRules,
-    newRulesModalOpen,
-    setNewRulesModalOpen,
     editingChallengeRulesId,
     setEditingChallengeRulesId,
-    randomizeFirst,
-    setRandomizeFirst,
     activeRunning,
     activeSessionRoom,
     activeLocalLinkedStatus,
@@ -78,6 +58,8 @@ export function App() {
     otherRoom,
     workspaces,
     currentWorkspace,
+    liveTab,
+    setLiveTab,
     toolsMissing,
     selectWorkspace,
     openRoom,
@@ -98,8 +80,6 @@ export function App() {
     handleAddRomToLibrary,
     handleScanRomFolder,
     handleRemoveRomFromLibrary,
-    handleSelectLibraryRom,
-    handleAddAndSelectRomForChallenge,
     handlePickPreset,
     handleCreateChallenge,
     handleDeleteChallenge,
@@ -130,7 +110,6 @@ export function App() {
     handleLeaveSyncRoom,
   } = useLockinApp();
 
-  const [liveTab, setLiveTab] = useState<LiveSubTab>("live");
   const [liveRoomRulesModalOpen, setLiveRoomRulesModalOpen] = useState(false);
   const [dismissedSessionError, setDismissedSessionError] = useState<string | null>(null);
 
@@ -188,52 +167,6 @@ export function App() {
     () => activeSessionRoom?.projected.members.find((m) => m.isLocal)?.linkedDeathDetails,
     [activeSessionRoom],
   );
-
-  const effectiveLiveTab: LiveSubTab =
-    liveTab === "links" && !activeSessionRoom
-      ? "tracker"
-      : liveTab === "graveyard" && !activeTracker
-        ? "live"
-        : liveTab;
-
-  const computeChallengeKilledTotals = (
-    attemptId: string,
-    liveView: typeof activeTracker,
-    linkedStatus?: Readonly<
-      Record<
-        string,
-        "alive" | "dead" | "linked_dead" | "linked_dead_grace" | "link_broken" | "ignored"
-      >
-    >,
-  ): TrackerChallengeKilledTotals | null => {
-    const ch = challenges.find((c) => c.attempts.some((a) => a.id === attemptId));
-    if (!ch) return null;
-    let totalDirectDeaths = 0;
-    let totalLinkedLosses = 0;
-    for (const att of ch.attempts) {
-      if (att.id === attemptId && liveView) {
-        for (const mon of liveView.pokemon) {
-          if (mon.status === "dead") {
-            totalDirectDeaths += 1;
-          } else if (mon.status === "alive") {
-            const eff = (linkedStatus ?? liveView.linkedStatusByPokemonId)?.[mon.pokemonId];
-            if (eff === "linked_dead" || eff === "linked_dead_grace") {
-              totalLinkedLosses += 1;
-            }
-          }
-        }
-      } else if (att.summary) {
-        totalDirectDeaths += att.summary.directDeaths;
-        totalLinkedLosses += att.summary.linkedLosses;
-      }
-    }
-    return {
-      attemptCount: ch.attempts.length,
-      totalKilledMons: totalDirectDeaths + totalLinkedLosses,
-      totalDirectDeaths,
-      totalLinkedLosses,
-    };
-  };
 
   const unresolvedCount = activeTracker
     ? activeTracker.pokemon.filter((m) => m.unresolved && m.status !== "ignored").length
@@ -310,6 +243,7 @@ export function App() {
     activeTracker?.warnings,
     selectWorkspace,
     session,
+    setLiveTab,
     toolsMissing,
     unresolvedCount,
   ]);
@@ -328,6 +262,15 @@ export function App() {
     activeTracker.activeRules.eliteFourOutOfBattleItemCap !== null &&
     (activeTracker.e4GauntletActive || activeTracker.e4ItemsUsed > 0),
   );
+
+  const activeTrackerTotals = activeTracker
+    ? computeChallengeKilledTotals(
+        challenges,
+        activeTracker.attemptId,
+        activeTracker,
+        activeLocalLinkedStatus,
+      )
+    : null;
 
   return (
     <TooltipProvider>
@@ -349,7 +292,7 @@ export function App() {
           steadyRepelBusy={steadyRepelBusy}
           canSaveCheckpoint={canSaveCheckpoint}
           busyLabel={busy}
-          liveTab={effectiveLiveTab}
+          liveTab={liveTab}
           onSelectLiveTab={setLiveTab}
           hasActiveTracker={Boolean(activeTracker)}
           unresolvedCount={unresolvedCount}
@@ -368,10 +311,10 @@ export function App() {
           onToggleSteadyRepel={() => {
             if (session) void handleSetSteadyRepel(!session.steadyRepel.enabled);
           }}
-          onOpenBag={() => setBagDrawerOpen(true)}
-          onOpenSpawner={() => setPokemonDrawerOpen(true)}
+          onOpenBag={() => setActiveToolDrawer("bag")}
+          onOpenSpawner={() => setActiveToolDrawer("pokemon")}
           onSaveCheckpoint={() => void handleSaveCheckpoint()}
-          onOpenBackups={() => setCheckpointDrawerOpen(true)}
+          onOpenBackups={() => setActiveToolDrawer("checkpoints")}
           onExportTrace={() => void handleExportTrace()}
           onCloseSession={(save) => void handleCloseSession(save)}
         />
@@ -390,7 +333,7 @@ export function App() {
         <main className="flex flex-1 flex-col">
           {currentWorkspace === "live" && activeRunning && session && (
             <div className="flex flex-1 flex-col">
-              {effectiveLiveTab === "live" && (
+              {liveTab === "live" && (
                 <LiveStatePanel
                   sessionState={session.state}
                   hasMemoryProfile={Boolean(session.memoryProfile)}
@@ -409,7 +352,7 @@ export function App() {
                 />
               )}
 
-              {effectiveLiveTab === "links" && activeSessionRoom && (
+              {liveTab === "links" && activeSessionRoom && (
                 <SoulLinkPanel
                   key={`${activeSessionRoom.roomId}:${activeSessionRoom.phase}:${activeSessionRoom.activeRunNumber}`}
                   snapshot={activeSessionRoom}
@@ -447,35 +390,27 @@ export function App() {
                 />
               )}
 
-              {effectiveLiveTab === "tracker" && activeTracker && (
+              {liveTab === "tracker" && activeTracker && (
                 <TrackerPanel
                   title="Attempt Tracker"
                   view={activeTracker}
                   linkedStatusByPokemonId={activeLocalLinkedStatus}
                   linkedDeathDetails={activeLocalLinkedDeathDetails}
-                  challengeTotals={computeChallengeKilledTotals(
-                    activeTracker.attemptId,
-                    activeTracker,
-                    activeLocalLinkedStatus,
-                  )}
+                  challengeTotals={activeTrackerTotals}
                   busy={Boolean(busy)}
                   embeddedInLive
                   onCorrect={(payload) => handleApplyCorrection(activeTracker.attemptId, payload)}
                 />
               )}
 
-              {effectiveLiveTab === "graveyard" && activeTracker && (
+              {liveTab === "graveyard" && activeTracker && (
                 <TrackerPanel
                   key="graveyard-view"
                   title="Graveyard"
                   view={activeTracker}
                   linkedStatusByPokemonId={activeLocalLinkedStatus}
                   linkedDeathDetails={activeLocalLinkedDeathDetails}
-                  challengeTotals={computeChallengeKilledTotals(
-                    activeTracker.attemptId,
-                    activeTracker,
-                    activeLocalLinkedStatus,
-                  )}
+                  challengeTotals={activeTrackerTotals}
                   busy={Boolean(busy)}
                   initialTab="graveyard"
                   embeddedInLive
@@ -530,6 +465,7 @@ export function App() {
               view={inspectedTracker.view}
               linkedStatusByPokemonId={inspectedTracker.view.linkedStatusByPokemonId}
               challengeTotals={computeChallengeKilledTotals(
+                challenges,
                 inspectedTracker.view.attemptId,
                 inspectedTracker.view,
                 inspectedTracker.view.linkedStatusByPokemonId,
@@ -548,34 +484,22 @@ export function App() {
               unlinkedRooms={unlinkedRooms}
               syncRoomByChallengeId={syncRoomByChallengeId}
               romLibrary={romLibrary}
+              rulePresets={rulePresets}
               session={session}
               activeRunning={activeRunning}
               canLaunchBizhawk={Boolean(toolStatus?.bizhawkOk)}
               settings={settings}
               busy={Boolean(busy)}
-              newName={newName}
-              setNewName={setNewName}
-              selectedLibraryRomId={selectedLibraryRomId}
-              selectedLibraryRom={selectedLibraryRom}
-              newPresetPath={newPresetPath}
-              newRules={newRules}
-              randomizeFirst={randomizeFirst}
-              setRandomizeFirst={setRandomizeFirst}
-              onSelectLibraryRom={handleSelectLibraryRom}
-              onAddAndSelectRomForChallenge={handleAddAndSelectRomForChallenge}
+              onAddRomToLibrary={handleAddRomToLibrary}
               onPickPreset={handlePickPreset}
-              onOpenNewRules={() => setNewRulesModalOpen(true)}
+              onSaveRulePreset={handleSaveRulePreset}
+              onDeleteRulePreset={handleDeleteRulePreset}
               onCreateChallenge={handleCreateChallenge}
               onEditChallengeRules={(id) => setEditingChallengeRulesId(id)}
               onCreateAttempt={handleCreateAttempt}
               onDeleteChallenge={handleDeleteChallenge}
               onSetAttemptStatus={handleSetAttemptStatus}
-              onInspectAttempt={async (attemptId, label) => {
-                if (activeRunning && activeTracker?.attemptId === attemptId) {
-                  setLiveTab("tracker");
-                }
-                await handleInspectAttempt(attemptId, label);
-              }}
+              onInspectAttempt={handleInspectAttempt}
               onLaunchAttempt={handleLaunchAttempt}
               onCreateSyncRoom={handleCreateSyncRoom}
               onJoinSyncRoom={handleJoinSyncRoom}
@@ -590,8 +514,6 @@ export function App() {
           {currentWorkspace === "setup" && (
             <SetupView
               settings={settings}
-              syncUrlDraft={syncUrlDraft}
-              setSyncUrlDraft={setSyncUrlDraft}
               toolStatus={toolStatus}
               romLibrary={romLibrary}
               busy={Boolean(busy)}
@@ -605,8 +527,8 @@ export function App() {
         </main>
 
         <Sheet
-          open={bagDrawerOpen && Boolean(session?.memoryProfile)}
-          onOpenChange={setBagDrawerOpen}
+          open={activeToolDrawer === "bag" && Boolean(session?.memoryProfile)}
+          onOpenChange={(open) => setActiveToolDrawer(open ? "bag" : null)}
         >
           <SheetContent className="max-w-xl">
             <SheetHeader>
@@ -614,7 +536,7 @@ export function App() {
               <SheetDescription>Safe overworld RAM bag editor</SheetDescription>
             </SheetHeader>
             <div className="@container flex-1 overflow-y-auto p-4">
-              {bagDrawerOpen && session?.memoryProfile && (
+              {activeToolDrawer === "bag" && session?.memoryProfile && (
                 <BagEditorDrawer
                   key={liveState?.epoch ?? "init"}
                   scene={liveState?.scene ?? null}
@@ -629,8 +551,8 @@ export function App() {
         </Sheet>
 
         <Sheet
-          open={pokemonDrawerOpen && Boolean(session?.memoryProfile)}
-          onOpenChange={setPokemonDrawerOpen}
+          open={activeToolDrawer === "pokemon" && Boolean(session?.memoryProfile)}
+          onOpenChange={(open) => setActiveToolDrawer(open ? "pokemon" : null)}
         >
           <SheetContent className="max-w-xl">
             <SheetHeader>
@@ -638,7 +560,7 @@ export function App() {
               <SheetDescription>Safe overworld party editor and spawner</SheetDescription>
             </SheetHeader>
             <div className="@container flex-1 overflow-y-auto p-4">
-              {pokemonDrawerOpen && session?.memoryProfile && (
+              {activeToolDrawer === "pokemon" && session?.memoryProfile && (
                 <PokemonEditorDrawer
                   key={liveState?.epoch ?? "init"}
                   scene={liveState?.scene ?? null}
@@ -655,8 +577,8 @@ export function App() {
         </Sheet>
 
         <Sheet
-          open={checkpointDrawerOpen && Boolean(session?.attemptId)}
-          onOpenChange={setCheckpointDrawerOpen}
+          open={activeToolDrawer === "checkpoints" && Boolean(session?.attemptId)}
+          onOpenChange={(open) => setActiveToolDrawer(open ? "checkpoints" : null)}
         >
           <SheetContent className="max-w-lg">
             <SheetHeader>
@@ -664,7 +586,7 @@ export function App() {
               <SheetDescription>Restore or delete manual and rolling backups</SheetDescription>
             </SheetHeader>
             <div className="@container flex-1 overflow-y-auto p-4">
-              {checkpointDrawerOpen && session?.attemptId && (
+              {activeToolDrawer === "checkpoints" && session?.attemptId && (
                 <CheckpointBackupsPanel
                   attemptId={session.attemptId}
                   isRunningAttempt
@@ -676,29 +598,12 @@ export function App() {
                   onList={handleListAttemptCheckpoints}
                   onRestore={handleRestoreAttemptCheckpoint}
                   onDelete={handleDeleteAttemptCheckpoint}
-                  onClose={() => setCheckpointDrawerOpen(false)}
+                  onClose={() => setActiveToolDrawer(null)}
                 />
               )}
             </div>
           </SheetContent>
         </Sheet>
-
-        {newRulesModalOpen && (
-          <RulesModal
-            title="New Solo Challenge Rules"
-            mode="solo"
-            initialRules={newRules}
-            presets={rulePresets}
-            busy={Boolean(busy)}
-            onSavePreset={handleSaveRulePreset}
-            onDeletePreset={handleDeleteRulePreset}
-            onApply={(rules) => {
-              setNewRules(rules);
-              setNewRulesModalOpen(false);
-            }}
-            onClose={() => setNewRulesModalOpen(false)}
-          />
-        )}
 
         {liveRoomRulesModalOpen && activeSessionRoom && (
           <RulesModal

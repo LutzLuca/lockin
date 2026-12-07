@@ -25,7 +25,6 @@ export function useBagEditor({ scene, disabled, onLoadBag, onApplyEdits }: UseBa
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [activePocket, setActivePocket] = useState<BagPocketId>("medicine");
-  const [search, setSearch] = useState("");
   const [selectedItemId, setSelectedItemId] = useState<string>("");
   const [addQty, setAddQty] = useState<string>("99");
   const [qtyDrafts, setQtyDrafts] = useState<Readonly<Record<number, string>>>({});
@@ -116,27 +115,21 @@ export function useBagEditor({ scene, disabled, onLoadBag, onApplyEdits }: UseBa
     return map;
   }, [bag]);
 
-  const filteredCatalog = useMemo(() => {
-    if (!bag) return [];
-    const trimmed = search.trim().toLowerCase();
-    const inPocket = bag.catalog.filter((entry) => entry.pocket === effectiveActivePocket);
-    if (!trimmed) return inPocket;
-    return inPocket.filter(
-      (entry) =>
-        entry.name.toLowerCase().includes(trimmed) || String(entry.itemId).includes(trimmed),
-    );
-  }, [bag, effectiveActivePocket, search]);
+  const pocketCatalog = useMemo(
+    () => (bag ? bag.catalog.filter((entry) => entry.pocket === effectiveActivePocket) : []),
+    [bag, effectiveActivePocket],
+  );
 
   const effectiveSelectedId = useMemo(() => {
-    if (selectedItemId && filteredCatalog.some((e) => String(e.itemId) === selectedItemId)) {
+    if (selectedItemId && pocketCatalog.some((e) => String(e.itemId) === selectedItemId)) {
       return selectedItemId;
     }
-    return filteredCatalog[0] ? String(filteredCatalog[0].itemId) : "";
-  }, [filteredCatalog, selectedItemId]);
+    return pocketCatalog[0] ? String(pocketCatalog[0].itemId) : "";
+  }, [pocketCatalog, selectedItemId]);
 
   const selectedCatalogEntry = useMemo(
-    () => filteredCatalog.find((e) => String(e.itemId) === effectiveSelectedId) ?? null,
-    [filteredCatalog, effectiveSelectedId],
+    () => pocketCatalog.find((e) => String(e.itemId) === effectiveSelectedId) ?? null,
+    [pocketCatalog, effectiveSelectedId],
   );
 
   const effectiveCanEdit = Boolean(bag?.supported && bag.canEdit && !inBattle);
@@ -205,8 +198,6 @@ export function useBagEditor({ scene, disabled, onLoadBag, onApplyEdits }: UseBa
     saving,
     activePocket,
     setActivePocket,
-    search,
-    setSearch,
     selectedItemId,
     setSelectedItemId,
     addQty,
@@ -217,7 +208,6 @@ export function useBagEditor({ scene, disabled, onLoadBag, onApplyEdits }: UseBa
     currentPocketState,
     effectiveActivePocket,
     currentQtyByItemId,
-    filteredCatalog,
     effectiveSelectedId,
     selectedCatalogEntry,
     effectiveCanEdit,

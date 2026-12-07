@@ -1,4 +1,54 @@
-import type { AreaChoice, EncounterTrackKind, SlotKind, TrackedPokemonView } from "@lockin/domain";
+import type {
+  AreaChoice,
+  AttemptTrackerView,
+  ChallengeWithAttempts,
+  EncounterTrackKind,
+  SlotKind,
+  SoulLinkPokemonEffectiveStatus,
+  TrackedPokemonView,
+} from "@lockin/domain";
+
+export interface TrackerChallengeKilledTotals {
+  readonly attemptCount: number;
+  readonly totalKilledMons: number;
+  readonly totalDirectDeaths: number;
+  readonly totalLinkedLosses: number;
+}
+
+export function computeChallengeKilledTotals(
+  challenges: readonly ChallengeWithAttempts[],
+  attemptId: string,
+  liveView: AttemptTrackerView | null,
+  linkedStatus?: Readonly<Record<string, SoulLinkPokemonEffectiveStatus>>,
+): TrackerChallengeKilledTotals | null {
+  const ch = challenges.find((c) => c.attempts.some((a) => a.id === attemptId));
+  if (!ch) return null;
+  let totalDirectDeaths = 0;
+  let totalLinkedLosses = 0;
+  for (const att of ch.attempts) {
+    if (att.id === attemptId && liveView) {
+      for (const mon of liveView.pokemon) {
+        if (mon.status === "dead") {
+          totalDirectDeaths += 1;
+        } else if (mon.status === "alive") {
+          const eff = (linkedStatus ?? liveView.linkedStatusByPokemonId)?.[mon.pokemonId];
+          if (eff === "linked_dead" || eff === "linked_dead_grace") {
+            totalLinkedLosses += 1;
+          }
+        }
+      }
+    } else if (att.summary) {
+      totalDirectDeaths += att.summary.directDeaths;
+      totalLinkedLosses += att.summary.linkedLosses;
+    }
+  }
+  return {
+    attemptCount: ch.attempts.length,
+    totalKilledMons: totalDirectDeaths + totalLinkedLosses,
+    totalDirectDeaths,
+    totalLinkedLosses,
+  };
+}
 
 export const ENCOUNTER_KIND_LABELS: Readonly<Record<EncounterTrackKind, string>> = {
   wild: "Wild",

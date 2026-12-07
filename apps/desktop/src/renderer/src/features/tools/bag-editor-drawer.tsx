@@ -1,12 +1,12 @@
 import type { BagItemEdit, LiveBagState } from "@lockin/domain";
 import { RefreshCw, Trash2 } from "lucide-react";
 import { memo, useMemo } from "react";
-import { formatGameName, ItemGlyph } from "./components/item-glyph.tsx";
-import { Button } from "./components/ui/button.tsx";
-import { cn } from "./components/ui/cn.ts";
-import { Combobox, type ComboboxOption } from "./components/ui/combobox.tsx";
-import { Input } from "./components/ui/input.tsx";
-import { useBagEditor } from "./hooks/use-bag-editor.ts";
+import { formatGameName, ItemGlyph } from "../../components/item-glyph.tsx";
+import { Button } from "../../components/ui/button.tsx";
+import { cn } from "../../components/ui/cn.ts";
+import { Combobox, type ComboboxOption } from "../../components/ui/combobox.tsx";
+import { Input } from "../../components/ui/input.tsx";
+import { useBagEditor } from "../../hooks/use-bag-editor.ts";
 
 export interface BagEditorDrawerProps {
   readonly scene: string | null;

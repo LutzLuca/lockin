@@ -1,26 +1,13 @@
-import type { DecodedPartyPokemon, GameId, SpriteStyle } from "@lockin/domain";
+import type { GameId, SpriteStyle } from "@lockin/domain";
 import { AlertTriangle, Link2, Link2Off, Skull, Sparkles } from "lucide-react";
 import { memo } from "react";
-import type { LinkedPartnerMonView, LinkedPartySlotView } from "../lib/linked-party.ts";
-import { PokemonSprite } from "./pokemon-sprite.tsx";
-import { StatusTag } from "./status-tag.tsx";
-import { cn } from "./ui/cn.ts";
-import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover.tsx";
-import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
-
-function hpBarTone(hp: number, maxHp: number): string {
-  if (hp <= 0) return "bg-danger";
-  const pct = maxHp > 0 ? hp / maxHp : 0;
-  if (pct <= 0.2) return "bg-danger";
-  if (pct <= 0.5) return "bg-warn";
-  return "bg-ok";
-}
-
-function genderGlyph(gender: DecodedPartyPokemon["gender"]): string {
-  if (gender === "male") return "♂";
-  if (gender === "female") return "♀";
-  return "";
-}
+import { PokemonSprite } from "../../components/pokemon-sprite.tsx";
+import { StatusTag } from "../../components/status-tag.tsx";
+import { cn } from "../../components/ui/cn.ts";
+import { Popover, PopoverContent, PopoverTrigger } from "../../components/ui/popover.tsx";
+import { Tooltip, TooltipContent, TooltipTrigger } from "../../components/ui/tooltip.tsx";
+import type { LinkedPartnerMonView, LinkedPartySlotView } from "../../lib/linked-party.ts";
+import { genderGlyph, hpBarTone, hpPercent } from "../../lib/pokemon-display.ts";
 
 function PartnerSpriteTile({
   partner,
@@ -40,8 +27,8 @@ function PartnerSpriteTile({
   const hasHp =
     partner.hp !== null && partner.maxHp !== null && partner.maxHp > 0 && !partner.isEgg;
   const pct =
-    partner.hp !== null && partner.maxHp !== null && partner.maxHp > 0 && !partner.isEgg
-      ? Math.max(0, Math.min(100, Math.round((partner.hp / partner.maxHp) * 100)))
+    partner.hp !== null && partner.maxHp !== null && !partner.isEgg
+      ? hpPercent(partner.hp, partner.maxHp)
       : 0;
   const isFainted = hasHp && partner.hp === 0;
   const hasWarn = Boolean(partner.mismatchReason || partner.overLevelCap || isGrace);
@@ -150,8 +137,7 @@ function PartySlotCell({
   readonly borderClassName: string;
 }) {
   const { mon } = slot;
-  const pct =
-    mon.maxHp > 0 ? Math.max(0, Math.min(100, Math.round((mon.hp / mon.maxHp) * 100))) : 0;
+  const pct = hpPercent(mon.hp, mon.maxHp);
   const isHardDead =
     slot.deathState === "dead" ||
     slot.deathState === "linked_dead" ||
