@@ -287,7 +287,13 @@ export const LiveStatePanel = memo(function LiveStatePanel({
           <div className="overflow-hidden rounded-lg border border-border bg-surface/75">
             <div className="flex flex-col divide-y divide-border/70 sm:flex-row sm:flex-wrap sm:divide-x sm:divide-y-0">
               {partnerMembers.map((member) => {
-                const tel = member.telemetry;
+                const rawTel = member.telemetry;
+                const telMatchesRun =
+                  rawTel !== null &&
+                  (room?.projected.runNumber === undefined ||
+                    rawTel.runNumber === room.projected.runNumber) &&
+                  (member.boundAttemptId === null || rawTel.attemptId === member.boundAttemptId);
+                const tel = telMatchesRun ? rawTel : null;
                 const enemySummary =
                   tel?.battle && tel.battle.enemies.length > 0
                     ? tel.battle.enemies.map((e) => `${e.speciesName} Lv.${e.level}`).join(", ")

@@ -573,4 +573,162 @@ describe("region map registry and projector", () => {
     });
     expect(projected.nodes.find((n) => n.locationId === 103)?.soulLinkPair).toBeNull();
   });
+
+  it("matches the primary wild Soul Link group over an earlier static group and preserves shared-nickname secondary catches", () => {
+    const projected = projectRegionMap({
+      spec: KANTO_REGION_MAP,
+      liveState: makeLiveState({
+        location: { mapHeaderId: 0, locationId: 112, name: "ROUTE 12", settled: true },
+      }),
+      tracker: {
+        areaSlots: [
+          {
+            slotKey: "frlg:loc:112:wild:0",
+            areaKey: "frlg:loc:112",
+            areaName: "ROUTE 12",
+            encounterKind: "wild",
+            status: "caught",
+            primaryPokemonId: "pk-wild",
+            alternativePokemonIds: [],
+            extraPokemonIds: [],
+            failedEncounter: null,
+          },
+          {
+            slotKey: "frlg:loc:112:static:0",
+            areaKey: "frlg:loc:112",
+            areaName: "ROUTE 12",
+            encounterKind: "static",
+            status: "caught",
+            primaryPokemonId: "pk-static",
+            alternativePokemonIds: [],
+            extraPokemonIds: [],
+            failedEncounter: null,
+          },
+        ],
+        pokemon: [
+          {
+            pokemonId: "pk-wild",
+            currentSpeciesId: 16,
+            currentSpeciesName: "Pidgey",
+            displayName: "Buddy",
+            status: "alive",
+            isShiny: false,
+            unresolved: false,
+            areaKey: "frlg:loc:112",
+          },
+          {
+            pokemonId: "pk-static",
+            currentSpeciesId: 143,
+            currentSpeciesName: "Snorlax",
+            displayName: "Buddy",
+            status: "alive",
+            isShiny: false,
+            unresolved: false,
+            areaKey: "frlg:loc:112",
+          },
+        ],
+      },
+      room: {
+        projected: {
+          runNumber: 1,
+          localMemberId: "m-local",
+          groups: [
+            // Static group intentionally appears BEFORE the wild group
+            {
+              slotKey: "frlg:loc:112:static:0",
+              areaKey: "frlg:loc:112",
+              status: "linked",
+              members: [
+                {
+                  memberId: "m-local",
+                  displayName: "You",
+                  pokemonId: "pk-static",
+                  speciesId: 143,
+                  speciesName: "Snorlax",
+                  displayNameMon: "Buddy",
+                  isShiny: false,
+                  status: "alive",
+                  failedSpeciesName: null,
+                },
+                {
+                  memberId: "m-partner",
+                  displayName: "Alex",
+                  pokemonId: "pk-partner-static",
+                  speciesId: 143,
+                  speciesName: "Snorlax",
+                  displayNameMon: "Dozer",
+                  isShiny: false,
+                  status: "alive",
+                  failedSpeciesName: null,
+                },
+              ],
+            },
+            {
+              slotKey: "frlg:loc:112:wild:0",
+              areaKey: "frlg:loc:112",
+              status: "broken_failed",
+              members: [
+                {
+                  memberId: "m-local",
+                  displayName: "You",
+                  pokemonId: "pk-wild",
+                  speciesId: 16,
+                  speciesName: "Pidgey",
+                  displayNameMon: "Buddy",
+                  isShiny: false,
+                  status: "link_broken",
+                  failedSpeciesName: null,
+                },
+                {
+                  memberId: "m-partner",
+                  displayName: "Alex",
+                  pokemonId: null,
+                  speciesId: null,
+                  speciesName: null,
+                  displayNameMon: null,
+                  isShiny: false,
+                  status: "failed",
+                  failedSpeciesName: "Oddish",
+                },
+              ],
+            },
+          ],
+          members: [
+            {
+              memberId: "m-local",
+              displayName: "You",
+              isLocal: true,
+              leftAtMs: null,
+              boundAttemptId: "att-local",
+              connected: true,
+              telemetry: null,
+            },
+            {
+              memberId: "m-partner",
+              displayName: "Alex",
+              isLocal: false,
+              leftAtMs: null,
+              boundAttemptId: "att-partner",
+              connected: true,
+              telemetry: null,
+            },
+          ],
+        },
+      },
+    });
+
+    const route12 = projected.nodes.find((n) => n.locationId === 112);
+    expect(route12?.caughtPokemon?.speciesName).toBe("Pidgey");
+    // Static Snorlax named "Buddy" is NOT dropped despite sharing the primary catch's nickname
+    expect(route12?.secondaryEncounters).toHaveLength(1);
+    expect(route12?.secondaryEncounters[0]).toMatchObject({
+      kindLabel: "Static",
+      pokemon: { speciesName: "Snorlax", displayName: "Buddy" },
+    });
+    // Soul Link pair reflects the broken wild group, not the earlier linked static group
+    expect(route12?.soulLinkPair).toMatchObject({
+      status: "broken_failed",
+      partners: [{ memberId: "m-partner", status: "failed", failedSpeciesName: "Oddish" }],
+    });
+  });
 });

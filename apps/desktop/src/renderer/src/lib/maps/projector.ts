@@ -23,7 +23,7 @@ import type {
 } from "./types.ts";
 
 export interface RegionMapTrackerInput {
-  readonly areaSlots: readonly Pick<
+  readonly areaSlots: readonly (Pick<
     AreaSlotView,
     | "areaKey"
     | "areaName"
@@ -33,7 +33,7 @@ export interface RegionMapTrackerInput {
     | "alternativePokemonIds"
     | "extraPokemonIds"
     | "failedEncounter"
-  >[];
+  > & { readonly slotKey?: string | null })[];
   readonly pokemon: readonly Pick<
     TrackedPokemonView,
     | "pokemonId"
@@ -52,11 +52,13 @@ export interface RegionMapRoomInput {
     readonly runNumber: number;
     readonly localMemberId?: string;
     readonly groups?: readonly {
+      readonly slotKey?: string | null;
       readonly areaKey: string | null;
       readonly status: SoulLinkGroupStatus;
       readonly members: readonly {
         readonly memberId: string;
         readonly displayName: string;
+        readonly pokemonId?: string | null;
         readonly speciesId: number | null;
         readonly speciesName: string | null;
         readonly displayNameMon: string | null;
@@ -340,9 +342,14 @@ export function projectRegionMap({
     }
   }
 
-  // Index Soul Link route pairs by canonical node ID for the active sub-map.
+  // Index Soul Link route pairs by canonical node ID for the active sub-map, keeping all groups so primary wild slots win over static/extra groups.
   const localMemberId = room?.projected.localMemberId ?? localMember?.memberId ?? null;
-  const soulLinkPairByCanonicalId = new Map<number, ProjectedMapLinkPair>();
+  type IndexedSoulLinkGroup = {
+    readonly slotKey: string | null;
+    readonly localPokemonId: string | null;
+    readonly pair: ProjectedMapLinkPair;
+  };
+  const soulLinkGroupsByCanonicalId = new Map<number, IndexedSoulLinkGroup[]>();
   if (room?.projected.groups) {
     for (const group of room.projected.groups) {
       if (group.status === "ignored") continue;
@@ -350,7 +357,10 @@ export function projectRegionMap({
       if (locId === null) continue;
       const mapped = canonicalByLocationId.get(locId);
       if (!mapped || mapped.subMapId !== activeSubMap.id) continue;
-      if (soulLinkPairByCanonicalId.has(mapped.canonicalId)) continue;
+      const localSlot =
+        localMemberId !== null
+          ? (group.members.find((m) => m.memberId === localMemberId) ?? null)
+          : null;
       const partnerSlots = group.members
         .filter((m) => m.memberId !== localMemberId)
         .map((m) => ({
@@ -363,11 +373,20 @@ export function projectRegionMap({
           status: m.status,
           failedSpeciesName: m.failedSpeciesName,
         }));
-      if (partnerSlots.length > 0) {
-        soulLinkPairByCanonicalId.set(mapped.canonicalId, {
+      if (partnerSlots.length === 0) continue;
+      const entry: IndexedSoulLinkGroup = {
+        slotKey: group.slotKey ?? null,
+        localPokemonId: localSlot?.pokemonId ?? null,
+        pair: {
           status: group.status,
           partners: partnerSlots,
-        });
+        },
+      };
+      const existing = soulLinkGroupsByCanonicalId.get(mapped.canonicalId);
+      if (existing) {
+        existing.push(entry);
+      } else {
+        soulLinkGroupsByCanonicalId.set(mapped.canonicalId, [entry]);
       }
     }
   }
@@ -454,6 +473,8 @@ export function projectRegionMap({
 
     let encounterStatus: MapEncounterStatus = "none";
     let caughtPokemon: ProjectedMapPokemonSummary | null = null;
+    let primaryCaughtPokemonId: string | null = null;
+    let primaryResolvedSlot: RegionMapTrackerInput["areaSlots"][number] | null = primaryWildSlot;
     let failedSpeciesName: string | null = null;
     const secondaryEncounters: ProjectedSecondaryEncounter[] = [];
 
@@ -485,6 +506,7 @@ export function projectRegionMap({
           ? (pokemonById.get(primaryWildSlot.primaryPokemonId) ?? null)
           : null;
         caughtPokemon = mon ? toPokemonSummary(mon, linkedStatusByPokemonId) : null;
+        primaryCaughtPokemonId = mon?.pokemonId ?? null;
         appendExtraPokemon(primaryWildSlot);
         caughtEncounterCount += 1;
       } else if (primaryWildSlot.status === "failed") {
@@ -508,14 +530,17 @@ export function projectRegionMap({
       const fallbackFailed = otherSlots.find((s) => s.status === "failed") ?? null;
       if (fallbackCaught) {
         encounterStatus = "caught";
+        primaryResolvedSlot = fallbackCaught;
         const mon = fallbackCaught.primaryPokemonId
           ? (pokemonById.get(fallbackCaught.primaryPokemonId) ?? null)
           : null;
         caughtPokemon = mon ? toPokemonSummary(mon, linkedStatusByPokemonId) : null;
+        primaryCaughtPokemonId = mon?.pokemonId ?? null;
         appendExtraPokemon(fallbackCaught);
         caughtEncounterCount += 1;
       } else if (fallbackFailed) {
         encounterStatus = "failed";
+        primaryResolvedSlot = fallbackFailed;
         failedSpeciesName = fallbackFailed.failedEncounter?.speciesName ?? null;
         appendExtraPokemon(fallbackFailed);
         failedEncounterCount += 1;
@@ -527,7 +552,7 @@ export function projectRegionMap({
       if (
         slot.status === "caught" &&
         slot.primaryPokemonId &&
-        caughtPokemon?.displayName !== pokemonById.get(slot.primaryPokemonId)?.displayName
+        slot.primaryPokemonId !== primaryCaughtPokemonId
       ) {
         const mon = pokemonById.get(slot.primaryPokemonId);
         if (mon) {
@@ -547,6 +572,24 @@ export function projectRegionMap({
       caughtPokemon = toPokemonSummary(unresolvedMon, linkedStatusByPokemonId);
     }
 
+    const candidateGroups = soulLinkGroupsByCanonicalId.get(node.locationId) ?? [];
+    const matchedGroup =
+      (primaryResolvedSlot?.slotKey
+        ? candidateGroups.find((g) => g.slotKey === primaryResolvedSlot.slotKey)
+        : undefined) ??
+      (primaryCaughtPokemonId
+        ? candidateGroups.find((g) => g.localPokemonId === primaryCaughtPokemonId)
+        : undefined) ??
+      (primaryWildSlot || node.hasEncounter
+        ? candidateGroups.find(
+            (g) =>
+              g.slotKey !== null &&
+              (/:wild(?::|$)/.test(g.slotKey) || /:safari(?::|$)/.test(g.slotKey)),
+          )
+        : undefined) ??
+      candidateGroups[0] ??
+      null;
+
     nodes.push({
       ...node,
       displayName,
@@ -557,7 +600,7 @@ export function projectRegionMap({
       caughtPokemon,
       secondaryEncounters,
       failedSpeciesName,
-      soulLinkPair: soulLinkPairByCanonicalId.get(node.locationId) ?? null,
+      soulLinkPair: matchedGroup?.pair ?? null,
       gym: gymByLocationId.get(node.locationId) ?? null,
     });
   }

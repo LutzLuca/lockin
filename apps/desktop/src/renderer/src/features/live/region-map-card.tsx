@@ -588,10 +588,7 @@ function SubMapEncounterBrowser({
         <div className="shrink-0 text-[10px] font-semibold tracking-wider text-fg-subtle uppercase">
           Caught on this map ({caughtNodes.length})
         </div>
-        <div
-          onPointerLeave={() => onHoverNode(null)}
-          className="grid max-h-[140px] min-h-0 flex-1 auto-rows-max grid-cols-2 gap-1.5 overflow-y-auto pr-0.5 md:max-h-none"
-        >
+        <div className="grid h-[120px] auto-rows-max grid-cols-2 gap-1.5 overflow-y-auto pr-0.5">
           {caughtNodes.map((node) => {
             const mon = node.caughtPokemon;
             const retired = mon ? mon.status === "dead" || mon.linkedDead : false;
@@ -600,6 +597,7 @@ function SubMapEncounterBrowser({
                 key={node.locationId}
                 type="button"
                 onPointerEnter={() => onHoverNode(nodeToCell(subMapId, node))}
+                onPointerLeave={() => onHoverNode(null)}
                 onFocus={(e) => {
                   if (e.currentTarget.matches(":focus-visible")) {
                     onHoverNode(nodeToCell(subMapId, node));
@@ -698,15 +696,13 @@ function SubMapEncounterBrowser({
 
       {tab === "open" &&
         (openNodes.length > 0 ? (
-          <div
-            onPointerLeave={() => onHoverNode(null)}
-            className="flex max-h-[140px] min-h-0 flex-1 flex-wrap content-start gap-1.5 overflow-y-auto pr-0.5 md:max-h-none"
-          >
+          <div className="flex h-[112px] flex-wrap content-start gap-1.5 overflow-y-auto pr-0.5">
             {openNodes.map((node) => (
               <button
                 key={node.locationId}
                 type="button"
                 onPointerEnter={() => onHoverNode(nodeToCell(subMapId, node))}
+                onPointerLeave={() => onHoverNode(null)}
                 onFocus={(e) => {
                   if (e.currentTarget.matches(":focus-visible")) {
                     onHoverNode(nodeToCell(subMapId, node));
@@ -734,10 +730,7 @@ function SubMapEncounterBrowser({
 
       {tab === "caught" &&
         (caughtNodes.length > 0 ? (
-          <div
-            onPointerLeave={() => onHoverNode(null)}
-            className="grid max-h-[140px] min-h-0 flex-1 auto-rows-max grid-cols-2 gap-1.5 overflow-y-auto pr-0.5 md:max-h-none"
-          >
+          <div className="grid h-[112px] auto-rows-max grid-cols-2 gap-1.5 overflow-y-auto pr-0.5">
             {caughtNodes.map((node) => {
               const mon = node.caughtPokemon;
               const retired = mon ? mon.status === "dead" || mon.linkedDead : false;
@@ -746,6 +739,7 @@ function SubMapEncounterBrowser({
                   key={node.locationId}
                   type="button"
                   onPointerEnter={() => onHoverNode(nodeToCell(subMapId, node))}
+                  onPointerLeave={() => onHoverNode(null)}
                   onFocus={(e) => {
                     if (e.currentTarget.matches(":focus-visible")) {
                       onHoverNode(nodeToCell(subMapId, node));
@@ -788,15 +782,13 @@ function SubMapEncounterBrowser({
 
       {tab === "failed" &&
         (failedNodes.length > 0 ? (
-          <div
-            onPointerLeave={() => onHoverNode(null)}
-            className="flex max-h-[140px] min-h-0 flex-1 flex-wrap content-start gap-1.5 overflow-y-auto pr-0.5 md:max-h-none"
-          >
+          <div className="flex h-[112px] flex-wrap content-start gap-1.5 overflow-y-auto pr-0.5">
             {failedNodes.map((node) => (
               <button
                 key={node.locationId}
                 type="button"
                 onPointerEnter={() => onHoverNode(nodeToCell(subMapId, node))}
+                onPointerLeave={() => onHoverNode(null)}
                 onFocus={(e) => {
                   if (e.currentTarget.matches(":focus-visible")) {
                     onHoverNode(nodeToCell(subMapId, node));
@@ -902,7 +894,12 @@ export const RegionMapCard = memo(function RegionMapCard({
 
   const handleSelectCell = useCallback((cell: HoveredMapCell) => {
     setPinnedCell((prev) =>
-      prev && prev.subMapId === cell.subMapId && prev.x === cell.x && prev.y === cell.y
+      prev &&
+      prev.subMapId === cell.subMapId &&
+      prev.x === cell.x &&
+      prev.y === cell.y &&
+      prev.locationIds.length === cell.locationIds.length &&
+      prev.locationIds.every((id, index) => id === cell.locationIds[index])
         ? null
         : cell,
     );
@@ -1091,100 +1088,98 @@ export const RegionMapCard = memo(function RegionMapCard({
                 </div>
               </div>
 
-              <div className="min-w-0 flex-1 border-t border-border/70 pt-2.5 md:relative md:border-t-0 md:border-l md:pt-0 md:pl-3">
-                <aside
-                  aria-label="Map context"
-                  className="flex flex-col gap-2.5 md:absolute md:inset-y-0 md:right-0 md:left-3"
-                >
-                  <div className="h-[136px] shrink-0 overflow-y-auto rounded-md border border-border/80 bg-bg/60 p-2.5">
-                    <div className="mb-1.5 flex items-center justify-between gap-2">
-                      <span className="text-[10px] font-semibold tracking-wider text-fg-subtle uppercase">
-                        {inspectorHeading}
-                      </span>
-                      {isPinned && !isHovering && (
-                        <button
-                          type="button"
-                          onClick={handleDismissSelection}
-                          className="inline-flex cursor-pointer items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] text-fg-muted hover:bg-surface-2 hover:text-fg"
-                        >
-                          <X className="h-2.5 w-2.5" />
-                          <span>Clear</span>
-                        </button>
-                      )}
-                    </div>
-
-                    {inspectedNodes.length > 0 ? (
-                      <div className="space-y-2.5">
-                        {inspectedNodes.map((node, idx) => (
-                          <div
-                            key={node.locationId}
-                            className={idx > 0 ? "border-t border-border/70 pt-2" : ""}
-                          >
-                            <MapAreaDetails
-                              node={node}
-                              showEncounters={showEncounters}
-                              showGyms={showGyms}
-                              variant="docked"
-                            />
-                          </div>
-                        ))}
-                      </div>
-                    ) : (
-                      <div className="space-y-1 text-xs text-fg-muted">
-                        {projected.unmappedPlayerLocationName && (
-                          <div className="inline-flex items-center gap-1.5 font-medium text-fg">
-                            <Compass className="h-4 w-4 shrink-0 text-info" />
-                            <span className="truncate">{projected.unmappedPlayerLocationName}</span>
-                          </div>
-                        )}
-                        <p className="text-[11px] text-fg-subtle">
-                          Hover or click a location on the map to inspect.
-                        </p>
-                      </div>
+              <aside
+                aria-label="Map context"
+                className="flex min-w-0 flex-1 flex-col gap-2.5 border-t border-border/70 pt-2.5 md:border-t-0 md:border-l md:pt-0 md:pl-3"
+              >
+                <div className="h-[132px] shrink-0 overflow-y-auto rounded-md border border-border/80 bg-bg/60 p-2.5">
+                  <div className="mb-1.5 flex items-center justify-between gap-2">
+                    <span className="text-[10px] font-semibold tracking-wider text-fg-subtle uppercase">
+                      {inspectorHeading}
+                    </span>
+                    {isPinned && !isHovering && (
+                      <button
+                        type="button"
+                        onClick={handleDismissSelection}
+                        className="inline-flex cursor-pointer items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] text-fg-muted hover:bg-surface-2 hover:text-fg"
+                      >
+                        <X className="h-2.5 w-2.5" />
+                        <span>Clear</span>
+                      </button>
                     )}
                   </div>
 
-                  {projected.partners.length > 0 && (
-                    <div className="shrink-0 space-y-1">
-                      <div className="text-[10px] font-semibold tracking-wider text-fg-subtle uppercase">
-                        {projected.partners.length === 1
-                          ? "Partner"
-                          : `Partners (${projected.partners.length})`}
-                      </div>
-                      <div className="-mx-2 max-h-[84px] space-y-0.5 overflow-y-auto">
-                        {projected.partners.map((partner) => (
-                          <PartnerStatusRow
-                            key={partner.memberId}
-                            partner={partner}
-                            onLocate={handleLocatePartner}
+                  {inspectedNodes.length > 0 ? (
+                    <div className="space-y-2.5">
+                      {inspectedNodes.map((node, idx) => (
+                        <div
+                          key={node.locationId}
+                          className={idx > 0 ? "border-t border-border/70 pt-2" : ""}
+                        >
+                          <MapAreaDetails
+                            node={node}
+                            showEncounters={showEncounters}
+                            showGyms={showGyms}
+                            variant="docked"
                           />
-                        ))}
-                      </div>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="space-y-1 text-xs text-fg-muted">
+                      {projected.unmappedPlayerLocationName && (
+                        <div className="inline-flex items-center gap-1.5 font-medium text-fg">
+                          <Compass className="h-4 w-4 shrink-0 text-info" />
+                          <span className="truncate">{projected.unmappedPlayerLocationName}</span>
+                        </div>
+                      )}
+                      <p className="text-[11px] text-fg-subtle">
+                        Hover or click a location on the map to inspect.
+                      </p>
                     </div>
                   )}
+                </div>
 
-                  <SubMapEncounterBrowser
-                    subMapId={projected.subMap.id}
-                    nodes={projected.nodes}
-                    showEncounters={showEncounters}
-                    openCount={projected.openEncounterCount}
-                    caughtCount={projected.caughtEncounterCount}
-                    failedCount={projected.failedEncounterCount}
-                    onHoverNode={setHoveredCell}
-                    onSelectNode={handleSelectCell}
-                  />
-
-                  {showEncounters && (
-                    <div className="mt-auto shrink-0 border-t border-border/70 pt-2">
-                      <EncounterLegendRow
-                        openCount={projected.openEncounterCount}
-                        caughtCount={projected.caughtEncounterCount}
-                        failedCount={projected.failedEncounterCount}
-                      />
+                {projected.partners.length > 0 && (
+                  <div className="shrink-0 space-y-1">
+                    <div className="text-[10px] font-semibold tracking-wider text-fg-subtle uppercase">
+                      {projected.partners.length === 1
+                        ? "Partner"
+                        : `Partners (${projected.partners.length})`}
                     </div>
-                  )}
-                </aside>
-              </div>
+                    <div className="-mx-2 max-h-[84px] space-y-0.5 overflow-y-auto">
+                      {projected.partners.map((partner) => (
+                        <PartnerStatusRow
+                          key={partner.memberId}
+                          partner={partner}
+                          onLocate={handleLocatePartner}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <SubMapEncounterBrowser
+                  subMapId={projected.subMap.id}
+                  nodes={projected.nodes}
+                  showEncounters={showEncounters}
+                  openCount={projected.openEncounterCount}
+                  caughtCount={projected.caughtEncounterCount}
+                  failedCount={projected.failedEncounterCount}
+                  onHoverNode={setHoveredCell}
+                  onSelectNode={handleSelectCell}
+                />
+
+                {showEncounters && (
+                  <div className="mt-auto shrink-0 border-t border-border/70 pt-2">
+                    <EncounterLegendRow
+                      openCount={projected.openEncounterCount}
+                      caughtCount={projected.caughtEncounterCount}
+                      failedCount={projected.failedEncounterCount}
+                    />
+                  </div>
+                )}
+              </aside>
             </div>
           ) : (
             <div className="space-y-2">
