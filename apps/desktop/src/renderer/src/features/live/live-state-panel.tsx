@@ -20,6 +20,7 @@ import { projectLinkedParty } from "../../lib/linked-party.ts";
 import { resolveLiveGameId } from "../../lib/live-state-view.ts";
 import { BattleStrip } from "./battle-strip.tsx";
 import { LinkedPartyGrid } from "./linked-party-grid.tsx";
+import { RegionMapCard } from "./region-map-card.tsx";
 
 export const LiveStatePanel = memo(function LiveStatePanel({
   sessionState,
@@ -332,6 +333,14 @@ export const LiveStatePanel = memo(function LiveStatePanel({
           </div>
         </section>
       )}
+
+      <RegionMapCard
+        gameId={resolvedGameId}
+        liveState={liveState}
+        tracker={tracker}
+        room={room}
+        levelCap={levelCap}
+      />
     </div>
   );
 });
