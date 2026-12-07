@@ -308,6 +308,7 @@ export const KANTO_REGION_MAP: RegionMapSpec = {
           specialty: "League",
           aceLevel: 63,
           isLeague: true,
+          championBossBit: 11,
         },
       ],
     },

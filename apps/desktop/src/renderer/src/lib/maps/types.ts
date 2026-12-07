@@ -30,6 +30,7 @@ export interface MapGymSpec {
   readonly specialty: string;
   readonly aceLevel: number;
   readonly isLeague?: boolean;
+  readonly championBossBit?: number;
 }
 
 export interface RegionSubMapSpec {
@@ -40,6 +41,7 @@ export interface RegionSubMapSpec {
   readonly imageHeight: number;
   readonly viewBox: MapViewBox;
   readonly cellSize: number;
+  readonly maxWidthPx?: number;
   readonly nodes: readonly MapAreaNode[];
   readonly gyms: readonly MapGymSpec[];
 }

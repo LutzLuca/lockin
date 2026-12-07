@@ -237,12 +237,13 @@ export function projectRegionMap({
     (g) => g.bit !== null && ((badgeMask >>> g.bit) & 1) === 0,
   );
   const allRegularGymsEarned = regularGyms.length > 0 && nextRegularGym === undefined;
-  const championDefeated = ((bossMask >>> 11) & 1) !== 0;
 
   const gymByLocationId = new Map<number, ProjectedGymPin>();
   for (const gym of activeSubMap.gyms) {
     let status: "earned" | "next" | "locked";
     if (gym.isLeague) {
+      const championDefeated =
+        gym.championBossBit !== undefined && ((bossMask >>> gym.championBossBit) & 1) !== 0;
       status = championDefeated ? "earned" : allRegularGymsEarned ? "next" : "locked";
     } else if (gym.bit !== null && ((badgeMask >>> gym.bit) & 1) !== 0) {
       status = "earned";

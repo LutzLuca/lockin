@@ -8,6 +8,7 @@ import {
   type RegionMapTrackerInput,
 } from "./projector.ts";
 import { getRegionMapSpec } from "./registry.ts";
+import { SINNOH_REGION_MAP } from "./sinnoh.ts";
 
 function makeLiveState(overrides?: Partial<LiveGameState>): LiveGameState {
   return {
@@ -36,6 +37,7 @@ describe("region map registry and projector", () => {
   it("resolves Kanto spec for FireRed and LeafGreen and parses canonical area keys", () => {
     expect(getRegionMapSpec("firered")?.id).toBe("kanto");
     expect(getRegionMapSpec("leafgreen")?.id).toBe("kanto");
+    expect(getRegionMapSpec("platinum")?.id).toBe("sinnoh");
     expect(getRegionMapSpec("unknown")).toBeNull();
 
     expect(parseAreaKeyLocationId("fr:loc:93")).toBe(93);
@@ -189,5 +191,44 @@ describe("region map registry and projector", () => {
       effectiveAceCap: 24,
       effectiveRestCap: 22,
     });
+  });
+
+  it("projects Platinum Sinnoh out-of-order badge bits, indoor aliases, and Cynthia champion bit", () => {
+    // Coal (bit 0) + Forest (bit 1) + Relic (bit 4) earned -> Maylene (Cobble, bit 2) is next
+    const midRun = projectRegionMap({
+      spec: SINNOH_REGION_MAP,
+      liveState: makeLiveState({
+        profile: "cpud_rev0",
+        trainer: { tid: 1, sid: 2, badges: 0b0001_0011, badgeCount: 3, bossProgressMask: 0 },
+        location: { mapHeaderId: 150, locationId: 71, name: "Galaktik-Zentrale", settled: true },
+      }),
+    });
+
+    // Galactic HQ (71) aliases onto Veilstone City (12) without renaming Veilstone
+    expect(midRun.playerLocationId).toBe(12);
+    const veilstone = midRun.nodes.find((n) => n.locationId === 12);
+    expect(veilstone?.isPlayerHere).toBe(true);
+    expect(veilstone?.displayName).toBe("Veilstone City");
+    expect(veilstone?.gym).toMatchObject({ leaderName: "Maylene", status: "next" });
+    expect(midRun.nodes.find((n) => n.locationId === 10)?.gym?.status).toBe("earned");
+    expect(midRun.nodes.find((n) => n.locationId === 15)?.gym?.status).toBe("locked");
+
+    // All 8 badges + Cynthia bit 18 defeated -> Sinnoh League earned; Distortion World (117) aliases to Mt. Coronet (50)
+    const cleared = projectRegionMap({
+      spec: SINNOH_REGION_MAP,
+      liveState: makeLiveState({
+        profile: "cpud_rev0",
+        trainer: {
+          tid: 1,
+          sid: 2,
+          badges: 0xff,
+          badgeCount: 8,
+          bossProgressMask: 1 << 18,
+        },
+        location: { mapHeaderId: 573, locationId: 117, name: "Zerrwelt", settled: true },
+      }),
+    });
+    expect(cleared.playerLocationId).toBe(50);
+    expect(cleared.nodes.find((n) => n.locationId === 15)?.gym?.status).toBe("earned");
   });
 });

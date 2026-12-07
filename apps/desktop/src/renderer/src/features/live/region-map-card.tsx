@@ -328,19 +328,21 @@ export const RegionMapCard = memo(function RegionMapCard({
               aria-pressed={showEncounters}
               onClick={() => setShowEncounters((prev) => !prev)}
               className={cn(
-                "inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs font-medium transition-colors",
+                "inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-2 py-1 text-xs leading-none font-medium transition-colors",
                 showEncounters
                   ? "border-info-border bg-info-surface text-info-fg"
                   : "border-border bg-surface text-fg-muted hover:bg-surface-2 hover:text-fg",
               )}
             >
               <PokeBallGlyph variant={showEncounters ? "catchable" : "open"} size={12} />
-              <span>Encounters</span>
-              {showEncounters && (
-                <span className="font-mono text-[11px] opacity-80 tabular-nums">
-                  {projected.openEncounterCount} open
-                </span>
-              )}
+              <span className="inline-flex items-baseline gap-1.5">
+                <span>Encounters</span>
+                {showEncounters && (
+                  <span className="font-mono text-[11px] opacity-80 tabular-nums">
+                    {projected.openEncounterCount} open
+                  </span>
+                )}
+              </span>
             </button>
 
             {projected.subMap.gyms.length > 0 && (
@@ -349,7 +351,7 @@ export const RegionMapCard = memo(function RegionMapCard({
                 aria-pressed={showGyms}
                 onClick={() => setShowGyms((prev) => !prev)}
                 className={cn(
-                  "inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs font-medium transition-colors",
+                  "inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-2 py-1 text-xs leading-none font-medium transition-colors",
                   showGyms
                     ? "border-shiny-border bg-shiny-surface text-shiny-fg"
                     : "border-border bg-surface text-fg-muted hover:bg-surface-2 hover:text-fg",
@@ -364,8 +366,11 @@ export const RegionMapCard = memo(function RegionMapCard({
       </div>
 
       {!collapsed && (
-        <div className="rounded-lg border border-border bg-surface/60 p-2.5">
-          <div className="relative mx-auto w-full max-w-[576px]">
+        <div className="rounded-lg border border-border bg-surface/60 p-2">
+          <div
+            className="relative mx-auto w-full"
+            style={{ maxWidth: projected.subMap.maxWidthPx ?? 576 }}
+          >
             <div className="overflow-hidden rounded-md border border-border-strong/70 bg-bg shadow-sm">
               <RegionMapCanvas
                 map={projected}
