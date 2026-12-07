@@ -34,6 +34,7 @@ function makeSession(overrides: Partial<LiveSessionStatus> = {}): LiveSessionSta
     lastCheckpointAtMs: null,
     lastCheckpointKind: null,
     lastCheckpointLabel: null,
+    lastRewind: null,
     restoreFailed: false,
     errorMessage: null,
     steadyRepel: { enabled: false, pending: false, reason: null },
@@ -88,6 +89,7 @@ function makeCheckpoint(
     label: kind === "auto" ? "Periodic" : "Manual",
     filePath: `C:/checkpoints/${id}.state`,
     fileSizeBytes: 400_000,
+    eventSeq: 0,
     createdAtMs,
     isLatest: false,
   };
@@ -469,5 +471,102 @@ describe("AutoCheckpointTracker", () => {
         busy: false,
       }),
     ).toBeNull();
+  });
+
+  it("ignores rewound badges_updated events when resetting AutoCheckpointTracker", () => {
+    const tracker = new AutoCheckpointTracker();
+    tracker.reset([
+      {
+        id: "ev-1",
+        attemptId: "att-1",
+        seq: 1,
+        source: "auto",
+        epoch: 1,
+        frame: 100,
+        observedServerSeq: 0,
+        observedRoomKey: null,
+        createdAtMs: 900_000,
+        payload: {
+          type: "badges_updated",
+          badgeCount: 1,
+          badgesMask: 1,
+          areaKey: null,
+          areaName: null,
+        },
+      },
+      {
+        id: "ev-2",
+        attemptId: "att-1",
+        seq: 2,
+        source: "auto",
+        epoch: 1,
+        frame: 200,
+        observedServerSeq: 0,
+        observedRoomKey: null,
+        createdAtMs: 901_000,
+        payload: {
+          type: "badges_updated",
+          badgeCount: 2,
+          badgesMask: 3,
+          areaKey: null,
+          areaName: null,
+        },
+      },
+      {
+        id: "ev-3",
+        attemptId: "att-1",
+        seq: 3,
+        source: "auto",
+        epoch: null,
+        frame: null,
+        observedServerSeq: 0,
+        observedRoomKey: null,
+        createdAtMs: 902_000,
+        payload: {
+          type: "timeline_rewound",
+          targetSeq: 1,
+          reason: "unsaved_exit",
+          checkpointId: "cp-1",
+          checkpointLabel: "Badge 1",
+        },
+      },
+    ]);
+
+    const policy = { ...DEFAULT_AUTO_CHECKPOINT_POLICY, intervalMinutes: 0, onMilestones: true };
+    const connectedAtMs = 1_000_000;
+    const t0 = connectedAtMs + 20_000;
+    tracker.observeAppendedEvents(
+      [
+        {
+          id: "ev-4",
+          attemptId: "att-1",
+          seq: 4,
+          source: "auto",
+          epoch: 2,
+          frame: 500,
+          observedServerSeq: 0,
+          observedRoomKey: null,
+          createdAtMs: t0,
+          payload: {
+            type: "badges_updated",
+            badgeCount: 2,
+            badgesMask: 3,
+            areaKey: null,
+            areaName: null,
+          },
+        },
+      ],
+      policy,
+      t0,
+    );
+    expect(
+      tracker.evaluate({
+        nowMs: t0 + AUTO_CHECKPOINT_MILESTONE_SETTLE_MS + 100,
+        policy,
+        session: makeSession({ connectedAtMs, lastHeartbeatMs: t0 + 2_100, frameCount: 600 }),
+        liveState: makeLiveState({ epoch: 2 }),
+        busy: false,
+      }),
+    ).toEqual({ reason: "badge", label: "Badge 2" });
   });
 });

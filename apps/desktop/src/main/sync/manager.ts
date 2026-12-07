@@ -901,14 +901,48 @@ export class SoulLinkManager {
             return fresh?.appliedServerSeq ?? 0;
           },
           getLocalBindings: async () => {
-            const bindings = await this.#runDb((db) => db.listSyncRoomBindings(room.id));
-            return bindings
-              .filter((b) => b.memberId === room.localMemberId)
-              .map((b) => ({
+            const [outboxBindings, currentBindings, logEntries] = await Promise.all([
+              this.#runDb((db) => db.listLocalSyncOutboxBindings(room.id, room.localMemberId)),
+              this.#runDb((db) => db.listSyncRoomBindings(room.id)),
+              this.#runDb((db) => db.listSyncRoomLog(room.id)),
+            ]);
+            const byKey = new Map<
+              string,
+              {
+                readonly runNumber: number;
+                readonly attemptId: string;
+                readonly ackedClientSeq: number;
+              }
+            >();
+            for (const b of outboxBindings) {
+              byKey.set(`${b.runNumber}:${b.attemptId}`, b);
+            }
+            for (const b of currentBindings) {
+              if (b.memberId !== room.localMemberId) continue;
+              const key = `${b.runNumber}:${b.attemptId}`;
+              const prevEntry = byKey.get(key);
+              byKey.set(key, {
                 runNumber: b.runNumber,
                 attemptId: b.attemptId,
-                ackedClientSeq: b.ackedClientSeq,
-              }));
+                ackedClientSeq: Math.max(prevEntry?.ackedClientSeq ?? 0, b.ackedClientSeq),
+              });
+            }
+            for (const entry of logEntries) {
+              if (
+                entry.payload.kind === "member_binding" &&
+                entry.payload.memberId === room.localMemberId
+              ) {
+                const key = `${entry.payload.runNumber}:${entry.payload.attemptId}`;
+                if (!byKey.has(key)) {
+                  byKey.set(key, {
+                    runNumber: entry.payload.runNumber,
+                    attemptId: entry.payload.attemptId,
+                    ackedClientSeq: 0,
+                  });
+                }
+              }
+            }
+            return [...byKey.values()];
           },
           readAttemptEventsAfterSeq: (attemptId, afterSeq, limit) =>
             this.#runDb((db) => db.listAttemptEventsAfterSeq(attemptId, afterSeq, limit)),
@@ -1234,6 +1268,14 @@ export class SoulLinkManager {
     for (const b of bindings) {
       if (b.memberId === room.localMemberId) {
         runtime.localBoundAttemptIds.add(b.attemptId);
+      }
+    }
+    for (const entry of logEntries) {
+      if (
+        entry.payload.kind === "member_binding" &&
+        entry.payload.memberId === room.localMemberId
+      ) {
+        runtime.localBoundAttemptIds.add(entry.payload.attemptId);
       }
     }
 

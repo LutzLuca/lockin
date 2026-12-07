@@ -94,12 +94,14 @@ export type CheckpointReason = Schema.Schema.Type<typeof CheckpointReasonSchema>
 export const RestoreCheckpointInputSchema = Schema.Struct({
   attemptId: NonEmptyStringSchema,
   checkpointId: NonEmptyStringSchema,
+  confirmWipeRollback: Schema.optionalKey(Schema.Boolean),
 });
 export type RestoreCheckpointInput = Schema.Schema.Type<typeof RestoreCheckpointInputSchema>;
 
 export const DeleteCheckpointInputSchema = Schema.Struct({
   attemptId: NonEmptyStringSchema,
   checkpointId: NonEmptyStringSchema,
+  confirmWipeRollback: Schema.optionalKey(Schema.Boolean),
 });
 export type DeleteCheckpointInput = Schema.Schema.Type<typeof DeleteCheckpointInputSchema>;
 
@@ -111,8 +113,11 @@ export interface AttemptCheckpointRecord {
   readonly label: string | null;
   readonly filePath: string;
   readonly fileSizeBytes: number;
+  readonly eventSeq: number;
   readonly createdAtMs: number;
   readonly isLatest: boolean;
+  readonly rewindsPastWipe?: boolean;
+  readonly deleteRewindsPastWipe?: boolean;
 }
 
 export const ToolSettingsSchema = Schema.Struct({
@@ -486,6 +491,7 @@ export interface AttemptRecord {
   readonly randomizerSeed: string | null;
   readonly latestCheckpointPath: string | null;
   readonly latestCheckpointAtMs: number | null;
+  readonly latestCheckpointEventSeq: number;
   readonly initialRules: RunRules;
   readonly summary?: AttemptSummaryStats;
   readonly createdAtMs: number;
@@ -541,6 +547,16 @@ export interface SteadyRepelStatus {
   readonly reason: string | null;
 }
 
+export interface AttemptRewindNotice {
+  readonly id: string;
+  readonly attemptId: string;
+  readonly reason: TimelineRewindReason;
+  readonly targetSeq: number;
+  readonly discardedEventCount: number;
+  readonly checkpointLabel: string | null;
+  readonly atMs: number;
+}
+
 export interface LiveSessionStatus {
   readonly state: SessionState;
   readonly challengeId: string | null;
@@ -555,6 +571,7 @@ export interface LiveSessionStatus {
   readonly lastCheckpointAtMs: number | null;
   readonly lastCheckpointKind: CheckpointKind | null;
   readonly lastCheckpointLabel: string | null;
+  readonly lastRewind: AttemptRewindNotice | null;
   readonly restoreFailed: boolean;
   readonly errorMessage: string | null;
   readonly steadyRepel: SteadyRepelStatus;
@@ -895,6 +912,22 @@ export const ApplyPlayerCorrectionInputSchema = Schema.Struct({
   payload: PlayerCorrectionPayloadSchema,
 });
 
+export const TimelineRewindReasonSchema = Schema.Literals([
+  "checkpoint_restore",
+  "unsaved_exit",
+  "launch_reconcile",
+]);
+export type TimelineRewindReason = Schema.Schema.Type<typeof TimelineRewindReasonSchema>;
+
+export const TimelineRewoundPayloadSchema = Schema.Struct({
+  type: Schema.Literal("timeline_rewound"),
+  targetSeq: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  reason: TimelineRewindReasonSchema,
+  checkpointId: Schema.NullOr(Schema.String),
+  checkpointLabel: Schema.NullOr(Schema.String),
+});
+export type TimelineRewoundPayload = Schema.Schema.Type<typeof TimelineRewoundPayloadSchema>;
+
 export const AttemptEventPayloadSchema = Schema.Union([
   ChallengeStartedPayloadSchema,
   PokemonObtainedPayloadSchema,
@@ -905,6 +938,7 @@ export const AttemptEventPayloadSchema = Schema.Union([
   E4ItemUsedPayloadSchema,
   BadgesUpdatedPayloadSchema,
   PlayerCorrectionPayloadSchema,
+  TimelineRewoundPayloadSchema,
 ]);
 export type AttemptEventPayload = Schema.Schema.Type<typeof AttemptEventPayloadSchema>;
 

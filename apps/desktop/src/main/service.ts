@@ -5,17 +5,23 @@ import { SqliteClient } from "@effect/sql-sqlite-node";
 import {
   DEFAULT_RUN_RULES,
   MAX_PRESET_DECODED_BYTES,
+  resolveAttemptTimeline,
+  resolveAttemptTimelineAtSeq,
+  resolveEffectiveAttemptEvents,
   resolveLiveLevelCapView,
   type ApplyBagEditsInput,
   type ApplySoulLinkOverrideInput,
   type AttemptCheckpointRecord,
   type AttemptEventRecord,
   type AttemptRecord,
+  type AttemptRewindNotice,
   type AttemptStatus,
   type AttemptTrackerView,
   type ChallengeWithAttempts,
+  type CheckpointKind,
   type CreateChallengeInput,
   type CreateSyncRoomInput,
+  type DebugPokemonRecord,
   type EditPartyPokemonInput,
   type GameSystem,
   type JoinSyncRoomInput,
@@ -26,6 +32,7 @@ import {
   type LiveLevelCapView,
   type LivePokemonEditorState,
   type LiveSessionStatus,
+  type MemoryProfileId,
   type PlayerCorrectionPayload,
   type PromoteSyncRoomInput,
   type RomIdentity,
@@ -40,6 +47,7 @@ import {
   type SpawnPokemonInput,
   type SpawnPokemonResult,
   type SteadyRepelStatus,
+  type TimelineRewindReason,
   type ToolSettings,
   type ToolStatus,
   type UndoPokemonEditResult,
@@ -50,7 +58,14 @@ import {
 } from "@lockin/domain";
 import { Effect, Layer, ManagedRuntime } from "effect";
 import { AutoBattleStyleController } from "./battle-style-auto.ts";
-import { BizHawkSession, createIdleSessionStatus } from "./bizhawk.ts";
+import {
+  BizHawkSession,
+  createIdleSessionStatus,
+  type BizHawkLaunchOptions,
+  type BizHawkPcBoxesDelta,
+  type BizHawkRamSnapshot,
+  type CheckpointSaveOptions,
+} from "./bizhawk.ts";
 import {
   AutoCheckpointTracker,
   DEFAULT_AUTO_CHECKPOINT_POLICY,
@@ -84,7 +99,11 @@ import {
   scanRomFolderToLibrary,
   type RomLibraryStore,
 } from "./rom-library.ts";
-import { applySafeRegionEdit, type SafeRamRegionReadResult } from "./safe-ram.ts";
+import {
+  applySafeRegionEdit,
+  type SafeRamRegionClient,
+  type SafeRamRegionReadResult,
+} from "./safe-ram.ts";
 import { SoulLinkManager } from "./sync/manager.ts";
 import { LiveObservationDetector, type DetectedEvent } from "./tracker/detector.ts";
 import {
@@ -111,8 +130,32 @@ function liveGameStateFingerprint(state: LiveGameState | null): string {
   });
 }
 
+export interface BizHawkSessionLike extends SafeRamRegionClient {
+  readonly status: LiveSessionStatus;
+  start(): Promise<void>;
+  close(saveBeforeClose?: boolean): Promise<void>;
+  saveCheckpoint(options?: CheckpointSaveOptions): Promise<string>;
+  loadCheckpoint(
+    checkpointPath: string,
+    metadata?: {
+      readonly kind?: CheckpointKind | null;
+      readonly label?: string | null;
+      readonly createdAtMs?: number | null;
+      readonly onLoadedSync?: () => void;
+    },
+  ): Promise<{ readonly frame: number; readonly atMs: number }>;
+  setSteadyRepel(enabled: boolean): Promise<SteadyRepelStatus>;
+  isCheckpointBusy(): boolean;
+  requestResync(): void;
+}
+
+export interface LockinServiceOptions {
+  readonly createBizHawkSession?: (options: BizHawkLaunchOptions) => BizHawkSessionLike;
+}
+
 export class LockinService {
   readonly #dataDir: string;
+  readonly #createBizHawkSession: (options: BizHawkLaunchOptions) => BizHawkSessionLike;
   readonly #runtime: ManagedRuntime.ManagedRuntime<LockinDb, never>;
   readonly #listeners = new Set<(status: LiveSessionStatus) => void>();
   readonly #gameStateListeners = new Set<(state: LiveGameState | null) => void>();
@@ -120,13 +163,17 @@ export class LockinService {
   readonly #eventListeners = new Set<
     (attemptId: string, appended: readonly AttemptEventRecord[]) => void
   >();
-  #activeSession: BizHawkSession | null = null;
+  #activeSession: BizHawkSessionLike | null = null;
   #activeAttemptId: string | null = null;
   #activeDetector: LiveObservationDetector | null = null;
   #activeRomProfile: GameRomProfile | null = null;
   #activeEvents: AttemptEventRecord[] = [];
+  #activeEffectiveEvents: AttemptEventRecord[] = [];
+  #activeEffectiveTipSeq = 0;
   #sessionReserved = false;
+  #launchingAttemptId: string | null = null;
   #lastStatus: LiveSessionStatus = createIdleSessionStatus();
+  #lastRewind: AttemptRewindNotice | null = null;
   #lastGameState: LiveGameState | null = null;
   #lastGameStateFingerprint = "null";
   #lastTrackerView: AttemptTrackerView | null = null;
@@ -136,6 +183,15 @@ export class LockinService {
   #ramOpActiveCount = 0;
   #checkpointOpChain: Promise<void> = Promise.resolve();
   #checkpointOpActiveCount = 0;
+  readonly #pendingCheckpointSaves = new Set<Promise<void>>();
+  #liveRestoreBuffering = false;
+  #liveTimelineDesynced = false;
+  #bufferedPostRestoreMessages: (
+    | { readonly kind: "ram"; readonly snapshot: BizHawkRamSnapshot }
+    | { readonly kind: "pc"; readonly delta: BizHawkPcBoxesDelta }
+  )[] = [];
+  #activeRamSnapshotHandler: ((snapshot: BizHawkRamSnapshot) => void) | null = null;
+  #activePcBoxesDeltaHandler: ((delta: BizHawkPcBoxesDelta) => void) | null = null;
   #autoCheckpointPolicy: AutoCheckpointPolicy = DEFAULT_AUTO_CHECKPOINT_POLICY;
   readonly #autoCheckpointTracker = new AutoCheckpointTracker();
   #autoCheckpointTimer: NodeJS.Timeout | null = null;
@@ -155,8 +211,10 @@ export class LockinService {
   #battleEntryKey: string | null = null;
   #battleEntryLevels: ReadonlyMap<string, number> | null = null;
 
-  constructor(dataDir: string) {
+  constructor(dataDir: string, options?: LockinServiceOptions) {
     this.#dataDir = dataDir;
+    this.#createBizHawkSession =
+      options?.createBizHawkSession ?? ((launchOpts) => new BizHawkSession(launchOpts));
     const dbPath = join(dataDir, "lockin.sqlite");
     const dbLayer = LockinDb.layer.pipe(
       Layer.provide(SqliteClient.layer({ filename: dbPath })),
@@ -268,7 +326,377 @@ export class LockinService {
     await this.#runDb((db) => db.initSchema);
     const settings = await this.getSettings();
     this.#autoCheckpointPolicy = resolveAutoCheckpointPolicy(settings);
+    await this.#reconcileAllAttemptsOnStartup();
     await this.#soulLink.init();
+  }
+
+  #emitSessionStatus(status: LiveSessionStatus): void {
+    this.#lastStatus = {
+      ...status,
+      lastRewind: this.#lastRewind,
+    };
+    for (const listener of this.#listeners) {
+      listener(this.#lastStatus);
+    }
+  }
+
+  #recordRewindNotice(notice: AttemptRewindNotice): void {
+    this.#lastRewind = notice;
+    this.#emitSessionStatus(this.#lastStatus);
+  }
+
+  #setActiveEvents(
+    allEvents: readonly AttemptEventRecord[],
+    precomputedEffective?: readonly AttemptEventRecord[],
+  ): void {
+    this.#activeEvents = [...allEvents];
+    const effective = precomputedEffective
+      ? [...precomputedEffective]
+      : [...resolveEffectiveAttemptEvents(allEvents)];
+    this.#activeEffectiveEvents = effective;
+    this.#activeEffectiveTipSeq = effective.at(-1)?.seq ?? 0;
+  }
+
+  #appendActiveEvents(rows: readonly AttemptEventRecord[]): void {
+    if (rows.length === 0) return;
+    this.#activeEvents.push(...rows);
+    let hasRewind = false;
+    for (const row of rows) {
+      if (row.payload.type === "timeline_rewound") {
+        hasRewind = true;
+        break;
+      }
+    }
+    if (hasRewind) {
+      const resolved = resolveAttemptTimeline(this.#activeEvents);
+      this.#activeEffectiveEvents = [...resolved.effectiveEvents];
+      this.#activeEffectiveTipSeq = resolved.activeTipSeq;
+    } else {
+      this.#activeEffectiveEvents.push(...rows);
+      this.#activeEffectiveTipSeq = rows.at(-1)?.seq ?? this.#activeEffectiveTipSeq;
+    }
+  }
+
+  #registerPendingCheckpointSave(finalizePromise: Promise<void>): void {
+    const tracked = finalizePromise.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.#pendingCheckpointSaves.add(tracked);
+    void tracked.finally(() => {
+      this.#pendingCheckpointSaves.delete(tracked);
+    });
+  }
+
+  async #drainPendingCheckpointSaves(): Promise<void> {
+    if (this.#pendingCheckpointSaves.size === 0) return;
+    await Promise.allSettled(this.#pendingCheckpointSaves);
+    if (this.#pendingCheckpointSaves.size > 0) {
+      await this.#drainPendingCheckpointSaves();
+    }
+  }
+
+  async #clearUncheckpointedSaveRam(attemptDir: string): Promise<void> {
+    await rm(join(attemptDir, "saves"), { recursive: true, force: true }).catch(() => undefined);
+  }
+
+  async #resolveValidCheckpointForAttempt(attempt: AttemptRecord): Promise<{
+    readonly checkpointPath: string | null;
+    readonly checkpointAtMs: number | null;
+    readonly checkpointId: string | null;
+    readonly checkpointLabel: string | null;
+    readonly eventSeq: number;
+    readonly needsLatestRepair: boolean;
+  }> {
+    if (attempt.latestCheckpointPath) {
+      const currentInfo = await stat(attempt.latestCheckpointPath).catch(() => null);
+      const checkpoints = await this.#runDb((db) => db.listAttemptCheckpoints(attempt.id));
+      if (currentInfo?.isFile() && currentInfo.size > 0) {
+        const matched = checkpoints.find((cp) => cp.filePath === attempt.latestCheckpointPath);
+        return {
+          checkpointPath: attempt.latestCheckpointPath,
+          checkpointAtMs: attempt.latestCheckpointAtMs,
+          checkpointId: matched?.id ?? null,
+          checkpointLabel: matched?.label ?? null,
+          eventSeq: attempt.latestCheckpointEventSeq,
+          needsLatestRepair: false,
+        };
+      }
+      const stats = await Promise.all(checkpoints.map((cp) => stat(cp.filePath).catch(() => null)));
+      for (let i = 0; i < checkpoints.length; i += 1) {
+        const cp = checkpoints[i];
+        const info = stats[i];
+        if (cp && info?.isFile() && info.size > 0) {
+          return {
+            checkpointPath: cp.filePath,
+            checkpointAtMs: cp.createdAtMs,
+            checkpointId: cp.id,
+            checkpointLabel: cp.label,
+            eventSeq: cp.eventSeq,
+            needsLatestRepair: true,
+          };
+        }
+      }
+      return {
+        checkpointPath: null,
+        checkpointAtMs: null,
+        checkpointId: null,
+        checkpointLabel: null,
+        eventSeq: 0,
+        needsLatestRepair: true,
+      };
+    }
+    return {
+      checkpointPath: null,
+      checkpointAtMs: null,
+      checkpointId: null,
+      checkpointLabel: null,
+      eventSeq: attempt.latestCheckpointEventSeq,
+      needsLatestRepair: false,
+    };
+  }
+
+  #resolveRulesForWipeCheck(attemptId: string, initialRules: RunRules): RunRules {
+    const roomRules = this.#soulLink.getEffectiveRulesForAttempt(attemptId);
+    if (roomRules.boundToRoom && roomRules.rules) {
+      return roomRules.rules;
+    }
+    return initialRules;
+  }
+
+  #wouldTargetSeqRewindPastEnforcedWipe(
+    attemptId: string,
+    initialRules: RunRules,
+    allEvents: readonly AttemptEventRecord[],
+    targetEventSeq: number,
+  ): boolean {
+    const rules = this.#resolveRulesForWipeCheck(attemptId, initialRules);
+    const currentEffective = resolveEffectiveAttemptEvents(allEvents);
+    const currentEnforcedWipeIds = new Set(
+      projectAttemptState(attemptId, currentEffective, { rules })
+        .wipes.filter((w) => w.enforced)
+        .map((w) => w.eventId),
+    );
+    if (currentEnforcedWipeIds.size === 0) return false;
+    const targetEvents = resolveAttemptTimelineAtSeq(allEvents, targetEventSeq).effectiveEvents;
+    const targetEnforcedWipeIds = new Set(
+      projectAttemptState(attemptId, targetEvents, { rules })
+        .wipes.filter((w) => w.enforced)
+        .map((w) => w.eventId),
+    );
+    for (const wipeId of currentEnforcedWipeIds) {
+      if (!targetEnforcedWipeIds.has(wipeId)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  async #reconcileAllAttemptsOnStartup(): Promise<void> {
+    const [challenges, allEvents] = await Promise.all([
+      this.#runDb((db) => db.listChallengesWithAttempts),
+      this.#runDb((db) => db.listAllAttemptEvents()),
+    ]);
+    const eventsByAttempt = new Map<string, AttemptEventRecord[]>();
+    for (const ev of allEvents) {
+      const list = eventsByAttempt.get(ev.attemptId);
+      if (list) {
+        list.push(ev);
+      } else {
+        eventsByAttempt.set(ev.attemptId, [ev]);
+      }
+    }
+    const attemptsToCheck: AttemptRecord[] = [];
+    for (const ch of challenges) {
+      for (const att of ch.attempts) {
+        attemptsToCheck.push(att);
+      }
+    }
+    await attemptsToCheck.reduce(
+      (chain, att) =>
+        chain.then(async () => {
+          const events = eventsByAttempt.get(att.id) ?? [];
+          const validCheckpoint = await this.#resolveValidCheckpointForAttempt(att);
+          const currentTip = resolveAttemptTimeline(events).activeTipSeq;
+          const targetTip = resolveAttemptTimelineAtSeq(
+            events,
+            validCheckpoint.eventSeq,
+          ).activeTipSeq;
+          if (!validCheckpoint.needsLatestRepair && currentTip === targetTip) {
+            return;
+          }
+          await this.#reconcileAttemptInDb({
+            attemptId: att.id,
+            reason: "launch_reconcile",
+            targetEventSeq: validCheckpoint.eventSeq,
+            checkpointId: validCheckpoint.checkpointId,
+            checkpointLabel: validCheckpoint.checkpointLabel,
+            ...(validCheckpoint.needsLatestRepair
+              ? {
+                  updateLatestCheckpoint: {
+                    checkpointPath: validCheckpoint.checkpointPath,
+                    checkpointAtMs: validCheckpoint.checkpointAtMs,
+                  },
+                }
+              : {}),
+            emitRewindNotice: false,
+          });
+          if (validCheckpoint.checkpointPath === null) {
+            await this.#clearUncheckpointedSaveRam(att.attemptDir);
+          }
+        }),
+      Promise.resolve(),
+    );
+  }
+
+  async #reconcileAttemptInDb(params: {
+    readonly attemptId: string;
+    readonly reason: TimelineRewindReason;
+    readonly targetEventSeq?: number;
+    readonly resolveTargetFromCheckpointId?: string;
+    readonly checkpointId?: string | null;
+    readonly checkpointLabel?: string | null;
+    readonly updateLatestCheckpoint?: {
+      readonly checkpointPath: string | null;
+      readonly checkpointAtMs: number | null;
+    };
+    readonly emitRewindNotice?: boolean;
+  }): Promise<{
+    readonly rewoundEvent: AttemptEventRecord | null;
+    readonly effectiveEvents: readonly AttemptEventRecord[];
+    readonly allEvents: readonly AttemptEventRecord[];
+    readonly targetSeq: number;
+    readonly discardedEventCount: number;
+  } | null> {
+    const attempt = await this.#runDb((db) => db.getAttemptById(params.attemptId));
+    if (!attempt) return null;
+
+    let targetEventSeq = params.targetEventSeq;
+    let checkpointId = params.checkpointId;
+    let checkpointLabel = params.checkpointLabel;
+    let updateLatestCheckpoint = params.updateLatestCheckpoint;
+    let resolvedCheckpointPath: string | null = attempt.latestCheckpointPath;
+
+    if (params.resolveTargetFromCheckpointId) {
+      targetEventSeq = targetEventSeq ?? 0;
+      checkpointId = checkpointId ?? params.resolveTargetFromCheckpointId;
+      checkpointLabel = checkpointLabel ?? null;
+      resolvedCheckpointPath =
+        updateLatestCheckpoint?.checkpointPath ?? attempt.latestCheckpointPath;
+    } else if (
+      targetEventSeq === undefined ||
+      checkpointId === undefined ||
+      checkpointLabel === undefined
+    ) {
+      const valid = await this.#resolveValidCheckpointForAttempt(attempt);
+      targetEventSeq = targetEventSeq ?? valid.eventSeq;
+      checkpointId = checkpointId ?? valid.checkpointId;
+      checkpointLabel = checkpointLabel ?? valid.checkpointLabel;
+      resolvedCheckpointPath = valid.checkpointPath;
+      if (valid.needsLatestRepair && !updateLatestCheckpoint) {
+        updateLatestCheckpoint = {
+          checkpointPath: valid.checkpointPath,
+          checkpointAtMs: valid.checkpointAtMs,
+        };
+      }
+    } else if (updateLatestCheckpoint) {
+      resolvedCheckpointPath = updateLatestCheckpoint.checkpointPath;
+    }
+
+    const observation = this.#soulLink.getObservationCursorForAttempt(params.attemptId);
+    const nowMs = Date.now();
+    const result = await this.#runDb((db) =>
+      db.rewindAttemptToCheckpoint({
+        attemptId: params.attemptId,
+        reason: params.reason,
+        checkpointId,
+        checkpointLabel,
+        targetEventSeq,
+        ...(params.resolveTargetFromCheckpointId
+          ? { resolveTargetFromCheckpointId: params.resolveTargetFromCheckpointId }
+          : {}),
+        ...(updateLatestCheckpoint ? { updateLatestCheckpoint } : {}),
+        observedServerSeq: observation.observedServerSeq,
+        observedRoomKey: observation.observedRoomKey,
+        eventId: randomUUID(),
+        createdAtMs: nowMs,
+      }),
+    );
+
+    if (result.rewoundEvent && resolvedCheckpointPath === null) {
+      await this.#clearUncheckpointedSaveRam(attempt.attemptDir);
+    }
+
+    if (result.rewoundEvent) {
+      this.#soulLink.notifyLocalEventsAppended(params.attemptId);
+      for (const listener of this.#eventListeners) {
+        listener(params.attemptId, [result.rewoundEvent]);
+      }
+      if (params.emitRewindNotice !== false) {
+        this.#recordRewindNotice({
+          id: result.rewoundEvent.id,
+          attemptId: params.attemptId,
+          reason: params.reason,
+          targetSeq: result.targetSeq,
+          discardedEventCount: result.discardedEventCount,
+          checkpointLabel,
+          atMs: result.rewoundEvent.createdAtMs,
+        });
+      }
+    }
+
+    return result;
+  }
+
+  #enqueueUnsavedExitReconcile(attemptId: string): void {
+    const reconcilePromise = this.#eventWriteChain
+      .catch(() => undefined)
+      .then(async () => {
+        await this.#drainPendingCheckpointSaves();
+        if (this.#activeAttemptId === attemptId) return;
+        await this.#reconcileAttemptInDb({
+          attemptId,
+          reason: "unsaved_exit",
+        });
+      })
+      .catch(() => undefined);
+    this.#eventWriteChain = reconcilePromise;
+  }
+
+  async #buildDetectorForAttempt(params: {
+    readonly attemptId: string;
+    readonly challengeId: string;
+    readonly memoryProfile: MemoryProfileId | null;
+    readonly romProfile: GameRomProfile | null;
+    readonly effectiveEvents: readonly AttemptEventRecord[];
+    readonly savedDebugPokemon: readonly DebugPokemonRecord[];
+  }): Promise<LiveObservationDetector> {
+    const sharedCtx = this.#soulLink.getSharedDupesContextForAttempt(params.attemptId);
+    const profileId = params.romProfile?.profileId ?? params.memoryProfile;
+    const projectedForAttempt =
+      this.#soulLink.getProjectedTrackerForAttempt(params.attemptId) ??
+      (await this.#soulLink.projectOfflineAttemptTracker(
+        params.attemptId,
+        params.challengeId,
+        (areaKey) => resolveProfileAreaName(params.romProfile, areaKey),
+        buildProfileKnownAreas(params.romProfile),
+        (locId) => isTrackableLocationId(locId, profileId),
+        getAreaKeyNamespace(profileId),
+      ));
+    const initialSuppressedSlots = projectedForAttempt
+      ? projectedForAttempt.areaSlots
+          .filter((slot) => slot.status === "caught")
+          .map((slot) => ({
+            areaKindKey: `${slot.areaKey}:${slot.encounterKind}`,
+            primaryPokemonId: slot.primaryPokemonId,
+          }))
+      : undefined;
+    return new LiveObservationDetector(params.effectiveEvents, undefined, {
+      externalExcludedFamilies: sharedCtx.externalExcludedFamilies,
+      disableGrindingSuppression: sharedCtx.boundToSharedDupesRoom,
+      debugIgnoredPokemon: params.savedDebugPokemon,
+      ...(initialSuppressedSlots !== undefined ? { initialSuppressedSlots } : {}),
+    });
   }
 
   #startAutoCheckpointTimer(): void {
@@ -295,6 +723,13 @@ export class LockinService {
     this.#activeDetector = null;
     this.#activeRomProfile = null;
     this.#activeEvents = [];
+    this.#activeEffectiveEvents = [];
+    this.#activeEffectiveTipSeq = 0;
+    this.#liveRestoreBuffering = false;
+    this.#liveTimelineDesynced = false;
+    this.#bufferedPostRestoreMessages = [];
+    this.#activeRamSnapshotHandler = null;
+    this.#activePcBoxesDeltaHandler = null;
     this.#starterCandyGrantedInSession.clear();
     this.#starterCandyFailedAttempts.clear();
     this.#autoBattleStyle.onSessionEnded();
@@ -304,6 +739,14 @@ export class LockinService {
     this.#sessionReserved = false;
     this.#publishGameState(null);
     this.#publishTrackerView(null);
+  }
+
+  #cleanupFailedLaunch(session: BizHawkSessionLike | null): void {
+    if (session !== null && this.#activeSession === session) {
+      this.#resetActiveSessionState();
+    } else {
+      this.#sessionReserved = false;
+    }
   }
 
   #resolveEffectiveRulesForActiveAttempt(attemptId: string): {
@@ -316,22 +759,33 @@ export class LockinService {
     }
     return {
       source: "local",
-      rules: resolveLocalEffectiveRules(this.#activeAttemptInitialRules, this.#activeEvents),
+      rules: resolveLocalEffectiveRules(
+        this.#activeAttemptInitialRules,
+        this.#activeEffectiveEvents,
+      ),
     };
   }
 
   async dispose(): Promise<void> {
     this.#stopAutoCheckpointTimer();
-    this.#soulLink.dispose();
     const session = this.#activeSession;
+    const attemptId = this.#activeAttemptId;
     if (session) {
       await session.close(false).catch(() => undefined);
       if (this.#activeSession === session) {
-        this.#activeSession = null;
+        this.#resetActiveSessionState();
+        if (attemptId) {
+          this.#enqueueUnsavedExitReconcile(attemptId);
+        }
       }
     }
     this.#sessionReserved = false;
+    this.#launchingAttemptId = null;
+    await this.#checkpointOpChain.catch(() => undefined);
+    await this.#drainPendingCheckpointSaves();
     await this.#eventWriteChain.catch(() => undefined);
+    await this.#drainPendingCheckpointSaves();
+    this.#soulLink.dispose();
     await this.#runtime.dispose();
   }
 
@@ -465,7 +919,7 @@ export class LockinService {
     }
     const profile = this.#activeRomProfile;
     const view: AttemptTrackerView = {
-      ...projectAttemptState(this.#activeAttemptId, this.#activeEvents, {
+      ...projectAttemptState(this.#activeAttemptId, this.#activeEffectiveEvents, {
         rules: this.#activeAttemptInitialRules,
         liveState: this.#lastGameState,
         debugIgnoredInstanceKeys: this.#pokemonEditor.debugIgnoredInstanceKeys,
@@ -533,7 +987,7 @@ export class LockinService {
     if (this.#activeAttemptId === attemptId) {
       return (
         this.#recomputeActiveTrackerView() ??
-        projectAttemptState(attemptId, this.#activeEvents, {
+        projectAttemptState(attemptId, this.#activeEffectiveEvents, {
           rules: this.#activeAttemptInitialRules,
           liveState: this.#lastGameState,
           debugIgnoredInstanceKeys: this.#pokemonEditor.debugIgnoredInstanceKeys,
@@ -602,30 +1056,38 @@ export class LockinService {
     attemptId: string,
     payload: PlayerCorrectionPayload,
   ): Promise<AttemptEventRecord> {
+    // Capture session membership synchronously when the correction is submitted so a subsequent
+    // Alt+F4 before the queued write runs never reclassifies an in-session correction as offline.
+    const isLiveAtSubmission =
+      this.#activeAttemptId === attemptId || this.#launchingAttemptId === attemptId;
     const observation = this.#soulLink.getObservationCursorForAttempt(attemptId);
     const resultPromise = this.#eventWriteChain
       .catch(() => undefined)
       .then(async () => {
         const rows = await this.#runDb((db) =>
-          db.appendAttemptEvents(attemptId, [
-            {
-              id: randomUUID(),
-              source: "player",
-              epoch: null,
-              frame: null,
-              observedServerSeq: observation.observedServerSeq,
-              observedRoomKey: observation.observedRoomKey,
-              createdAtMs: Date.now(),
-              payload,
-            },
-          ]),
+          db.appendAttemptEvents(
+            attemptId,
+            [
+              {
+                id: randomUUID(),
+                source: "player",
+                epoch: null,
+                frame: null,
+                observedServerSeq: observation.observedServerSeq,
+                observedRoomKey: observation.observedRoomKey,
+                createdAtMs: Date.now(),
+                payload,
+              },
+            ],
+            { syncCheckpointAnchor: !isLiveAtSubmission },
+          ),
         );
         const inserted = rows[0];
         if (!inserted) {
           throw new Error("Failed to persist player correction event.");
         }
         if (this.#activeAttemptId === attemptId) {
-          this.#activeEvents.push(inserted);
+          this.#appendActiveEvents([inserted]);
           if (this.#activeDetector) {
             this.#activeDetector.applyPlayerCorrection(payload);
           }
@@ -679,7 +1141,7 @@ export class LockinService {
         );
         if (rows.length > 0) {
           if (this.#activeAttemptId === attemptId) {
-            this.#activeEvents.push(...rows);
+            this.#appendActiveEvents(rows);
             this.#recomputeActiveTrackerView();
             this.#autoCheckpointTracker.observeAppendedEvents(
               rows,
@@ -1032,6 +1494,7 @@ export class LockinService {
   }
 
   async listChallenges(): Promise<readonly ChallengeWithAttempts[]> {
+    await this.#eventWriteChain.catch(() => undefined);
     const [challenges, allEvents] = await Promise.all([
       this.#runDb((db) => db.listChallengesWithAttempts),
       this.#runDb((db) => db.listAllAttemptEvents()),
@@ -1318,22 +1781,27 @@ export class LockinService {
       throw new Error("An emulator session is already running. Close it before launching another.");
     }
     this.#sessionReserved = true;
+    this.#launchingAttemptId = attemptId;
 
-    let session: BizHawkSession | null = null;
+    let session: BizHawkSessionLike | null = null;
     try {
+      await this.#checkpointOpChain.catch(() => undefined);
+      await this.#drainPendingCheckpointSaves();
+      await this.#eventWriteChain.catch(() => undefined);
       const settings = await this.getSettings();
       this.#autoCheckpointPolicy = resolveAutoCheckpointPolicy(settings);
       if (!settings.bizhawkPath) {
         throw new Error("BizHawk (EmuHawk.exe) path is not configured in Tool Setup.");
       }
-      const attempt = await this.#runDb((db) => db.getAttemptById(attemptId));
-      if (!attempt) {
+      const bizhawkExePath = settings.bizhawkPath;
+      const initialAttempt = await this.#runDb((db) => db.getAttemptById(attemptId));
+      if (!initialAttempt) {
         throw new Error(`Attempt not found: ${attemptId}`);
       }
 
       const [romHeader, savedSteadyRepel] = await Promise.all([
-        this.#runtime.runPromise(inspectRomHeader(attempt.romPath)).catch(() => null),
-        this.#runDb((db) => db.getAttemptSteadyRepel(attempt.id)),
+        this.#runtime.runPromise(inspectRomHeader(initialAttempt.romPath)).catch(() => null),
+        this.#runDb((db) => db.getAttemptSteadyRepel(initialAttempt.id)),
       ]);
       const memoryProfile = detectMemoryProfile(romHeader);
 
@@ -1344,7 +1812,7 @@ export class LockinService {
 
       const loadedProfile = memoryProfile
         ? await this.#runtime
-            .runPromise(loadGameRomProfile(attempt.romPath, memoryProfile))
+            .runPromise(loadGameRomProfile(initialAttempt.romPath, memoryProfile))
             .catch(() => null)
         : null;
       const assembler = memoryProfile
@@ -1357,7 +1825,6 @@ export class LockinService {
             },
           })
         : null;
-      let detector: LiveObservationDetector | null = null;
       let lastResyncAtMs = 0;
       let resyncRetryTimer: NodeJS.Timeout | null = null;
       const clearResyncTimer = () => {
@@ -1387,174 +1854,236 @@ export class LockinService {
         }
       };
 
+      const processRamSnapshot = (snapshot: BizHawkRamSnapshot): void => {
+        if (!assembler || this.#activeSession !== session || this.#liveTimelineDesynced) return;
+        if (snapshot.reason === "restore") {
+          this.#starterCandyGrantedInSession.delete(attemptId);
+          this.#starterCandyFailedAttempts.delete(attemptId);
+          this.#pokemonEditor.onEpochRestored(snapshot.epoch);
+        }
+        const decoded = assembler.applyRamSnapshot(snapshot);
+        if (decoded) {
+          this.#autoCheckpointTracker.observeLiveState(decoded, snapshot.reason === "restore");
+          const fp = liveGameStateFingerprint(decoded);
+          if (
+            snapshot.reason === "heartbeat" &&
+            this.#lastGameState !== null &&
+            fp === this.#lastGameStateFingerprint
+          ) {
+            this.#maybeAutoGrantStarterRareCandies(attemptId, decoded);
+            this.#maybeAutoApplyDefaultBattleStyle(attemptId, decoded);
+            return;
+          }
+          const activeDetector = this.#activeDetector;
+          if (activeDetector) {
+            this.#enqueueDetectedEvents(attemptId, activeDetector.observe(decoded), traceRecorder);
+          }
+          this.#publishGameState(decoded, fp);
+          this.#maybeAutoGrantStarterRareCandies(attemptId, decoded);
+          this.#maybeAutoApplyDefaultBattleStyle(attemptId, decoded);
+        }
+      };
+
+      const processPcBoxesDelta = (delta: BizHawkPcBoxesDelta): void => {
+        if (!assembler || this.#activeSession !== session || this.#liveTimelineDesynced) return;
+        const result = assembler.applyPcBoxesDelta(delta);
+        if (result.needsResync) {
+          schedulePcResync();
+        } else {
+          clearResyncTimer();
+        }
+        if (result.state) {
+          const activeDetector = this.#activeDetector;
+          if (activeDetector) {
+            this.#enqueueDetectedEvents(
+              attemptId,
+              activeDetector.observe(result.state),
+              traceRecorder,
+            );
+          }
+          this.#publishGameState(result.state);
+        }
+      };
+
       this.#publishGameState(null);
 
-      session = new BizHawkSession({
-        bizhawkExePath: settings.bizhawkPath,
-        dataDir: this.#dataDir,
-        challengeId: attempt.challengeId,
-        attemptId: attempt.id,
-        attemptDir: attempt.attemptDir,
-        romPath: attempt.romPath,
-        restoreCheckpointPath: attempt.latestCheckpointPath,
-        memoryProfile,
-        initialSteadyRepelMode: savedSteadyRepel,
-        headlessMute,
-        onStatusChange: (status) => {
-          if (this.#activeSession !== session) return;
-          const prevStatusState = this.#lastStatus.state;
-          this.#lastStatus = status;
-          if (status.state === "idle" || status.state === "error") {
-            clearResyncTimer();
-            traceRecorder.recordLifecycle("session_closed", { detail: status.state });
-            this.#resetActiveSessionState();
-          } else if (
-            prevStatusState !== status.state &&
-            (prevStatusState === "connected" || status.state === "connected")
-          ) {
-            this.#soulLink.notifyLiveStateUpdated(true);
-          }
-          for (const listener of this.#listeners) {
-            listener(status);
-          }
-        },
-        onCheckpointSaved: async (info) => {
-          await this.#runDb((db) =>
-            db.recordAttemptCheckpoint({
-              id: randomUUID(),
-              attemptId: attempt.id,
-              kind: info.kind,
-              reason: info.reason,
-              label: info.label,
-              filePath: info.checkpointPath,
-              fileSizeBytes: info.sizeBytes,
-              createdAtMs: info.atMs,
-            }),
-          );
-          if (this.#activeSession === session) {
-            this.#autoCheckpointTracker.onCheckpointSaved(info.atMs, info.frame);
-          }
-          if (this.#starterCandyGrantedInSession.has(attempt.id)) {
-            await this.#runDb((db) => db.markStarterRareCandiesGranted(attempt.id, info.atMs));
-            this.#starterCandyPersistedAttempts.add(attempt.id);
-          }
-          await this.#autoBattleStyle.onCheckpointSaved(attempt.id, info.atMs);
-          if (session) {
-            const { enabled, pending } = session.status.steadyRepel;
-            const persistedMode = enabled ? "on" : pending ? "pending_clear" : "off";
-            await this.#runDb((db) => db.setAttemptSteadyRepel(attempt.id, persistedMode));
-          }
-          if (info.kind === "auto") {
-            await this.#pruneAutoCheckpoints(attempt.id, info.checkpointPath);
-          }
-        },
-        onRamSnapshot: (snapshot) => {
-          if (!assembler || this.#activeSession !== session) return;
-          if (snapshot.reason === "restore") {
-            this.#starterCandyGrantedInSession.delete(attempt.id);
-            this.#starterCandyFailedAttempts.delete(attempt.id);
-            this.#pokemonEditor.onEpochRestored(snapshot.epoch);
-          }
-          const decoded = assembler.applyRamSnapshot(snapshot);
-          if (decoded) {
-            this.#autoCheckpointTracker.observeLiveState(decoded, snapshot.reason === "restore");
-            const fp = liveGameStateFingerprint(decoded);
-            if (
-              snapshot.reason === "heartbeat" &&
-              this.#lastGameState !== null &&
-              fp === this.#lastGameStateFingerprint
-            ) {
-              this.#maybeAutoGrantStarterRareCandies(attempt.id, decoded);
-              this.#maybeAutoApplyDefaultBattleStyle(attempt.id, decoded);
-              return;
-            }
-            if (detector) {
-              this.#enqueueDetectedEvents(attempt.id, detector.observe(decoded), traceRecorder);
-            }
-            this.#publishGameState(decoded, fp);
-            this.#maybeAutoGrantStarterRareCandies(attempt.id, decoded);
-            this.#maybeAutoApplyDefaultBattleStyle(attempt.id, decoded);
-          }
-        },
-        onPcBoxesDelta: (delta) => {
-          if (!assembler || this.#activeSession !== session) return;
-          const result = assembler.applyPcBoxesDelta(delta);
-          if (result.needsResync) {
-            schedulePcResync();
-          } else {
-            clearResyncTimer();
-          }
-          if (result.state) {
-            if (detector) {
-              this.#enqueueDetectedEvents(
-                attempt.id,
-                detector.observe(result.state),
-                traceRecorder,
-              );
-            }
-            this.#publishGameState(result.state);
-          }
-        },
-        onBridgeEvent: (ev) => {
-          if (this.#activeSession !== session) return;
-          if (ev.kind === "lifecycle") {
-            traceRecorder.recordLifecycle(ev.event, {
-              ...(ev.frame !== undefined ? { frame: ev.frame } : {}),
-              ...(ev.detail !== undefined ? { detail: ev.detail } : {}),
-            });
-          } else {
-            traceRecorder.recordParserDrop(ev.reason, ev.overflow, ev.droppedFrames);
-          }
-        },
-      });
+      // Re-drain any checkpoint/save/event work before selecting the exact checkpoint record
+      // used for BOTH BizHawk launch and tracker reconciliation.
+      await this.#checkpointOpChain.catch(() => undefined);
+      await this.#drainPendingCheckpointSaves();
 
-      // Serialize history load, detector creation, and active-state installation with event writes
-      // so corrections saved concurrently during launch are never missed by the live session.
       const installPromise = this.#eventWriteChain
         .catch(() => undefined)
         .then(async () => {
-          const [existingEvents, savedDebugPokemon] = await Promise.all([
-            this.#runDb((db) => db.listAttemptEvents(attempt.id)),
+          const attempt = await this.#runDb((db) => db.getAttemptById(attemptId));
+          if (!attempt) {
+            throw new Error(`Attempt not found: ${attemptId}`);
+          }
+          const validCheckpoint = await this.#resolveValidCheckpointForAttempt(attempt);
+          if (validCheckpoint.checkpointPath === null) {
+            await this.#clearUncheckpointedSaveRam(attempt.attemptDir);
+          }
+
+          const [reconciled, savedDebugPokemon] = await Promise.all([
+            this.#reconcileAttemptInDb({
+              attemptId: attempt.id,
+              reason: "launch_reconcile",
+              targetEventSeq: validCheckpoint.eventSeq,
+              checkpointId: validCheckpoint.checkpointId,
+              checkpointLabel: validCheckpoint.checkpointLabel,
+              ...(validCheckpoint.needsLatestRepair
+                ? {
+                    updateLatestCheckpoint: {
+                      checkpointPath: validCheckpoint.checkpointPath,
+                      checkpointAtMs: validCheckpoint.checkpointAtMs,
+                    },
+                  }
+                : {}),
+            }),
             this.#runDb((db) => db.listAttemptDebugPokemon(attempt.id)),
           ]);
-          const mutableEvents = [...existingEvents];
-          if (assembler !== null) {
-            const sharedCtx = this.#soulLink.getSharedDupesContextForAttempt(attempt.id);
-            const projectedForAttempt =
-              this.#soulLink.getProjectedTrackerForAttempt(attempt.id) ??
-              (await this.#soulLink.projectOfflineAttemptTracker(
-                attempt.id,
-                attempt.challengeId,
-                (areaKey) => resolveProfileAreaName(loadedProfile, areaKey),
-                buildProfileKnownAreas(loadedProfile),
-                (locId) => isTrackableLocationId(locId, loadedProfile?.profileId ?? memoryProfile),
-                getAreaKeyNamespace(loadedProfile?.profileId ?? memoryProfile),
-              ));
-            const initialSuppressedSlots = projectedForAttempt
-              ? projectedForAttempt.areaSlots
-                  .filter((slot) => slot.status === "caught")
-                  .map((slot) => ({
-                    areaKindKey: `${slot.areaKey}:${slot.encounterKind}`,
-                    primaryPokemonId: slot.primaryPokemonId,
-                  }))
-              : undefined;
-            detector = new LiveObservationDetector(mutableEvents, undefined, {
-              externalExcludedFamilies: sharedCtx.externalExcludedFamilies,
-              disableGrindingSuppression: sharedCtx.boundToSharedDupesRoom,
-              debugIgnoredPokemon: savedDebugPokemon,
-              ...(initialSuppressedSlots !== undefined ? { initialSuppressedSlots } : {}),
-            });
+          const allEvents = reconciled
+            ? [...reconciled.allEvents]
+            : [...(await this.#runDb((db) => db.listAttemptEvents(attempt.id)))];
+          const effectiveEvents = reconciled
+            ? reconciled.effectiveEvents
+            : resolveEffectiveAttemptEvents(allEvents);
+          if (reconciled?.rewoundEvent) {
+            await this.#soulLink.recomputeAllSnapshots();
           }
+
+          const createdSession = this.#createBizHawkSession({
+            bizhawkExePath,
+            dataDir: this.#dataDir,
+            challengeId: attempt.challengeId,
+            attemptId: attempt.id,
+            attemptDir: attempt.attemptDir,
+            romPath: attempt.romPath,
+            restoreCheckpointPath: validCheckpoint.checkpointPath,
+            memoryProfile,
+            initialSteadyRepelMode: savedSteadyRepel,
+            headlessMute,
+            onStatusChange: (status) => {
+              if (this.#activeSession !== createdSession) return;
+              const prevStatusState = this.#lastStatus.state;
+              const exitedAttemptId = this.#activeAttemptId;
+              if (status.state === "idle" || status.state === "error") {
+                clearResyncTimer();
+                traceRecorder.recordLifecycle("session_closed", { detail: status.state });
+                this.#resetActiveSessionState();
+                if (exitedAttemptId) {
+                  this.#enqueueUnsavedExitReconcile(exitedAttemptId);
+                }
+              } else if (
+                prevStatusState !== status.state &&
+                (prevStatusState === "connected" || status.state === "connected")
+              ) {
+                this.#soulLink.notifyLiveStateUpdated(true);
+              }
+              this.#emitSessionStatus(status);
+            },
+            captureCheckpointEventSeq: () => {
+              const barrier = this.#eventWriteChain
+                .catch(() => undefined)
+                .then(async () => {
+                  if (this.#activeAttemptId === attempt.id) {
+                    return this.#activeEffectiveTipSeq;
+                  }
+                  const rows = await this.#runDb((db) => db.listAttemptEvents(attempt.id));
+                  return resolveAttemptTimeline(rows).activeTipSeq;
+                });
+              this.#eventWriteChain = barrier.then(
+                () => undefined,
+                () => undefined,
+              );
+              return barrier;
+            },
+            onCheckpointSaveQueued: (finalizePromise) => {
+              this.#registerPendingCheckpointSave(finalizePromise);
+            },
+            onCheckpointSaved: async (info) => {
+              await this.#runDb((db) =>
+                db.recordAttemptCheckpoint({
+                  id: randomUUID(),
+                  attemptId: attempt.id,
+                  kind: info.kind,
+                  reason: info.reason,
+                  label: info.label,
+                  filePath: info.checkpointPath,
+                  fileSizeBytes: info.sizeBytes,
+                  eventSeq: info.eventSeq,
+                  createdAtMs: info.atMs,
+                }),
+              );
+              if (this.#activeSession === createdSession) {
+                this.#autoCheckpointTracker.onCheckpointSaved(info.atMs, info.frame);
+              }
+              if (this.#starterCandyGrantedInSession.has(attempt.id)) {
+                await this.#runDb((db) => db.markStarterRareCandiesGranted(attempt.id, info.atMs));
+                this.#starterCandyPersistedAttempts.add(attempt.id);
+              }
+              await this.#autoBattleStyle.onCheckpointSaved(attempt.id, info.atMs);
+              const { enabled, pending } = createdSession.status.steadyRepel;
+              const persistedMode = enabled ? "on" : pending ? "pending_clear" : "off";
+              await this.#runDb((db) => db.setAttemptSteadyRepel(attempt.id, persistedMode));
+              if (info.kind === "auto") {
+                await this.#pruneAutoCheckpoints(attempt.id, info.checkpointPath);
+              }
+            },
+            onRamSnapshot: (snapshot) => {
+              if (this.#activeSession !== createdSession) return;
+              if (this.#liveTimelineDesynced) return;
+              if (this.#liveRestoreBuffering) {
+                this.#bufferedPostRestoreMessages.push({ kind: "ram", snapshot });
+                return;
+              }
+              processRamSnapshot(snapshot);
+            },
+            onPcBoxesDelta: (delta) => {
+              if (this.#activeSession !== createdSession) return;
+              if (this.#liveTimelineDesynced) return;
+              if (this.#liveRestoreBuffering) {
+                this.#bufferedPostRestoreMessages.push({ kind: "pc", delta });
+                return;
+              }
+              processPcBoxesDelta(delta);
+            },
+            onBridgeEvent: (ev) => {
+              if (this.#activeSession !== createdSession) return;
+              if (ev.kind === "lifecycle") {
+                traceRecorder.recordLifecycle(ev.event, {
+                  ...(ev.frame !== undefined ? { frame: ev.frame } : {}),
+                  ...(ev.detail !== undefined ? { detail: ev.detail } : {}),
+                });
+              } else {
+                traceRecorder.recordParserDrop(ev.reason, ev.overflow, ev.droppedFrames);
+              }
+            },
+          });
+          session = createdSession;
+
+          const detector =
+            assembler !== null
+              ? await this.#buildDetectorForAttempt({
+                  attemptId: attempt.id,
+                  challengeId: attempt.challengeId,
+                  memoryProfile,
+                  romProfile: loadedProfile,
+                  effectiveEvents,
+                  savedDebugPokemon,
+                })
+              : null;
           const roomRulesAtLaunch = this.#soulLink.getEffectiveRulesForAttempt(attempt.id);
           const launchRules =
             roomRulesAtLaunch.boundToRoom && roomRulesAtLaunch.rules
               ? roomRulesAtLaunch.rules
-              : resolveLocalEffectiveRules(attempt.initialRules, existingEvents);
+              : resolveLocalEffectiveRules(attempt.initialRules, effectiveEvents);
           const [savedLevelCapOverride] = await Promise.all([
             this.#runDb((db) => db.getAttemptLevelCapOverride(attempt.id)),
             this.#autoBattleStyle.prepareAttemptSession({
               attemptId: attempt.id,
-              isFreshAttempt: attempt.latestCheckpointPath === null && existingEvents.length === 0,
+              isFreshAttempt:
+                validCheckpoint.checkpointPath === null && effectiveEvents.length === 0,
               defaultEnabled: launchRules.battleStyleSet,
             }),
           ]);
@@ -1562,33 +2091,35 @@ export class LockinService {
           this.#activeAttemptInitialRules = attempt.initialRules;
           this.#activeLevelCapOverride = savedLevelCapOverride;
           this.#pokemonEditor.prepareAttemptSession(savedDebugPokemon);
-          this.#autoCheckpointTracker.reset(existingEvents);
+          this.#autoCheckpointTracker.reset(effectiveEvents);
           this.#resetBattleEntryTracking();
-          this.#activeSession = session;
+          this.#liveTimelineDesynced = false;
+          this.#activeSession = createdSession;
           this.#activeAttemptId = attempt.id;
           this.#activeDetector = detector;
           this.#activeRomProfile = loadedProfile;
-          this.#activeEvents = mutableEvents;
+          this.#setActiveEvents(allEvents, effectiveEvents);
+          this.#activeRamSnapshotHandler = processRamSnapshot;
+          this.#activePcBoxesDeltaHandler = processPcBoxesDelta;
           this.#recomputeActiveTrackerView();
           this.#soulLink.notifyLiveStateUpdated(true);
+          return createdSession;
         });
       this.#eventWriteChain = installPromise.then(
         () => undefined,
         () => undefined,
       );
-      await installPromise;
-
-      await session.start();
+      const activeSession = await installPromise;
+      session = activeSession;
+      await activeSession.start();
       this.#debugTrace = traceRecorder;
       this.#startAutoCheckpointTimer();
-      return session.status;
+      return activeSession.status;
     } catch (err) {
-      if (this.#activeSession === session) {
-        this.#resetActiveSessionState();
-      } else {
-        this.#sessionReserved = false;
-      }
+      this.#cleanupFailedLaunch(session);
       throw err;
+    } finally {
+      this.#launchingAttemptId = null;
     }
   }
 
@@ -1613,6 +2144,11 @@ export class LockinService {
       if (!this.#activeSession) {
         throw new Error("No active emulator session.");
       }
+      if (this.#liveTimelineDesynced) {
+        throw new Error(
+          "Tracker is out of sync after a failed checkpoint restore. Retry restoring a checkpoint or close BizHawk without saving.",
+        );
+      }
       return this.#activeSession.saveCheckpoint({
         kind: "manual",
         reason: "manual",
@@ -1622,13 +2158,41 @@ export class LockinService {
   }
 
   async listAttemptCheckpoints(attemptId: string): Promise<readonly AttemptCheckpointRecord[]> {
-    const rows = await this.#runDb((db) => db.listAttemptCheckpoints(attemptId));
+    await this.#drainPendingCheckpointSaves();
+    await this.#eventWriteChain.catch(() => undefined);
+    const [rows, attempt, events] = await Promise.all([
+      this.#runDb((db) => db.listAttemptCheckpoints(attemptId)),
+      this.#runDb((db) => db.getAttemptById(attemptId)),
+      this.#runDb((db) => db.listAttemptEvents(attemptId)),
+    ]);
+    const rules = attempt?.initialRules ?? DEFAULT_RUN_RULES;
     const stats = await Promise.all(rows.map((cp) => stat(cp.filePath).catch(() => null)));
-    const result: AttemptCheckpointRecord[] = [];
+    const validRows: { readonly cp: AttemptCheckpointRecord; readonly size: number }[] = [];
     for (let i = 0; i < rows.length; i += 1) {
       const cp = rows[i];
       const info = stats[i];
       if (!cp || !info?.isFile() || info.size === 0) continue;
+      validRows.push({ cp, size: info.size });
+    }
+    const isOffline = this.#activeAttemptId !== attemptId;
+    const result: AttemptCheckpointRecord[] = [];
+    for (const { cp, size } of validRows) {
+      const rewindsPastWipe = this.#wouldTargetSeqRewindPastEnforcedWipe(
+        attemptId,
+        rules,
+        events,
+        cp.eventSeq,
+      );
+      let deleteRewindsPastWipe = false;
+      if (cp.isLatest && isOffline) {
+        const fallback = validRows.find((entry) => entry.cp.id !== cp.id)?.cp ?? null;
+        deleteRewindsPastWipe = this.#wouldTargetSeqRewindPastEnforcedWipe(
+          attemptId,
+          rules,
+          events,
+          fallback?.eventSeq ?? 0,
+        );
+      }
       result.push({
         id: cp.id,
         attemptId: cp.attemptId,
@@ -1636,9 +2200,12 @@ export class LockinService {
         reason: cp.reason,
         label: cp.label,
         filePath: cp.filePath,
-        fileSizeBytes: info.size,
+        fileSizeBytes: size,
+        eventSeq: cp.eventSeq,
         createdAtMs: cp.createdAtMs,
         isLatest: cp.isLatest,
+        rewindsPastWipe,
+        deleteRewindsPastWipe,
       });
     }
     return result;
@@ -1647,36 +2214,187 @@ export class LockinService {
   restoreAttemptCheckpoint(
     attemptId: string,
     checkpointId: string,
+    options?: { readonly confirmWipeRollback?: boolean },
   ): Promise<AttemptCheckpointRecord> {
     return this.#serializeCheckpointOp(async () => {
+      if (this.#launchingAttemptId === attemptId) {
+        throw new Error("Cannot restore a checkpoint while this attempt is launching.");
+      }
       await this.#ramOpChain.catch(() => undefined);
-      const cp = await this.#runDb((db) => db.getAttemptCheckpointById(attemptId, checkpointId));
-      if (!cp) {
+      await this.#drainPendingCheckpointSaves();
+      await this.#eventWriteChain.catch(() => undefined);
+
+      const [cp, attempt, currentEvents] = await Promise.all([
+        this.#runDb((db) => db.getAttemptCheckpointById(attemptId, checkpointId)),
+        this.#runDb((db) => db.getAttemptById(attemptId)),
+        this.#runDb((db) => db.listAttemptEvents(attemptId)),
+      ]);
+      if (!cp || !attempt) {
         throw new Error("Checkpoint not found.");
+      }
+      if (
+        !options?.confirmWipeRollback &&
+        this.#wouldTargetSeqRewindPastEnforcedWipe(
+          attemptId,
+          attempt.initialRules,
+          currentEvents,
+          cp.eventSeq,
+        )
+      ) {
+        throw new Error(
+          "Restoring this checkpoint rolls back past an enforced party wipe. Confirm rollback to continue.",
+        );
       }
       const info = await stat(cp.filePath).catch(() => null);
       if (!info?.isFile() || info.size === 0) {
         throw new Error("Checkpoint file is missing from disk.");
       }
-      if (this.#activeSession && this.#activeAttemptId === attemptId) {
-        if (this.#activeSession.status.state !== "connected") {
+
+      let resolvedEventSeq = cp.eventSeq;
+      const session = this.#activeSession;
+      if (session && this.#activeAttemptId === attemptId) {
+        if (session.status.state !== "connected") {
           throw new Error(
             "Reconnect or close the active BizHawk session before changing its checkpoint.",
           );
         }
-        const loaded = await this.#activeSession.loadCheckpoint(cp.filePath, {
-          kind: cp.kind,
-          label: cp.label,
-          createdAtMs: cp.createdAtMs,
-        });
-        await this.#runDb((db) =>
-          db.setAttemptLatestCheckpoint(attemptId, cp.filePath, cp.createdAtMs),
-        );
-        this.#autoCheckpointTracker.onCheckpointRestored(loaded.atMs, loaded.frame);
+        let loadConfirmedOrUncertain = false;
+        let rewindCommitted = false;
+        try {
+          const loaded = await session.loadCheckpoint(cp.filePath, {
+            kind: cp.kind,
+            label: cp.label,
+            createdAtMs: cp.createdAtMs,
+            onLoadedSync: () => {
+              if (this.#activeSession === session) {
+                loadConfirmedOrUncertain = true;
+                this.#liveRestoreBuffering = true;
+                this.#bufferedPostRestoreMessages = [];
+              }
+            },
+          });
+          loadConfirmedOrUncertain = true;
+
+          const rewindOp = this.#eventWriteChain
+            .catch(() => undefined)
+            .then(async () => {
+              const reconciled = await this.#reconcileAttemptInDb({
+                attemptId,
+                reason: "checkpoint_restore",
+                resolveTargetFromCheckpointId: cp.id,
+                checkpointId: cp.id,
+                checkpointLabel: cp.label,
+                updateLatestCheckpoint: {
+                  checkpointPath: cp.filePath,
+                  checkpointAtMs: cp.createdAtMs,
+                },
+              });
+              if (reconciled) {
+                resolvedEventSeq = reconciled.targetSeq;
+              }
+              if (this.#activeSession === session && this.#activeAttemptId === attemptId) {
+                const effectiveEvents = reconciled
+                  ? reconciled.effectiveEvents
+                  : resolveEffectiveAttemptEvents(this.#activeEvents);
+                if (reconciled) {
+                  this.#setActiveEvents(reconciled.allEvents, reconciled.effectiveEvents);
+                }
+                this.#publishGameState(null);
+                await this.#soulLink.recomputeAllSnapshots();
+                if (this.#activeDetector !== null) {
+                  const savedDebugPokemon = await this.#runDb((db) =>
+                    db.listAttemptDebugPokemon(attemptId),
+                  );
+                  if (this.#activeSession === session && this.#activeAttemptId === attemptId) {
+                    this.#activeDetector = await this.#buildDetectorForAttempt({
+                      attemptId,
+                      challengeId: this.#activeChallengeId ?? "",
+                      memoryProfile: session.status.memoryProfile,
+                      romProfile: this.#activeRomProfile,
+                      effectiveEvents,
+                      savedDebugPokemon,
+                    });
+                  }
+                }
+                this.#autoCheckpointTracker.reset(effectiveEvents);
+                this.#autoCheckpointTracker.onCheckpointRestored(loaded.atMs, loaded.frame);
+                this.#starterCandyGrantedInSession.delete(attemptId);
+                this.#starterCandyFailedAttempts.delete(attemptId);
+                this.#liveTimelineDesynced = false;
+                this.#recomputeActiveTrackerView();
+                if (this.#lastStatus.restoreFailed) {
+                  this.#emitSessionStatus({
+                    ...this.#lastStatus,
+                    restoreFailed: false,
+                    errorMessage: null,
+                  });
+                }
+              }
+            });
+          this.#eventWriteChain = rewindOp.then(
+            () => undefined,
+            () => undefined,
+          );
+          await rewindOp;
+          rewindCommitted = true;
+        } catch (err) {
+          if (
+            this.#activeSession === session &&
+            (loadConfirmedOrUncertain || session.status.restoreFailed)
+          ) {
+            this.#liveTimelineDesynced = true;
+            this.#bufferedPostRestoreMessages = [];
+            this.#liveRestoreBuffering = false;
+            const detail = err instanceof Error ? err.message : String(err);
+            this.#emitSessionStatus({
+              ...this.#lastStatus,
+              restoreFailed: true,
+              errorMessage: `Checkpoint restore failed to synchronize tracker (${detail}). Retry restoring a checkpoint or close BizHawk without saving.`,
+            });
+          }
+          throw err;
+        } finally {
+          if (rewindCommitted && this.#activeSession === session) {
+            const buffered = this.#bufferedPostRestoreMessages;
+            this.#bufferedPostRestoreMessages = [];
+            this.#liveRestoreBuffering = false;
+            for (const msg of buffered) {
+              if (this.#activeSession !== session || this.#liveTimelineDesynced) break;
+              if (msg.kind === "ram") {
+                this.#activeRamSnapshotHandler?.(msg.snapshot);
+              } else {
+                this.#activePcBoxesDeltaHandler?.(msg.delta);
+              }
+            }
+          } else {
+            this.#bufferedPostRestoreMessages = [];
+            this.#liveRestoreBuffering = false;
+          }
+        }
       } else {
-        await this.#runDb((db) =>
-          db.setAttemptLatestCheckpoint(attemptId, cp.filePath, cp.createdAtMs),
+        const offlineOp = this.#eventWriteChain
+          .catch(() => undefined)
+          .then(async () => {
+            const reconciled = await this.#reconcileAttemptInDb({
+              attemptId,
+              reason: "checkpoint_restore",
+              resolveTargetFromCheckpointId: cp.id,
+              checkpointId: cp.id,
+              checkpointLabel: cp.label,
+              updateLatestCheckpoint: {
+                checkpointPath: cp.filePath,
+                checkpointAtMs: cp.createdAtMs,
+              },
+            });
+            if (reconciled) {
+              resolvedEventSeq = reconciled.targetSeq;
+            }
+          });
+        this.#eventWriteChain = offlineOp.then(
+          () => undefined,
+          () => undefined,
         );
+        await offlineOp;
       }
       return {
         id: cp.id,
@@ -1686,33 +2404,108 @@ export class LockinService {
         label: cp.label,
         filePath: cp.filePath,
         fileSizeBytes: info.size,
+        eventSeq: resolvedEventSeq,
         createdAtMs: cp.createdAtMs,
         isLatest: true,
+        rewindsPastWipe: false,
+        deleteRewindsPastWipe: false,
       };
     });
   }
 
-  deleteAttemptCheckpoint(attemptId: string, checkpointId: string): Promise<void> {
+  deleteAttemptCheckpoint(
+    attemptId: string,
+    checkpointId: string,
+    options?: { readonly confirmWipeRollback?: boolean },
+  ): Promise<void> {
     return this.#serializeCheckpointOp(async () => {
-      const cp = await this.#runDb((db) => db.getAttemptCheckpointById(attemptId, checkpointId));
-      if (!cp) return;
-      // Surface real filesystem errors (e.g. locked file) and keep the DB row tracked until removal succeeds.
-      await rm(cp.filePath, { force: true });
+      if (this.#launchingAttemptId === attemptId) {
+        throw new Error("Cannot delete a checkpoint while this attempt is launching.");
+      }
+      await this.#drainPendingCheckpointSaves();
+      await this.#eventWriteChain.catch(() => undefined);
+      const [cp, attempt, currentEvents] = await Promise.all([
+        this.#runDb((db) => db.getAttemptCheckpointById(attemptId, checkpointId)),
+        this.#runDb((db) => db.getAttemptById(attemptId)),
+        this.#runDb((db) => db.listAttemptEvents(attemptId)),
+      ]);
+      if (!cp || !attempt) return;
+
       let nextLatest: AttemptCheckpointRecord | null = null;
       if (cp.isLatest) {
         const remaining = await this.listAttemptCheckpoints(attemptId);
         nextLatest = remaining.find((item) => item.id !== checkpointId) ?? null;
       }
-      await this.#runDb((db) =>
-        db.deleteAttemptCheckpointWithLatest({
+      const isOfflineBeforeDelete = this.#activeAttemptId !== attemptId;
+      if (
+        cp.isLatest &&
+        isOfflineBeforeDelete &&
+        !options?.confirmWipeRollback &&
+        this.#wouldTargetSeqRewindPastEnforcedWipe(
           attemptId,
-          checkpointId,
-          updateLatest: cp.isLatest,
-          nextLatestPath: nextLatest?.filePath ?? null,
-          nextLatestAtMs: nextLatest?.createdAtMs ?? null,
-          updatedAtMs: Date.now(),
-        }),
+          attempt.initialRules,
+          currentEvents,
+          nextLatest?.eventSeq ?? 0,
+        )
+      ) {
+        throw new Error(
+          "Deleting the active checkpoint rolls back past an enforced party wipe. Confirm rollback to continue.",
+        );
+      }
+
+      // Surface real filesystem errors (e.g. locked file) and keep the DB row tracked until removal succeeds.
+      await rm(cp.filePath, { force: true });
+      const deleteOp = this.#eventWriteChain
+        .catch(() => undefined)
+        .then(async () => {
+          const isOffline = this.#activeAttemptId !== attemptId;
+          const observation = this.#soulLink.getObservationCursorForAttempt(attemptId);
+          const rewound = await this.#runDb((db) =>
+            db.deleteAttemptCheckpointWithLatest({
+              attemptId,
+              checkpointId,
+              updateLatest: cp.isLatest,
+              nextLatestId: nextLatest?.id ?? null,
+              nextLatestLabel: nextLatest?.label ?? null,
+              nextLatestPath: nextLatest?.filePath ?? null,
+              nextLatestAtMs: nextLatest?.createdAtMs ?? null,
+              nextLatestEventSeq: nextLatest?.eventSeq ?? 0,
+              updatedAtMs: Date.now(),
+              ...(cp.isLatest && isOffline
+                ? {
+                    rewindOffline: {
+                      eventId: randomUUID(),
+                      observedServerSeq: observation.observedServerSeq,
+                      observedRoomKey: observation.observedRoomKey,
+                    },
+                  }
+                : {}),
+            }),
+          );
+          if (cp.isLatest && isOffline && nextLatest === null) {
+            await this.#clearUncheckpointedSaveRam(attempt.attemptDir);
+          }
+          if (rewound?.rewoundEvent) {
+            this.#soulLink.notifyLocalEventsAppended(attemptId);
+            for (const listener of this.#eventListeners) {
+              listener(attemptId, [rewound.rewoundEvent]);
+            }
+            this.#recordRewindNotice({
+              id: rewound.rewoundEvent.id,
+              attemptId,
+              reason: "checkpoint_restore",
+              targetSeq: rewound.targetSeq,
+              discardedEventCount: rewound.discardedEventCount,
+              checkpointLabel: nextLatest?.label ?? null,
+              atMs: rewound.rewoundEvent.createdAtMs,
+            });
+          }
+        });
+      this.#eventWriteChain = deleteOp.then(
+        () => undefined,
+        () => undefined,
       );
+      await deleteOp;
     });
   }
 
@@ -1746,7 +2539,7 @@ export class LockinService {
 
   #maybeRunAutoCheckpoint(): void {
     const session = this.#activeSession;
-    if (!session || !this.#activeAttemptId) return;
+    if (!session || !this.#activeAttemptId || this.#liveTimelineDesynced) return;
     const decision = this.#autoCheckpointTracker.evaluate({
       nowMs: Date.now(),
       policy: this.#autoCheckpointPolicy,
@@ -1759,7 +2552,9 @@ export class LockinService {
     });
     if (!decision) return;
     void this.#serializeCheckpointOp(async () => {
-      if (this.#activeSession !== session || !this.#activeAttemptId) return;
+      if (this.#activeSession !== session || !this.#activeAttemptId || this.#liveTimelineDesynced) {
+        return;
+      }
       const recheck = this.#autoCheckpointTracker.evaluate({
         nowMs: Date.now(),
         policy: this.#autoCheckpointPolicy,
@@ -1877,7 +2672,7 @@ export class LockinService {
 
   async #ignoreTrackedSpawnIfRecorded(attemptId: string, instanceKey: string): Promise<void> {
     await this.#eventWriteChain.catch(() => undefined);
-    const trackedEvent = this.#activeEvents.find(
+    const trackedEvent = this.#activeEffectiveEvents.find(
       (ev) => ev.payload.type === "pokemon_obtained" && ev.payload.instanceKey === instanceKey,
     );
     if (!trackedEvent || trackedEvent.payload.type !== "pokemon_obtained") {
@@ -2033,18 +2828,33 @@ export class LockinService {
   async closeSession(saveBeforeClose = false): Promise<void> {
     const session = this.#activeSession;
     if (!session) return;
+    if (saveBeforeClose && this.#liveTimelineDesynced) {
+      throw new Error(
+        "Tracker is out of sync after a failed checkpoint restore. Retry restoring a checkpoint or close BizHawk without saving.",
+      );
+    }
+    const attemptId = this.#activeAttemptId;
     this.#stopAutoCheckpointTimer();
     try {
       if (saveBeforeClose) {
         await this.#ramOpChain.catch(() => undefined);
         await this.#checkpointOpChain.catch(() => undefined);
+        if (this.#liveTimelineDesynced) {
+          throw new Error(
+            "Tracker is out of sync after a failed checkpoint restore. Retry restoring a checkpoint or close BizHawk without saving.",
+          );
+        }
       }
       if (this.#activeSession !== session) return;
       await session.close(saveBeforeClose);
-      await this.#eventWriteChain.catch(() => undefined);
       if (this.#activeSession === session) {
         this.#resetActiveSessionState();
+        if (attemptId) {
+          this.#enqueueUnsavedExitReconcile(attemptId);
+        }
       }
+      await this.#drainPendingCheckpointSaves();
+      await this.#eventWriteChain.catch(() => undefined);
     } catch (err) {
       if (this.#activeSession === session) {
         this.#startAutoCheckpointTimer();

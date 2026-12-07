@@ -769,6 +769,10 @@ local function handleCommand(raw)
     end)
     sendJson('{"type":"closing","frame":' .. tostring(emu.framecount()) .. "}")
     client.exit()
+  elseif line == "CLOSE_NO_SAVE" then
+    pendingClose = true
+    sendJson('{"type":"closing","frame":' .. tostring(emu.framecount()) .. "}")
+    client.exit()
   end
 end
 

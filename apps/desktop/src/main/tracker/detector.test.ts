@@ -1128,4 +1128,266 @@ describe("LiveObservationDetector", () => {
     );
     expect(afterUndo).toEqual([]);
   });
+
+  it("ignores rewound challenge_started, catches, and badges so re-experiencing them emits fresh events", () => {
+    const starter = makePartyMon({
+      slot: 0,
+      pid: 0x11112222,
+      speciesId: 390,
+      speciesName: "PANFLAM",
+      displayName: "PANFLAM",
+      hp: 20,
+      maxHp: 20,
+    });
+    const historical: AttemptEventRecord[] = [
+      {
+        id: "ev-1",
+        attemptId: "att-1",
+        seq: 1,
+        source: "auto",
+        epoch: 1,
+        frame: 10,
+        observedServerSeq: 0,
+        observedRoomKey: null,
+        createdAtMs: 1000,
+        payload: {
+          type: "pokemon_obtained",
+          pokemonId: "pk-starter",
+          identityKey: starter.identityKey,
+          instanceKey: starter.instanceKey,
+          speciesId: starter.speciesId,
+          speciesName: starter.speciesName,
+          nickname: starter.nickname,
+          displayName: starter.displayName,
+          isShiny: false,
+          isEgg: false,
+          metLocationId: 16,
+          metLocationName: "Route 201",
+          eggLocationId: 0,
+          eggLocationName: null,
+          originKind: "starter",
+          areaKey: "loc:16",
+          areaName: "Route 201",
+          sourcePokemonId: null,
+          sourceSpeciesId: null,
+          linkedEncounterEventId: null,
+        },
+      },
+      {
+        id: "ev-2",
+        attemptId: "att-1",
+        seq: 2,
+        source: "auto",
+        epoch: 1,
+        frame: 20,
+        observedServerSeq: 0,
+        observedRoomKey: null,
+        createdAtMs: 2000,
+        payload: {
+          type: "challenge_started",
+          trigger: "pokeballs_obtained",
+          areaKey: "loc:16",
+          areaName: "Route 201",
+        },
+      },
+      {
+        id: "ev-3",
+        attemptId: "att-1",
+        seq: 3,
+        source: "auto",
+        epoch: 1,
+        frame: 30,
+        observedServerSeq: 0,
+        observedRoomKey: null,
+        createdAtMs: 3000,
+        payload: {
+          type: "badges_updated",
+          badgeCount: 1,
+          badgesMask: 1,
+          areaKey: "loc:10",
+          areaName: "Erzelingen",
+        },
+      },
+      {
+        id: "ev-4",
+        attemptId: "att-1",
+        seq: 4,
+        source: "auto",
+        epoch: null,
+        frame: null,
+        observedServerSeq: 0,
+        observedRoomKey: null,
+        createdAtMs: 4000,
+        payload: {
+          type: "timeline_rewound",
+          targetSeq: 1,
+          reason: "unsaved_exit",
+          checkpointId: "cp-1",
+          checkpointLabel: "Starter",
+        },
+      },
+    ];
+
+    let idSeq = 0;
+    const detector = new LiveObservationDetector(historical, () => `new-${++idSeq}`);
+
+    // First frame in restored epoch (before Poké Balls & badges): starter is already known, no duplicate obtained event.
+    const baseline = detector.observe(
+      makeState({
+        epoch: 2,
+        frame: 100,
+        scene: "overworld",
+        hasPokeballs: false,
+        trainer: { tid: 1, sid: 1, badges: 0, badgeCount: 0, bossProgressMask: 0 },
+        party: [starter],
+      }),
+    );
+    expect(baseline).toEqual([]);
+
+    // Player obtains Poké Balls and Badge 1 again -> fresh events MUST emit!
+    const reObserved = detector.observe(
+      makeState({
+        epoch: 2,
+        frame: 200,
+        scene: "overworld",
+        hasPokeballs: true,
+        trainer: { tid: 1, sid: 1, badges: 1, badgeCount: 1, bossProgressMask: 0 },
+        party: [starter],
+      }),
+    );
+    expect(reObserved.map((e) => e.payload.type)).toEqual(["challenge_started", "badges_updated"]);
+  });
+
+  it("correlates a delayed boxed capture across a checkpoint restore epoch boundary", () => {
+    const starter = makePartyMon({
+      slot: 0,
+      pid: 0x0a0a0a0a,
+      speciesId: 387,
+      speciesName: "CHELAST",
+      nickname: "Leafy",
+      metLocationId: 76,
+      metLocationName: "See der Wahrheit",
+    });
+    const historical: AttemptEventRecord[] = [
+      {
+        id: "ev-1",
+        attemptId: "att-1",
+        seq: 1,
+        source: "auto",
+        epoch: 1,
+        frame: 10,
+        observedServerSeq: 0,
+        observedRoomKey: null,
+        createdAtMs: 1000,
+        payload: {
+          type: "pokemon_obtained",
+          pokemonId: "mon-starter",
+          identityKey: starter.identityKey,
+          instanceKey: starter.instanceKey,
+          speciesId: starter.speciesId,
+          speciesName: starter.speciesName,
+          nickname: starter.nickname,
+          displayName: starter.displayName,
+          isShiny: false,
+          isEgg: false,
+          metLocationId: 76,
+          metLocationName: "See der Wahrheit",
+          eggLocationId: 0,
+          eggLocationName: null,
+          originKind: "starter",
+          areaKey: "loc:76",
+          areaName: "See der Wahrheit",
+          sourcePokemonId: null,
+          sourceSpeciesId: null,
+          linkedEncounterEventId: null,
+        },
+      },
+      {
+        id: "ev-2-cap",
+        attemptId: "att-1",
+        seq: 2,
+        source: "auto",
+        epoch: 1,
+        frame: 50,
+        observedServerSeq: 0,
+        observedRoomKey: null,
+        createdAtMs: 2000,
+        payload: {
+          type: "encounter_resolved",
+          areaKey: "loc:16",
+          areaName: "Route 201",
+          mapHeaderId: 358,
+          locationId: 16,
+          encounterKind: "wild",
+          speciesId: 396,
+          speciesName: "STARALILI",
+          level: 3,
+          isShiny: false,
+          outcome: "captured",
+          caughtPokemonId: null,
+        },
+      },
+    ];
+
+    let idSeq = 0;
+    const detector = new LiveObservationDetector(historical, () => `ev-new-${++idSeq}`);
+    const boxedStarly = makePartyMon({
+      slot: 0,
+      pid: 0x42424242,
+      speciesId: 396,
+      speciesName: "STARALILI",
+      nickname: "Sky",
+      level: 3,
+      metLevel: 3,
+      metLocationId: 16,
+      metLocationName: "Route 201",
+    });
+
+    const emitted = detector.observe(
+      makeState({
+        epoch: 2,
+        frame: 60,
+        scene: "overworld",
+        hasPokeballs: true,
+        party: [starter],
+        boxedPokemon: [
+          {
+            box: 0,
+            boxName: "Box 1",
+            slot: 0,
+            identityKey: boxedStarly.identityKey,
+            instanceKey: boxedStarly.instanceKey,
+            pid: boxedStarly.pid,
+            otId: boxedStarly.otId,
+            speciesId: boxedStarly.speciesId,
+            speciesName: boxedStarly.speciesName,
+            nickname: boxedStarly.nickname,
+            displayName: boxedStarly.displayName,
+            isNicknamed: true,
+            isEgg: false,
+            isShiny: false,
+            gender: "male",
+            form: 0,
+            abilityId: 0,
+            abilityName: null,
+            heldItemId: 0,
+            heldItemName: null,
+            metLocationId: 16,
+            metLocationName: "Route 201",
+            eggLocationId: 0,
+            eggLocationName: null,
+            metLevel: 3,
+            originGameId: 12,
+          },
+        ],
+      }),
+    );
+    const obtained = emitted.find((e) => e.payload.type === "pokemon_obtained");
+    expect(obtained?.payload.type).toBe("pokemon_obtained");
+    if (obtained?.payload.type === "pokemon_obtained") {
+      expect(obtained.payload.originKind).toBe("wild_capture");
+      expect(obtained.payload.linkedEncounterEventId).toBe("ev-2-cap");
+      expect(obtained.payload.areaKey).toBe("loc:16");
+    }
+  });
 });

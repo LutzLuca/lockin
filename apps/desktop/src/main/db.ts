@@ -15,6 +15,9 @@ import {
   RoomSetupSchema,
   RunRulesSchema,
   SpriteStyleSchema,
+  isValidRewindTargetSeq,
+  resolveAttemptTimeline,
+  resolveAttemptTimelineAtSeq,
   type AttemptCheckpointRecord,
   type AttemptEventPayload,
   type AttemptEventRecord,
@@ -36,6 +39,7 @@ import {
   type RunRules,
   type SoulLinkBattleGraceRecord,
   type SpriteStyle,
+  type TimelineRewindReason,
   type ToolSettings,
 } from "@lockin/domain";
 import { Context, Effect, Layer, Option, Schema } from "effect";
@@ -75,6 +79,7 @@ const AttemptRowSchema = Schema.Struct({
   randomizerSeed: Schema.NullOr(Schema.String),
   latestCheckpointPath: Schema.NullOr(Schema.String),
   latestCheckpointAtMs: Schema.NullOr(Schema.Number),
+  latestCheckpointEventSeq: Schema.Number,
   initialRules: Schema.fromJsonString(RunRulesSchema),
   createdAtMs: Schema.Number,
   updatedAtMs: Schema.Number,
@@ -96,6 +101,7 @@ const SaveCheckpointInputSchema = Schema.Struct({
   attemptId: Schema.String,
   checkpointPath: Schema.NullOr(Schema.String),
   atMs: Schema.NullOr(Schema.Number),
+  eventSeq: Schema.Number,
   updatedAtMs: Schema.Number,
 });
 
@@ -107,6 +113,7 @@ const AttemptCheckpointRowSchema = Schema.Struct({
   label: Schema.NullOr(Schema.String),
   filePath: Schema.String,
   fileSizeBytes: Schema.Number,
+  eventSeq: Schema.Number,
   createdAtMs: Schema.Number,
   isLatest: Schema.BooleanFromBit,
 });
@@ -124,6 +131,7 @@ const InsertAttemptCheckpointInputSchema = Schema.Struct({
   label: Schema.NullOr(Schema.String),
   filePath: Schema.String,
   fileSizeBytes: Schema.Number,
+  eventSeq: Schema.Number,
   createdAtMs: Schema.Number,
 });
 
@@ -390,6 +398,7 @@ const makeLockinDb = Effect.gen(function* () {
         randomizer_seed AS randomizerSeed,
         latest_checkpoint_path AS latestCheckpointPath,
         latest_checkpoint_at_ms AS latestCheckpointAtMs,
+        latest_checkpoint_event_seq AS latestCheckpointEventSeq,
         initial_rules_json AS initialRules,
         created_at_ms AS createdAtMs,
         updated_at_ms AS updatedAtMs
@@ -414,6 +423,7 @@ const makeLockinDb = Effect.gen(function* () {
         randomizer_seed AS randomizerSeed,
         latest_checkpoint_path AS latestCheckpointPath,
         latest_checkpoint_at_ms AS latestCheckpointAtMs,
+        latest_checkpoint_event_seq AS latestCheckpointEventSeq,
         initial_rules_json AS initialRules,
         created_at_ms AS createdAtMs,
         updated_at_ms AS updatedAtMs
@@ -441,6 +451,7 @@ const makeLockinDb = Effect.gen(function* () {
         randomizer_seed AS randomizerSeed,
         latest_checkpoint_path AS latestCheckpointPath,
         latest_checkpoint_at_ms AS latestCheckpointAtMs,
+        latest_checkpoint_event_seq AS latestCheckpointEventSeq,
         initial_rules_json AS initialRules,
         created_at_ms AS createdAtMs,
         updated_at_ms AS updatedAtMs
@@ -478,12 +489,12 @@ const makeLockinDb = Effect.gen(function* () {
       INSERT INTO attempts (
         id, challenge_id, attempt_number, status, attempt_dir,
         rom_path, rom_sha256, randomized, randomizer_seed,
-        latest_checkpoint_path, latest_checkpoint_at_ms, initial_rules_json, created_at_ms, updated_at_ms
+        latest_checkpoint_path, latest_checkpoint_at_ms, latest_checkpoint_event_seq, initial_rules_json, created_at_ms, updated_at_ms
       ) VALUES (
         ${record.id}, ${record.challengeId}, ${record.attemptNumber}, ${record.status},
         ${record.attemptDir}, ${record.romPath}, ${record.romSha256},
         ${record.randomized}, ${record.randomizerSeed},
-        ${record.latestCheckpointPath}, ${record.latestCheckpointAtMs},
+        ${record.latestCheckpointPath}, ${record.latestCheckpointAtMs}, ${record.latestCheckpointEventSeq},
         ${record.initialRules}, ${record.createdAtMs}, ${record.updatedAtMs}
       )
     `,
@@ -510,6 +521,7 @@ const makeLockinDb = Effect.gen(function* () {
       UPDATE attempts
       SET latest_checkpoint_path = ${input.checkpointPath},
           latest_checkpoint_at_ms = ${input.atMs},
+          latest_checkpoint_event_seq = ${input.eventSeq},
           updated_at_ms = ${input.updatedAtMs}
       WHERE id = ${input.attemptId}
     `,
@@ -519,7 +531,7 @@ const makeLockinDb = Effect.gen(function* () {
     Request: InsertAttemptCheckpointInputSchema,
     execute: (input) => sql`
       INSERT INTO attempt_checkpoints (
-        id, attempt_id, kind, reason, label, file_path, file_size_bytes, created_at_ms
+        id, attempt_id, kind, reason, label, file_path, file_size_bytes, event_seq, created_at_ms
       )
       VALUES (
         ${input.id},
@@ -529,6 +541,7 @@ const makeLockinDb = Effect.gen(function* () {
         ${input.label},
         ${input.filePath},
         ${input.fileSizeBytes},
+        ${input.eventSeq},
         ${input.createdAtMs}
       )
     `,
@@ -546,6 +559,7 @@ const makeLockinDb = Effect.gen(function* () {
         ac.label,
         ac.file_path AS filePath,
         ac.file_size_bytes AS fileSizeBytes,
+        ac.event_seq AS eventSeq,
         ac.created_at_ms AS createdAtMs,
         CASE WHEN a.latest_checkpoint_path = ac.file_path THEN 1 ELSE 0 END AS isLatest
       FROM attempt_checkpoints ac
@@ -567,6 +581,7 @@ const makeLockinDb = Effect.gen(function* () {
         ac.label,
         ac.file_path AS filePath,
         ac.file_size_bytes AS fileSizeBytes,
+        ac.event_seq AS eventSeq,
         ac.created_at_ms AS createdAtMs,
         CASE WHEN a.latest_checkpoint_path = ac.file_path THEN 1 ELSE 0 END AS isLatest
       FROM attempt_checkpoints ac
@@ -641,6 +656,7 @@ const makeLockinDb = Effect.gen(function* () {
         randomizer_seed AS randomizerSeed,
         latest_checkpoint_path AS latestCheckpointPath,
         latest_checkpoint_at_ms AS latestCheckpointAtMs,
+        latest_checkpoint_event_seq AS latestCheckpointEventSeq,
         initial_rules_json AS initialRules,
         created_at_ms AS createdAtMs,
         updated_at_ms AS updatedAtMs
@@ -811,6 +827,42 @@ const makeLockinDb = Effect.gen(function* () {
     `,
   });
 
+  const SyncOutboxBindingRowSchema = Schema.Struct({
+    runNumber: Schema.Number,
+    attemptId: Schema.String,
+    ackedClientSeq: Schema.Number,
+  });
+
+  const selectLocalSyncOutboxBindings = SqlSchema.findAll({
+    Request: Schema.Struct({ roomId: Schema.String, memberId: Schema.String }),
+    Result: SyncOutboxBindingRowSchema,
+    execute: (req) => sql`
+      SELECT
+        run_number AS runNumber,
+        attempt_id AS attemptId,
+        acked_client_seq AS ackedClientSeq
+      FROM sync_room_attempt_acks
+      WHERE room_id = ${req.roomId} AND member_id = ${req.memberId}
+      ORDER BY run_number ASC, updated_at_ms ASC
+    `,
+  });
+
+  const PragmaColumnRowSchema = Schema.Struct({
+    name: Schema.String,
+  });
+
+  const selectAttemptsTableColumns = SqlSchema.findAll({
+    Request: Schema.Void,
+    Result: PragmaColumnRowSchema,
+    execute: () => sql`PRAGMA table_info(attempts)`,
+  });
+
+  const selectAttemptCheckpointsTableColumns = SqlSchema.findAll({
+    Request: Schema.Void,
+    Result: PragmaColumnRowSchema,
+    execute: () => sql`PRAGMA table_info(attempt_checkpoints)`,
+  });
+
   const selectSyncRoomLog = SqlSchema.findAll({
     Request: Schema.String,
     Result: SyncLogRowSchema,
@@ -954,6 +1006,7 @@ const makeLockinDb = Effect.gen(function* () {
         randomizer_seed TEXT,
         latest_checkpoint_path TEXT,
         latest_checkpoint_at_ms INTEGER,
+        latest_checkpoint_event_seq INTEGER NOT NULL DEFAULT 0,
         initial_rules_json TEXT NOT NULL,
         created_at_ms INTEGER NOT NULL,
         updated_at_ms INTEGER NOT NULL,
@@ -1051,6 +1104,24 @@ const makeLockinDb = Effect.gen(function* () {
       )
     `;
     yield* sql`
+      CREATE TABLE IF NOT EXISTS sync_room_attempt_acks (
+        room_id TEXT NOT NULL REFERENCES sync_rooms(id) ON DELETE CASCADE,
+        run_number INTEGER NOT NULL,
+        member_id TEXT NOT NULL,
+        attempt_id TEXT NOT NULL,
+        acked_client_seq INTEGER NOT NULL DEFAULT 0,
+        updated_at_ms INTEGER NOT NULL,
+        PRIMARY KEY (room_id, run_number, member_id, attempt_id)
+      )
+    `;
+    yield* sql`
+      INSERT OR IGNORE INTO sync_room_attempt_acks (
+        room_id, run_number, member_id, attempt_id, acked_client_seq, updated_at_ms
+      )
+      SELECT room_id, run_number, member_id, attempt_id, acked_client_seq, updated_at_ms
+      FROM sync_room_bindings
+    `;
+    yield* sql`
       CREATE TABLE IF NOT EXISTS sync_room_log (
         room_id TEXT NOT NULL REFERENCES sync_rooms(id) ON DELETE CASCADE,
         server_seq INTEGER NOT NULL,
@@ -1103,6 +1174,7 @@ const makeLockinDb = Effect.gen(function* () {
         label TEXT,
         file_path TEXT NOT NULL,
         file_size_bytes INTEGER NOT NULL,
+        event_seq INTEGER NOT NULL DEFAULT 0,
         created_at_ms INTEGER NOT NULL
       )
     `;
@@ -1110,6 +1182,56 @@ const makeLockinDb = Effect.gen(function* () {
       CREATE INDEX IF NOT EXISTS idx_attempt_checkpoints_attempt_time
       ON attempt_checkpoints(attempt_id, created_at_ms DESC)
     `;
+
+    const attemptCols = new Set((yield* selectAttemptsTableColumns(undefined)).map((c) => c.name));
+    if (!attemptCols.has("latest_checkpoint_event_seq")) {
+      yield* sql`
+        ALTER TABLE attempts
+        ADD COLUMN latest_checkpoint_event_seq INTEGER NOT NULL DEFAULT 0
+      `;
+      yield* sql`
+        UPDATE attempts
+        SET latest_checkpoint_event_seq = COALESCE(
+          (SELECT MAX(seq) FROM attempt_events WHERE attempt_events.attempt_id = attempts.id),
+          0
+        )
+        WHERE latest_checkpoint_path IS NOT NULL
+      `;
+    }
+
+    const checkpointCols = new Set(
+      (yield* selectAttemptCheckpointsTableColumns(undefined)).map((c) => c.name),
+    );
+    if (!checkpointCols.has("event_seq")) {
+      yield* sql`
+        ALTER TABLE attempt_checkpoints
+        ADD COLUMN event_seq INTEGER NOT NULL DEFAULT 0
+      `;
+      yield* sql`
+        UPDATE attempt_checkpoints
+        SET event_seq = COALESCE(
+          (
+            SELECT MAX(seq)
+            FROM attempt_events
+            WHERE attempt_events.attempt_id = attempt_checkpoints.attempt_id
+              AND attempt_events.created_at_ms <= attempt_checkpoints.created_at_ms
+          ),
+          0
+        )
+      `;
+      yield* sql`
+        UPDATE attempt_checkpoints
+        SET event_seq = COALESCE(
+          (
+            SELECT attempts.latest_checkpoint_event_seq
+            FROM attempts
+            WHERE attempts.id = attempt_checkpoints.attempt_id
+              AND attempts.latest_checkpoint_path = attempt_checkpoints.file_path
+          ),
+          event_seq
+        )
+      `;
+    }
   });
 
   const getToolSettings = selectToolSettings(undefined).pipe(
@@ -1234,6 +1356,7 @@ const makeLockinDb = Effect.gen(function* () {
           randomizerSeed: payload.randomizerSeed,
           latestCheckpointPath: null,
           latestCheckpointAtMs: null,
+          latestCheckpointEventSeq: 0,
           initialRules,
           createdAtMs: payload.createdAtMs,
           updatedAtMs: payload.updatedAtMs,
@@ -1282,6 +1405,7 @@ const makeLockinDb = Effect.gen(function* () {
           randomizerSeed: firstAttempt.randomizerSeed,
           latestCheckpointPath: null,
           latestCheckpointAtMs: null,
+          latestCheckpointEventSeq: 0,
           initialRules,
           createdAtMs: firstAttempt.createdAtMs,
           updatedAtMs: firstAttempt.updatedAtMs,
@@ -1370,6 +1494,7 @@ const makeLockinDb = Effect.gen(function* () {
   const appendAttemptEvents = (
     attemptId: string,
     inputs: readonly NewAttemptEventInput[],
+    options?: { readonly syncCheckpointAnchor?: boolean },
   ): Effect.Effect<readonly AttemptEventRecord[], unknown> =>
     inputs.length === 0
       ? Effect.succeed([])
@@ -1409,9 +1534,176 @@ const makeLockinDb = Effect.gen(function* () {
                 payload: input.payload,
               });
             }
+            if (options?.syncCheckpointAnchor) {
+              const last = appended.at(-1);
+              if (last) {
+                const attemptOpt = yield* selectAttemptById(attemptId);
+                const attempt = Option.getOrNull(attemptOpt);
+                if (attempt) {
+                  yield* sql`
+                    UPDATE attempts
+                    SET latest_checkpoint_event_seq = ${last.seq},
+                        updated_at_ms = ${last.createdAtMs}
+                    WHERE id = ${attemptId}
+                  `;
+                  if (attempt.latestCheckpointPath) {
+                    yield* sql`
+                      UPDATE attempt_checkpoints
+                      SET event_seq = ${last.seq}
+                      WHERE attempt_id = ${attemptId} AND file_path = ${attempt.latestCheckpointPath}
+                    `;
+                  }
+                }
+              }
+            }
             return appended;
           }),
         );
+
+  const rewindAttemptToCheckpointInTx = (input: {
+    readonly attemptId: string;
+    readonly reason: TimelineRewindReason;
+    readonly checkpointId: string | null;
+    readonly checkpointLabel: string | null;
+    readonly targetEventSeq: number;
+    readonly observedServerSeq: number;
+    readonly observedRoomKey: string | null;
+    readonly eventId: string;
+    readonly createdAtMs: number;
+  }) =>
+    Effect.gen(function* () {
+      const existingEvents = yield* selectAttemptEvents(input.attemptId);
+      if (!isValidRewindTargetSeq(existingEvents, input.targetEventSeq)) {
+        return yield* Effect.fail(
+          new Error(
+            `Invalid rewind target sequence ${String(input.targetEventSeq)} for attempt ${input.attemptId}.`,
+          ),
+        );
+      }
+      const current = resolveAttemptTimeline(existingEvents);
+      const target = resolveAttemptTimelineAtSeq(existingEvents, input.targetEventSeq);
+      if (current.activeTipSeq === target.activeTipSeq) {
+        return {
+          rewoundEvent: null as AttemptEventRecord | null,
+          effectiveEvents: current.effectiveEvents,
+          allEvents: existingEvents,
+          targetSeq: target.activeTipSeq,
+          discardedEventCount: 0,
+        };
+      }
+      const targetSeqSet = new Set(target.effectiveEvents.map((e) => e.seq));
+      let discardedEventCount = 0;
+      for (const ev of current.effectiveEvents) {
+        if (!targetSeqSet.has(ev.seq)) {
+          discardedEventCount += 1;
+        }
+      }
+      const nextSeq = (existingEvents.at(-1)?.seq ?? 0) + 1;
+      const source: AttemptEventSource = input.reason === "checkpoint_restore" ? "player" : "auto";
+      const payload: AttemptEventPayload = {
+        type: "timeline_rewound",
+        targetSeq: target.activeTipSeq,
+        reason: input.reason,
+        checkpointId: input.checkpointId,
+        checkpointLabel: input.checkpointLabel,
+      };
+      const payloadJson = encodeEventPayloadJson(payload);
+      yield* insertAttemptEventQuery({
+        id: input.eventId,
+        attemptId: input.attemptId,
+        seq: nextSeq,
+        source,
+        eventType: payload.type,
+        epoch: null,
+        frame: null,
+        observedServerSeq: input.observedServerSeq,
+        observedRoomKey: input.observedRoomKey,
+        payloadJson,
+        createdAtMs: input.createdAtMs,
+      });
+      const rewoundEvent: AttemptEventRecord = {
+        id: input.eventId,
+        attemptId: input.attemptId,
+        seq: nextSeq,
+        source,
+        epoch: null,
+        frame: null,
+        observedServerSeq: input.observedServerSeq,
+        observedRoomKey: input.observedRoomKey,
+        createdAtMs: input.createdAtMs,
+        payload,
+      };
+      return {
+        rewoundEvent,
+        effectiveEvents: target.effectiveEvents,
+        allEvents: [...existingEvents, rewoundEvent],
+        targetSeq: target.activeTipSeq,
+        discardedEventCount,
+      };
+    });
+
+  const rewindAttemptToCheckpoint = (input: {
+    readonly attemptId: string;
+    readonly reason: TimelineRewindReason;
+    readonly checkpointId: string | null;
+    readonly checkpointLabel: string | null;
+    readonly targetEventSeq: number;
+    readonly resolveTargetFromCheckpointId?: string;
+    readonly updateLatestCheckpoint?: {
+      readonly checkpointPath: string | null;
+      readonly checkpointAtMs: number | null;
+    };
+    readonly observedServerSeq: number;
+    readonly observedRoomKey: string | null;
+    readonly eventId: string;
+    readonly createdAtMs: number;
+  }) =>
+    sql.withTransaction(
+      Effect.gen(function* () {
+        let targetEventSeq = input.targetEventSeq;
+        let checkpointId = input.checkpointId;
+        let checkpointLabel = input.checkpointLabel;
+        let latestUpdate = input.updateLatestCheckpoint;
+
+        if (input.resolveTargetFromCheckpointId) {
+          const freshCpOpt = yield* selectAttemptCheckpointById({
+            attemptId: input.attemptId,
+            checkpointId: input.resolveTargetFromCheckpointId,
+          });
+          const freshCp = Option.getOrNull(freshCpOpt);
+          if (!freshCp) {
+            return yield* Effect.fail(new Error("Checkpoint not found."));
+          }
+          targetEventSeq = freshCp.eventSeq;
+          checkpointId = freshCp.id;
+          checkpointLabel = freshCp.label;
+          if (latestUpdate) {
+            latestUpdate = {
+              checkpointPath: freshCp.filePath,
+              checkpointAtMs: freshCp.createdAtMs,
+            };
+          }
+        }
+
+        const result = yield* rewindAttemptToCheckpointInTx({
+          ...input,
+          checkpointId,
+          checkpointLabel,
+          targetEventSeq,
+        });
+
+        if (latestUpdate) {
+          yield* updateCheckpointQuery({
+            attemptId: input.attemptId,
+            checkpointPath: latestUpdate.checkpointPath,
+            atMs: latestUpdate.checkpointAtMs,
+            eventSeq: result.targetSeq,
+            updatedAtMs: input.createdAtMs,
+          });
+        }
+        return result;
+      }),
+    );
 
   const upsertSyncMemberRow = (roomId: string, member: RoomMemberInfo, preserveLeftAt = false) =>
     preserveLeftAt
@@ -1429,20 +1721,32 @@ const makeLockinDb = Effect.gen(function* () {
             left_at_ms = excluded.left_at_ms
         `;
 
-  const upsertSyncBindingRow = (roomId: string, binding: MemberRunBinding) => sql`
-    INSERT INTO sync_room_bindings (
-      room_id, run_number, member_id, attempt_id, acked_client_seq, updated_at_ms
-    ) VALUES (
-      ${roomId}, ${binding.runNumber}, ${binding.memberId}, ${binding.attemptId}, 0, ${binding.updatedAtMs}
-    )
-    ON CONFLICT(room_id, run_number, member_id) DO UPDATE SET
-      attempt_id = excluded.attempt_id,
-      acked_client_seq = CASE
-        WHEN sync_room_bindings.attempt_id = excluded.attempt_id THEN sync_room_bindings.acked_client_seq
-        ELSE 0
-      END,
-      updated_at_ms = excluded.updated_at_ms
-  `;
+  const upsertSyncBindingRow = (roomId: string, binding: MemberRunBinding) =>
+    Effect.gen(function* () {
+      yield* sql`
+        INSERT INTO sync_room_bindings (
+          room_id, run_number, member_id, attempt_id, acked_client_seq, updated_at_ms
+        ) VALUES (
+          ${roomId}, ${binding.runNumber}, ${binding.memberId}, ${binding.attemptId}, 0, ${binding.updatedAtMs}
+        )
+        ON CONFLICT(room_id, run_number, member_id) DO UPDATE SET
+          attempt_id = excluded.attempt_id,
+          acked_client_seq = CASE
+            WHEN sync_room_bindings.attempt_id = excluded.attempt_id THEN sync_room_bindings.acked_client_seq
+            ELSE 0
+          END,
+          updated_at_ms = excluded.updated_at_ms
+      `;
+      yield* sql`
+        INSERT INTO sync_room_attempt_acks (
+          room_id, run_number, member_id, attempt_id, acked_client_seq, updated_at_ms
+        ) VALUES (
+          ${roomId}, ${binding.runNumber}, ${binding.memberId}, ${binding.attemptId}, 0, ${binding.updatedAtMs}
+        )
+        ON CONFLICT(room_id, run_number, member_id, attempt_id) DO UPDATE SET
+          updated_at_ms = excluded.updated_at_ms
+      `;
+    });
 
   const upsertSyncRoom = (params: {
     readonly room: SyncRoomRecord;
@@ -1633,14 +1937,29 @@ const makeLockinDb = Effect.gen(function* () {
     memberId: string,
     attemptId: string,
     ackedClientSeq: number,
-  ) => sql`
-    UPDATE sync_room_bindings
-    SET acked_client_seq = MAX(acked_client_seq, ${ackedClientSeq})
-    WHERE room_id = ${roomId}
-      AND run_number = ${runNumber}
-      AND member_id = ${memberId}
-      AND attempt_id = ${attemptId}
-  `;
+  ) =>
+    sql.withTransaction(
+      Effect.gen(function* () {
+        yield* sql`
+          UPDATE sync_room_bindings
+          SET acked_client_seq = MAX(acked_client_seq, ${ackedClientSeq})
+          WHERE room_id = ${roomId}
+            AND run_number = ${runNumber}
+            AND member_id = ${memberId}
+            AND attempt_id = ${attemptId}
+        `;
+        yield* sql`
+          INSERT INTO sync_room_attempt_acks (
+            room_id, run_number, member_id, attempt_id, acked_client_seq, updated_at_ms
+          ) VALUES (
+            ${roomId}, ${runNumber}, ${memberId}, ${attemptId}, ${ackedClientSeq}, ${Date.now()}
+          )
+          ON CONFLICT(room_id, run_number, member_id, attempt_id) DO UPDATE SET
+            acked_client_seq = MAX(sync_room_attempt_acks.acked_client_seq, excluded.acked_client_seq),
+            updated_at_ms = excluded.updated_at_ms
+        `;
+      }),
+    );
 
   const recordSyncBattleGrace = (
     roomId: string,
@@ -1855,8 +2174,9 @@ const makeLockinDb = Effect.gen(function* () {
       attemptId: string,
       checkpointPath: string | null,
       atMs: number | null,
+      eventSeq: number,
       updatedAtMs = Date.now(),
-    ) => updateCheckpointQuery({ attemptId, checkpointPath, atMs, updatedAtMs }),
+    ) => updateCheckpointQuery({ attemptId, checkpointPath, atMs, eventSeq, updatedAtMs }),
     recordAttemptCheckpoint: (input: {
       readonly id: string;
       readonly attemptId: string;
@@ -1865,6 +2185,7 @@ const makeLockinDb = Effect.gen(function* () {
       readonly label: string | null;
       readonly filePath: string;
       readonly fileSizeBytes: number;
+      readonly eventSeq: number;
       readonly createdAtMs: number;
     }): Effect.Effect<AttemptCheckpointRecord, unknown> =>
       sql.withTransaction(
@@ -1874,6 +2195,7 @@ const makeLockinDb = Effect.gen(function* () {
             attemptId: input.attemptId,
             checkpointPath: input.filePath,
             atMs: input.createdAtMs,
+            eventSeq: input.eventSeq,
             updatedAtMs: input.createdAtMs,
           });
           return {
@@ -1884,6 +2206,7 @@ const makeLockinDb = Effect.gen(function* () {
             label: input.label,
             filePath: input.filePath,
             fileSizeBytes: input.fileSizeBytes,
+            eventSeq: input.eventSeq,
             createdAtMs: input.createdAtMs,
             isLatest: true,
           };
@@ -1911,9 +2234,17 @@ const makeLockinDb = Effect.gen(function* () {
       readonly attemptId: string;
       readonly checkpointId: string;
       readonly updateLatest: boolean;
+      readonly nextLatestId: string | null;
+      readonly nextLatestLabel: string | null;
       readonly nextLatestPath: string | null;
       readonly nextLatestAtMs: number | null;
+      readonly nextLatestEventSeq: number;
       readonly updatedAtMs: number;
+      readonly rewindOffline?: {
+        readonly eventId: string;
+        readonly observedServerSeq: number;
+        readonly observedRoomKey: string | null;
+      };
     }) =>
       sql.withTransaction(
         Effect.gen(function* () {
@@ -1922,15 +2253,50 @@ const makeLockinDb = Effect.gen(function* () {
             WHERE attempt_id = ${input.attemptId} AND id = ${input.checkpointId}
           `;
           if (input.updateLatest) {
+            let nextEventSeq = input.nextLatestEventSeq;
+            let nextLabel = input.nextLatestLabel;
+            let nextPath = input.nextLatestPath;
+            let nextAtMs = input.nextLatestAtMs;
+            if (input.nextLatestId) {
+              const freshNext = Option.getOrNull(
+                yield* selectAttemptCheckpointById({
+                  attemptId: input.attemptId,
+                  checkpointId: input.nextLatestId,
+                }),
+              );
+              if (freshNext) {
+                nextEventSeq = freshNext.eventSeq;
+                nextLabel = freshNext.label;
+                nextPath = freshNext.filePath;
+                nextAtMs = freshNext.createdAtMs;
+              }
+            }
+            const rewound = input.rewindOffline
+              ? yield* rewindAttemptToCheckpointInTx({
+                  attemptId: input.attemptId,
+                  reason: "checkpoint_restore",
+                  checkpointId: input.nextLatestId,
+                  checkpointLabel: nextLabel,
+                  targetEventSeq: nextEventSeq,
+                  observedServerSeq: input.rewindOffline.observedServerSeq,
+                  observedRoomKey: input.rewindOffline.observedRoomKey,
+                  eventId: input.rewindOffline.eventId,
+                  createdAtMs: input.updatedAtMs,
+                })
+              : null;
             yield* updateCheckpointQuery({
               attemptId: input.attemptId,
-              checkpointPath: input.nextLatestPath,
-              atMs: input.nextLatestAtMs,
+              checkpointPath: nextPath,
+              atMs: nextAtMs,
+              eventSeq: rewound ? rewound.targetSeq : nextEventSeq,
               updatedAtMs: input.updatedAtMs,
             });
+            return rewound;
           }
+          return null;
         }),
       ),
+    rewindAttemptToCheckpoint,
     updateAttemptStatus: (attemptId: string, status: AttemptStatus, atMs: number) =>
       updateStatusQuery({ attemptId, status, atMs }),
     listAttemptEvents: (attemptId: string) => selectAttemptEvents(attemptId),
@@ -1946,6 +2312,8 @@ const makeLockinDb = Effect.gen(function* () {
       selectSyncRoomByChallengeId(challengeId).pipe(Effect.map((opt) => Option.getOrNull(opt))),
     listSyncRoomMembers: (roomId: string) => selectSyncRoomMembers(roomId),
     listSyncRoomBindings: (roomId: string) => selectSyncRoomBindings(roomId),
+    listLocalSyncOutboxBindings: (roomId: string, memberId: string) =>
+      selectLocalSyncOutboxBindings({ roomId, memberId }),
     listSyncRoomLog: (roomId: string) => selectSyncRoomLog(roomId),
     listSyncBattleGrace: (roomId: string) => selectSyncBattleGrace(roomId),
     getPendingSyncJoin: (serverUrl: string, roomCode: string) =>

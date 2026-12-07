@@ -2861,4 +2861,284 @@ describe("projectSoulLinkState", () => {
     // Both members share displayName "Player", yet branch collision must still be detected by memberId!
     expect(run1.warnings.some((w) => w.code === "duplicate_branch_evolution")).toBe(true);
   });
+
+  it("recovers broken links, linked deaths, and shared dupes cleanly when a member rewinds, while preserving causal rerolls and dead-slot late catches", () => {
+    const room = makeRoom({ sharedDupesClause: true, dupesMode: "family" });
+    const members = makeMembers(["alice", "Alice"], ["bob", "Bob"]);
+    const bindings = makeBindings(["alice", "att-a"], ["bob", "att-b"]);
+
+    const baseLog: RoomLogEntry[] = [
+      // Both start challenge and catch Route 201 linked pair (Alice: Starly, Bob: Shinx)
+      makeAttemptLogEntry({
+        serverSeq: 1,
+        entryId: "a-1",
+        memberId: "alice",
+        attemptId: "att-a",
+        clientSeq: 1,
+        observedServerSeq: 0,
+        payload: {
+          type: "challenge_started",
+          trigger: "pokeballs_obtained",
+          areaKey: "loc:16",
+          areaName: "Route 201",
+        },
+      }),
+      makeAttemptLogEntry({
+        serverSeq: 2,
+        entryId: "a-2",
+        memberId: "alice",
+        attemptId: "att-a",
+        clientSeq: 2,
+        observedServerSeq: 0,
+        payload: makeWildPayload("a-starly", 396, "Starly", "loc:16", "Route 201"),
+      }),
+      makeAttemptLogEntry({
+        serverSeq: 3,
+        entryId: "b-1",
+        memberId: "bob",
+        attemptId: "att-b",
+        clientSeq: 1,
+        observedServerSeq: 2,
+        payload: {
+          type: "challenge_started",
+          trigger: "pokeballs_obtained",
+          areaKey: "loc:16",
+          areaName: "Route 201",
+        },
+      }),
+      makeAttemptLogEntry({
+        serverSeq: 4,
+        entryId: "b-2",
+        memberId: "bob",
+        attemptId: "att-b",
+        clientSeq: 2,
+        observedServerSeq: 2,
+        payload: makeWildPayload("b-shinx", 403, "Shinx", "loc:16", "Route 201"),
+      }),
+      // Alice catches Bidoof on Route 202 (clientSeq 3), fails Route 203 (clientSeq 4), and loses Starly (clientSeq 5)
+      makeAttemptLogEntry({
+        serverSeq: 5,
+        entryId: "a-3",
+        memberId: "alice",
+        attemptId: "att-a",
+        clientSeq: 3,
+        observedServerSeq: 4,
+        payload: makeWildPayload("a-bidoof", 399, "Bidoof", "loc:17", "Route 202"),
+      }),
+      // Bob sees Alice's Bidoof (observedServerSeq=5), rerolls a Bidoof on Route 202, and catches Kricketot on Route 203
+      makeAttemptLogEntry({
+        serverSeq: 6,
+        entryId: "b-3",
+        memberId: "bob",
+        attemptId: "att-b",
+        clientSeq: 3,
+        observedServerSeq: 5,
+        payload: {
+          type: "encounter_resolved",
+          areaKey: "loc:17",
+          areaName: "Route 202",
+          mapHeaderId: 356,
+          locationId: 17,
+          encounterKind: "wild",
+          speciesId: 399,
+          speciesName: "Bidoof",
+          level: 3,
+          isShiny: false,
+          outcome: "fled",
+          caughtPokemonId: null,
+        },
+      }),
+      makeAttemptLogEntry({
+        serverSeq: 7,
+        entryId: "b-4",
+        memberId: "bob",
+        attemptId: "att-b",
+        clientSeq: 4,
+        observedServerSeq: 5,
+        payload: makeWildPayload("b-kricketot", 401, "Kricketot", "loc:18", "Route 203"),
+      }),
+      makeAttemptLogEntry({
+        serverSeq: 8,
+        entryId: "a-4",
+        memberId: "alice",
+        attemptId: "att-a",
+        clientSeq: 4,
+        observedServerSeq: 7,
+        payload: {
+          type: "encounter_resolved",
+          areaKey: "loc:18",
+          areaName: "Route 203",
+          mapHeaderId: 357,
+          locationId: 18,
+          encounterKind: "wild",
+          speciesId: 63,
+          speciesName: "Abra",
+          level: 4,
+          isShiny: false,
+          outcome: "win",
+          caughtPokemonId: null,
+        },
+      }),
+      makeAttemptLogEntry({
+        serverSeq: 9,
+        entryId: "a-5",
+        memberId: "alice",
+        attemptId: "att-a",
+        clientSeq: 5,
+        observedServerSeq: 7,
+        payload: {
+          type: "pokemon_fainted",
+          pokemonId: "a-starly",
+          speciesId: 396,
+          speciesName: "Starly",
+          displayName: "Starly",
+          level: 5,
+          areaKey: "loc:18",
+          areaName: "Route 203",
+          inBattle: true,
+          battleKind: "wild",
+          opponentSpeciesId: 63,
+          opponentSpeciesName: "Abra",
+        },
+      }),
+    ];
+
+    // Before Alice's rewind: Route 201 is linked_dead (Bob's Shinx is linked_dead), Route 203 is broken_failed (Bob's Kricketot is link_broken), Bidoof (399) is excluded.
+    const beforeRewind = projectSoulLinkState({
+      room,
+      runNumber: 1,
+      localMemberId: "bob",
+      members,
+      bindings,
+      logEntries: baseLog,
+    });
+    expect(beforeRewind.groups.find((g) => g.groupId === "slot:loc:16:wild:0")?.status).toBe(
+      "linked_dead",
+    );
+    expect(beforeRewind.groups.find((g) => g.groupId === "slot:loc:18:wild:0")?.status).toBe(
+      "broken_failed",
+    );
+    expect(
+      beforeRewind.members.find((m) => m.memberId === "bob")?.pokemonEffectiveStatus["b-shinx"],
+    ).toBe("linked_dead");
+    expect(
+      beforeRewind.members.find((m) => m.memberId === "bob")?.pokemonEffectiveStatus["b-kricketot"],
+    ).toBe("link_broken");
+    expect(beforeRewind.sharedExcludedFamilyRootIds).toContain(399);
+
+    // Alice rewinds to clientSeq=2 (right after catching Starly, before Bidoof, Route 203 failure, and Starly faint)!
+    const afterAliceRewindLog: RoomLogEntry[] = [
+      ...baseLog,
+      makeAttemptLogEntry({
+        serverSeq: 10,
+        entryId: "a-6-rewind",
+        memberId: "alice",
+        attemptId: "att-a",
+        clientSeq: 6,
+        observedServerSeq: 9,
+        payload: {
+          type: "timeline_rewound",
+          targetSeq: 2,
+          reason: "unsaved_exit",
+          checkpointId: "cp-1",
+          checkpointLabel: "Caught Starly",
+        },
+      }),
+    ];
+
+    const afterRewind = projectSoulLinkState({
+      room,
+      runNumber: 1,
+      localMemberId: "bob",
+      members,
+      bindings,
+      logEntries: afterAliceRewindLog,
+    });
+    // Route 201 recovers to linked (both alive); Route 203 recovers to waiting_partner (Bob's Kricketot alive); Bidoof is no longer excluded!
+    expect(afterRewind.groups.find((g) => g.groupId === "slot:loc:16:wild:0")?.status).toBe(
+      "linked",
+    );
+    expect(afterRewind.groups.find((g) => g.groupId === "slot:loc:18:wild:0")?.status).toBe(
+      "waiting_partner",
+    );
+    const bobAfter = afterRewind.members.find((m) => m.memberId === "bob");
+    expect(bobAfter?.pokemonEffectiveStatus["b-shinx"]).toBe("alive");
+    expect(bobAfter?.pokemonEffectiveStatus["b-kricketot"]).toBe("alive");
+    expect(afterRewind.sharedExcludedFamilyRootIds).not.toContain(399);
+    expect(afterRewind.activeDeathEventIds).toEqual([]);
+    // Bob's historical Route 202 reroll of Bidoof (at observedServerSeq=5) stays open (NOT retroactively failed)!
+    expect(bobAfter?.tracker?.areaSlots.find((s) => s.areaKey === "loc:17")?.status).toBe("open");
+    expect(bobAfter?.tracker?.areaSlots.find((s) => s.areaKey === "loc:17")?.rerolls).toHaveLength(
+      1,
+    );
+
+    // Now test dead-slot propagation when Bob's Shinx dies while Alice had Starly, Alice rewinds Starly to seq=1, then catches a new Route 201 mon!
+    const deadSlotLog: RoomLogEntry[] = [
+      ...afterAliceRewindLog,
+      makeAttemptLogEntry({
+        serverSeq: 11,
+        entryId: "b-5-faint",
+        memberId: "bob",
+        attemptId: "att-b",
+        clientSeq: 5,
+        observedServerSeq: 10,
+        payload: {
+          type: "pokemon_fainted",
+          pokemonId: "b-shinx",
+          speciesId: 403,
+          speciesName: "Shinx",
+          displayName: "Shinx",
+          level: 6,
+          areaKey: "loc:17",
+          areaName: "Route 202",
+          inBattle: true,
+          battleKind: "trainer",
+          opponentSpeciesId: 399,
+          opponentSpeciesName: "Bidoof",
+        },
+      }),
+      // Alice rewinds to clientSeq=1 (before catching Starly) and then catches a new Route 201 mon (Pidgey).
+      makeAttemptLogEntry({
+        serverSeq: 12,
+        entryId: "a-7-rewind",
+        memberId: "alice",
+        attemptId: "att-a",
+        clientSeq: 7,
+        observedServerSeq: 11,
+        payload: {
+          type: "timeline_rewound",
+          targetSeq: 1,
+          reason: "checkpoint_restore",
+          checkpointId: "cp-0",
+          checkpointLabel: "Before Route 201",
+        },
+      }),
+      makeAttemptLogEntry({
+        serverSeq: 13,
+        entryId: "a-8-new-catch",
+        memberId: "alice",
+        attemptId: "att-a",
+        clientSeq: 8,
+        observedServerSeq: 12,
+        payload: makeWildPayload("a-pidgey-new", 16, "Pidgey", "loc:16", "Route 201"),
+      }),
+    ];
+
+    const deadSlotProj = projectSoulLinkState({
+      room,
+      runNumber: 1,
+      localMemberId: "alice",
+      members,
+      bindings,
+      logEntries: deadSlotLog,
+    });
+    expect(deadSlotProj.groups.find((g) => g.groupId === "slot:loc:16:wild:0")?.status).toBe(
+      "linked_dead",
+    );
+    expect(
+      deadSlotProj.members.find((m) => m.memberId === "alice")?.pokemonEffectiveStatus[
+        "a-pidgey-new"
+      ],
+    ).toBe("linked_dead");
+  });
 });

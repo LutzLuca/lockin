@@ -72,6 +72,7 @@ export function useLockinApp() {
 
   const inspectReqSeq = useRef(0);
   const lastSeenCheckpointPath = useRef<string | null>(null);
+  const lastSeenRewindId = useRef<string | null>(null);
   const lastSyncProvisionKey = useRef<string>("");
   const receivedSessionPush = useRef(false);
   const receivedLivePush = useRef(false);
@@ -143,7 +144,41 @@ export function useLockinApp() {
       if (cpChanged) {
         lastSeenCheckpointPath.current = next.lastCheckpointPath;
       }
-      if (next.state === "idle" || cpChanged) {
+      const nextRewind = next.lastRewind;
+      const rewindChanged = nextRewind !== null && nextRewind.id !== lastSeenRewindId.current;
+      if (rewindChanged) {
+        lastSeenRewindId.current = nextRewind.id;
+        if (nextRewind.reason !== "checkpoint_restore") {
+          const count = nextRewind.discardedEventCount;
+          const evWord = count === 1 ? "event" : "events";
+          if (nextRewind.checkpointLabel) {
+            setNotice(
+              `Tracker rewound ${count} unsaved ${evWord} to match "${nextRewind.checkpointLabel}".`,
+            );
+          } else if (nextRewind.targetSeq === 0) {
+            setNotice(`Tracker cleared ${count} unsaved ${evWord} (no saved checkpoint yet).`);
+          } else {
+            setNotice(`Tracker rewound ${count} unsaved ${evWord} to match last checkpoint.`);
+          }
+        }
+        if (inspectedAttemptIdRef.current === nextRewind.attemptId) {
+          const rewoundAttemptId = nextRewind.attemptId;
+          const reqSeq = ++inspectReqSeq.current;
+          void api
+            .getAttemptTrackerView(rewoundAttemptId)
+            .then((fresh) => {
+              if (!cancelled && inspectReqSeq.current === reqSeq) {
+                setInspectedTracker((curr) =>
+                  curr && curr.view.attemptId === rewoundAttemptId
+                    ? { ...curr, view: fresh }
+                    : curr,
+                );
+              }
+            })
+            .catch(() => undefined);
+        }
+      }
+      if (next.state === "idle" || cpChanged || rewindChanged) {
         void api.listChallenges().then((list) => {
           if (!cancelled) setChallenges(list);
         });
@@ -202,6 +237,7 @@ export function useLockinApp() {
     void api.getSessionStatus().then((initialSess) => {
       if (!cancelled && !receivedSessionPush.current) {
         lastSeenCheckpointPath.current = initialSess.lastCheckpointPath;
+        lastSeenRewindId.current = initialSess.lastRewind?.id ?? null;
         setSession(initialSess);
       }
     });
@@ -648,13 +684,23 @@ export function useLockinApp() {
   const connectedAttemptId = session?.state === "connected" ? session.attemptId : null;
 
   const handleRestoreAttemptCheckpoint = useCallback(
-    (attemptId: string, checkpointId: string) => {
+    (attemptId: string, checkpointId: string, confirmWipeRollback?: boolean) => {
       if (!api) return Promise.resolve(false);
       const isLive = connectedAttemptId === attemptId;
       return runAction(
         isLive ? "Loading checkpoint into BizHawk..." : "Setting active checkpoint...",
         async () => {
-          const restored = await api.restoreAttemptCheckpoint(attemptId, checkpointId);
+          const restored = await api.restoreAttemptCheckpoint(
+            attemptId,
+            checkpointId,
+            confirmWipeRollback,
+          );
+          if (inspectedAttemptIdRef.current === attemptId) {
+            const fresh = await api.getAttemptTrackerView(attemptId);
+            setInspectedTracker((prev) =>
+              prev && prev.view.attemptId === attemptId ? { ...prev, view: fresh } : prev,
+            );
+          }
           setNotice(
             isLive
               ? `Loaded checkpoint (${restored.label ?? restored.kind}).`
@@ -667,10 +713,10 @@ export function useLockinApp() {
   );
 
   const handleRestoreAndLaunchCheckpoint = useCallback(
-    (attemptId: string, checkpointId: string) => {
+    (attemptId: string, checkpointId: string, confirmWipeRollback?: boolean) => {
       if (!api) return Promise.resolve(false);
       return runAction("Restoring checkpoint and launching BizHawk...", async () => {
-        await api.restoreAttemptCheckpoint(attemptId, checkpointId);
+        await api.restoreAttemptCheckpoint(attemptId, checkpointId, confirmWipeRollback);
         await api.launchAttempt(attemptId);
         setLiveTab("live");
         setWorkspace(null);
@@ -681,10 +727,16 @@ export function useLockinApp() {
   );
 
   const handleDeleteAttemptCheckpoint = useCallback(
-    (attemptId: string, checkpointId: string) => {
+    (attemptId: string, checkpointId: string, confirmWipeRollback?: boolean) => {
       if (!api) return Promise.resolve(false);
       return runAction("Deleting checkpoint...", async () => {
-        await api.deleteAttemptCheckpoint(attemptId, checkpointId);
+        await api.deleteAttemptCheckpoint(attemptId, checkpointId, confirmWipeRollback);
+        if (inspectedAttemptIdRef.current === attemptId) {
+          const fresh = await api.getAttemptTrackerView(attemptId);
+          setInspectedTracker((prev) =>
+            prev && prev.view.attemptId === attemptId ? { ...prev, view: fresh } : prev,
+          );
+        }
         setNotice("Checkpoint deleted.");
       });
     },

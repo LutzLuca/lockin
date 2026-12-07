@@ -1737,6 +1737,7 @@ function buildSampleChallenges(): ChallengeWithAttempts[] {
           randomizerSeed: "918273645",
           latestCheckpointPath: "C:\\Lockin\\attempts\\att-plat-3\\latest.State",
           latestCheckpointAtMs: NOW - 180_000,
+          latestCheckpointEventSeq: 28,
           initialRules: DEFAULT_RUN_RULES,
           createdAtMs: NOW - 7_200_000,
           updatedAtMs: NOW - 60_000,
@@ -1753,6 +1754,7 @@ function buildSampleChallenges(): ChallengeWithAttempts[] {
           randomizerSeed: "546372819",
           latestCheckpointPath: null,
           latestCheckpointAtMs: null,
+          latestCheckpointEventSeq: 0,
           initialRules: DEFAULT_RUN_RULES,
           createdAtMs: NOW - 86_400_000 * 2,
           updatedAtMs: NOW - 86_400_000,
@@ -1786,6 +1788,7 @@ function buildSampleChallenges(): ChallengeWithAttempts[] {
           randomizerSeed: null,
           latestCheckpointPath: "C:\\Lockin\\attempts\\att-fr-1\\latest.State",
           latestCheckpointAtMs: NOW - 86_400_000 * 2,
+          latestCheckpointEventSeq: 12,
           initialRules: DEFAULT_RUN_RULES,
           createdAtMs: NOW - 86_400_000 * 7,
           updatedAtMs: NOW - 86_400_000 * 2,
@@ -1973,6 +1976,7 @@ function createPreviewApi(scenario: PreviewScenario): LockinDesktopApi {
           label: "Badge 2",
           filePath: "C:\\Lockin\\attempts\\att-plat-3\\checkpoints\\auto-3.state",
           fileSizeBytes: 6_410_240,
+          eventSeq: 28,
           createdAtMs: NOW - 180_000,
           isLatest: true,
         },
@@ -1984,6 +1988,7 @@ function createPreviewApi(scenario: PreviewScenario): LockinDesktopApi {
           label: "Periodic",
           filePath: "C:\\Lockin\\attempts\\att-plat-3\\checkpoints\\auto-2.state",
           fileSizeBytes: 6_398_112,
+          eventSeq: 21,
           createdAtMs: NOW - 480_000,
           isLatest: false,
         },
@@ -1995,6 +2000,7 @@ function createPreviewApi(scenario: PreviewScenario): LockinDesktopApi {
           label: "Manual",
           filePath: "C:\\Lockin\\attempts\\att-plat-3\\checkpoints\\cp-1.state",
           fileSizeBytes: 6_380_000,
+          eventSeq: 14,
           createdAtMs: NOW - 1_200_000,
           isLatest: false,
         },
@@ -2043,6 +2049,7 @@ function createPreviewApi(scenario: PreviewScenario): LockinDesktopApi {
         lastCheckpointAtMs: NOW - 180_000,
         lastCheckpointKind: "auto",
         lastCheckpointLabel: "Badge 2",
+        lastRewind: null,
         restoreFailed: false,
         errorMessage: null,
         steadyRepel: { enabled: false, pending: false, reason: null },
@@ -2061,6 +2068,7 @@ function createPreviewApi(scenario: PreviewScenario): LockinDesktopApi {
         lastCheckpointAtMs: null,
         lastCheckpointKind: null,
         lastCheckpointLabel: null,
+        lastRewind: null,
         restoreFailed: false,
         errorMessage: null,
         steadyRepel: { enabled: false, pending: false, reason: null },
@@ -2157,6 +2165,7 @@ function createPreviewApi(scenario: PreviewScenario): LockinDesktopApi {
         randomizerSeed: input.randomizeFirstAttempt ? "123456789" : null,
         latestCheckpointPath: null,
         latestCheckpointAtMs: null,
+        latestCheckpointEventSeq: 0,
         initialRules: input.rules,
         createdAtMs: Date.now(),
         updatedAtMs: Date.now(),
@@ -2218,6 +2227,7 @@ function createPreviewApi(scenario: PreviewScenario): LockinDesktopApi {
         randomizerSeed: randomize ? "987654321" : null,
         latestCheckpointPath: null,
         latestCheckpointAtMs: null,
+        latestCheckpointEventSeq: 0,
         initialRules: target?.rules ?? DEFAULT_RUN_RULES,
         createdAtMs: Date.now(),
         updatedAtMs: Date.now(),
@@ -2249,6 +2259,7 @@ function createPreviewApi(scenario: PreviewScenario): LockinDesktopApi {
         lastCheckpointAtMs: null,
         lastCheckpointKind: null,
         lastCheckpointLabel: null,
+        lastRewind: null,
         restoreFailed: false,
         errorMessage: null,
         steadyRepel: { enabled: false, pending: false, reason: null },
@@ -2273,6 +2284,7 @@ function createPreviewApi(scenario: PreviewScenario): LockinDesktopApi {
           label: "Manual",
           filePath: path,
           fileSizeBytes: 6_420_000,
+          eventSeq: activeTracker?.lastEventSeq ?? 0,
           createdAtMs: now,
           isLatest: true,
         },
@@ -2286,6 +2298,7 @@ function createPreviewApi(scenario: PreviewScenario): LockinDesktopApi {
                 label: cp.label,
                 filePath: cp.filePath,
                 fileSizeBytes: cp.fileSizeBytes,
+                eventSeq: cp.eventSeq,
                 createdAtMs: cp.createdAtMs,
                 isLatest: false,
               }
@@ -2304,7 +2317,7 @@ function createPreviewApi(scenario: PreviewScenario): LockinDesktopApi {
     },
     listAttemptCheckpoints: async (attemptId) =>
       mockCheckpoints.filter((cp) => cp.attemptId === attemptId),
-    restoreAttemptCheckpoint: async (attemptId, checkpointId) => {
+    restoreAttemptCheckpoint: async (attemptId, checkpointId, _confirmWipeRollback) => {
       const target = mockCheckpoints.find(
         (cp) => cp.attemptId === attemptId && cp.id === checkpointId,
       );
@@ -2321,6 +2334,7 @@ function createPreviewApi(scenario: PreviewScenario): LockinDesktopApi {
               label: cp.label,
               filePath: cp.filePath,
               fileSizeBytes: cp.fileSizeBytes,
+              eventSeq: cp.eventSeq,
               createdAtMs: cp.createdAtMs,
               isLatest: cp.id === checkpointId,
             }
@@ -2344,11 +2358,12 @@ function createPreviewApi(scenario: PreviewScenario): LockinDesktopApi {
         label: target.label,
         filePath: target.filePath,
         fileSizeBytes: target.fileSizeBytes,
+        eventSeq: target.eventSeq,
         createdAtMs: target.createdAtMs,
         isLatest: true,
       };
     },
-    deleteAttemptCheckpoint: async (attemptId, checkpointId) => {
+    deleteAttemptCheckpoint: async (attemptId, checkpointId, _confirmWipeRollback) => {
       mockCheckpoints = mockCheckpoints.filter(
         (cp) => !(cp.attemptId === attemptId && cp.id === checkpointId),
       );

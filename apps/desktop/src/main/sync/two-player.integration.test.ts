@@ -50,11 +50,15 @@ async function waitForHealth(
   await poll();
 }
 
-async function startLocalSyncWorker(persistDir: string): Promise<{
+async function startLocalSyncWorker(
+  persistDir: string,
+  fixedPort?: number,
+): Promise<{
+  readonly port: number;
   readonly baseUrl: string;
   readonly stop: () => Promise<void>;
 }> {
-  const port = await allocateFreePort();
+  const port = fixedPort ?? (await allocateFreePort());
   const inspectorPort = await allocateFreePort();
   const workerDir = resolve(import.meta.dirname, "..", "..", "..", "..", "sync-worker");
   const wranglerJs = resolve(workerDir, "node_modules", "wrangler", "bin", "wrangler.js");
@@ -105,7 +109,7 @@ async function startLocalSyncWorker(persistDir: string): Promise<{
     await stop();
     throw err;
   }
-  return { baseUrl, stop };
+  return { port, baseUrl, stop };
 }
 
 function makeFakePlatinumRom(): Buffer {
@@ -366,6 +370,201 @@ describe("Two-player desktop LockinService Protocol v2 sync integration", () => 
         (s) => s.projected.appliedServerSeq > seqBeforeCorrection,
       );
       expect(bobSeesRun1Correction.activeRunNumber).toBe(2);
+    } finally {
+      await Promise.all([alice.dispose(), bob.dispose()]);
+      await worker.stop();
+      await rm(rootDir, { recursive: true, force: true }).catch(() => undefined);
+    }
+  }, 45_000);
+
+  it("syncs timeline_rewound across Soul Link peers and replays rewound state durably after sync-worker restart", async () => {
+    const rootDir = await mkdtemp(join(tmpdir(), "lockin-2p-rewind-"));
+    const persistDir = join(rootDir, "wrangler-state");
+    const aliceDir = join(rootDir, "alice");
+    const bobDir = join(rootDir, "bob");
+    const fakeRomPath = join(rootDir, "platinum-de.nds");
+    const fakeBizhawkPath = join(rootDir, "EmuHawk.exe");
+    await writeFile(fakeRomPath, makeFakePlatinumRom());
+    await writeFile(fakeBizhawkPath, "dummy-emu");
+
+    let worker = await startLocalSyncWorker(persistDir);
+    let alice = new LockinService(aliceDir);
+    let bob = new LockinService(bobDir);
+    try {
+      await Promise.all([alice.init(), bob.init()]);
+      const baseSettings = await alice.getSettings();
+      await Promise.all([
+        alice.saveSettings({ ...baseSettings, bizhawkPath: fakeBizhawkPath }),
+        bob.saveSettings({ ...baseSettings, bizhawkPath: fakeBizhawkPath }),
+      ]);
+      const aliceRom = await alice.addRomToLibrary(fakeRomPath);
+      await bob.addRomToLibrary(fakeRomPath);
+
+      const aliceRoom = await alice.createSyncRoom({
+        roomName: "Rewind Duo",
+        displayName: "Alice",
+        serverUrl: worker.baseUrl,
+      });
+      const bobRoom = await bob.joinSyncRoom({
+        roomCode: aliceRoom.roomCode,
+        displayName: "Bob",
+        serverUrl: worker.baseUrl,
+      });
+      await Promise.all([
+        waitForRoomCondition(
+          alice,
+          aliceRoom.roomId,
+          (s) => s.connectionState === "connected" && s.projected.members.length === 2,
+        ),
+        waitForRoomCondition(
+          bob,
+          bobRoom.roomId,
+          (s) => s.connectionState === "connected" && s.projected.members.length === 2,
+        ),
+      ]);
+
+      await alice.updateRoomSetup({
+        roomId: aliceRoom.roomId,
+        expectedSetupRevision: 0,
+        gameId: aliceRom.gameId,
+        gameLabel: "Pokémon Platinum (DE)",
+        preferredRomSha256: aliceRom.sha256,
+      });
+      await waitForRoomCondition(
+        alice,
+        aliceRoom.roomId,
+        (s) =>
+          s.setup.setupRevision === 1 &&
+          s.projected.members.every((m) => m.lobbyState?.readiness === "ready"),
+      );
+      await alice.promoteSyncRoom({ roomId: aliceRoom.roomId, expectedSetupRevision: 1 });
+
+      const [aliceActive] = await Promise.all([
+        waitForRoomCondition(
+          alice,
+          aliceRoom.roomId,
+          (s) =>
+            s.phase === "active" &&
+            s.activeRunNumber === 1 &&
+            s.projected.members.every((m) => m.boundAttemptId !== null),
+        ),
+        waitForRoomCondition(
+          bob,
+          bobRoom.roomId,
+          (s) =>
+            s.phase === "active" &&
+            s.activeRunNumber === 1 &&
+            s.projected.members.every((m) => m.boundAttemptId !== null),
+        ),
+      ]);
+
+      const aliceAttemptId = aliceActive.projected.members.find((m) => m.isLocal)?.boundAttemptId;
+      expect(aliceAttemptId).toBeTruthy();
+      if (!aliceAttemptId) return;
+
+      // Alice records two events: seq 1 (challenge_started=true), then seq 2 (override_area_slot Route 201 failed).
+      await alice.appendPlayerCorrection(aliceAttemptId, {
+        type: "player_correction",
+        action: "set_challenge_started",
+        started: true,
+      });
+      await alice.appendPlayerCorrection(aliceAttemptId, {
+        type: "player_correction",
+        action: "override_area_slot",
+        areaKey: "loc:16",
+        encounterKind: "wild",
+        status: "failed",
+        reason: "missed encounter",
+      });
+
+      await waitForRoomCondition(bob, bobRoom.roomId, (s) => {
+        const aliceView = s.projected.members.find((m) => m.displayName === "Alice")?.tracker;
+        return (
+          aliceView?.challengeStarted === true &&
+          aliceView.areaSlots.find((slot) => slot.areaKey === "loc:16")?.status === "failed"
+        );
+      });
+
+      // Now Alice creates a checkpoint row at seq 1 on disk and restores it -> appends timeline_rewound(targetSeq=1)!
+      // Use direct checkpoint restoration via a fresh checkpoint saved before seq 2:
+      // Simulate by opening SQLite via LockinService restart? Even cleaner: restore an older checkpoint anchored at seq 1!
+      const cpPath = join(rootDir, "alice-cp1.state");
+      await writeFile(cpPath, "fake-state-seq-1", "utf8");
+      const sqliteMod = await import("@effect/sql-sqlite-node");
+      const effectMod = await import("effect");
+      const dbMod = await import("../db.ts");
+      const seedLayer = dbMod.LockinDb.layer.pipe(
+        effectMod.Layer.provide(
+          sqliteMod.SqliteClient.layer({ filename: join(aliceDir, "lockin.sqlite") }),
+        ),
+        effectMod.Layer.orDie,
+      );
+      await effectMod.Effect.runPromise(
+        effectMod.Effect.gen(function* () {
+          const db = yield* dbMod.LockinDb;
+          yield* db.recordAttemptCheckpoint({
+            id: "cp-seq-1",
+            attemptId: aliceAttemptId,
+            kind: "manual",
+            reason: "manual",
+            label: "Before Route 201",
+            filePath: cpPath,
+            fileSizeBytes: 16,
+            eventSeq: 1,
+            createdAtMs: Date.now(),
+          });
+        }).pipe(effectMod.Effect.provide(seedLayer)),
+      );
+
+      await alice.restoreAttemptCheckpoint(aliceAttemptId, "cp-seq-1");
+
+      // Bob receives timeline_rewound in real time: Alice's Route 201 failure disappears while challengeStarted remains true!
+      await waitForRoomCondition(bob, bobRoom.roomId, (s) => {
+        const aliceView = s.projected.members.find((m) => m.displayName === "Alice")?.tracker;
+        return (
+          aliceView?.challengeStarted === true &&
+          aliceView.areaSlots.find((slot) => slot.areaKey === "loc:16") === undefined
+        );
+      });
+
+      // Restart sync-worker on the same port and clear Bob's local room log cache so Bob MUST
+      // replay the full room history (including timeline_rewound) from the restarted DO SQLite.
+      const workerPort = worker.port;
+      await Promise.all([alice.dispose(), bob.dispose()]);
+      await worker.stop();
+
+      const bobCacheLayer = sqliteMod.SqliteClient.layer({
+        filename: join(bobDir, "lockin.sqlite"),
+      }).pipe(effectMod.Layer.orDie);
+      await effectMod.Effect.runPromise(
+        effectMod.Effect.gen(function* () {
+          const sql = yield* sqliteMod.SqliteClient.SqliteClient;
+          yield* sql`DELETE FROM sync_room_log WHERE room_id = ${bobRoom.roomId}`;
+          yield* sql`UPDATE sync_rooms SET applied_server_seq = 0 WHERE id = ${bobRoom.roomId}`;
+        }).pipe(effectMod.Effect.provide(bobCacheLayer)),
+      );
+
+      worker = await startLocalSyncWorker(persistDir, workerPort);
+      bob = new LockinService(bobDir);
+      await bob.init();
+      const bobReplayed = await waitForRoomCondition(bob, bobRoom.roomId, (s) => {
+        const aliceView = s.projected.members.find((m) => m.displayName === "Alice")?.tracker;
+        return (
+          s.connectionState === "connected" &&
+          aliceView?.challengeStarted === true &&
+          aliceView.lastEventSeq === 1
+        );
+      });
+      const replayedAlice = bobReplayed.projected.members.find(
+        (m) => m.displayName === "Alice",
+      )?.tracker;
+      expect(replayedAlice?.challengeStarted).toBe(true);
+      expect(replayedAlice?.areaSlots.find((slot) => slot.areaKey === "loc:16")).toBeUndefined();
+      expect(replayedAlice?.lastEventSeq).toBe(1);
+
+      alice = new LockinService(aliceDir);
+      await alice.init();
+      expect((await alice.getAttemptTrackerView(aliceAttemptId)).areaSlots).toEqual([]);
     } finally {
       await Promise.all([alice.dispose(), bob.dispose()]);
       await worker.stop();

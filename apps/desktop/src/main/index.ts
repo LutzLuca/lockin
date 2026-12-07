@@ -255,12 +255,20 @@ function registerIpcHandlers(): void {
     getService().listAttemptCheckpoints(decodeNonEmptyString(rawAttemptId)),
   );
   handleIpc("lockin:restoreAttemptCheckpoint", (_event, rawInput: unknown) => {
-    const { attemptId, checkpointId } = decodeRestoreCheckpoint(rawInput);
-    return getService().restoreAttemptCheckpoint(attemptId, checkpointId);
+    const { attemptId, checkpointId, confirmWipeRollback } = decodeRestoreCheckpoint(rawInput);
+    return getService().restoreAttemptCheckpoint(
+      attemptId,
+      checkpointId,
+      confirmWipeRollback !== undefined ? { confirmWipeRollback } : undefined,
+    );
   });
   handleIpc("lockin:deleteAttemptCheckpoint", (_event, rawInput: unknown) => {
-    const { attemptId, checkpointId } = decodeDeleteCheckpoint(rawInput);
-    return getService().deleteAttemptCheckpoint(attemptId, checkpointId);
+    const { attemptId, checkpointId, confirmWipeRollback } = decodeDeleteCheckpoint(rawInput);
+    return getService().deleteAttemptCheckpoint(
+      attemptId,
+      checkpointId,
+      confirmWipeRollback !== undefined ? { confirmWipeRollback } : undefined,
+    );
   });
   handleIpc("lockin:closeSession", (_event, rawSaveBeforeClose: unknown) =>
     getService().closeSession(decodeBoolean(rawSaveBeforeClose)),

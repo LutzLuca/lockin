@@ -18,7 +18,7 @@ import {
   type RunRules,
 } from "./rules.ts";
 
-export const SYNC_PROTOCOL_VERSION = 4 as const;
+export const SYNC_PROTOCOL_VERSION = 5 as const;
 export const DEFAULT_SYNC_SERVER_URL = "http://127.0.0.1:8787";
 export const MAX_ROOM_MEMBERS = 8;
 export const MAX_PUSH_EVENTS_PER_BATCH = 100;
@@ -168,7 +168,12 @@ export const RoomLogPayloadSchema = Schema.Union([
     createdAtMs: FiniteNumberSchema,
     observedServerSeq: NonNegIntSchema,
     payload: AttemptEventPayloadSchema,
-  }),
+  }).check(
+    Schema.makeFilter(
+      (item) => item.payload.type !== "timeline_rewound" || item.payload.targetSeq < item.clientSeq,
+      { message: "timeline_rewound targetSeq must be strictly less than clientSeq" },
+    ),
+  ),
   Schema.Struct({
     kind: Schema.Literal("link_override"),
     runNumber: PosIntSchema,
@@ -305,7 +310,12 @@ export const PushAttemptEventItemSchema = Schema.Struct({
   createdAtMs: FiniteNumberSchema,
   observedServerSeq: NonNegIntSchema,
   payload: AttemptEventPayloadSchema,
-});
+}).check(
+  Schema.makeFilter(
+    (item) => item.payload.type !== "timeline_rewound" || item.payload.targetSeq < item.clientSeq,
+    { message: "timeline_rewound targetSeq must be strictly less than clientSeq" },
+  ),
+);
 export type PushAttemptEventItem = Schema.Schema.Type<typeof PushAttemptEventItemSchema>;
 
 export const SyncClientMessageSchema = Schema.Union([

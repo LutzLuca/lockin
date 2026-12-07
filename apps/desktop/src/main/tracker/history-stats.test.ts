@@ -553,6 +553,7 @@ describe("Attempt History & Death Attribution Stats", () => {
         randomizerSeed: null,
         latestCheckpointPath: null,
         latestCheckpointAtMs: null,
+        latestCheckpointEventSeq: 0,
         initialRules: DEFAULT_RUN_RULES,
         summary: {
           badgesReached: 2,
@@ -577,6 +578,7 @@ describe("Attempt History & Death Attribution Stats", () => {
         randomizerSeed: null,
         latestCheckpointPath: null,
         latestCheckpointAtMs: null,
+        latestCheckpointEventSeq: 0,
         initialRules: DEFAULT_RUN_RULES,
         summary: {
           badgesReached: 5,

@@ -914,6 +914,7 @@ export interface CheckpointSavedInfo {
   readonly kind: CheckpointKind;
   readonly reason: CheckpointReason;
   readonly label: string | null;
+  readonly eventSeq: number;
 }
 
 export interface BizHawkLaunchOptions {
@@ -928,6 +929,8 @@ export interface BizHawkLaunchOptions {
   readonly initialSteadyRepelMode?: PersistedSteadyRepelMode;
   readonly headlessMute?: boolean;
   readonly onStatusChange: (status: LiveSessionStatus) => void;
+  readonly captureCheckpointEventSeq?: () => Promise<number>;
+  readonly onCheckpointSaveQueued?: (finalizePromise: Promise<void>) => void;
   readonly onCheckpointSaved: (info: CheckpointSavedInfo) => Promise<void>;
   readonly onRamSnapshot?: (snapshot: BizHawkRamSnapshot) => void;
   readonly onPcBoxesDelta?: (delta: BizHawkPcBoxesDelta) => void;
@@ -949,6 +952,7 @@ export function createIdleSessionStatus(): LiveSessionStatus {
     lastCheckpointAtMs: null,
     lastCheckpointKind: null,
     lastCheckpointLabel: null,
+    lastRewind: null,
     restoreFailed: false,
     errorMessage: null,
     steadyRepel: {
@@ -1014,6 +1018,7 @@ export class BizHawkSession implements SafeRamRegionClient {
     readonly kind: CheckpointKind | null;
     readonly label: string | null;
     readonly createdAtMs: number | null;
+    readonly onLoadedSync?: () => void;
     readonly resolve: (result: { readonly frame: number; readonly atMs: number }) => void;
     readonly reject: (err: Error) => void;
     readonly timer: NodeJS.Timeout;
@@ -1346,6 +1351,7 @@ export class BizHawkSession implements SafeRamRegionClient {
       readonly kind?: CheckpointKind | null;
       readonly label?: string | null;
       readonly createdAtMs?: number | null;
+      readonly onLoadedSync?: () => void;
     },
   ): Promise<{ readonly frame: number; readonly atMs: number }> {
     this.#assertReadyForCheckpoint(false, "BizHawk bridge is not connected.");
@@ -1364,11 +1370,13 @@ export class BizHawkSession implements SafeRamRegionClient {
         const timer = setTimeout(() => {
           if (this.#pendingLoad?.reqId === reqId) {
             this.#pendingLoad = null;
-            rejectPending(
-              new Error(
-                "Checkpoint load timed out waiting for BizHawk (make sure emulation is not paused).",
-              ),
-            );
+            const timeoutMessage =
+              "Checkpoint load timed out waiting for BizHawk (make sure emulation is not paused).";
+            this.#emit({
+              restoreFailed: true,
+              errorMessage: timeoutMessage,
+            });
+            rejectPending(new Error(timeoutMessage));
           }
         }, 10_000);
 
@@ -1378,6 +1386,7 @@ export class BizHawkSession implements SafeRamRegionClient {
           kind: metadata?.kind ?? null,
           label: metadata?.label ?? null,
           createdAtMs: metadata?.createdAtMs ?? null,
+          ...(metadata?.onLoadedSync ? { onLoadedSync: metadata.onLoadedSync } : {}),
           resolve: resolvePending,
           reject: rejectPending,
           timer,
@@ -1410,20 +1419,22 @@ export class BizHawkSession implements SafeRamRegionClient {
     this.#isClosing = true;
 
     // WM_CLOSE triggers BizHawk's FormClosing -> SaveConfig() path; Lua client.exit() is fallback.
-    if (this.#socket && !this.#socket.destroyed) {
+    // Only flush Save RAM when saving before close so Close Without Saving does not persist uncheckpointed saves.
+    if (saveBeforeClose && this.#socket && !this.#socket.destroyed) {
       this.#sendCommand("FLUSH");
     }
 
     const pid = child.pid;
     const sentWmClose = pid ? await Effect.runPromise(closeMainWindowGracefully(pid)) : false;
+    const closeCmd = saveBeforeClose ? "CLOSE" : "CLOSE_NO_SAVE";
 
     if (!sentWmClose && this.#socket && !this.#socket.destroyed) {
-      this.#sendCommand("CLOSE");
+      this.#sendCommand(closeCmd);
     }
 
     const fallbackLuaTimer = setTimeout(() => {
       if (this.#child && this.#socket && !this.#socket.destroyed) {
-        this.#sendCommand("CLOSE");
+        this.#sendCommand(closeCmd);
       }
     }, 2500);
 
@@ -1609,7 +1620,18 @@ export class BizHawkSession implements SafeRamRegionClient {
         }
         clearTimeout(pending.timer);
         this.#pendingCheckpoint = null;
-        void this.#finalizeCheckpointSave(pending, msg.path, msg.frame, now);
+        const eventSeqPromise = this.#options.captureCheckpointEventSeq
+          ? this.#options.captureCheckpointEventSeq()
+          : Promise.resolve(0);
+        const finalizePromise = this.#finalizeCheckpointSave(
+          pending,
+          msg.path,
+          msg.frame,
+          now,
+          eventSeqPromise,
+        );
+        this.#options.onCheckpointSaveQueued?.(finalizePromise);
+        void finalizePromise;
         return;
       }
       case "checkpoint_failed": {
@@ -1655,6 +1677,7 @@ export class BizHawkSession implements SafeRamRegionClient {
               restoreFailed: false,
               errorMessage: this.#profileLoadError,
             });
+            pendingLoad.onLoadedSync?.();
             pendingLoad.resolve({ frame: msg.frame, atMs: now });
           }
           return;
@@ -1794,9 +1817,10 @@ export class BizHawkSession implements SafeRamRegionClient {
     savedPath: string,
     frame: number,
     atMs: number,
+    eventSeqPromise: Promise<number>,
   ): Promise<void> {
     try {
-      const info = await stat(savedPath);
+      const [info, eventSeq] = await Promise.all([stat(savedPath), eventSeqPromise]);
       if (!info.isFile() || info.size === 0) {
         throw new Error("Saved checkpoint file is missing or empty.");
       }
@@ -1808,6 +1832,7 @@ export class BizHawkSession implements SafeRamRegionClient {
         kind: pending.kind,
         reason: pending.reason,
         label: pending.label,
+        eventSeq,
       });
       this.#options.onBridgeEvent?.({
         kind: "lifecycle",

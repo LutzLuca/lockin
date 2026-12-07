@@ -68,8 +68,13 @@ export interface LockinDesktopApi {
   readonly restoreAttemptCheckpoint: (
     attemptId: string,
     checkpointId: string,
+    confirmWipeRollback?: boolean,
   ) => Promise<AttemptCheckpointRecord>;
-  readonly deleteAttemptCheckpoint: (attemptId: string, checkpointId: string) => Promise<void>;
+  readonly deleteAttemptCheckpoint: (
+    attemptId: string,
+    checkpointId: string,
+    confirmWipeRollback?: boolean,
+  ) => Promise<void>;
   readonly closeSession: (saveBeforeClose: boolean) => Promise<void>;
   readonly getSessionStatus: () => Promise<LiveSessionStatus>;
   readonly onSessionStatus: (listener: (status: LiveSessionStatus) => void) => () => void;

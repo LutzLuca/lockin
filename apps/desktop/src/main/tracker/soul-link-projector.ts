@@ -1151,6 +1151,15 @@ export function prepareSoulLinkHistory(
     }
   };
 
+  const isPokemonSurvivingInAttempt = (
+    memberId: string,
+    attemptId: string,
+    pokemonId: string,
+  ): boolean => {
+    const finalAttView = projectMemberAttemptPrefix(memberId, attemptId, Number.POSITIVE_INFINITY);
+    return finalAttView?.pokemon.some((m) => m.pokemonId === pokemonId) ?? false;
+  };
+
   const findFirstLateCatchAfterDeath = (
     targetMemberId: string,
     groupId: string,
@@ -1194,7 +1203,7 @@ export function prepareSoulLinkHistory(
         overrides: stepOverrides,
       });
       const sel = stepState.groups.get(groupId)?.selections.get(targetMemberId);
-      if (sel) {
+      if (sel && isPokemonSurvivingInAttempt(sel.memberId, sel.attemptId, sel.pokemonId)) {
         return sel;
       }
     }
@@ -1343,11 +1352,22 @@ export function prepareSoulLinkHistory(
     }
 
     // 2. For canonical slot groups, also affect the FIRST late catch for active members whose slot
-    // was empty at death, retaining that Pokémon's identity across later Pair Here overrides.
+    // was empty at death (or whose prior occupant was rewound away), retaining that Pokémon's
+    // identity across later Pair Here overrides.
     if (groupAtDeath.slotKey !== null) {
       for (const targetMember of activeMembers) {
         if (targetMember.memberId === memberId) continue;
-        if (groupAtDeath.selections.has(targetMember.memberId)) continue;
+        const selAtDeath = groupAtDeath.selections.get(targetMember.memberId);
+        if (
+          selAtDeath &&
+          isPokemonSurvivingInAttempt(
+            selAtDeath.memberId,
+            selAtDeath.attemptId,
+            selAtDeath.pokemonId,
+          )
+        ) {
+          continue;
+        }
         const firstLateCatch = findFirstLateCatchAfterDeath(
           targetMember.memberId,
           groupIdAtDeath,

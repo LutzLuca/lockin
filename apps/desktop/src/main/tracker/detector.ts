@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
   formatCanonicalAreaKey,
+  resolveEffectiveAttemptEvents,
   type AttemptEventPayload,
   type AttemptEventRecord,
   type BattleKind,
@@ -239,6 +240,15 @@ export class LiveObservationDetector {
   #awaitingEpochBaseline = false;
   #activeBattle: PendingBattle | null = null;
   #recentCapturedBattles: RecentCapturedBattle[] = [];
+  #historicalPendingCaptures: {
+    readonly eventId: string;
+    readonly encounterKind: EncounterTrackKind;
+    readonly areaKey: string;
+    readonly areaName: string;
+    readonly speciesId: number;
+    readonly level: number;
+    readonly isShiny: boolean;
+  }[] = [];
   #partyWipedInCurrentStreak = false;
   #lastE4HealingItemCount: number | null = null;
   #lastRecordedBadgeCount: number | null = null;
@@ -272,8 +282,8 @@ export class LiveObservationDetector {
         if (rootId > 0) this.#externalExcludedFamilies.add(rootId);
       }
     }
-    for (const record of existingEvents) {
-      this.#applyHistoricalEvent(record.payload);
+    for (const record of resolveEffectiveAttemptEvents(existingEvents)) {
+      this.#applyHistoricalEvent(record.payload, record.id);
     }
     if (options.initialSuppressedSlots) {
       this.#nonShinyOwnersByAreaKind.clear();
@@ -397,7 +407,7 @@ export class LiveObservationDetector {
     return owners !== undefined && owners.size > 0;
   }
 
-  #applyHistoricalEvent(payload: AttemptEventPayload): void {
+  #applyHistoricalEvent(payload: AttemptEventPayload, eventId?: string): void {
     switch (payload.type) {
       case "challenge_started": {
         if (!this.#challengeStartManuallySet) {
@@ -432,6 +442,14 @@ export class LiveObservationDetector {
         if (familyRoot > 0) {
           this.#ownedFamilies.add(familyRoot);
         }
+        if (payload.linkedEncounterEventId) {
+          const idx = this.#historicalPendingCaptures.findIndex(
+            (entry) => entry.eventId === payload.linkedEncounterEventId,
+          );
+          if (idx >= 0) {
+            this.#historicalPendingCaptures.splice(idx, 1);
+          }
+        }
         return;
       }
       case "pokemon_updated": {
@@ -455,11 +473,25 @@ export class LiveObservationDetector {
         return;
       }
       case "encounter_resolved": {
-        if (payload.outcome === "captured" && !payload.isShiny && payload.caughtPokemonId) {
-          const areaKindKey = `${payload.areaKey}:${payload.encounterKind}`;
-          const owners = this.#nonShinyOwnersByAreaKind.get(areaKindKey);
-          if (owners && owners.has(payload.caughtPokemonId)) {
-            this.#addAreaKindOwner(areaKindKey, payload.caughtPokemonId);
+        if (payload.outcome === "captured") {
+          if (payload.caughtPokemonId) {
+            if (!payload.isShiny) {
+              const areaKindKey = `${payload.areaKey}:${payload.encounterKind}`;
+              const owners = this.#nonShinyOwnersByAreaKind.get(areaKindKey);
+              if (owners && owners.has(payload.caughtPokemonId)) {
+                this.#addAreaKindOwner(areaKindKey, payload.caughtPokemonId);
+              }
+            }
+          } else if (eventId) {
+            this.#historicalPendingCaptures.push({
+              eventId,
+              encounterKind: payload.encounterKind,
+              areaKey: payload.areaKey,
+              areaName: payload.areaName,
+              speciesId: payload.speciesId,
+              level: payload.level,
+              isShiny: payload.isShiny,
+            });
           }
         }
         return;
@@ -499,7 +531,8 @@ export class LiveObservationDetector {
       }
       case "pokemon_fainted":
       case "party_wipe_detected":
-      case "e4_item_used": {
+      case "e4_item_used":
+      case "timeline_rewound": {
         return;
       }
     }
@@ -607,6 +640,27 @@ export class LiveObservationDetector {
         entry.enemyPids.has(pid)
       ) {
         this.#recentCapturedBattles.splice(i, 1);
+        return entry;
+      }
+    }
+    return null;
+  }
+
+  #consumeMatchingHistoricalCapture(mon: DecodedPokemonSummary): {
+    readonly eventId: string;
+    readonly encounterKind: EncounterTrackKind;
+    readonly areaKey: string;
+    readonly areaName: string;
+  } | null {
+    for (let i = 0; i < this.#historicalPendingCaptures.length; i += 1) {
+      const entry = this.#historicalPendingCaptures[i];
+      if (
+        entry &&
+        entry.speciesId === mon.speciesId &&
+        entry.isShiny === mon.isShiny &&
+        (mon.metLevel === 0 || mon.metLevel === entry.level)
+      ) {
+        this.#historicalPendingCaptures.splice(i, 1);
         return entry;
       }
     }
@@ -755,6 +809,11 @@ export class LiveObservationDetector {
         ? this.#consumeMatchingRecentCapture(mon.pid, state)
         : null;
 
+    const matchedHistoricalCapture =
+      !shedinjaParent && !matchedActiveEnemy && !matchedRecentCapture
+        ? this.#consumeMatchingHistoricalCapture(mon)
+        : null;
+
     if (shedinjaParent) {
       originKind = "shedinja_split";
       sourcePokemonId = shedinjaParent.pokemonId;
@@ -773,6 +832,11 @@ export class LiveObservationDetector {
       originAreaKey = matchedRecentCapture.areaKey;
       originAreaName = matchedRecentCapture.areaName;
       linkedEncounterEventId = matchedRecentCapture.eventId;
+    } else if (matchedHistoricalCapture) {
+      originKind = toCaptureOriginKind(matchedHistoricalCapture.encounterKind);
+      originAreaKey = matchedHistoricalCapture.areaKey;
+      originAreaName = matchedHistoricalCapture.areaName;
+      linkedEncounterEventId = matchedHistoricalCapture.eventId;
     } else if (
       this.#knownByInstance.size === 0 &&
       state.currentBox !== null &&

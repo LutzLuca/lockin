@@ -1816,4 +1816,131 @@ describe("projectAttemptState", () => {
     expect(route202?.status).toBe("open");
     expect(route202?.rerolls).toHaveLength(1);
   });
+
+  it("rewinds phantom challenge starts, failed encounters, catches, faints, wipes, badges, and rules cleanly", () => {
+    nextSeq = 1;
+    const starter = makeEvent({
+      type: "pokemon_obtained",
+      pokemonId: "mon-starter",
+      identityKey: "aa:1",
+      instanceKey: "aa:1:0",
+      speciesId: 390,
+      speciesName: "PANFLAM",
+      nickname: "PANFLAM",
+      displayName: "PANFLAM",
+      isShiny: false,
+      isEgg: false,
+      metLocationId: 16,
+      metLocationName: "Route 201",
+      eggLocationId: 0,
+      eggLocationName: null,
+      originKind: "starter",
+      areaKey: "loc:16",
+      areaName: "Route 201",
+      sourcePokemonId: null,
+      sourceSpeciesId: null,
+      linkedEncounterEventId: null,
+    });
+    const started = makeEvent({
+      type: "challenge_started",
+      trigger: "pokeballs_obtained",
+      areaKey: "loc:16",
+      areaName: "Route 201",
+    });
+    const failedRoute1 = makeEvent({
+      type: "encounter_resolved",
+      areaKey: "loc:16",
+      areaName: "Route 201",
+      mapHeaderId: 355,
+      locationId: 16,
+      encounterKind: "wild",
+      speciesId: 396,
+      speciesName: "STARALILI",
+      level: 3,
+      isShiny: false,
+      outcome: "win",
+      caughtPokemonId: null,
+    });
+    const badge1 = makeEvent({
+      type: "badges_updated",
+      badgeCount: 1,
+      badgesMask: 1,
+      areaKey: "loc:10",
+      areaName: "Erzelingen",
+    });
+    const fainted = makeEvent({
+      type: "pokemon_fainted",
+      pokemonId: "mon-starter",
+      speciesId: 390,
+      speciesName: "PANFLAM",
+      displayName: "PANFLAM",
+      level: 12,
+      areaKey: "loc:10",
+      areaName: "Erzelingen",
+      inBattle: true,
+      battleKind: "trainer",
+      opponentSpeciesId: 408,
+      opponentSpeciesName: "KOKNODON",
+    });
+    const wipe = makeEvent({
+      type: "party_wipe_detected",
+      areaKey: "loc:10",
+      areaName: "Erzelingen",
+      inBattle: true,
+      battleKind: "trainer",
+      faintedPokemonIds: ["mon-starter"],
+    });
+    const rulesEdit = makeEvent({
+      type: "player_correction",
+      action: "set_rules",
+      rules: makeRules({ maxFossils: 3 }),
+      applyMode: "from_now",
+    });
+
+    // Rewind back to starter (seq 1) removes challenge_started, Route 201 failure, badge, death, wipe, and rules edit.
+    const rewindToStarter = makeEvent({
+      type: "timeline_rewound",
+      targetSeq: starter.seq,
+      reason: "unsaved_exit",
+      checkpointId: "cp-1",
+      checkpointLabel: "Manual",
+    });
+
+    const eventsAfterRewind = [
+      starter,
+      started,
+      failedRoute1,
+      badge1,
+      fainted,
+      wipe,
+      rulesEdit,
+      rewindToStarter,
+    ];
+    const view = projectAttemptState("att-rw", eventsAfterRewind, {
+      rules: makeRules({ maxFossils: 1 }),
+    });
+    expect(view.eventCount).toBe(1);
+    expect(view.lastEventSeq).toBe(starter.seq);
+    expect(view.challengeStarted).toBe(false);
+    expect(view.areaSlots).toEqual([]);
+    expect(view.badgesReached).toBeNull();
+    expect(view.wipes).toEqual([]);
+    expect(view.pokemon).toHaveLength(1);
+    expect(view.pokemon[0]?.status).toBe("alive");
+    expect(view.activeRules.maxFossils).toBe(1);
+
+    // Rewind all the way to seq 0 (no checkpoint saved yet) produces an empty slate.
+    const rewindToZero = makeEvent({
+      type: "timeline_rewound",
+      targetSeq: 0,
+      reason: "unsaved_exit",
+      checkpointId: null,
+      checkpointLabel: null,
+    });
+    const zeroView = projectAttemptState("att-rw", [...eventsAfterRewind, rewindToZero]);
+    expect(zeroView.eventCount).toBe(0);
+    expect(zeroView.lastEventSeq).toBe(0);
+    expect(zeroView.pokemon).toEqual([]);
+    expect(zeroView.challengeStarted).toBe(false);
+  });
 });

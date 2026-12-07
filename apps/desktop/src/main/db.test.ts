@@ -177,6 +177,7 @@ describe("LockinDb (Effect SqlSchema)", () => {
           label: "Manual",
           filePath: "C:\\Data\\ch-1\\att-1\\cp-1.state",
           fileSizeBytes: 123_456,
+          eventSeq: 0,
           createdAtMs: now + 1000,
         });
 
@@ -354,6 +355,7 @@ describe("LockinDb (Effect SqlSchema)", () => {
         label: "Manual",
         filePath: "C:/Data/ch-cp/att-1/checkpoints/cp-manual-1.state",
         fileSizeBytes: 410_000,
+        eventSeq: 1,
         createdAtMs: now + 100,
       });
 
@@ -364,6 +366,7 @@ describe("LockinDb (Effect SqlSchema)", () => {
         kind: "manual",
         reason: "manual",
         filePath: "C:/Data/ch-cp/att-1/checkpoints/cp-manual-1.state",
+        eventSeq: 1,
         isLatest: true,
       });
 
@@ -375,6 +378,7 @@ describe("LockinDb (Effect SqlSchema)", () => {
         label: "Badge 1",
         filePath: "C:/Data/ch-cp/att-1/checkpoints/auto-1.state",
         fileSizeBytes: 420_000,
+        eventSeq: 2,
         createdAtMs: now + 500,
       });
       yield* db.recordAttemptCheckpoint({
@@ -385,6 +389,7 @@ describe("LockinDb (Effect SqlSchema)", () => {
         label: "Periodic",
         filePath: "C:/Data/ch-cp/att-1/checkpoints/auto-2.state",
         fileSizeBytes: 421_000,
+        eventSeq: 3,
         createdAtMs: now + 1000,
       });
 
@@ -400,6 +405,7 @@ describe("LockinDb (Effect SqlSchema)", () => {
         "att-cp",
         "C:/Data/ch-cp/att-1/checkpoints/auto-1.state",
         now + 500,
+        2,
         now + 1200,
       );
       const afterRestore = yield* db.listAttemptCheckpoints("att-cp");
@@ -418,12 +424,389 @@ describe("LockinDb (Effect SqlSchema)", () => {
         attemptId: "att-cp",
         checkpointId: "cp-auto-1",
         updateLatest: true,
+        nextLatestId: "cp-manual-1",
+        nextLatestLabel: "Manual",
         nextLatestPath: "C:/Data/ch-cp/att-1/checkpoints/cp-manual-1.state",
         nextLatestAtMs: now + 100,
+        nextLatestEventSeq: 1,
         updatedAtMs: now + 1500,
       });
       const afterAtomicFallback = yield* db.listAttemptCheckpoints("att-cp");
       expect(afterAtomicFallback.map((c) => [c.id, c.isLatest])).toEqual([["cp-manual-1", true]]);
     }).pipe(Effect.provide(TestDbLayer)),
+  );
+
+  it.effect(
+    "anchors checkpoint event_seq, advances offline corrections, and rewinds atomically & idempotently",
+    () =>
+      Effect.gen(function* () {
+        const db = yield* LockinDb;
+        yield* db.initSchema;
+
+        const now = 1_700_000_000_000;
+        yield* db.createChallengeWithFirstAttempt(
+          {
+            id: "ch-rw",
+            name: "Rewind DB Test",
+            mode: "solo",
+            gameId: "firered",
+            gameCode: "BPRD",
+            system: "gba",
+            language: "de",
+            baseRomPath: "C:\\ROMs\\firered.gba",
+            baseRomSha256: "abc123",
+            presetPath: null,
+            rules: { ...DEFAULT_RUN_RULES },
+            createdAtMs: now,
+            updatedAtMs: now,
+          },
+          {
+            id: "att-rw",
+            challengeId: "ch-rw",
+            status: "active",
+            attemptDir: "C:\\Data\\ch-rw\\att-1",
+            romPath: "C:\\Data\\ch-rw\\att-1\\rom.gba",
+            romSha256: "abc123",
+            randomized: false,
+            randomizerSeed: null,
+            createdAtMs: now,
+            updatedAtMs: now,
+          },
+        );
+
+        // Append 2 events, save checkpoint C1 at eventSeq = 2.
+        yield* db.appendAttemptEvents("att-rw", [
+          {
+            id: "ev-1",
+            source: "auto",
+            epoch: 1,
+            frame: 100,
+            createdAtMs: now + 100,
+            payload: {
+              type: "challenge_started",
+              trigger: "pokeballs_obtained",
+              areaKey: "frlg:loc:1",
+              areaName: "Route 1",
+            },
+          },
+          {
+            id: "ev-2",
+            source: "auto",
+            epoch: 1,
+            frame: 200,
+            createdAtMs: now + 200,
+            payload: {
+              type: "badges_updated",
+              badgeCount: 1,
+              badgesMask: 1,
+              areaKey: null,
+              areaName: null,
+            },
+          },
+        ]);
+        yield* db.recordAttemptCheckpoint({
+          id: "cp-1",
+          attemptId: "att-rw",
+          kind: "manual",
+          reason: "manual",
+          label: "Badge 1",
+          filePath: "C:/cp-1.state",
+          fileSizeBytes: 1000,
+          eventSeq: 2,
+          createdAtMs: now + 250,
+        });
+
+        // Offline player correction advances both attempts.latest_checkpoint_event_seq and cp-1.event_seq.
+        yield* db.appendAttemptEvents(
+          "att-rw",
+          [
+            {
+              id: "ev-3",
+              source: "player",
+              epoch: null,
+              frame: null,
+              createdAtMs: now + 300,
+              payload: {
+                type: "player_correction",
+                action: "set_e4_items_used",
+                count: 1,
+              },
+            },
+          ],
+          { syncCheckpointAnchor: true },
+        );
+        expect((yield* db.getAttemptById("att-rw"))?.latestCheckpointEventSeq).toBe(3);
+        expect((yield* db.getAttemptCheckpointById("att-rw", "cp-1"))?.eventSeq).toBe(3);
+
+        // Live event after checkpoint does not move anchor.
+        yield* db.appendAttemptEvents("att-rw", [
+          {
+            id: "ev-4",
+            source: "auto",
+            epoch: 2,
+            frame: 300,
+            createdAtMs: now + 400,
+            payload: {
+              type: "badges_updated",
+              badgeCount: 2,
+              badgesMask: 3,
+              areaKey: null,
+              areaName: null,
+            },
+          },
+        ]);
+        expect((yield* db.getAttemptById("att-rw"))?.latestCheckpointEventSeq).toBe(3);
+
+        // Rewind to anchor (3) appends timeline_rewound once; repeating is a no-op.
+        const firstRewind = yield* db.rewindAttemptToCheckpoint({
+          attemptId: "att-rw",
+          reason: "unsaved_exit",
+          checkpointId: "cp-1",
+          checkpointLabel: "Badge 1",
+          targetEventSeq: 3,
+          observedServerSeq: 0,
+          observedRoomKey: null,
+          eventId: "ev-5-rw",
+          createdAtMs: now + 500,
+        });
+        expect(firstRewind.rewoundEvent?.seq).toBe(5);
+        expect(firstRewind.discardedEventCount).toBe(1);
+        expect(firstRewind.effectiveEvents.map((e) => e.seq)).toEqual([1, 2, 3]);
+
+        const secondRewind = yield* db.rewindAttemptToCheckpoint({
+          attemptId: "att-rw",
+          reason: "launch_reconcile",
+          checkpointId: "cp-1",
+          checkpointLabel: "Badge 1",
+          targetEventSeq: 3,
+          observedServerSeq: 0,
+          observedRoomKey: null,
+          eventId: "ev-6-noop",
+          createdAtMs: now + 600,
+        });
+        expect(secondRewind.rewoundEvent).toBeNull();
+        expect(secondRewind.discardedEventCount).toBe(0);
+        expect(yield* db.listAttemptEvents("att-rw")).toHaveLength(5);
+
+        // Deleting the active checkpoint offline rewinds to fallback seq 0 atomically.
+        const delRewind = yield* db.deleteAttemptCheckpointWithLatest({
+          attemptId: "att-rw",
+          checkpointId: "cp-1",
+          updateLatest: true,
+          nextLatestId: null,
+          nextLatestLabel: null,
+          nextLatestPath: null,
+          nextLatestAtMs: null,
+          nextLatestEventSeq: 0,
+          updatedAtMs: now + 700,
+          rewindOffline: {
+            eventId: "ev-6-del-rw",
+            observedServerSeq: 0,
+            observedRoomKey: null,
+          },
+        });
+        expect(delRewind?.rewoundEvent?.seq).toBe(6);
+        expect(delRewind?.effectiveEvents).toEqual([]);
+        expect((yield* db.getAttemptById("att-rw"))?.latestCheckpointEventSeq).toBe(0);
+
+        // Reject invalid future targetEventSeq at DB boundary without mutating anchor.
+        const badExit = yield* Effect.exit(
+          db.rewindAttemptToCheckpoint({
+            attemptId: "att-rw",
+            reason: "checkpoint_restore",
+            checkpointId: null,
+            checkpointLabel: null,
+            targetEventSeq: 999,
+            updateLatestCheckpoint: {
+              checkpointPath: "/tmp/bad.state",
+              checkpointAtMs: now + 800,
+            },
+            observedServerSeq: 0,
+            observedRoomKey: null,
+            eventId: "ev-bad",
+            createdAtMs: now + 800,
+          }),
+        );
+        expect(Exit.isFailure(badExit)).toBe(true);
+        expect((yield* db.getAttemptById("att-rw"))?.latestCheckpointEventSeq).toBe(0);
+      }).pipe(Effect.provide(TestDbLayer)),
+  );
+
+  it.effect(
+    "upgrades legacy pre-anchor SQLite schemas while preserving existing checkpoint anchors and tracks historical Soul Link binding acks",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqliteClient.SqliteClient;
+        const db = yield* LockinDb;
+        const now = 1_700_000_000_000;
+
+        // Create legacy pre-patch tables WITHOUT latest_checkpoint_event_seq or event_seq.
+        yield* sql`
+          CREATE TABLE challenges (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            mode TEXT NOT NULL,
+            game_id TEXT NOT NULL,
+            game_code TEXT NOT NULL,
+            system TEXT NOT NULL,
+            language TEXT NOT NULL,
+            base_rom_path TEXT NOT NULL,
+            base_rom_sha256 TEXT NOT NULL,
+            preset_path TEXT,
+            rules_json TEXT NOT NULL,
+            created_at_ms INTEGER NOT NULL,
+            updated_at_ms INTEGER NOT NULL
+          )
+        `;
+        yield* sql`
+          CREATE TABLE attempts (
+            id TEXT PRIMARY KEY,
+            challenge_id TEXT NOT NULL REFERENCES challenges(id) ON DELETE CASCADE,
+            attempt_number INTEGER NOT NULL,
+            status TEXT NOT NULL,
+            attempt_dir TEXT NOT NULL,
+            rom_path TEXT NOT NULL,
+            rom_sha256 TEXT NOT NULL,
+            randomized INTEGER NOT NULL,
+            randomizer_seed TEXT,
+            latest_checkpoint_path TEXT,
+            latest_checkpoint_at_ms INTEGER,
+            initial_rules_json TEXT NOT NULL,
+            created_at_ms INTEGER NOT NULL,
+            updated_at_ms INTEGER NOT NULL,
+            UNIQUE(challenge_id, attempt_number)
+          )
+        `;
+        yield* sql`
+          CREATE TABLE attempt_events (
+            id TEXT PRIMARY KEY,
+            attempt_id TEXT NOT NULL REFERENCES attempts(id) ON DELETE CASCADE,
+            seq INTEGER NOT NULL,
+            source TEXT NOT NULL,
+            event_type TEXT NOT NULL,
+            epoch INTEGER,
+            frame INTEGER,
+            observed_server_seq INTEGER NOT NULL DEFAULT 0,
+            observed_room_key TEXT,
+            payload_json TEXT NOT NULL,
+            created_at_ms INTEGER NOT NULL,
+            UNIQUE(attempt_id, seq)
+          )
+        `;
+        yield* sql`
+          CREATE TABLE attempt_checkpoints (
+            id TEXT PRIMARY KEY,
+            attempt_id TEXT NOT NULL REFERENCES attempts(id) ON DELETE CASCADE,
+            kind TEXT NOT NULL,
+            reason TEXT NOT NULL,
+            label TEXT,
+            file_path TEXT NOT NULL,
+            file_size_bytes INTEGER NOT NULL,
+            created_at_ms INTEGER NOT NULL
+          )
+        `;
+
+        const rulesJson = JSON.stringify(DEFAULT_RUN_RULES);
+        yield* sql`
+          INSERT INTO challenges VALUES (
+            'ch-legacy', 'Legacy', 'solo', 'pokemon-firered', 'BPRD', 'gba', 'DE',
+            '/roms/fr.gba', 'hash-fr', NULL, ${rulesJson}, ${now}, ${now}
+          )
+        `;
+        yield* sql`
+          INSERT INTO attempts VALUES (
+            'att-saved', 'ch-legacy', 1, 'active', '/tmp/a1', '/tmp/a1/rom.gba', 'hash-fr', 0, NULL,
+            '/tmp/a1/cp2.state', ${now + 200}, ${rulesJson}, ${now}, ${now + 200}
+          )
+        `;
+        yield* sql`
+          INSERT INTO attempts VALUES (
+            'att-unsaved', 'ch-legacy', 2, 'active', '/tmp/a2', '/tmp/a2/rom.gba', 'hash-fr', 0, NULL,
+            NULL, NULL, ${rulesJson}, ${now}, ${now}
+          )
+        `;
+        const ev1Json = JSON.stringify({
+          type: "challenge_started",
+          trigger: "pokeballs_obtained",
+          areaKey: null,
+          areaName: null,
+        });
+        const ev2Json = JSON.stringify({
+          type: "badges_updated",
+          badgeCount: 1,
+          badgesMask: 1,
+          areaKey: null,
+          areaName: null,
+        });
+        yield* sql`
+          INSERT INTO attempt_events VALUES
+            ('e1', 'att-saved', 1, 'auto', 'challenge_started', 1, 10, 0, NULL, ${ev1Json}, ${now + 50}),
+            ('e2', 'att-saved', 2, 'auto', 'badges_updated', 1, 20, 0, NULL, ${ev2Json}, ${now + 150})
+        `;
+        yield* sql`
+          INSERT INTO attempt_checkpoints VALUES
+            ('cp-old', 'att-saved', 'auto', 'periodic', 'Early', '/tmp/a1/cp1.state', 64, ${now + 100}),
+            ('cp-cur', 'att-saved', 'manual', 'close', 'Save & Close', '/tmp/a1/cp2.state', 64, ${now + 200})
+        `;
+
+        // Running initSchema upgrades existing tables cleanly without wiping history.
+        yield* db.initSchema;
+        expect((yield* db.getAttemptById("att-saved"))?.latestCheckpointEventSeq).toBe(2);
+        expect((yield* db.getAttemptById("att-unsaved"))?.latestCheckpointEventSeq).toBe(0);
+        const upgradedCps = yield* db.listAttemptCheckpoints("att-saved");
+        expect(upgradedCps.find((c) => c.id === "cp-old")?.eventSeq).toBe(1);
+        expect(upgradedCps.find((c) => c.id === "cp-cur")?.eventSeq).toBe(2);
+
+        // Historical Soul Link bindings preserve ack cursors across rebinds in the same run.
+        yield* db.upsertSyncRoom({
+          room: {
+            id: "room-hist",
+            challengeId: "ch-legacy",
+            serverUrl: "http://127.0.0.1:8787",
+            roomCode: "ABCDEF",
+            roomName: "Duo",
+            hostMemberId: "m-alice",
+            phase: "active",
+            setup: {
+              setupRevision: 1,
+              gameId: "pokemon-firered",
+              gameLabel: "FireRed",
+              preferredRomSha256: null,
+              preset: null,
+            },
+            rules: DEFAULT_RUN_RULES,
+            activeRunNumber: 1,
+            nextRunVotes: [],
+            localMemberId: "m-alice",
+            localMemberToken: "tok",
+            localDisplayName: "Alice",
+            createRequestId: null,
+            appliedServerSeq: 0,
+            createdAtMs: now,
+            updatedAtMs: now,
+          },
+          members: [],
+          bindings: [
+            { runNumber: 1, memberId: "m-alice", attemptId: "att-saved", updatedAtMs: now },
+          ],
+        });
+        yield* db.updateSyncBindingAck("room-hist", 1, "m-alice", "att-saved", 2);
+        yield* db.applySyncedRoomSnapshotAndEntries({
+          roomId: "room-hist",
+          bindings: [
+            { runNumber: 1, memberId: "m-alice", attemptId: "att-unsaved", updatedAtMs: now + 10 },
+          ],
+          entries: [],
+        });
+
+        const outbox = yield* db.listLocalSyncOutboxBindings("room-hist", "m-alice");
+        expect(outbox).toHaveLength(2);
+        expect(outbox).toEqual(
+          expect.arrayContaining([
+            { runNumber: 1, attemptId: "att-saved", ackedClientSeq: 2 },
+            { runNumber: 1, attemptId: "att-unsaved", ackedClientSeq: 0 },
+          ]),
+        );
+      }).pipe(Effect.provide(TestDbLayer)),
   );
 });

@@ -593,7 +593,7 @@ export function App() {
                   isConnected={session.state === "connected"}
                   canLaunch={false}
                   busy={Boolean(busy)}
-                  refreshKey={`${session.lastCheckpointPath ?? ""}:${session.lastCheckpointAtMs ?? ""}`}
+                  refreshKey={`${session.lastCheckpointPath ?? ""}:${session.lastCheckpointAtMs ?? ""}:${activeTracker?.lastEventSeq ?? 0}:${activeTracker?.wipes.filter((w) => w.enforced).length ?? 0}`}
                   settings={settings}
                   onList={handleListAttemptCheckpoints}
                   onRestore={handleRestoreAttemptCheckpoint}

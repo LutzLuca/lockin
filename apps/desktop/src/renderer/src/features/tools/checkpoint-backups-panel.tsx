@@ -1,5 +1,6 @@
 import type { AttemptCheckpointRecord, ToolSettings } from "@lockin/domain";
 import { useCallback, useEffect, useState } from "react";
+import { WIPE_RESET_CONFIRMATION_MESSAGE } from "../tracker/tracker-helpers.ts";
 
 interface CheckpointBackupsPanelProps {
   readonly attemptId: string;
@@ -10,11 +11,19 @@ interface CheckpointBackupsPanelProps {
   readonly refreshKey: string | null;
   readonly settings: ToolSettings;
   readonly onList: (attemptId: string) => Promise<readonly AttemptCheckpointRecord[]>;
-  readonly onRestore: (attemptId: string, checkpointId: string) => Promise<boolean>;
+  readonly onRestore: (
+    attemptId: string,
+    checkpointId: string,
+    confirmWipeRollback?: boolean,
+  ) => Promise<boolean>;
   readonly onRestoreAndLaunch?:
-    | ((attemptId: string, checkpointId: string) => Promise<boolean>)
+    | ((attemptId: string, checkpointId: string, confirmWipeRollback?: boolean) => Promise<boolean>)
     | undefined;
-  readonly onDelete: (attemptId: string, checkpointId: string) => Promise<boolean>;
+  readonly onDelete: (
+    attemptId: string,
+    checkpointId: string,
+    confirmWipeRollback?: boolean,
+  ) => Promise<boolean>;
   readonly onClose?: () => void;
 }
 
@@ -67,6 +76,18 @@ export function CheckpointBackupsPanel({
   const [loadedKey, setLoadedKey] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [confirmWipeRollback, setConfirmWipeRollback] = useState<
+    | {
+        readonly kind: "restore";
+        readonly checkpoint: AttemptCheckpointRecord;
+        readonly launch: boolean;
+      }
+    | {
+        readonly kind: "delete";
+        readonly checkpoint: AttemptCheckpointRecord;
+      }
+    | null
+  >(null);
   const [reloadNonce, setReloadNonce] = useState(0);
 
   const requestKey = `${attemptId}:${refreshKey ?? ""}:${reloadNonce}`;
@@ -96,6 +117,40 @@ export function CheckpointBackupsPanel({
     setReloadNonce((n) => n + 1);
   }, []);
 
+  const executeRestore = useCallback(
+    (cp: AttemptCheckpointRecord, launch: boolean, confirmWipeRollbackFlag = false) => {
+      if (launch && onRestoreAndLaunch) {
+        void onRestoreAndLaunch(attemptId, cp.id, confirmWipeRollbackFlag);
+        return;
+      }
+      void onRestore(attemptId, cp.id, confirmWipeRollbackFlag).then((ok) => {
+        if (ok) triggerReload();
+      });
+    },
+    [attemptId, onRestore, onRestoreAndLaunch, triggerReload],
+  );
+
+  const requestRestore = useCallback(
+    (cp: AttemptCheckpointRecord, launch: boolean) => {
+      if (cp.rewindsPastWipe) {
+        setConfirmDeleteId(null);
+        setConfirmWipeRollback({ kind: "restore", checkpoint: cp, launch });
+        return;
+      }
+      executeRestore(cp, launch, false);
+    },
+    [executeRestore],
+  );
+
+  const executeDelete = useCallback(
+    (cp: AttemptCheckpointRecord, confirmWipeRollbackFlag = false) => {
+      void onDelete(attemptId, cp.id, confirmWipeRollbackFlag).then((ok) => {
+        if (ok) triggerReload();
+      });
+    },
+    [attemptId, onDelete, triggerReload],
+  );
+
   const manualCount = checkpoints.filter((cp) => cp.kind === "manual").length;
   const autoCount = checkpoints.filter((cp) => cp.kind === "auto").length;
 
@@ -124,6 +179,42 @@ export function CheckpointBackupsPanel({
       </div>
 
       {loadError && <p className="mt-2 text-rose-300">{loadError}</p>}
+
+      {confirmWipeRollback && (
+        <div className="mt-2 rounded-md border border-amber-500/40 bg-amber-950/30 px-3 py-2 text-xs text-amber-100">
+          <p className="font-medium">{WIPE_RESET_CONFIRMATION_MESSAGE}</p>
+          <div className="mt-2 flex items-center justify-end gap-1.5">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => setConfirmWipeRollback(null)}
+              className="rounded border border-border-strong bg-surface px-2 py-0.5 text-[11px] text-fg-muted hover:text-white disabled:opacity-40"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                const pending = confirmWipeRollback;
+                setConfirmWipeRollback(null);
+                if (pending.kind === "delete") {
+                  executeDelete(pending.checkpoint, true);
+                } else {
+                  executeRestore(pending.checkpoint, pending.launch, true);
+                }
+              }}
+              className="rounded bg-amber-600 px-2 py-0.5 text-[11px] font-medium text-white hover:bg-amber-500 disabled:opacity-40"
+            >
+              {confirmWipeRollback.kind === "delete"
+                ? "Confirm Delete & Rollback"
+                : confirmWipeRollback.launch
+                  ? "Confirm & Play"
+                  : "Confirm Rollback"}
+            </button>
+          </div>
+        </div>
+      )}
 
       {loading && checkpoints.length === 0 ? (
         <p className="mt-2 text-fg-subtle">Loading checkpoints...</p>
@@ -178,9 +269,7 @@ export function CheckpointBackupsPanel({
                           : "BizHawk bridge is not connected"
                       }
                       onClick={() => {
-                        void onRestore(attemptId, cp.id).then((ok) => {
-                          if (ok) triggerReload();
-                        });
+                        requestRestore(cp, false);
                       }}
                       className="rounded border border-emerald-500/40 bg-emerald-950/40 px-2 py-0.5 text-[11px] font-medium text-emerald-200 hover:bg-emerald-900/50 disabled:opacity-40"
                     >
@@ -193,9 +282,7 @@ export function CheckpointBackupsPanel({
                           type="button"
                           disabled={busy}
                           onClick={() => {
-                            void onRestore(attemptId, cp.id).then((ok) => {
-                              if (ok) triggerReload();
-                            });
+                            requestRestore(cp, false);
                           }}
                           className="rounded border border-border-strong bg-surface-2 px-2 py-0.5 text-[11px] font-medium text-fg hover:bg-surface-3 disabled:opacity-40"
                         >
@@ -207,7 +294,7 @@ export function CheckpointBackupsPanel({
                           type="button"
                           disabled={busy || !canLaunch}
                           onClick={() => {
-                            void onRestoreAndLaunch(attemptId, cp.id);
+                            requestRestore(cp, true);
                           }}
                           className="rounded bg-emerald-600 px-2 py-0.5 text-[11px] font-medium text-white hover:bg-emerald-500 disabled:opacity-40"
                         >
@@ -223,9 +310,7 @@ export function CheckpointBackupsPanel({
                         disabled={busy}
                         onClick={() => {
                           setConfirmDeleteId(null);
-                          void onDelete(attemptId, cp.id).then((ok) => {
-                            if (ok) triggerReload();
-                          });
+                          executeDelete(cp, false);
                         }}
                         className="rounded bg-rose-600 px-2 py-0.5 text-[11px] font-medium text-white hover:bg-rose-500 disabled:opacity-40"
                       >
@@ -244,7 +329,15 @@ export function CheckpointBackupsPanel({
                     <button
                       type="button"
                       disabled={busy}
-                      onClick={() => setConfirmDeleteId(cp.id)}
+                      onClick={() => {
+                        if (cp.deleteRewindsPastWipe) {
+                          setConfirmDeleteId(null);
+                          setConfirmWipeRollback({ kind: "delete", checkpoint: cp });
+                        } else {
+                          setConfirmWipeRollback(null);
+                          setConfirmDeleteId(cp.id);
+                        }
+                      }}
                       className="rounded border border-border bg-surface px-2 py-0.5 text-[11px] text-fg-muted hover:text-rose-300 disabled:opacity-40"
                     >
                       Delete

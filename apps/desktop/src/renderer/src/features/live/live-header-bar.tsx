@@ -603,8 +603,8 @@ export function LiveHeaderBar({
               Close BizHawk Without Saving?
             </DialogTitle>
             <DialogDescription className="text-[13px]">
-              Any progress since your last in-game save or checkpoint will be lost. Use Save &amp;
-              Close to keep your current state.
+              Any unsaved gameplay and tracker events since your last checkpoint will be discarded.
+              Use Save &amp; Close to keep your current state.
             </DialogDescription>
           </DialogHeader>
           <div className="flex items-center justify-end gap-2 p-4">

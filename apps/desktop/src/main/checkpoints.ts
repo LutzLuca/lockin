@@ -1,10 +1,11 @@
-import type {
-  AttemptCheckpointRecord,
-  AttemptEventRecord,
-  CheckpointReason,
-  LiveGameState,
-  LiveSessionStatus,
-  ToolSettings,
+import {
+  resolveEffectiveAttemptEvents,
+  type AttemptCheckpointRecord,
+  type AttemptEventRecord,
+  type CheckpointReason,
+  type LiveGameState,
+  type LiveSessionStatus,
+  type ToolSettings,
 } from "@lockin/domain";
 
 export interface AutoCheckpointPolicy {
@@ -89,7 +90,7 @@ export class AutoCheckpointTracker {
     this.#currentEpoch = null;
     this.#pendingMilestone = null;
     let maxBadges = 0;
-    for (const ev of initialEvents) {
+    for (const ev of resolveEffectiveAttemptEvents(initialEvents)) {
       if (ev.payload.type === "badges_updated" && ev.payload.badgeCount > maxBadges) {
         maxBadges = ev.payload.badgeCount;
       }

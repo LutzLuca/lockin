@@ -1,6 +1,7 @@
 import {
   DEFAULT_RUN_RULES,
   formatCanonicalAreaKey,
+  resolveEffectiveAttemptEvents,
   type AreaChoice,
   type AreaSlotStatus,
   type AreaSlotView,
@@ -187,9 +188,10 @@ export function resolveLocalEffectiveRules(
   initialRules: RunRules,
   events: readonly AttemptEventRecord[],
 ): RunRules {
+  const effectiveEvents = resolveEffectiveAttemptEvents(events);
   let active = initialRules;
   let lastRetroSeq = -1;
-  for (const ev of events) {
+  for (const ev of effectiveEvents) {
     if (
       ev.payload.type === "player_correction" &&
       ev.payload.action === "set_rules" &&
@@ -199,7 +201,7 @@ export function resolveLocalEffectiveRules(
       lastRetroSeq = ev.seq;
     }
   }
-  for (const ev of events) {
+  for (const ev of effectiveEvents) {
     if (
       ev.payload.type === "player_correction" &&
       ev.payload.action === "set_rules" &&
@@ -240,10 +242,12 @@ export function projectAttemptState(
   } = options;
   const locKeyPrefix = areaKeyNamespace ? `${areaKeyNamespace}:loc:` : "loc:";
 
+  const effectiveEvents = resolveEffectiveAttemptEvents(events);
+
   let baselineRules: RunRules = initialRulesInput ?? DEFAULT_RUN_RULES;
   let lastRetroactiveRuleSeq = -1;
   if (!getRulesAtEvent) {
-    for (const record of events) {
+    for (const record of effectiveEvents) {
       if (
         record.payload.type === "player_correction" &&
         record.payload.action === "set_rules" &&
@@ -705,7 +709,7 @@ export function projectAttemptState(
     applyResolvedCaptureRole(mon, slot, role, isDuplicate, null, null, linkedEncounterEventId);
   };
 
-  for (const record of events) {
+  for (const record of effectiveEvents) {
     if (getRulesAtEvent) {
       const resolvedRule = getRulesAtEvent(record);
       if (resolvedRule) {
@@ -1344,6 +1348,10 @@ export function projectAttemptState(
         }
         break;
       }
+
+      case "timeline_rewound": {
+        break;
+      }
     }
   }
 
@@ -1653,8 +1661,8 @@ export function projectAttemptState(
 
   return {
     attemptId,
-    eventCount: events.length,
-    lastEventSeq: events.at(-1)?.seq ?? 0,
+    eventCount: effectiveEvents.length,
+    lastEventSeq: effectiveEvents.at(-1)?.seq ?? 0,
     challengeStarted,
     challengeStartTrigger,
     challengeStartedAtSeq,

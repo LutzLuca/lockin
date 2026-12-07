@@ -117,12 +117,18 @@ export function ChallengesView({
   readonly onRestoreAttemptCheckpoint: (
     attemptId: string,
     checkpointId: string,
+    confirmWipeRollback?: boolean,
   ) => Promise<boolean>;
   readonly onRestoreAndLaunchCheckpoint: (
     attemptId: string,
     checkpointId: string,
+    confirmWipeRollback?: boolean,
   ) => Promise<boolean>;
-  readonly onDeleteAttemptCheckpoint: (attemptId: string, checkpointId: string) => Promise<boolean>;
+  readonly onDeleteAttemptCheckpoint: (
+    attemptId: string,
+    checkpointId: string,
+    confirmWipeRollback?: boolean,
+  ) => Promise<boolean>;
 }) {
   const [lobbyDialog, setLobbyDialog] = useState<"closed" | "create" | "join">("closed");
   const [soloDialogOpen, setSoloDialogOpen] = useState(false);
@@ -463,7 +469,7 @@ export function ChallengesView({
                               isConnected={isThisRunning && session.state === "connected"}
                               canLaunch={!activeRunning && canLaunchBizhawk}
                               busy={busy}
-                              refreshKey={`${att.latestCheckpointPath ?? ""}:${att.latestCheckpointAtMs ?? ""}`}
+                              refreshKey={`${att.latestCheckpointPath ?? ""}:${att.latestCheckpointAtMs ?? ""}:${att.latestCheckpointEventSeq}:${att.status}:${att.summary?.wipeCount ?? 0}`}
                               settings={settings}
                               onList={onListAttemptCheckpoints}
                               onRestore={onRestoreAttemptCheckpoint}
