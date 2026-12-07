@@ -50,7 +50,7 @@ describe("region map registry and projector", () => {
       spec: KANTO_REGION_MAP,
       liveState: makeLiveState(),
     });
-    expect(vermilion.subMap.id).toBe("kanto_mainland");
+    expect(vermilion.subMap.id).toBe("kanto");
     expect(vermilion.playerLocationId).toBe(93);
     const vermilionNode = vermilion.nodes.find((n) => n.locationId === 93);
     expect(vermilionNode?.isPlayerHere).toBe(true);
@@ -73,7 +73,7 @@ describe("region map registry and projector", () => {
         location: { mapHeaderId: 0x0150, locationId: 175, name: "GLUTBERG", settled: true },
       }),
     });
-    expect(sevii.subMap.id).toBe("sevii_islands");
+    expect(sevii.subMap.id).toBe("sevii_123");
     expect(sevii.playerLocationId).toBe(175);
   });
 

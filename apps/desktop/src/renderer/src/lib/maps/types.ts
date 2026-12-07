@@ -2,39 +2,22 @@ import type { GameId } from "@lockin/domain";
 
 export type MapAreaKind = "city" | "route" | "dungeon";
 
-export type MapLabelAnchor =
-  | "top"
-  | "bottom"
-  | "left"
-  | "right"
-  | "top-left"
-  | "top-right"
-  | "bottom-left"
-  | "bottom-right";
-
-export interface MapTerrainLayer {
-  readonly id: string;
-  readonly kind: "land" | "island" | "mountain" | "water_feature";
-  readonly path: string;
+export interface MapViewBox {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
 }
 
 export interface MapAreaNode {
   readonly locationId: number;
   readonly aliasLocationIds?: readonly number[];
   readonly label: string;
-  readonly shortLabel?: string;
   readonly kind: MapAreaKind;
   readonly hasEncounter: boolean;
   readonly x: number;
   readonly y: number;
-  readonly labelAnchor?: MapLabelAnchor;
-}
-
-export interface MapEdge {
-  readonly from: number;
-  readonly to: number;
-  readonly kind?: "land" | "water" | "path";
-  readonly via?: readonly (readonly [number, number])[];
+  readonly cells: readonly (readonly [number, number])[];
 }
 
 export interface MapGymSpec {
@@ -52,10 +35,11 @@ export interface MapGymSpec {
 export interface RegionSubMapSpec {
   readonly id: string;
   readonly label: string;
-  readonly width: number;
-  readonly height: number;
-  readonly terrain: readonly MapTerrainLayer[];
-  readonly edges: readonly MapEdge[];
+  readonly imageUrl: string;
+  readonly imageWidth: number;
+  readonly imageHeight: number;
+  readonly viewBox: MapViewBox;
+  readonly cellSize: number;
   readonly nodes: readonly MapAreaNode[];
   readonly gyms: readonly MapGymSpec[];
 }

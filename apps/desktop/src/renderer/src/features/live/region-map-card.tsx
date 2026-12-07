@@ -13,8 +13,8 @@ import { PokemonSprite } from "../../components/pokemon-sprite.tsx";
 import { cn } from "../../components/ui/cn.ts";
 import { projectRegionMap } from "../../lib/maps/projector.ts";
 import { getRegionMapSpec } from "../../lib/maps/registry.ts";
-import type { ProjectedMapNode } from "../../lib/maps/types.ts";
-import { RegionMapCanvas } from "./region-map-canvas.tsx";
+import type { MapViewBox, ProjectedMapNode } from "../../lib/maps/types.ts";
+import { RegionMapCanvas, type HoveredMapCell } from "./region-map-canvas.tsx";
 
 const KIND_LABELS: Readonly<Record<ProjectedMapNode["kind"], string>> = {
   city: "City",
@@ -22,28 +22,15 @@ const KIND_LABELS: Readonly<Record<ProjectedMapNode["kind"], string>> = {
   dungeon: "Area",
 };
 
-function MapNodeTooltip({
+function MapAreaTooltipBlock({
   node,
-  width,
-  height,
   showEncounters,
   showGyms,
 }: {
   readonly node: ProjectedMapNode;
-  readonly width: number;
-  readonly height: number;
   readonly showEncounters: boolean;
   readonly showGyms: boolean;
 }) {
-  const leftPct = (node.x / width) * 100;
-  const topPct = (node.y / height) * 100;
-  const placeBelow = topPct < 36;
-  const alignRight = leftPct > 74;
-  const alignLeft = leftPct < 26;
-
-  const translateX = alignRight ? "-100%" : alignLeft ? "0%" : "-50%";
-  const translateY = placeBelow ? "14px" : "calc(-100% - 14px)";
-
   const showEncounterSection =
     (showEncounters && node.encounterStatus !== "none") ||
     node.encounterStatus === "caught" ||
@@ -53,14 +40,7 @@ function MapNodeTooltip({
   const gym = showGyms ? node.gym : null;
 
   return (
-    <div
-      style={{
-        left: `${leftPct}%`,
-        top: `${topPct}%`,
-        transform: `translate(${translateX}, ${translateY})`,
-      }}
-      className="pointer-events-none absolute z-20 w-max max-w-64 rounded-md border border-border-strong bg-surface px-2.5 py-2 text-xs shadow-lg"
-    >
+    <div className="space-y-1">
       <div className="flex items-center justify-between gap-2">
         <span className="font-semibold text-fg">{node.displayName}</span>
         <span className="text-[10px] tracking-wide text-fg-subtle uppercase">
@@ -69,14 +49,14 @@ function MapNodeTooltip({
       </div>
 
       {node.isPlayerHere && (
-        <div className="mt-1 flex items-center gap-1.5 text-[11px] font-medium text-info-fg">
+        <div className="flex items-center gap-1.5 text-[11px] font-medium text-info-fg">
           <span className="h-1.5 w-1.5 rounded-full bg-info" />
           <span>You are here</span>
         </div>
       )}
 
       {node.partnersHere.length > 0 && (
-        <div className="mt-1.5 space-y-1 border-t border-border/70 pt-1.5">
+        <div className="space-y-1 border-t border-border/70 pt-1">
           {node.partnersHere.map((partner) => (
             <div key={partner.memberId} className="space-y-0.5 text-[11px]">
               <div className="flex items-center justify-between gap-2">
@@ -104,7 +84,7 @@ function MapNodeTooltip({
       )}
 
       {showEncounterSection && (
-        <div className="mt-1.5 border-t border-border/70 pt-1.5">
+        <div className="border-t border-border/70 pt-1">
           {node.encounterStatus === "open" && (
             <div className="flex items-center gap-1.5 text-[11px] text-info-fg">
               <PokeBallGlyph variant="open" size={13} />
@@ -165,7 +145,7 @@ function MapNodeTooltip({
       )}
 
       {gym && (
-        <div className="mt-1.5 flex items-center gap-2 border-t border-border/70 pt-1.5">
+        <div className="flex items-center gap-2 border-t border-border/70 pt-1">
           {gym.badgeId !== null ? (
             <BadgeSprite
               badgeId={gym.badgeId}
@@ -201,6 +181,49 @@ function MapNodeTooltip({
   );
 }
 
+function MapCellTooltip({
+  cell,
+  nodes,
+  viewBox,
+  showEncounters,
+  showGyms,
+}: {
+  readonly cell: HoveredMapCell;
+  readonly nodes: readonly ProjectedMapNode[];
+  readonly viewBox: MapViewBox;
+  readonly showEncounters: boolean;
+  readonly showGyms: boolean;
+}) {
+  const leftPct = ((cell.x - viewBox.x) / viewBox.width) * 100;
+  const topPct = ((cell.y - viewBox.y) / viewBox.height) * 100;
+  const placeBelow = topPct < 36;
+  const alignRight = leftPct > 72;
+  const alignLeft = leftPct < 28;
+
+  const translateX = alignRight ? "-100%" : alignLeft ? "0%" : "-50%";
+  const translateY = placeBelow ? "16px" : "calc(-100% - 16px)";
+
+  return (
+    <div
+      style={{
+        left: `${leftPct}%`,
+        top: `${topPct}%`,
+        transform: `translate(${translateX}, ${translateY})`,
+      }}
+      className="pointer-events-none absolute z-20 w-max max-w-64 space-y-2 rounded-md border border-border-strong bg-surface/95 px-2.5 py-2 text-xs shadow-lg backdrop-blur-xs"
+    >
+      {nodes.map((node, idx) => (
+        <div
+          key={node.locationId}
+          className={idx > 0 ? "border-t border-border-strong/80 pt-2" : ""}
+        >
+          <MapAreaTooltipBlock node={node} showEncounters={showEncounters} showGyms={showGyms} />
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export const RegionMapCard = memo(function RegionMapCard({
   gameId,
   liveState,
@@ -219,7 +242,7 @@ export const RegionMapCard = memo(function RegionMapCard({
   const [showEncounters, setShowEncounters] = useState(false);
   const [showGyms, setShowGyms] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
-  const [hoveredLocationId, setHoveredLocationId] = useState<number | null>(null);
+  const [hoveredCell, setHoveredCell] = useState<HoveredMapCell | null>(null);
 
   const projected = useMemo(
     () =>
@@ -236,12 +259,13 @@ export const RegionMapCard = memo(function RegionMapCard({
     [spec, manualSubMapId, liveState, tracker, room, levelCap],
   );
 
-  if (!projected) return null;
+  const hoveredNodes = useMemo(() => {
+    if (!projected || !hoveredCell) return [];
+    const ids = new Set(hoveredCell.locationIds);
+    return projected.nodes.filter((n) => ids.has(n.locationId));
+  }, [projected, hoveredCell]);
 
-  const hoveredNode =
-    hoveredLocationId !== null
-      ? (projected.nodes.find((n) => n.locationId === hoveredLocationId) ?? null)
-      : null;
+  if (!projected) return null;
 
   return (
     <section aria-label={`${projected.regionName} map`} className="space-y-2">
@@ -275,7 +299,7 @@ export const RegionMapCard = memo(function RegionMapCard({
                     aria-pressed={active}
                     onClick={() => {
                       setManualSubMapId(sm.id);
-                      setHoveredLocationId(null);
+                      setHoveredCell(null);
                     }}
                     className={cn(
                       "cursor-pointer rounded px-2 py-0.5 text-[11px] font-medium transition-colors",
@@ -340,43 +364,49 @@ export const RegionMapCard = memo(function RegionMapCard({
       </div>
 
       {!collapsed && (
-        <div className="relative rounded-lg border border-border bg-surface">
-          <div className="overflow-hidden rounded-lg">
-            <RegionMapCanvas
-              map={projected}
-              showEncounters={showEncounters}
-              showGyms={showGyms}
-              hoveredLocationId={hoveredLocationId}
-              onHoverNode={setHoveredLocationId}
-            />
-          </div>
-
-          {showEncounters && (
-            <div className="pointer-events-none absolute bottom-2 left-2.5 flex items-center gap-3 rounded-md border border-border/80 bg-surface/90 px-2 py-1 text-[10px] text-fg-muted">
-              <span className="inline-flex items-center gap-1">
-                <span className="h-2 w-2 rounded-full border border-info bg-info-surface" />
-                Open
-              </span>
-              <span className="inline-flex items-center gap-1">
-                <span className="h-2 w-2 rounded-full bg-ok" />
-                Caught
-              </span>
-              <span className="inline-flex items-center gap-1">
-                <span className="h-2 w-2 rounded-full bg-danger" />
-                Failed
-              </span>
+        <div className="rounded-lg border border-border bg-surface/60 p-2.5">
+          <div className="relative mx-auto w-full max-w-[576px]">
+            <div className="overflow-hidden rounded-md border border-border-strong/70 bg-bg shadow-sm">
+              <RegionMapCanvas
+                map={projected}
+                showEncounters={showEncounters}
+                showGyms={showGyms}
+                hoveredCell={hoveredCell}
+                onHoverCell={setHoveredCell}
+              />
             </div>
-          )}
 
-          {hoveredNode && (
-            <MapNodeTooltip
-              node={hoveredNode}
-              width={projected.subMap.width}
-              height={projected.subMap.height}
-              showEncounters={showEncounters}
-              showGyms={showGyms}
-            />
-          )}
+            {showEncounters && (
+              <div className="pointer-events-none absolute bottom-2 left-2 flex items-center gap-2.5 rounded-md border border-border-strong/80 bg-surface/90 px-2 py-1 text-[10px] text-fg-muted backdrop-blur-xs">
+                <span className="inline-flex items-center gap-1">
+                  <span className="h-2 w-2 rounded-[2px] border border-[#38bdf8] bg-[#38bdf8]/35" />
+                  Open
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <span className="h-2 w-2 rounded-[2px] border border-[#4ade80] bg-[#22c55e]/55" />
+                  Caught
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <span className="h-2 w-2 rounded-[2px] border border-[#f87171] bg-[#ef4444]/55" />
+                  Failed
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <span className="h-2 w-2 rotate-45 rounded-[1px] bg-fg-muted" />
+                  Dungeon
+                </span>
+              </div>
+            )}
+
+            {hoveredCell && hoveredNodes.length > 0 && (
+              <MapCellTooltip
+                cell={hoveredCell}
+                nodes={hoveredNodes}
+                viewBox={projected.subMap.viewBox}
+                showEncounters={showEncounters}
+                showGyms={showGyms}
+              />
+            )}
+          </div>
         </div>
       )}
     </section>
