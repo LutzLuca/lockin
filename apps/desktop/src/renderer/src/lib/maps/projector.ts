@@ -2,9 +2,11 @@ import type {
   AreaSlotView,
   LiveGameState,
   LiveLevelCapView,
+  SoulLinkPokemonEffectiveStatus,
   TrackedPokemonView,
 } from "@lockin/domain";
 import { formatGameName } from "../../components/item-glyph.tsx";
+import { projectBadgeProgress } from "../badges.ts";
 import type {
   MapEncounterStatus,
   ProjectedGymPin,
@@ -12,6 +14,7 @@ import type {
   ProjectedMapPokemonSummary,
   ProjectedPartnerPin,
   ProjectedRegionMap,
+  ProjectedSecondaryEncounter,
   RegionMapSpec,
   RegionSubMapSpec,
 } from "./types.ts";
@@ -19,7 +22,14 @@ import type {
 export interface RegionMapTrackerInput {
   readonly areaSlots: readonly Pick<
     AreaSlotView,
-    "areaKey" | "areaName" | "encounterKind" | "status" | "primaryPokemonId" | "failedEncounter"
+    | "areaKey"
+    | "areaName"
+    | "encounterKind"
+    | "status"
+    | "primaryPokemonId"
+    | "alternativePokemonIds"
+    | "extraPokemonIds"
+    | "failedEncounter"
   >[];
   readonly pokemon: readonly Pick<
     TrackedPokemonView,
@@ -36,17 +46,24 @@ export interface RegionMapTrackerInput {
 
 export interface RegionMapRoomInput {
   readonly projected: {
+    readonly runNumber: number;
     readonly members: readonly {
       readonly memberId: string;
       readonly displayName: string;
       readonly isLocal: boolean;
       readonly leftAtMs: number | null;
+      readonly boundAttemptId: string | null;
       readonly connected: boolean;
+      readonly pokemonEffectiveStatus?: Readonly<Record<string, SoulLinkPokemonEffectiveStatus>>;
       readonly telemetry: {
+        readonly runNumber: number | null;
+        readonly attemptId: string | null;
         readonly areaKey: string | null;
         readonly areaName: string | null;
         readonly badgeCount: number | null;
         readonly battle: {
+          readonly areaKey: string | null;
+          readonly areaName: string;
           readonly enemies: readonly {
             readonly speciesName: string;
             readonly level: number;
@@ -57,67 +74,18 @@ export interface RegionMapRoomInput {
   };
 }
 
-export function parseAreaKeyLocationId(areaKey: string | null | undefined): number | null {
-  if (!areaKey) return null;
-  const match = /(?:^|:)loc:(\d+)$/.exec(areaKey);
-  if (!match?.[1]) return null;
-  const id = Number.parseInt(match[1], 10);
-  return Number.isInteger(id) ? id : null;
+interface SpecLocationIndex {
+  readonly canonicalByLocationId: ReadonlyMap<
+    number,
+    { readonly subMapId: string; readonly canonicalId: number }
+  >;
 }
 
-function computeGymEffectiveCaps(
-  aceLevel: number,
-  rule: LiveLevelCapView["rule"] | null | undefined,
-): { readonly aceCap: number | null; readonly restCap: number | null } {
-  if (!rule || rule.kind === "none") {
-    return { aceCap: null, restCap: null };
-  }
-  if (rule.kind === "flat") {
-    const cap = Math.max(1, aceLevel + rule.offset);
-    return { aceCap: cap, restCap: cap };
-  }
-  const aceCap = Math.max(1, aceLevel + rule.aceOffset);
-  const restCap = Math.max(1, Math.min(aceCap, aceLevel + rule.restOffset));
-  return { aceCap, restCap };
-}
+const SPEC_INDEX_CACHE = new WeakMap<RegionMapSpec, SpecLocationIndex>();
 
-const SLOT_PRIORITY: Readonly<Record<AreaSlotView["encounterKind"], number>> = {
-  wild: 0,
-  safari: 1,
-  static: 2,
-  roaming: 3,
-};
-
-function toPokemonSummary(
-  mon: Pick<
-    TrackedPokemonView,
-    "currentSpeciesId" | "displayName" | "currentSpeciesName" | "status" | "isShiny"
-  >,
-): ProjectedMapPokemonSummary {
-  return {
-    speciesId: mon.currentSpeciesId,
-    displayName: mon.displayName,
-    speciesName: mon.currentSpeciesName,
-    status: mon.status,
-    isShiny: mon.isShiny,
-  };
-}
-
-export function projectRegionMap({
-  spec,
-  selectedSubMapId,
-  liveState,
-  tracker,
-  room,
-  levelCap,
-}: {
-  readonly spec: RegionMapSpec;
-  readonly selectedSubMapId?: string | null | undefined;
-  readonly liveState: LiveGameState | null;
-  readonly tracker?: RegionMapTrackerInput | null | undefined;
-  readonly room?: RegionMapRoomInput | null | undefined;
-  readonly levelCap?: Pick<LiveLevelCapView, "capLevel" | "rule"> | null | undefined;
-}): ProjectedRegionMap {
+function getSpecLocationIndex(spec: RegionMapSpec): SpecLocationIndex {
+  const cached = SPEC_INDEX_CACHE.get(spec);
+  if (cached) return cached;
   const canonicalByLocationId = new Map<
     number,
     { readonly subMapId: string; readonly canonicalId: number }
@@ -138,6 +106,91 @@ export function projectRegionMap({
       }
     }
   }
+  const index: SpecLocationIndex = { canonicalByLocationId };
+  SPEC_INDEX_CACHE.set(spec, index);
+  return index;
+}
+
+const FALLBACK_AREA_KEY_RE = /^(?:[a-z0-9_-]+:)?(?:loc|map):\d+$/i;
+
+export function parseAreaKeyLocationId(
+  areaKey: string | null | undefined,
+  expectedNamespace: string | null = null,
+): number | null {
+  if (!areaKey) return null;
+  const expectedPrefix = expectedNamespace ? `${expectedNamespace}:loc:` : "loc:";
+  if (!areaKey.startsWith(expectedPrefix)) return null;
+  const idPart = areaKey.slice(expectedPrefix.length);
+  if (!/^\d+$/.test(idPart)) return null;
+  const id = Number.parseInt(idPart, 10);
+  return Number.isInteger(id) ? id : null;
+}
+
+function isUsableAreaName(areaName: string, areaKey: string): boolean {
+  const trimmed = areaName.trim();
+  if (trimmed.length === 0) return false;
+  if (trimmed === areaKey) return false;
+  return !FALLBACK_AREA_KEY_RE.test(trimmed);
+}
+
+function computeGymEffectiveCaps(
+  aceLevel: number,
+  rule: LiveLevelCapView["rule"] | null | undefined,
+): { readonly aceCap: number | null; readonly restCap: number | null } {
+  if (!rule || rule.kind === "none") {
+    return { aceCap: null, restCap: null };
+  }
+  if (rule.kind === "flat") {
+    const cap = Math.max(1, aceLevel + rule.offset);
+    return { aceCap: cap, restCap: cap };
+  }
+  const aceCap = Math.max(1, aceLevel + rule.aceOffset);
+  const restCap = Math.max(1, Math.min(aceCap, aceLevel + rule.restOffset));
+  return { aceCap, restCap };
+}
+
+const ENCOUNTER_KIND_LABEL: Readonly<Record<AreaSlotView["encounterKind"], string>> = {
+  wild: "Wild",
+  safari: "Safari",
+  static: "Static",
+  roaming: "Roaming",
+};
+
+function toPokemonSummary(
+  mon: Pick<
+    TrackedPokemonView,
+    "pokemonId" | "currentSpeciesId" | "displayName" | "currentSpeciesName" | "status" | "isShiny"
+  >,
+  linkedStatusByPokemonId: Readonly<Record<string, SoulLinkPokemonEffectiveStatus>> | null,
+): ProjectedMapPokemonSummary {
+  const effective = linkedStatusByPokemonId?.[mon.pokemonId];
+  const linkedDead = effective === "linked_dead" || effective === "link_broken";
+  return {
+    speciesId: mon.currentSpeciesId,
+    displayName: mon.displayName,
+    speciesName: mon.currentSpeciesName,
+    status: mon.status,
+    linkedDead,
+    isShiny: mon.isShiny,
+  };
+}
+
+export function projectRegionMap({
+  spec,
+  selectedSubMapId,
+  liveState,
+  tracker,
+  room,
+  levelCap,
+}: {
+  readonly spec: RegionMapSpec;
+  readonly selectedSubMapId?: string | null | undefined;
+  readonly liveState: LiveGameState | null;
+  readonly tracker?: RegionMapTrackerInput | null | undefined;
+  readonly room?: RegionMapRoomInput | null | undefined;
+  readonly levelCap?: Pick<LiveLevelCapView, "capLevel" | "rule"> | null | undefined;
+}): ProjectedRegionMap {
+  const { canonicalByLocationId } = getSpecLocationIndex(spec);
 
   const rawPlayerLocationId = liveState?.location?.locationId ?? null;
   const resolvedPlayer =
@@ -153,6 +206,9 @@ export function projectRegionMap({
     spec.subMaps.find((m) => m.id === spec.defaultSubMapId) ??
     fallbackSubMap;
 
+  const localMember = room?.projected.members.find((m) => m.isLocal) ?? null;
+  const linkedStatusByPokemonId = localMember?.pokemonEffectiveStatus ?? null;
+
   const pokemonById = new Map<string, RegionMapTrackerInput["pokemon"][number]>();
   if (tracker) {
     for (const mon of tracker.pokemon) {
@@ -160,12 +216,12 @@ export function projectRegionMap({
     }
   }
 
-  // Group tracker area slots by canonical node ID, keeping the strongest status/slot per area.
+  // Group tracker area slots by canonical node ID using strict namespace matching.
   const slotsByCanonicalId = new Map<number, RegionMapTrackerInput["areaSlots"][number][]>();
   const localizedNameByCanonicalId = new Map<number, string>();
   if (tracker) {
     for (const slot of tracker.areaSlots) {
-      const locId = parseAreaKeyLocationId(slot.areaKey);
+      const locId = parseAreaKeyLocationId(slot.areaKey, spec.areaNamespace);
       if (locId === null) continue;
       const mapped = canonicalByLocationId.get(locId);
       if (!mapped || mapped.subMapId !== activeSubMap.id) continue;
@@ -175,7 +231,7 @@ export function projectRegionMap({
       } else {
         slotsByCanonicalId.set(mapped.canonicalId, [slot]);
       }
-      if (locId === mapped.canonicalId && slot.areaName.trim().length > 0) {
+      if (locId === mapped.canonicalId && isUsableAreaName(slot.areaName, slot.areaKey)) {
         localizedNameByCanonicalId.set(mapped.canonicalId, formatGameName(slot.areaName));
       }
     }
@@ -185,7 +241,7 @@ export function projectRegionMap({
   if (tracker) {
     for (const mon of tracker.pokemon) {
       if (!mon.unresolved) continue;
-      const locId = parseAreaKeyLocationId(mon.areaKey);
+      const locId = parseAreaKeyLocationId(mon.areaKey, spec.areaNamespace);
       if (locId === null) continue;
       const mapped = canonicalByLocationId.get(locId);
       if (!mapped || mapped.subMapId !== activeSubMap.id) continue;
@@ -195,21 +251,28 @@ export function projectRegionMap({
     }
   }
 
-  // Resolve Soul Link partner pins for the active sub-map.
+  // Resolve Soul Link partner pins for the active sub-map, validating run/attempt binding and namespace.
   const partnersByCanonicalId = new Map<number, ProjectedPartnerPin[]>();
+  const activeRunNumber = room?.projected.runNumber ?? null;
   const activePartners =
     room?.projected.members.filter((m) => !m.isLocal && m.leftAtMs === null) ?? [];
   for (let i = 0; i < activePartners.length; i++) {
     const member = activePartners[i];
-    if (!member) continue;
-    const locId = parseAreaKeyLocationId(member.telemetry?.areaKey);
+    const tel = member?.telemetry;
+    if (!member || !tel) continue;
+    if (activeRunNumber !== null && tel.runNumber !== activeRunNumber) continue;
+    if (member.boundAttemptId !== null && tel.attemptId !== member.boundAttemptId) continue;
+
+    const effectiveAreaKey = tel.areaKey ?? tel.battle?.areaKey ?? null;
+    const locId = parseAreaKeyLocationId(effectiveAreaKey, spec.areaNamespace);
     if (locId === null) continue;
     const mapped = canonicalByLocationId.get(locId);
     if (!mapped || mapped.subMapId !== activeSubMap.id) continue;
 
-    const enemies = member.telemetry?.battle?.enemies ?? [];
+    const enemies = tel.battle?.enemies ?? [];
     const battleEnemySummary =
       enemies.length > 0 ? enemies.map((e) => `${e.speciesName} Lv.${e.level}`).join(", ") : null;
+    const rawAreaName = tel.areaName ?? tel.battle?.areaName ?? "";
     const pin: ProjectedPartnerPin = {
       memberId: member.memberId,
       displayName: member.displayName,
@@ -217,8 +280,8 @@ export function projectRegionMap({
       colorIndex: i % 4,
       connected: member.connected,
       locationId: mapped.canonicalId,
-      areaName: member.telemetry?.areaName ? formatGameName(member.telemetry.areaName) : "",
-      badgeCount: member.telemetry?.badgeCount ?? null,
+      areaName: rawAreaName ? formatGameName(rawAreaName) : "",
+      badgeCount: tel.badgeCount,
       battleEnemySummary,
     };
     const existing = partnersByCanonicalId.get(mapped.canonicalId);
@@ -229,9 +292,20 @@ export function projectRegionMap({
     }
   }
 
-  // Project Gyms & League pin states.
+  // Project Gyms & League pin states, reusing badges.ts for League trainer progression.
   const badgeMask = liveState?.trainer?.badges ?? 0;
   const bossMask = liveState?.trainer?.bossProgressMask ?? 0;
+  const badgeProgress = projectBadgeProgress({
+    gameId: spec.gameIds[0] ?? null,
+    badgeMask,
+    bossProgressMask: bossMask,
+    levelCap: levelCap ?? null,
+  });
+  const nextLeagueTrainer =
+    badgeProgress.stage === "league"
+      ? (badgeProgress.league.find((t) => t.status === "next") ?? null)
+      : null;
+
   const regularGyms = activeSubMap.gyms.filter((g) => !g.isLeague && g.bit !== null);
   const nextRegularGym = regularGyms.find(
     (g) => g.bit !== null && ((badgeMask >>> g.bit) & 1) === 0,
@@ -252,10 +326,18 @@ export function projectRegionMap({
     } else {
       status = "locked";
     }
-    const caps = computeGymEffectiveCaps(gym.aceLevel, levelCap?.rule ?? null);
+
+    const capReferenceLevel =
+      gym.isLeague && status === "next" && nextLeagueTrainer
+        ? nextLeagueTrainer.aceLevel
+        : gym.aceLevel;
+    const caps = computeGymEffectiveCaps(capReferenceLevel, levelCap?.rule ?? null);
     gymByLocationId.set(gym.locationId, {
       ...gym,
       status,
+      nextTargetName: gym.isLeague && nextLeagueTrainer ? nextLeagueTrainer.name : null,
+      nextTargetRole: gym.isLeague && nextLeagueTrainer ? nextLeagueTrainer.roleLabel : null,
+      nextTargetAceLevel: gym.isLeague && nextLeagueTrainer ? nextLeagueTrainer.aceLevel : null,
       effectiveAceCap: caps.aceCap,
       effectiveRestCap: caps.restCap,
     });
@@ -275,40 +357,111 @@ export function projectRegionMap({
       isPlayerHere &&
       rawPlayerLocationId === node.locationId &&
       liveState?.location?.name &&
-      liveState.location.name.trim().length > 0
+      isUsableAreaName(liveState.location.name, "")
         ? formatGameName(liveState.location.name)
         : null;
     const displayName =
       liveDirectName ?? localizedNameByCanonicalId.get(node.locationId) ?? node.label;
 
     const rawSlots = slotsByCanonicalId.get(node.locationId) ?? [];
-    const sortedSlots = rawSlots.toSorted(
-      (a, b) => SLOT_PRIORITY[a.encounterKind] - SLOT_PRIORITY[b.encounterKind],
-    );
+    const primaryWildSlot =
+      rawSlots.find((s) => s.encounterKind === "wild") ??
+      rawSlots.find((s) => s.encounterKind === "safari") ??
+      null;
+    const otherSlots = rawSlots.filter((s) => s !== primaryWildSlot);
     const unresolvedMon = unresolvedByCanonicalId.get(node.locationId) ?? null;
-    const caughtSlot = sortedSlots.find((s) => s.status === "caught") ?? null;
-    const failedSlot = sortedSlots.find((s) => s.status === "failed") ?? null;
 
     let encounterStatus: MapEncounterStatus = "none";
     let caughtPokemon: ProjectedMapPokemonSummary | null = null;
     let failedSpeciesName: string | null = null;
+    const secondaryEncounters: ProjectedSecondaryEncounter[] = [];
 
-    if (unresolvedMon) {
-      encounterStatus = "unresolved";
-      caughtPokemon = toPokemonSummary(unresolvedMon);
-    } else if (caughtSlot) {
-      encounterStatus = "caught";
-      const mon = caughtSlot.primaryPokemonId
-        ? (pokemonById.get(caughtSlot.primaryPokemonId) ?? null)
-        : null;
-      caughtPokemon = mon ? toPokemonSummary(mon) : null;
-      caughtEncounterCount += 1;
-    } else if (failedSlot) {
-      encounterStatus = "failed";
-      failedSpeciesName = failedSlot.failedEncounter?.speciesName ?? null;
+    const appendExtraPokemon = (slot: RegionMapTrackerInput["areaSlots"][number]) => {
+      for (const id of slot.alternativePokemonIds) {
+        const mon = pokemonById.get(id);
+        if (mon) {
+          secondaryEncounters.push({
+            kindLabel: "Alt",
+            pokemon: toPokemonSummary(mon, linkedStatusByPokemonId),
+          });
+        }
+      }
+      for (const id of slot.extraPokemonIds) {
+        const mon = pokemonById.get(id);
+        if (mon) {
+          secondaryEncounters.push({
+            kindLabel: "Extra",
+            pokemon: toPokemonSummary(mon, linkedStatusByPokemonId),
+          });
+        }
+      }
+    };
+
+    if (primaryWildSlot) {
+      if (primaryWildSlot.status === "caught") {
+        encounterStatus = "caught";
+        const mon = primaryWildSlot.primaryPokemonId
+          ? (pokemonById.get(primaryWildSlot.primaryPokemonId) ?? null)
+          : null;
+        caughtPokemon = mon ? toPokemonSummary(mon, linkedStatusByPokemonId) : null;
+        appendExtraPokemon(primaryWildSlot);
+        caughtEncounterCount += 1;
+      } else if (primaryWildSlot.status === "failed") {
+        encounterStatus = "failed";
+        failedSpeciesName = primaryWildSlot.failedEncounter?.speciesName ?? null;
+        appendExtraPokemon(primaryWildSlot);
+      } else if (primaryWildSlot.status === "open") {
+        encounterStatus = "open";
+        appendExtraPokemon(primaryWildSlot);
+        openEncounterCount += 1;
+      } else {
+        // Explicitly ignored slot stays "none" instead of falling back to open.
+        encounterStatus = "none";
+      }
     } else if (node.hasEncounter) {
       encounterStatus = "open";
       openEncounterCount += 1;
+    } else {
+      const fallbackCaught = otherSlots.find((s) => s.status === "caught") ?? null;
+      const fallbackFailed = otherSlots.find((s) => s.status === "failed") ?? null;
+      if (fallbackCaught) {
+        encounterStatus = "caught";
+        const mon = fallbackCaught.primaryPokemonId
+          ? (pokemonById.get(fallbackCaught.primaryPokemonId) ?? null)
+          : null;
+        caughtPokemon = mon ? toPokemonSummary(mon, linkedStatusByPokemonId) : null;
+        appendExtraPokemon(fallbackCaught);
+        caughtEncounterCount += 1;
+      } else if (fallbackFailed) {
+        encounterStatus = "failed";
+        failedSpeciesName = fallbackFailed.failedEncounter?.speciesName ?? null;
+        appendExtraPokemon(fallbackFailed);
+      }
+    }
+
+    // Preserve secondary (static/roaming) catches alongside the primary wild slot outcome.
+    for (const slot of otherSlots) {
+      if (
+        slot.status === "caught" &&
+        slot.primaryPokemonId &&
+        caughtPokemon?.displayName !== pokemonById.get(slot.primaryPokemonId)?.displayName
+      ) {
+        const mon = pokemonById.get(slot.primaryPokemonId);
+        if (mon) {
+          secondaryEncounters.push({
+            kindLabel: ENCOUNTER_KIND_LABEL[slot.encounterKind],
+            pokemon: toPokemonSummary(mon, linkedStatusByPokemonId),
+          });
+        }
+      }
+    }
+
+    if (unresolvedMon && encounterStatus !== "caught" && encounterStatus !== "failed") {
+      if (encounterStatus === "open") {
+        openEncounterCount = Math.max(0, openEncounterCount - 1);
+      }
+      encounterStatus = "unresolved";
+      caughtPokemon = toPokemonSummary(unresolvedMon, linkedStatusByPokemonId);
     }
 
     nodes.push({
@@ -317,7 +470,9 @@ export function projectRegionMap({
       isPlayerHere,
       partnersHere: partnersByCanonicalId.get(node.locationId) ?? [],
       encounterStatus,
+      hasUnresolved: unresolvedMon !== null,
       caughtPokemon,
+      secondaryEncounters,
       failedSpeciesName,
       gym: gymByLocationId.get(node.locationId) ?? null,
     });
@@ -337,6 +492,7 @@ export function projectRegionMap({
       resolvedPlayer && resolvedPlayer.subMapId === activeSubMap.id
         ? resolvedPlayer.canonicalId
         : null,
+    playerSubMapId: resolvedPlayer?.subMapId ?? null,
     unmappedPlayerLocationName,
     openEncounterCount,
     caughtEncounterCount,

@@ -34,31 +34,35 @@ function makeLiveState(overrides?: Partial<LiveGameState>): LiveGameState {
 }
 
 describe("region map registry and projector", () => {
-  it("resolves Kanto spec for FireRed and LeafGreen and parses canonical area keys", () => {
+  it("resolves supported specs, excludes Diamond/Pearl, and enforces areaKey namespaces", () => {
     expect(getRegionMapSpec("firered")?.id).toBe("kanto");
     expect(getRegionMapSpec("leafgreen")?.id).toBe("kanto");
     expect(getRegionMapSpec("platinum")?.id).toBe("sinnoh");
+    expect(getRegionMapSpec("diamond")).toBeNull();
+    expect(getRegionMapSpec("pearl")).toBeNull();
     expect(getRegionMapSpec("unknown")).toBeNull();
 
-    expect(parseAreaKeyLocationId("fr:loc:93")).toBe(93);
-    expect(parseAreaKeyLocationId("loc:126")).toBe(126);
-    expect(parseAreaKeyLocationId("fr:map:773")).toBeNull();
-    expect(parseAreaKeyLocationId(null)).toBeNull();
+    expect(parseAreaKeyLocationId("frlg:loc:93", "frlg")).toBe(93);
+    expect(parseAreaKeyLocationId("loc:93", "frlg")).toBeNull();
+    expect(parseAreaKeyLocationId("loc:126", null)).toBe(126);
+    expect(parseAreaKeyLocationId("frlg:loc:93", null)).toBeNull();
+    expect(parseAreaKeyLocationId("frlg:map:773", "frlg")).toBeNull();
+    expect(parseAreaKeyLocationId(null, null)).toBeNull();
   });
 
-  it("places player on current city, resolves indoor aliases, and auto-switches to Sevii Islands", () => {
-    // Directly in Vermilion City (localized German name normalized)
+  it("places player on current city, resolves verified aliases, and auto-switches Sevii sub-maps", () => {
     const vermilion = projectRegionMap({
       spec: KANTO_REGION_MAP,
       liveState: makeLiveState(),
     });
     expect(vermilion.subMap.id).toBe("kanto");
     expect(vermilion.playerLocationId).toBe(93);
+    expect(vermilion.playerSubMapId).toBe("kanto");
     const vermilionNode = vermilion.nodes.find((n) => n.locationId === 93);
     expect(vermilionNode?.isPlayerHere).toBe(true);
     expect(vermilionNode?.displayName).toBe("Orania City");
 
-    // Inside Silph Co. (134) aliases cleanly onto Saffron City (98) without renaming Saffron
+    // Silph Co. (134) aliases cleanly onto Saffron City (98) without renaming Saffron
     const silph = projectRegionMap({
       spec: KANTO_REGION_MAP,
       liveState: makeLiveState({
@@ -68,84 +72,205 @@ describe("region map registry and projector", () => {
     expect(silph.playerLocationId).toBe(98);
     expect(silph.nodes.find((n) => n.locationId === 98)?.displayName).toBe("Saffron City");
 
-    // Entering Mt. Ember (175) auto-selects Sevii Islands sub-map
-    const sevii = projectRegionMap({
+    // Verified Sevii interior exit warps: Ember Spa (195) -> Kindle Road (150),
+    // Rocket Warehouse (178) -> Five Isle Meadow (161), Tanoby Key (186) -> Sevault Canyon (169).
+    const emberSpa = projectRegionMap({
       spec: KANTO_REGION_MAP,
       liveState: makeLiveState({
-        location: { mapHeaderId: 0x0150, locationId: 175, name: "GLUTBERG", settled: true },
+        location: { mapHeaderId: 0x0151, locationId: 195, name: "GLUTTHERME", settled: true },
       }),
     });
-    expect(sevii.subMap.id).toBe("sevii_123");
-    expect(sevii.playerLocationId).toBe(175);
+    expect(emberSpa.subMap.id).toBe("sevii_123");
+    expect(emberSpa.playerLocationId).toBe(150);
+
+    const warehouse = projectRegionMap({
+      spec: KANTO_REGION_MAP,
+      liveState: makeLiveState({
+        location: { mapHeaderId: 0x0152, locationId: 178, name: "ROCKET-LAGER", settled: true },
+      }),
+    });
+    expect(warehouse.subMap.id).toBe("sevii_45");
+    expect(warehouse.playerLocationId).toBe(161);
+
+    const tanobyKey = projectRegionMap({
+      spec: KANTO_REGION_MAP,
+      liveState: makeLiveState({
+        location: { mapHeaderId: 0x0153, locationId: 186, name: "TANOBY-SCHLÜSSEL", settled: true },
+      }),
+    });
+    expect(tanobyKey.subMap.id).toBe("sevii_67");
+    expect(tanobyKey.playerLocationId).toBe(169);
   });
 
-  it("projects encounter states, gym badge statuses, level caps, and Soul Link partner pins", () => {
+  it("preserves ignored, mixed wild/static, unresolved, linked-dead, and independent shared-cell encounters", () => {
     const tracker: RegionMapTrackerInput = {
       areaSlots: [
+        // Ignored wild slot on Route 1 must NOT fall back to open
         {
-          areaKey: "fr:loc:101",
-          areaName: "ROUTE 1",
+          areaKey: "frlg:loc:101",
+          areaName: "frlg:loc:101",
           encounterKind: "wild",
-          status: "caught",
-          primaryPokemonId: "mon_1",
+          status: "ignored",
+          primaryPokemonId: null,
+          alternativePokemonIds: [],
+          extraPokemonIds: [],
+          failedEncounter: null,
+        },
+        // Route 12 has BOTH an open wild slot and a caught static Snorlax
+        {
+          areaKey: "frlg:loc:112",
+          areaName: "ROUTE 12",
+          encounterKind: "wild",
+          status: "open",
+          primaryPokemonId: null,
+          alternativePokemonIds: [],
+          extraPokemonIds: [],
           failedEncounter: null,
         },
         {
-          areaKey: "fr:loc:126",
-          areaName: "VERTANIA-WALD",
+          areaKey: "frlg:loc:112",
+          areaName: "ROUTE 12",
+          encounterKind: "static",
+          status: "caught",
+          primaryPokemonId: "mon_snorlax",
+          alternativePokemonIds: [],
+          extraPokemonIds: [],
+          failedEncounter: null,
+        },
+        // Route 2 has a primary caught mon (linked-dead) AND a second unresolved mon
+        {
+          areaKey: "frlg:loc:102",
+          areaName: "ROUTE 2",
           encounterKind: "wild",
-          status: "failed",
-          primaryPokemonId: null,
-          failedEncounter: {
-            eventId: "ev_1",
-            speciesId: 13,
-            speciesName: "Hornliu",
-            familyRootId: 13,
-            level: 4,
-            isShiny: false,
-            outcome: "win",
-            atMs: 1_000,
-          },
+          status: "caught",
+          primaryPokemonId: "mon_r2",
+          alternativePokemonIds: [],
+          extraPokemonIds: [],
+          failedEncounter: null,
+        },
+        // S.S. Anne (128) catch stays independent from Vermilion City (93)
+        {
+          areaKey: "frlg:loc:128",
+          areaName: "M.S. ANNE",
+          encounterKind: "wild",
+          status: "caught",
+          primaryPokemonId: "mon_anne",
+          alternativePokemonIds: [],
+          extraPokemonIds: [],
+          failedEncounter: null,
         },
       ],
       pokemon: [
         {
-          pokemonId: "mon_1",
+          pokemonId: "mon_snorlax",
+          currentSpeciesId: 143,
+          currentSpeciesName: "Relaxo",
+          displayName: "Nap",
+          status: "alive",
+          isShiny: false,
+          unresolved: false,
+          areaKey: "frlg:loc:112",
+        },
+        {
+          pokemonId: "mon_r2",
           currentSpeciesId: 16,
           currentSpeciesName: "Taubsi",
           displayName: "Birb",
           status: "alive",
           isShiny: false,
           unresolved: false,
-          areaKey: "fr:loc:101",
+          areaKey: "frlg:loc:102",
+        },
+        {
+          pokemonId: "mon_r2_unres",
+          currentSpeciesId: 19,
+          currentSpeciesName: "Rattfratz",
+          displayName: "Rat",
+          status: "alive",
+          isShiny: false,
+          unresolved: true,
+          areaKey: "frlg:loc:102",
+        },
+        {
+          pokemonId: "mon_anne",
+          currentSpeciesId: 129,
+          currentSpeciesName: "Karpador",
+          displayName: "Splash",
+          status: "alive",
+          isShiny: false,
+          unresolved: false,
+          areaKey: "frlg:loc:128",
         },
       ],
     };
 
     const room: RegionMapRoomInput = {
       projected: {
+        runNumber: 3,
         members: [
           {
             memberId: "me",
             displayName: "Luca",
             isLocal: true,
             leftAtMs: null,
+            boundAttemptId: "att_me",
             connected: true,
+            pokemonEffectiveStatus: { mon_r2: "linked_dead" },
             telemetry: null,
           },
+          // Valid partner in battle with null overworld areaKey -> falls back to battle.areaKey
           {
             memberId: "p1",
             displayName: "Alex",
             isLocal: false,
             leftAtMs: null,
+            boundAttemptId: "att_p1",
             connected: true,
             telemetry: {
-              areaKey: "fr:loc:102",
-              areaName: "ROUTE 2",
+              runNumber: 3,
+              attemptId: "att_p1",
+              areaKey: null,
+              areaName: null,
               badgeCount: 2,
               battle: {
+                areaKey: "frlg:loc:103",
+                areaName: "ROUTE 3",
                 enemies: [{ speciesName: "Pikachu", level: 7 }],
               },
+            },
+          },
+          // Stale partner telemetry from run #2 must be rejected
+          {
+            memberId: "p_stale",
+            displayName: "Old",
+            isLocal: false,
+            leftAtMs: null,
+            boundAttemptId: "att_old_new",
+            connected: true,
+            telemetry: {
+              runNumber: 2,
+              attemptId: "att_old_prev",
+              areaKey: "frlg:loc:104",
+              areaName: "ROUTE 4",
+              badgeCount: 1,
+              battle: null,
+            },
+          },
+          // Foreign namespace (Sinnoh bare loc:104) must be rejected on FireRed map
+          {
+            memberId: "p_foreign",
+            displayName: "Sinnoh",
+            isLocal: false,
+            leftAtMs: null,
+            boundAttemptId: "att_foreign",
+            connected: true,
+            telemetry: {
+              runNumber: 3,
+              attemptId: "att_foreign",
+              areaKey: "loc:104",
+              areaName: "Vista Lighthouse",
+              badgeCount: 1,
+              battle: null,
             },
           },
         ],
@@ -163,68 +288,118 @@ describe("region map registry and projector", () => {
       },
     });
 
+    // Ignored Route 1 stays "none" and preserves clean label "Route 1" instead of fallback key
     const route1 = projected.nodes.find((n) => n.locationId === 101);
-    expect(route1?.encounterStatus).toBe("caught");
-    expect(route1?.caughtPokemon).toMatchObject({ speciesId: 16, displayName: "Birb" });
+    expect(route1?.encounterStatus).toBe("none");
+    expect(route1?.displayName).toBe("Route 1");
 
-    const forest = projected.nodes.find((n) => n.locationId === 126);
-    expect(forest?.encounterStatus).toBe("failed");
-    expect(forest?.failedSpeciesName).toBe("Hornliu");
-    expect(forest?.displayName).toBe("Vertania-Wald");
+    // Route 12 keeps open wild slot AND preserves static Snorlax catch in secondaryEncounters
+    const route12 = projected.nodes.find((n) => n.locationId === 112);
+    expect(route12?.encounterStatus).toBe("open");
+    expect(route12?.secondaryEncounters).toHaveLength(1);
+    expect(route12?.secondaryEncounters[0]).toMatchObject({
+      kindLabel: "Static",
+      pokemon: { displayName: "Nap", speciesId: 143 },
+    });
 
+    // Route 2 keeps primary caught mon (marked linkedDead) AND flags hasUnresolved
     const route2 = projected.nodes.find((n) => n.locationId === 102);
-    expect(route2?.encounterStatus).toBe("open");
-    expect(route2?.partnersHere).toHaveLength(1);
-    expect(route2?.partnersHere[0]).toMatchObject({
+    expect(route2?.encounterStatus).toBe("caught");
+    expect(route2?.caughtPokemon).toMatchObject({ displayName: "Birb", linkedDead: true });
+    expect(route2?.hasUnresolved).toBe(true);
+
+    // S.S. Anne catch stays separate from Vermilion City
+    expect(projected.nodes.find((n) => n.locationId === 93)?.encounterStatus).toBe("none");
+    expect(projected.nodes.find((n) => n.locationId === 128)?.encounterStatus).toBe("caught");
+
+    // Partner battle fallback works; stale and foreign-namespace partners are filtered out
+    expect(projected.nodes.find((n) => n.locationId === 103)?.partnersHere).toHaveLength(1);
+    expect(projected.nodes.find((n) => n.locationId === 103)?.partnersHere[0]).toMatchObject({
       displayName: "Alex",
-      initial: "A",
       battleEnemySummary: "Pikachu Lv.7",
     });
-
-    // Badges 0 & 1 earned -> Brock & Misty earned, Lt. Surge next with Ace 24 / Rest 22
-    const pewterGym = projected.nodes.find((n) => n.locationId === 90)?.gym;
-    const vermilionGym = projected.nodes.find((n) => n.locationId === 93)?.gym;
-    expect(pewterGym?.status).toBe("earned");
-    expect(vermilionGym).toMatchObject({
-      leaderName: "Lt. Surge",
-      status: "next",
-      effectiveAceCap: 24,
-      effectiveRestCap: 22,
-    });
+    expect(projected.nodes.find((n) => n.locationId === 104)?.partnersHere).toHaveLength(0);
   });
 
-  it("projects Platinum Sinnoh out-of-order badge bits, indoor aliases, and Cynthia champion bit", () => {
-    // Coal (bit 0) + Forest (bit 1) + Relic (bit 4) earned -> Maylene (Cobble, bit 2) is next
-    const midRun = projectRegionMap({
+  it("projects Platinum Sinnoh badges, independent Maniac Tunnel, and first Elite Four cap on League pin", () => {
+    // 8 badges earned, 0 E4 beaten -> League pin must show Aaron (Lv.53), NOT Cynthia (Lv.62)
+    const preE4 = projectRegionMap({
       spec: SINNOH_REGION_MAP,
       liveState: makeLiveState({
         profile: "cpud_rev0",
-        trainer: { tid: 1, sid: 2, badges: 0b0001_0011, badgeCount: 3, bossProgressMask: 0 },
+        trainer: { tid: 1, sid: 2, badges: 0xff, badgeCount: 8, bossProgressMask: 0 },
         location: { mapHeaderId: 150, locationId: 71, name: "Galaktik-Zentrale", settled: true },
       }),
+      tracker: {
+        areaSlots: [
+          {
+            areaKey: "loc:67",
+            areaName: "Maniac-Tunnel",
+            encounterKind: "wild",
+            status: "caught",
+            primaryPokemonId: "mon_tun",
+            alternativePokemonIds: [],
+            extraPokemonIds: [],
+            failedEncounter: null,
+          },
+        ],
+        pokemon: [
+          {
+            pokemonId: "mon_tun",
+            currentSpeciesId: 74,
+            currentSpeciesName: "Kleinstein",
+            displayName: "Rock",
+            status: "alive",
+            isShiny: false,
+            unresolved: false,
+            areaKey: "loc:67",
+          },
+        ],
+      },
+      levelCap: {
+        capLevel: 53,
+        rule: { kind: "flat", offset: 0 },
+      },
     });
 
-    // Galactic HQ (71) aliases onto Veilstone City (12) without renaming Veilstone
-    expect(midRun.playerLocationId).toBe(12);
-    const veilstone = midRun.nodes.find((n) => n.locationId === 12);
-    expect(veilstone?.isPlayerHere).toBe(true);
-    expect(veilstone?.displayName).toBe("Veilstone City");
-    expect(veilstone?.gym).toMatchObject({ leaderName: "Maylene", status: "next" });
-    expect(midRun.nodes.find((n) => n.locationId === 10)?.gym?.status).toBe("earned");
-    expect(midRun.nodes.find((n) => n.locationId === 15)?.gym?.status).toBe("locked");
+    // Galactic HQ (71) aliases to Veilstone (12); Maniac Tunnel (67) stays separate from Ruin Maniac Cave (66)
+    expect(preE4.playerLocationId).toBe(12);
+    expect(preE4.nodes.find((n) => n.locationId === 67)?.encounterStatus).toBe("caught");
+    expect(preE4.nodes.find((n) => n.locationId === 66)?.encounterStatus).toBe("open");
+    // Spring Path (75) has no wild encounters
+    expect(preE4.nodes.find((n) => n.locationId === 75)?.encounterStatus).toBe("none");
 
-    // All 8 badges + Cynthia bit 18 defeated -> Sinnoh League earned; Distortion World (117) aliases to Mt. Coronet (50)
+    const sinnohLeague = preE4.nodes.find((n) => n.locationId === 15)?.gym;
+    expect(sinnohLeague).toMatchObject({
+      status: "next",
+      nextTargetName: "Aaron",
+      nextTargetRole: "Elite Four #1",
+      nextTargetAceLevel: 53,
+      effectiveAceCap: 53,
+      effectiveRestCap: 53,
+    });
+
+    // FireRed 8 badges, 0 E4 beaten -> Indigo League pin shows Lorelei (Lv.54), NOT Champion (Lv.63)
+    const frPreE4 = projectRegionMap({
+      spec: KANTO_REGION_MAP,
+      liveState: makeLiveState({
+        trainer: { tid: 1, sid: 2, badges: 0xff, badgeCount: 8, bossProgressMask: 0 },
+      }),
+      levelCap: { capLevel: 54, rule: { kind: "flat", offset: 0 } },
+    });
+    expect(frPreE4.nodes.find((n) => n.locationId === 97)?.gym).toMatchObject({
+      status: "next",
+      nextTargetName: "Lorelei",
+      nextTargetAceLevel: 54,
+      effectiveAceCap: 54,
+    });
+
+    // After Cynthia (bit 18) defeated -> Sinnoh League earned; Distortion World (117) aliases to Mt. Coronet (50)
     const cleared = projectRegionMap({
       spec: SINNOH_REGION_MAP,
       liveState: makeLiveState({
         profile: "cpud_rev0",
-        trainer: {
-          tid: 1,
-          sid: 2,
-          badges: 0xff,
-          badgeCount: 8,
-          bossProgressMask: 1 << 18,
-        },
+        trainer: { tid: 1, sid: 2, badges: 0xff, badgeCount: 8, bossProgressMask: 1 << 18 },
         location: { mapHeaderId: 573, locationId: 117, name: "Zerrwelt", settled: true },
       }),
     });

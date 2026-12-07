@@ -2,7 +2,6 @@ import { memo, useMemo } from "react";
 import { buildBadgeSpriteUrl } from "../../hooks/sprite-url.ts";
 import type {
   MapEncounterStatus,
-  ProjectedMapNode,
   ProjectedPartnerPin,
   ProjectedRegionMap,
 } from "../../lib/maps/types.ts";
@@ -10,6 +9,7 @@ import type {
 const PARTNER_PIN_COLORS = ["#46b873", "#e0a33b", "#a78bfa", "#f472b6"] as const;
 
 export interface HoveredMapCell {
+  readonly subMapId: string;
   readonly x: number;
   readonly y: number;
   readonly locationIds: readonly number[];
@@ -25,8 +25,8 @@ const ENCOUNTER_COLORS: Readonly<
   none: null,
 };
 
-function getPartnerOffset(index: number, hasPlayer: boolean): readonly [number, number] {
-  const slots: readonly (readonly [number, number])[] = hasPlayer
+function getPartnerOffset(index: number, occupiedCenter: boolean): readonly [number, number] {
+  const slots: readonly (readonly [number, number])[] = occupiedCenter
     ? [
         [6.5, -5.5],
         [-6.5, -5.5],
@@ -74,16 +74,20 @@ export interface RegionMapCanvasProps {
   readonly map: ProjectedRegionMap;
   readonly showEncounters: boolean;
   readonly showGyms: boolean;
-  readonly hoveredCell: HoveredMapCell | null;
+  readonly activeCell: HoveredMapCell | null;
   readonly onHoverCell: (cell: HoveredMapCell | null) => void;
+  readonly onSelectCell: (cell: HoveredMapCell) => void;
+  readonly onDismissSelection: () => void;
 }
 
 export const RegionMapCanvas = memo(function RegionMapCanvas({
   map,
   showEncounters,
   showGyms,
-  hoveredCell,
+  activeCell,
   onHoverCell,
+  onSelectCell,
+  onDismissSelection,
 }: RegionMapCanvasProps) {
   const { subMap, nodes } = map;
   const { viewBox, cellSize } = subMap;
@@ -92,7 +96,12 @@ export const RegionMapCanvas = memo(function RegionMapCanvas({
   const uniqueCells = useMemo(() => {
     const byKey = new Map<
       string,
-      { readonly x: number; readonly y: number; readonly locationIds: number[] }
+      {
+        readonly x: number;
+        readonly y: number;
+        readonly locationIds: number[];
+        readonly names: string[];
+      }
     >();
     for (const node of nodes) {
       for (const [cx, cy] of node.cells) {
@@ -101,35 +110,67 @@ export const RegionMapCanvas = memo(function RegionMapCanvas({
         if (existing) {
           if (!existing.locationIds.includes(node.locationId)) {
             existing.locationIds.push(node.locationId);
+            existing.names.push(node.displayName);
           }
         } else {
-          byKey.set(key, { x: cx, y: cy, locationIds: [node.locationId] });
+          byKey.set(key, {
+            x: cx,
+            y: cy,
+            locationIds: [node.locationId],
+            names: [node.displayName],
+          });
         }
       }
     }
     return [...byKey.values()];
   }, [nodes]);
 
-  const hoveredIdSet = useMemo(
-    () => new Set<number>(hoveredCell?.locationIds ?? []),
-    [hoveredCell],
-  );
+  const activeIdSet = useMemo(() => new Set<number>(activeCell?.locationIds ?? []), [activeCell]);
 
   const playerNode = useMemo(() => nodes.find((n) => n.isPlayerHere) ?? null, [nodes]);
-  const partnerEntries = useMemo(() => {
-    const list: {
-      readonly node: ProjectedMapNode;
-      readonly partner: ProjectedPartnerPin;
-      readonly idx: number;
-    }[] = [];
+  const playerCoordKey = playerNode ? `${playerNode.x}:${playerNode.y}` : null;
+
+  // Group partner pins and gym badges by shared screen coordinate so markers never stack directly on top of each other.
+  const gymCoordKeys = useMemo(() => {
+    const set = new Set<string>();
+    if (!showGyms) return set;
     for (const node of nodes) {
-      for (let i = 0; i < node.partnersHere.length; i++) {
-        const partner = node.partnersHere[i];
-        if (partner) list.push({ node, partner, idx: i });
+      if (node.gym) set.add(`${node.x}:${node.y}`);
+    }
+    return set;
+  }, [nodes, showGyms]);
+
+  const partnerMarkers = useMemo(() => {
+    const byCoord = new Map<
+      string,
+      { readonly x: number; readonly y: number; readonly partners: ProjectedPartnerPin[] }
+    >();
+    for (const node of nodes) {
+      if (node.partnersHere.length === 0) continue;
+      const key = `${node.x}:${node.y}`;
+      const existing = byCoord.get(key);
+      if (existing) {
+        existing.partners.push(...node.partnersHere);
+      } else {
+        byCoord.set(key, { x: node.x, y: node.y, partners: [...node.partnersHere] });
       }
     }
-    return list;
-  }, [nodes]);
+    const result: {
+      readonly partner: ProjectedPartnerPin;
+      readonly cx: number;
+      readonly cy: number;
+    }[] = [];
+    for (const [key, entry] of byCoord) {
+      const occupiedCenter = key === playerCoordKey || gymCoordKeys.has(key);
+      for (let i = 0; i < entry.partners.length; i++) {
+        const partner = entry.partners[i];
+        if (!partner) continue;
+        const [ox, oy] = getPartnerOffset(i, occupiedCenter);
+        result.push({ partner, cx: entry.x + ox, cy: entry.y + oy });
+      }
+    }
+    return result;
+  }, [nodes, playerCoordKey, gymCoordKeys]);
 
   const grayscaleFilterId = `map-gray-${subMap.id}`;
 
@@ -140,6 +181,11 @@ export const RegionMapCanvas = memo(function RegionMapCanvas({
       aria-label={`${map.regionName} region map (${subMap.label})`}
       className="block h-auto w-full select-none"
       onMouseLeave={() => onHoverCell(null)}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) {
+          onDismissSelection();
+        }
+      }}
     >
       <defs>
         <filter id={grayscaleFilterId}>
@@ -154,6 +200,7 @@ export const RegionMapCanvas = memo(function RegionMapCanvas({
         width={subMap.imageWidth}
         height={subMap.imageHeight}
         style={{ imageRendering: "pixelated" }}
+        onClick={onDismissSelection}
       />
 
       {showEncounters && (
@@ -207,10 +254,10 @@ export const RegionMapCanvas = memo(function RegionMapCanvas({
         </g>
       )}
 
-      {hoveredIdSet.size > 0 && (
+      {activeIdSet.size > 0 && (
         <g aria-hidden="true" className="pointer-events-none">
           {nodes.map((node) => {
-            if (!hoveredIdSet.has(node.locationId)) return null;
+            if (!activeIdSet.has(node.locationId)) return null;
             return (
               <g key={`hover-${node.locationId}`}>
                 {node.cells.map(([cx, cy]) => (
@@ -238,7 +285,8 @@ export const RegionMapCanvas = memo(function RegionMapCanvas({
             const gym = node.gym;
             if (!gym) return null;
             const badgeSrc = gym.badgeId !== null ? buildBadgeSpriteUrl(gym.badgeId) : null;
-            const offsetY = node.isPlayerHere ? -6.5 : 0;
+            const sharesWithPlayer = playerCoordKey === `${node.x}:${node.y}`;
+            const offsetY = sharesWithPlayer ? -6.5 : 0;
             return (
               <g key={`gym-${gym.id}`} transform={`translate(${node.x} ${node.y + offsetY})`}>
                 <circle
@@ -317,31 +365,46 @@ export const RegionMapCanvas = memo(function RegionMapCanvas({
         </g>
       )}
 
-      {partnerEntries.map(({ node, partner, idx }) => {
-        const [ox, oy] = getPartnerOffset(idx, node.isPlayerHere);
-        return (
-          <PartnerPinMarker
-            key={partner.memberId}
-            partner={partner}
-            cx={node.x + ox}
-            cy={node.y + oy}
-          />
-        );
-      })}
+      {partnerMarkers.map(({ partner, cx, cy }) => (
+        <PartnerPinMarker key={partner.memberId} partner={partner} cx={cx} cy={cy} />
+      ))}
 
       <g>
-        {uniqueCells.map((cell) => (
-          <rect
-            key={`hit-${cell.x}:${cell.y}`}
-            x={cell.x - half}
-            y={cell.y - half}
-            width={cellSize}
-            height={cellSize}
-            fill="transparent"
-            className="cursor-pointer"
-            onMouseEnter={() => onHoverCell(cell)}
-          />
-        ))}
+        {uniqueCells.map((cell) => {
+          const payload: HoveredMapCell = {
+            subMapId: subMap.id,
+            x: cell.x,
+            y: cell.y,
+            locationIds: cell.locationIds,
+          };
+          return (
+            <rect
+              key={`hit-${cell.x}:${cell.y}`}
+              x={cell.x - half}
+              y={cell.y - half}
+              width={cellSize}
+              height={cellSize}
+              fill="transparent"
+              role="button"
+              tabIndex={0}
+              aria-label={cell.names.join(" / ")}
+              className="cursor-pointer focus:outline-none"
+              onMouseEnter={() => onHoverCell(payload)}
+              onMouseLeave={() => onHoverCell(null)}
+              onFocus={() => onHoverCell(payload)}
+              onBlur={() => onHoverCell(null)}
+              onClick={() => onSelectCell(payload)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  onSelectCell(payload);
+                } else if (e.key === "Escape") {
+                  onDismissSelection();
+                }
+              }}
+            />
+          );
+        })}
       </g>
     </svg>
   );

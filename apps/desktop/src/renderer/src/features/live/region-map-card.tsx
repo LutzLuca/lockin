@@ -5,15 +5,27 @@ import type {
   LiveLevelCapView,
   SoulLinkRoomSnapshot,
 } from "@lockin/domain";
-import { AlertTriangle, Award, ChevronDown, ChevronRight, Compass, Swords } from "lucide-react";
-import { memo, useMemo, useState } from "react";
+import {
+  AlertTriangle,
+  Award,
+  ChevronDown,
+  ChevronRight,
+  Compass,
+  LocateFixed,
+  Swords,
+} from "lucide-react";
+import { memo, useCallback, useMemo, useState } from "react";
 import { BadgeSprite } from "../../components/badge-sprite.tsx";
 import { PokeBallGlyph } from "../../components/pokeball-glyph.tsx";
 import { PokemonSprite } from "../../components/pokemon-sprite.tsx";
 import { cn } from "../../components/ui/cn.ts";
 import { projectRegionMap } from "../../lib/maps/projector.ts";
 import { getRegionMapSpec } from "../../lib/maps/registry.ts";
-import type { MapViewBox, ProjectedMapNode } from "../../lib/maps/types.ts";
+import type {
+  MapViewBox,
+  ProjectedMapNode,
+  ProjectedMapPokemonSummary,
+} from "../../lib/maps/types.ts";
 import { RegionMapCanvas, type HoveredMapCell } from "./region-map-canvas.tsx";
 
 const KIND_LABELS: Readonly<Record<ProjectedMapNode["kind"], string>> = {
@@ -21,6 +33,47 @@ const KIND_LABELS: Readonly<Record<ProjectedMapNode["kind"], string>> = {
   route: "Route",
   dungeon: "Area",
 };
+
+function CaughtPokemonRow({
+  pokemon,
+  prefixLabel,
+}: {
+  readonly pokemon: ProjectedMapPokemonSummary;
+  readonly prefixLabel?: string;
+}) {
+  const isRetired = pokemon.status === "dead" || pokemon.linkedDead;
+  const statusLabel =
+    pokemon.status === "dead"
+      ? "Dead"
+      : pokemon.linkedDead
+        ? "Linked Dead"
+        : (prefixLabel ?? "Caught");
+  return (
+    <div className="flex items-center gap-1.5 text-[11px]">
+      <PokemonSprite
+        speciesId={pokemon.speciesId}
+        speciesName={pokemon.speciesName}
+        isShiny={pokemon.isShiny}
+        mode="icon"
+        size={22}
+        className={isRetired ? "opacity-50 grayscale" : ""}
+      />
+      <div className="min-w-0">
+        <div
+          className={cn(
+            "truncate font-medium",
+            isRetired ? "text-danger-fg line-through" : "text-ok-fg",
+          )}
+        >
+          {pokemon.displayName}
+        </div>
+        <div className="text-[10px] text-fg-subtle">
+          {prefixLabel && isRetired ? `${prefixLabel} · ${statusLabel}` : statusLabel}
+        </div>
+      </div>
+    </div>
+  );
+}
 
 function MapAreaTooltipBlock({
   node,
@@ -35,7 +88,9 @@ function MapAreaTooltipBlock({
     (showEncounters && node.encounterStatus !== "none") ||
     node.encounterStatus === "caught" ||
     node.encounterStatus === "failed" ||
-    node.encounterStatus === "unresolved";
+    node.encounterStatus === "unresolved" ||
+    node.hasUnresolved ||
+    node.secondaryEncounters.length > 0;
 
   const gym = showGyms ? node.gym : null;
 
@@ -84,49 +139,22 @@ function MapAreaTooltipBlock({
       )}
 
       {showEncounterSection && (
-        <div className="border-t border-border/70 pt-1">
+        <div className="space-y-1 border-t border-border/70 pt-1">
           {node.encounterStatus === "open" && (
             <div className="flex items-center gap-1.5 text-[11px] text-info-fg">
               <PokeBallGlyph variant="open" size={13} />
               <span>Encounter available</span>
             </div>
           )}
-          {node.encounterStatus === "caught" && (
-            <div className="flex items-center gap-1.5 text-[11px]">
-              {node.caughtPokemon ? (
-                <>
-                  <PokemonSprite
-                    speciesId={node.caughtPokemon.speciesId}
-                    speciesName={node.caughtPokemon.speciesName}
-                    isShiny={node.caughtPokemon.isShiny}
-                    mode="icon"
-                    size={22}
-                    className={node.caughtPokemon.status === "dead" ? "opacity-50 grayscale" : ""}
-                  />
-                  <div className="min-w-0">
-                    <div
-                      className={cn(
-                        "truncate font-medium",
-                        node.caughtPokemon.status === "dead"
-                          ? "text-danger-fg line-through"
-                          : "text-ok-fg",
-                      )}
-                    >
-                      {node.caughtPokemon.displayName}
-                    </div>
-                    <div className="text-[10px] text-fg-subtle">
-                      {node.caughtPokemon.status === "dead" ? "Caught · Dead" : "Caught"}
-                    </div>
-                  </div>
-                </>
-              ) : (
-                <>
-                  <PokeBallGlyph variant="caught" size={13} />
-                  <span className="text-ok-fg">Encounter caught</span>
-                </>
-              )}
-            </div>
-          )}
+          {node.encounterStatus === "caught" &&
+            (node.caughtPokemon ? (
+              <CaughtPokemonRow pokemon={node.caughtPokemon} />
+            ) : (
+              <div className="flex items-center gap-1.5 text-[11px]">
+                <PokeBallGlyph variant="caught" size={13} />
+                <span className="text-ok-fg">Encounter caught</span>
+              </div>
+            ))}
           {node.encounterStatus === "failed" && (
             <div className="flex items-center gap-1.5 text-[11px] text-danger-fg">
               <PokeBallGlyph variant="blocked" size={13} />
@@ -135,12 +163,19 @@ function MapAreaTooltipBlock({
               </span>
             </div>
           )}
-          {node.encounterStatus === "unresolved" && (
+          {(node.encounterStatus === "unresolved" || node.hasUnresolved) && (
             <div className="flex items-center gap-1.5 text-[11px] text-warn-fg">
               <AlertTriangle className="h-3 w-3 shrink-0" />
               <span>Needs classification</span>
             </div>
           )}
+          {node.secondaryEncounters.map((sec) => (
+            <CaughtPokemonRow
+              key={`${sec.kindLabel}-${sec.pokemon.speciesId}-${sec.pokemon.displayName}`}
+              pokemon={sec.pokemon}
+              prefixLabel={sec.kindLabel}
+            />
+          ))}
         </div>
       )}
 
@@ -163,9 +198,18 @@ function MapAreaTooltipBlock({
                 {gym.status === "earned" ? "Earned" : gym.status === "next" ? "Next" : "Upcoming"}
               </span>
             </div>
-            <div className="text-fg-muted">
-              {gym.leaderName} · {gym.specialty} · Lv.{gym.aceLevel}
-            </div>
+            {gym.isLeague && gym.nextTargetName && gym.nextTargetAceLevel !== null ? (
+              <>
+                <div className="text-fg-muted">
+                  Next: {gym.nextTargetName} ({gym.nextTargetRole}) · Lv.{gym.nextTargetAceLevel}
+                </div>
+                <div className="text-[10px] text-fg-subtle">Champion Lv.{gym.aceLevel}</div>
+              </>
+            ) : (
+              <div className="text-fg-muted">
+                {gym.leaderName} · {gym.specialty} · Lv.{gym.aceLevel}
+              </div>
+            )}
             {gym.effectiveAceCap !== null && (
               <div className="font-mono text-[10px] text-fg-subtle tabular-nums">
                 Cap:{" "}
@@ -196,21 +240,21 @@ function MapCellTooltip({
 }) {
   const leftPct = ((cell.x - viewBox.x) / viewBox.width) * 100;
   const topPct = ((cell.y - viewBox.y) / viewBox.height) * 100;
-  const placeBelow = topPct < 36;
-  const alignRight = leftPct > 72;
-  const alignLeft = leftPct < 28;
+  const placeBelow = topPct < 38;
+  const alignRight = leftPct > 68;
+  const alignLeft = leftPct < 32;
 
   const translateX = alignRight ? "-100%" : alignLeft ? "0%" : "-50%";
-  const translateY = placeBelow ? "16px" : "calc(-100% - 16px)";
+  const translateY = placeBelow ? "14px" : "calc(-100% - 14px)";
 
   return (
     <div
       style={{
-        left: `${leftPct}%`,
-        top: `${topPct}%`,
+        left: `${Math.min(96, Math.max(4, leftPct))}%`,
+        top: `${Math.min(94, Math.max(6, topPct))}%`,
         transform: `translate(${translateX}, ${translateY})`,
       }}
-      className="pointer-events-none absolute z-20 w-max max-w-64 space-y-2 rounded-md border border-border-strong bg-surface/95 px-2.5 py-2 text-xs shadow-lg backdrop-blur-xs"
+      className="pointer-events-none absolute z-20 w-max max-w-60 space-y-2 rounded-md border border-border-strong bg-surface/95 px-2.5 py-2 text-xs shadow-lg backdrop-blur-xs"
     >
       {nodes.map((node, idx) => (
         <div
@@ -243,10 +287,11 @@ export const RegionMapCard = memo(function RegionMapCard({
   const [showGyms, setShowGyms] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   const [hoveredCell, setHoveredCell] = useState<HoveredMapCell | null>(null);
+  const [pinnedCell, setPinnedCell] = useState<HoveredMapCell | null>(null);
 
   const projected = useMemo(
     () =>
-      spec
+      spec && !collapsed
         ? projectRegionMap({
             spec,
             selectedSubMapId: manualSubMapId,
@@ -256,19 +301,60 @@ export const RegionMapCard = memo(function RegionMapCard({
             levelCap,
           })
         : null,
-    [spec, manualSubMapId, liveState, tracker, room, levelCap],
+    [spec, collapsed, manualSubMapId, liveState, tracker, room, levelCap],
   );
 
-  const hoveredNodes = useMemo(() => {
-    if (!projected || !hoveredCell) return [];
-    const ids = new Set(hoveredCell.locationIds);
-    return projected.nodes.filter((n) => ids.has(n.locationId));
-  }, [projected, hoveredCell]);
+  const activeSubMapId = projected?.subMap.id ?? null;
+  const activeCell = useMemo(() => {
+    if (!activeSubMapId) return null;
+    if (hoveredCell && hoveredCell.subMapId === activeSubMapId) return hoveredCell;
+    if (pinnedCell && pinnedCell.subMapId === activeSubMapId) return pinnedCell;
+    return null;
+  }, [activeSubMapId, hoveredCell, pinnedCell]);
 
-  if (!projected) return null;
+  const activeNodes = useMemo(() => {
+    if (!projected || !activeCell) return [];
+    const ids = new Set(activeCell.locationIds);
+    const matching = projected.nodes.filter((n) => ids.has(n.locationId));
+    if (matching.length <= 1) return matching;
+    // Keep shared cells uncluttered by hiding quiet non-encounter sub-nodes (e.g. S.S. Anne on Vermilion) unless active.
+    const visible = matching.filter(
+      (n) =>
+        n.kind !== "dungeon" ||
+        n.hasEncounter ||
+        n.isPlayerHere ||
+        n.partnersHere.length > 0 ||
+        n.encounterStatus !== "none" ||
+        n.hasUnresolved ||
+        n.secondaryEncounters.length > 0,
+    );
+    return visible.length > 0 ? visible : matching;
+  }, [projected, activeCell]);
+
+  const handleSelectCell = useCallback((cell: HoveredMapCell) => {
+    setPinnedCell((prev) =>
+      prev && prev.subMapId === cell.subMapId && prev.x === cell.x && prev.y === cell.y
+        ? null
+        : cell,
+    );
+  }, []);
+
+  const handleDismissSelection = useCallback(() => {
+    setPinnedCell(null);
+    setHoveredCell(null);
+  }, []);
+
+  if (!spec) return null;
+
+  const isDetachedFromPlayerSubMap = Boolean(
+    projected &&
+    manualSubMapId !== null &&
+    projected.playerSubMapId !== null &&
+    projected.playerSubMapId !== projected.subMap.id,
+  );
 
   return (
-    <section aria-label={`${projected.regionName} map`} className="space-y-2">
+    <section aria-label={`${spec.regionName} map`} className="space-y-2">
       <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
         <div className="flex items-center gap-2">
           <button
@@ -281,10 +367,10 @@ export const RegionMapCard = memo(function RegionMapCard({
             ) : (
               <ChevronDown className="h-3.5 w-3.5" />
             )}
-            <span>{projected.regionName} Map</span>
+            <span>{spec.regionName} Map</span>
           </button>
 
-          {!collapsed && projected.subMaps.length > 1 && (
+          {!collapsed && projected && projected.subMaps.length > 1 && (
             <div
               role="group"
               aria-label="Region sub-maps"
@@ -298,8 +384,9 @@ export const RegionMapCard = memo(function RegionMapCard({
                     type="button"
                     aria-pressed={active}
                     onClick={() => {
-                      setManualSubMapId(sm.id);
+                      setManualSubMapId(sm.id === projected.playerSubMapId ? null : sm.id);
                       setHoveredCell(null);
+                      setPinnedCell(null);
                     }}
                     className={cn(
                       "cursor-pointer rounded px-2 py-0.5 text-[11px] font-medium transition-colors",
@@ -313,7 +400,22 @@ export const RegionMapCard = memo(function RegionMapCard({
             </div>
           )}
 
-          {projected.unmappedPlayerLocationName && (
+          {!collapsed && isDetachedFromPlayerSubMap && (
+            <button
+              type="button"
+              onClick={() => {
+                setManualSubMapId(null);
+                setHoveredCell(null);
+                setPinnedCell(null);
+              }}
+              className="inline-flex cursor-pointer items-center gap-1 rounded border border-info-border bg-info-surface px-1.5 py-0.5 text-[11px] font-medium text-info-fg hover:brightness-110"
+            >
+              <LocateFixed className="h-3 w-3" />
+              <span>Locate me</span>
+            </button>
+          )}
+
+          {projected?.unmappedPlayerLocationName && (
             <span className="inline-flex items-center gap-1 rounded bg-surface-2 px-1.5 py-0.5 text-[11px] text-fg-muted">
               <Compass className="h-3 w-3 text-info" />
               {projected.unmappedPlayerLocationName}
@@ -321,7 +423,7 @@ export const RegionMapCard = memo(function RegionMapCard({
           )}
         </div>
 
-        {!collapsed && (
+        {!collapsed && projected && (
           <div className="flex items-center gap-1.5">
             <button
               type="button"
@@ -365,7 +467,7 @@ export const RegionMapCard = memo(function RegionMapCard({
         )}
       </div>
 
-      {!collapsed && (
+      {!collapsed && projected && (
         <div className="rounded-lg border border-border bg-surface/60 p-2">
           <div
             className="relative mx-auto w-full"
@@ -376,8 +478,10 @@ export const RegionMapCard = memo(function RegionMapCard({
                 map={projected}
                 showEncounters={showEncounters}
                 showGyms={showGyms}
-                hoveredCell={hoveredCell}
+                activeCell={activeCell}
                 onHoverCell={setHoveredCell}
+                onSelectCell={handleSelectCell}
+                onDismissSelection={handleDismissSelection}
               />
             </div>
 
@@ -402,10 +506,10 @@ export const RegionMapCard = memo(function RegionMapCard({
               </div>
             )}
 
-            {hoveredCell && hoveredNodes.length > 0 && (
+            {activeCell && activeNodes.length > 0 && (
               <MapCellTooltip
-                cell={hoveredCell}
-                nodes={hoveredNodes}
+                cell={activeCell}
+                nodes={activeNodes}
                 viewBox={projected.subMap.viewBox}
                 showEncounters={showEncounters}
                 showGyms={showGyms}

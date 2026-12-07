@@ -31,6 +31,7 @@ function node(
 export const KANTO_REGION_MAP: RegionMapSpec = {
   id: "kanto",
   regionName: "Kanto",
+  areaNamespace: "frlg",
   gameIds: ["firered", "leafgreen"],
   defaultSubMapId: "kanto",
   subMaps: [
@@ -49,7 +50,7 @@ export const KANTO_REGION_MAP: RegionMapSpec = {
         node(90, "Pewter City", "city", false, [[68, 68]]),
         node(91, "Cerulean City", "city", false, [[148, 60]]),
         node(92, "Lavender Town", "city", false, [[180, 84]]),
-        node(93, "Vermilion City", "city", false, [[148, 108]], [128]),
+        node(93, "Vermilion City", "city", false, [[148, 108]]),
         node(94, "Celadon City", "city", false, [[124, 84]], [133, 196]),
         node(95, "Fuchsia City", "city", false, [[132, 132]]),
         node(96, "Cinnabar Island", "city", false, [[68, 148]]),
@@ -201,9 +202,10 @@ export const KANTO_REGION_MAP: RegionMapSpec = {
           [164, 44],
         ]),
 
-        // Wild-encounter dungeons
+        // Wild-encounter dungeons (plus S.S. Anne kept separate from Vermilion so encounters never merge)
         node(126, "Viridian Forest", "dungeon", true, [[68, 84]]),
         node(127, "Mt. Moon", "dungeon", true, [[108, 60]]),
+        node(128, "S.S. Anne", "dungeon", false, [[148, 108]]),
         node(131, "Diglett's Cave", "dungeon", true, [
           [156, 108],
           [68, 76],
@@ -324,14 +326,21 @@ export const KANTO_REGION_MAP: RegionMapSpec = {
         node(143, "One Island", "city", false, [[44, 100]]),
         node(144, "Two Island", "city", false, [[108, 108]]),
         node(145, "Three Island", "city", false, [[180, 132]], [185]),
-        node(150, "Kindle Road", "route", true, [
-          [52, 60],
-          [52, 68],
-          [52, 76],
-          [52, 84],
-          [52, 92],
-          [52, 100],
-        ]),
+        node(
+          150,
+          "Kindle Road",
+          "route",
+          true,
+          [
+            [52, 60],
+            [52, 68],
+            [52, 76],
+            [52, 84],
+            [52, 92],
+            [52, 100],
+          ],
+          [195],
+        ),
         node(151, "Treasure Beach", "route", true, [
           [44, 108],
           [44, 116],
@@ -350,7 +359,7 @@ export const KANTO_REGION_MAP: RegionMapSpec = {
           [180, 140],
           [188, 140],
         ]),
-        node(175, "Mt. Ember", "dungeon", true, [[52, 60]], [195]),
+        node(175, "Mt. Ember", "dungeon", true, [[52, 60]]),
         node(176, "Berry Forest", "dungeon", true, [[148, 132]]),
       ],
       gyms: [],
@@ -365,7 +374,7 @@ export const KANTO_REGION_MAP: RegionMapSpec = {
       cellSize: 8,
       nodes: [
         node(146, "Four Island", "city", false, [[60, 68]]),
-        node(147, "Five Island", "city", false, [[164, 124]], [178]),
+        node(147, "Five Island", "city", false, [[164, 124]]),
         node(174, "Navel Rock", "dungeon", false, [[116, 100]]),
         node(159, "Resort Gorgeous", "route", true, [
           [164, 108],
@@ -377,10 +386,17 @@ export const KANTO_REGION_MAP: RegionMapSpec = {
           [156, 116],
           [164, 116],
         ]),
-        node(161, "Five Isle Meadow", "route", true, [
-          [172, 124],
-          [172, 132],
-        ]),
+        node(
+          161,
+          "Five Isle Meadow",
+          "route",
+          true,
+          [
+            [172, 124],
+            [172, 132],
+          ],
+          [178],
+        ),
         node(162, "Memorial Pillar", "route", true, [
           [180, 132],
           [180, 140],
@@ -437,31 +453,31 @@ export const KANTO_REGION_MAP: RegionMapSpec = {
           [179],
         ),
         node(168, "Canyon Entrance", "route", true, [[76, 108]]),
-        node(169, "Sevault Canyon", "route", true, [
-          [84, 108],
-          [84, 116],
-          [84, 124],
-        ]),
         node(
-          170,
-          "Tanoby Ruins",
+          169,
+          "Sevault Canyon",
           "route",
           true,
           [
-            [60, 132],
-            [68, 132],
-            [76, 132],
-            [84, 132],
-            [92, 132],
-            [100, 132],
-            [108, 132],
+            [84, 108],
+            [84, 116],
+            [84, 124],
           ],
           [186],
         ),
+        node(170, "Tanoby Ruins", "route", true, [
+          [60, 132],
+          [68, 132],
+          [76, 132],
+          [84, 132],
+          [92, 132],
+          [100, 132],
+          [108, 132],
+        ]),
         node(187, "Birth Island", "dungeon", false, [[180, 140]]),
         node(183, "Altering Cave", "dungeon", true, [[156, 36]]),
         node(182, "Pattern Bush", "dungeon", true, [[172, 60]]),
-        node(180, "Dotted Hole", "dungeon", true, [[164, 100]]),
+        node(180, "Dotted Hole", "dungeon", false, [[164, 100]]),
         node(
           184,
           "Tanoby Chambers",

@@ -49,7 +49,8 @@ function node(
 export const SINNOH_REGION_MAP: RegionMapSpec = {
   id: "sinnoh",
   regionName: "Sinnoh",
-  gameIds: ["platinum", "diamond", "pearl"],
+  areaNamespace: null,
+  gameIds: ["platinum"],
   defaultSubMapId: "sinnoh",
   subMaps: [
     {
@@ -427,7 +428,11 @@ export const SINNOH_REGION_MAP: RegionMapSpec = {
         node(62, "Turnback Cave", "dungeon", true, [[186, 120]]),
         node(64, "Snowpoint Temple", "dungeon", true, [[102, 8]]),
         node(65, "Wayward Cave", "dungeon", true, [[88, 99]]),
-        node(66, "Ruin Maniac Cave", "dungeon", true, [[179, 106]], [67]),
+        node(66, "Ruin Maniac Cave", "dungeon", true, [[179, 106]]),
+        node(67, "Maniac Tunnel", "dungeon", true, [
+          [151, 106],
+          [179, 106],
+        ]),
         node(68, "Trophy Garden", "dungeon", true, [[123, 134]]),
         node(69, "Iron Island", "dungeon", true, [[46, 71]], [123]),
         node(70, "Old Chateau", "dungeon", true, [[74, 78]]),
@@ -456,7 +461,7 @@ export const SINNOH_REGION_MAP: RegionMapSpec = {
           [95, 8],
           [95, 15],
         ]),
-        node(75, "Spring Path", "route", true, [
+        node(75, "Spring Path", "route", false, [
           [186, 113],
           [186, 120],
           [193, 113],
