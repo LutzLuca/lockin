@@ -8,6 +8,16 @@ interface GymBadge {
   readonly aceLevel: number;
 }
 
+interface LeagueTrainer {
+  readonly id: string;
+  readonly trainerSlug: string;
+  readonly name: string;
+  readonly roleLabel: string;
+  readonly isChampion: boolean;
+  readonly bit: number;
+  readonly aceLevel: number;
+}
+
 const KANTO_BADGES: readonly GymBadge[] = [
   { badgeId: 1, bit: 0, badgeName: "Boulder", leaderName: "Brock", aceLevel: 14 },
   { badgeId: 2, bit: 1, badgeName: "Cascade", leaderName: "Misty", aceLevel: 21 },
@@ -18,6 +28,109 @@ const KANTO_BADGES: readonly GymBadge[] = [
   { badgeId: 7, bit: 6, badgeName: "Volcano", leaderName: "Blaine", aceLevel: 47 },
   { badgeId: 8, bit: 7, badgeName: "Earth", leaderName: "Giovanni", aceLevel: 50 },
 ];
+
+// Boss flag bits match lua/profiles/bprd_rev0.lua (7..11) and cpud_rev0.lua (14..18).
+const KANTO_LEAGUE: readonly LeagueTrainer[] = [
+  {
+    id: "fr_lorelei",
+    trainerSlug: "lorelei-gen3",
+    name: "Lorelei",
+    roleLabel: "Elite Four #1",
+    isChampion: false,
+    bit: 7,
+    aceLevel: 54,
+  },
+  {
+    id: "fr_bruno",
+    trainerSlug: "bruno-gen3",
+    name: "Bruno",
+    roleLabel: "Elite Four #2",
+    isChampion: false,
+    bit: 8,
+    aceLevel: 56,
+  },
+  {
+    id: "fr_agatha",
+    trainerSlug: "agatha-gen3",
+    name: "Agatha",
+    roleLabel: "Elite Four #3",
+    isChampion: false,
+    bit: 9,
+    aceLevel: 58,
+  },
+  {
+    id: "fr_lance",
+    trainerSlug: "lance-gen3",
+    name: "Lance",
+    roleLabel: "Elite Four #4",
+    isChampion: false,
+    bit: 10,
+    aceLevel: 60,
+  },
+  {
+    id: "fr_champion",
+    trainerSlug: "blue-gen3champion",
+    name: "Blue",
+    roleLabel: "Champion",
+    isChampion: true,
+    bit: 11,
+    aceLevel: 63,
+  },
+];
+
+const PLATINUM_LEAGUE: readonly LeagueTrainer[] = [
+  {
+    id: "pt_aaron",
+    trainerSlug: "aaron",
+    name: "Aaron",
+    roleLabel: "Elite Four #1",
+    isChampion: false,
+    bit: 14,
+    aceLevel: 53,
+  },
+  {
+    id: "pt_bertha",
+    trainerSlug: "bertha",
+    name: "Bertha",
+    roleLabel: "Elite Four #2",
+    isChampion: false,
+    bit: 15,
+    aceLevel: 55,
+  },
+  {
+    id: "pt_flint",
+    trainerSlug: "flint",
+    name: "Flint",
+    roleLabel: "Elite Four #3",
+    isChampion: false,
+    bit: 16,
+    aceLevel: 57,
+  },
+  {
+    id: "pt_lucian",
+    trainerSlug: "lucian",
+    name: "Lucian",
+    roleLabel: "Elite Four #4",
+    isChampion: false,
+    bit: 17,
+    aceLevel: 59,
+  },
+  {
+    id: "pt_cynthia",
+    trainerSlug: "cynthia-gen4",
+    name: "Cynthia",
+    roleLabel: "Champion",
+    isChampion: true,
+    bit: 18,
+    aceLevel: 62,
+  },
+];
+
+const LEAGUE_TRAINERS_BY_GAME: Partial<Record<GameId, readonly LeagueTrainer[]>> = {
+  firered: KANTO_LEAGUE,
+  leafgreen: KANTO_LEAGUE,
+  platinum: PLATINUM_LEAGUE,
+};
 
 const GYM_BADGES_BY_GAME: Partial<Record<GameId, readonly GymBadge[]>> = {
   firered: KANTO_BADGES,
@@ -38,8 +151,14 @@ interface BadgeProgress extends GymBadge {
   readonly status: "earned" | "next" | "locked";
 }
 
+interface LeagueTrainerProgress extends LeagueTrainer {
+  readonly status: "earned" | "next" | "locked";
+}
+
 interface BadgeProgressView {
+  readonly stage: "gyms" | "league";
   readonly badges: readonly BadgeProgress[];
+  readonly league: readonly LeagueTrainerProgress[];
   readonly aceCap: number | null;
   readonly restCap: number | null;
 }
@@ -47,10 +166,12 @@ interface BadgeProgressView {
 export function projectBadgeProgress({
   gameId,
   badgeMask,
+  bossProgressMask = null,
   levelCap,
 }: {
   readonly gameId: GameId | null;
   readonly badgeMask: number | null;
+  readonly bossProgressMask?: number | null | undefined;
   readonly levelCap: Pick<LiveLevelCapView, "capLevel" | "rule"> | null;
 }): BadgeProgressView {
   const definitions = (gameId && GYM_BADGES_BY_GAME[gameId]) || [];
@@ -65,15 +186,30 @@ export function projectBadgeProgress({
     });
   }
 
+  const allBadgesEarned = badges.length > 0 && next === undefined;
+  const leagueDefinitions =
+    allBadgesEarned && gameId ? (LEAGUE_TRAINERS_BY_GAME[gameId] ?? []) : [];
+  const stage: "gyms" | "league" = leagueDefinitions.length > 0 ? "league" : "gyms";
+  const bossMask = bossProgressMask ?? 0;
+  const nextLeague = leagueDefinitions.find(({ bit }) => ((bossMask >>> bit) & 1) === 0);
+  const league: LeagueTrainerProgress[] = [];
+  for (const trainer of leagueDefinitions) {
+    const defeated = ((bossMask >>> trainer.bit) & 1) !== 0;
+    league.push({
+      ...trainer,
+      status: defeated ? "earned" : trainer === nextLeague ? "next" : "locked",
+    });
+  }
+
   if (!levelCap || levelCap.capLevel === null || levelCap.rule.kind === "none") {
-    return { badges, aceCap: null, restCap: null };
+    return { stage, badges, league, aceCap: null, restCap: null };
   }
   const { capLevel, rule } = levelCap;
   if (rule.kind === "flat") {
     const cap = Math.max(1, capLevel + rule.offset);
-    return { badges, aceCap: cap, restCap: cap };
+    return { stage, badges, league, aceCap: cap, restCap: cap };
   }
   const aceCap = Math.max(1, capLevel + rule.aceOffset);
   const restCap = Math.max(1, Math.min(aceCap, capLevel + rule.restOffset));
-  return { badges, aceCap, restCap };
+  return { stage, badges, league, aceCap, restCap };
 }

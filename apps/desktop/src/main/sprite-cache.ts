@@ -6,6 +6,20 @@ export const LOCKIN_SPRITE_SCHEME = "lockin-sprite";
 
 const POKEAPI_SPRITES_BASE = "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites";
 const POKEAPI_POKEMON_BASE = `${POKEAPI_SPRITES_BASE}/pokemon`;
+const SHOWDOWN_TRAINERS_BASE = "https://play.pokemonshowdown.com/sprites/trainers";
+
+const ALLOWED_TRAINER_SPRITES = new Set<string>([
+  "lorelei-gen3",
+  "bruno-gen3",
+  "agatha-gen3",
+  "lance-gen3",
+  "blue-gen3champion",
+  "aaron",
+  "bertha",
+  "flint",
+  "lucian",
+  "cynthia-gen4",
+]);
 
 const MAX_SPECIES_ID = 1025;
 const MAX_SPRITE_BYTES = 2 * 1024 * 1024; // 2 MiB safety cap
@@ -92,6 +106,12 @@ export function parseBadgeSpriteUrl(rawUrl: string): number | null {
   if (!match) return null;
   const badgeId = Number(match[1]);
   return badgeId <= 45 ? badgeId : null;
+}
+
+export function parseTrainerSpriteUrl(rawUrl: string): string | null {
+  const match = /^lockin-sprite:\/\/trainer\/([a-z0-9-]+)\.png$/.exec(rawUrl);
+  const slug = match?.[1];
+  return slug && ALLOWED_TRAINER_SPRITES.has(slug) ? slug : null;
 }
 
 export function buildUpstreamSpriteCandidates(
@@ -439,22 +459,35 @@ export class SpriteCache {
     }
     const pokemon = parsePokemonSpriteUrl(request.url);
     const badgeId = parseBadgeSpriteUrl(request.url);
-    if (!pokemon && badgeId === null) {
+    const trainerSlug = parseTrainerSpriteUrl(request.url);
+    if (!pokemon && badgeId === null && trainerSlug === null) {
       return new Response("Invalid sprite URL", { status: 400 });
     }
     const payload = pokemon
       ? await this.getPokemonSprite(pokemon)
-      : await this.#getSprite({
-          path: `badges/${badgeId}`,
-          extensions: ["png"],
-          candidates: [
-            {
-              url: `${POKEAPI_SPRITES_BASE}/badges/${badgeId}.png`,
-              contentType: "image/png",
-            },
-          ],
-          requiredContentType: "image/png",
-        });
+      : badgeId !== null
+        ? await this.#getSprite({
+            path: `badges/${badgeId}`,
+            extensions: ["png"],
+            candidates: [
+              {
+                url: `${POKEAPI_SPRITES_BASE}/badges/${badgeId}.png`,
+                contentType: "image/png",
+              },
+            ],
+            requiredContentType: "image/png",
+          })
+        : await this.#getSprite({
+            path: `trainers/${trainerSlug}`,
+            extensions: ["png"],
+            candidates: [
+              {
+                url: `${SHOWDOWN_TRAINERS_BASE}/${trainerSlug}.png`,
+                contentType: "image/png",
+              },
+            ],
+            requiredContentType: "image/png",
+          });
     if (!payload) {
       return new Response("Sprite unavailable", {
         status: 404,

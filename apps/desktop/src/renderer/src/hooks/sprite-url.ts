@@ -25,6 +25,7 @@ export function resolvePokemonSpriteVariant(params: {
 
 const POKEAPI_SPRITES_BASE =
   "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon";
+const SHOWDOWN_TRAINERS_BASE = "https://play.pokemonshowdown.com/sprites/trainers";
 
 function isBrowserPreview(): boolean {
   return (
@@ -83,4 +84,12 @@ export function buildBadgeSpriteUrl(badgeId: number): string | null {
     return `https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/badges/${badgeId}.png`;
   }
   return `lockin-sprite://badge/${badgeId}.png`;
+}
+
+export function buildTrainerSpriteUrl(trainerSlug: string): string | null {
+  if (!/^[a-z0-9-]+$/.test(trainerSlug)) return null;
+  if (isBrowserPreview()) {
+    return `${SHOWDOWN_TRAINERS_BASE}/${trainerSlug}.png`;
+  }
+  return `lockin-sprite://trainer/${trainerSlug}.png`;
 }

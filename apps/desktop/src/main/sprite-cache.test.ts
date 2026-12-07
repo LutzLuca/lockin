@@ -8,6 +8,7 @@ import {
   detectImageContentType,
   parseBadgeSpriteUrl,
   parsePokemonSpriteUrl,
+  parseTrainerSpriteUrl,
 } from "./sprite-cache.ts";
 
 // Minimal structurally valid 1x1 GIF89a (header + LSD + 1 image frame + trailer 0x3B)
@@ -144,6 +145,55 @@ describe("badge sprites", () => {
     expect(invalidUrl.status).toBe(400);
     expect(invalidMethod.status).toBe(405);
     expect(fetchedUrls).toEqual([]);
+  });
+});
+
+describe("trainer sprites", () => {
+  it.each(["lorelei-gen3", "blue-gen3champion", "aaron", "cynthia-gen4"])(
+    "accepts allowlisted trainer slug %s",
+    (slug) => {
+      expect(parseTrainerSpriteUrl(`lockin-sprite://trainer/${slug}.png`)).toBe(slug);
+    },
+  );
+
+  it.each([
+    "lockin-sprite://trainer/unknown.png",
+    "lockin-sprite://trainer/Cynthia-gen4.png",
+    "lockin-sprite://trainer/aaron.gif",
+    "lockin-sprite://trainer/../aaron.png",
+    "lockin-sprite://trainer/aaron.png?foo=bar",
+    "lockin-sprite://badge/aaron.png",
+  ])("rejects %s", (url) => {
+    expect(parseTrainerSpriteUrl(url)).toBeNull();
+  });
+
+  it("fetches the upstream trainer PNG once and serves it from disk on restart", async () => {
+    const dir = await makeTempDir();
+    const fetchedUrls: string[] = [];
+    const cache = new SpriteCache(dir, {
+      fetchImpl: async (url) => {
+        fetchedUrls.push(url);
+        return new Response(Buffer.from(VALID_PNG));
+      },
+    });
+    const url = "lockin-sprite://trainer/cynthia-gen4.png";
+    const image = await cache.handleRequest(new Request(url));
+    expect(image.status).toBe(200);
+    expect(image.headers.get("Content-Type")).toBe("image/png");
+    expect(new Uint8Array(await image.arrayBuffer())).toEqual(VALID_PNG);
+    expect(await readdir(join(dir, "trainers"))).toEqual(["cynthia-gen4.png"]);
+
+    const offline = new SpriteCache(dir, {
+      fetchImpl: async (upstreamUrl) => {
+        fetchedUrls.push(upstreamUrl);
+        return new Response(null, { status: 503 });
+      },
+    });
+    const diskHit = await offline.handleRequest(new Request(url));
+    expect(diskHit.status).toBe(200);
+    expect(fetchedUrls).toEqual([
+      "https://play.pokemonshowdown.com/sprites/trainers/cynthia-gen4.png",
+    ]);
   });
 });
 

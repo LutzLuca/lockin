@@ -59,7 +59,9 @@ describe("projectBadgeProgress", () => {
 
   it.each(["emerald", "unknown", null] as const)("returns no badge rows for %s", (gameId) => {
     expect(projectBadgeProgress({ gameId, badgeMask: 0xff, levelCap: null })).toEqual({
+      stage: "gyms",
       badges: [],
+      league: [],
       aceCap: null,
       restCap: null,
     });
@@ -125,5 +127,58 @@ describe("projectBadgeProgress", () => {
       expect(progress.badges[0]?.status).toBe("earned");
       expect(progress.badges[1]?.status).toBe("next");
     }
+  });
+
+  it("switches to the Elite Four and Champion once all 8 badges are earned", () => {
+    const preLeague = projectBadgeProgress({
+      gameId: "platinum",
+      badgeMask: 0x7f,
+      bossProgressMask: 0,
+      levelCap: null,
+    });
+    expect(preLeague.stage).toBe("gyms");
+    expect(preLeague.league).toEqual([]);
+
+    const platinumLeague = projectBadgeProgress({
+      gameId: "platinum",
+      badgeMask: 0xff,
+      bossProgressMask: (1 << 14) | (1 << 15),
+      levelCap: null,
+    });
+    expect(platinumLeague.stage).toBe("league");
+    expect(platinumLeague.league.map((t) => [t.name, t.status, t.isChampion])).toEqual([
+      ["Aaron", "earned", false],
+      ["Bertha", "earned", false],
+      ["Flint", "next", false],
+      ["Lucian", "locked", false],
+      ["Cynthia", "locked", true],
+    ]);
+
+    const kantoCleared = projectBadgeProgress({
+      gameId: "firered",
+      badgeMask: 0xff,
+      bossProgressMask: (1 << 7) | (1 << 8) | (1 << 9) | (1 << 10) | (1 << 11),
+      levelCap: null,
+    });
+    expect(kantoCleared.stage).toBe("league");
+    expect(kantoCleared.league.map((t) => [t.trainerSlug, t.status])).toEqual([
+      ["lorelei-gen3", "earned"],
+      ["bruno-gen3", "earned"],
+      ["agatha-gen3", "earned"],
+      ["lance-gen3", "earned"],
+      ["blue-gen3champion", "earned"],
+    ]);
+  });
+
+  it("marks the first Elite Four member as next when entering the League with 0 E4 flags", () => {
+    const progress = projectBadgeProgress({
+      gameId: "firered",
+      badgeMask: 0xff,
+      bossProgressMask: null,
+      levelCap: null,
+    });
+    expect(progress.stage).toBe("league");
+    expect(progress.league[0]).toMatchObject({ name: "Lorelei", status: "next" });
+    expect(progress.league.slice(1).every((t) => t.status === "locked")).toBe(true);
   });
 });

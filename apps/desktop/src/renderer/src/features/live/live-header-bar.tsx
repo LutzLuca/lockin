@@ -29,6 +29,7 @@ import {
 import { useState } from "react";
 import { BadgeSprite } from "../../components/badge-sprite.tsx";
 import { GameCover, getGameAccentColor } from "../../components/game-cover.tsx";
+import { TrainerSprite } from "../../components/trainer-sprite.tsx";
 import { Button } from "../../components/ui/button.tsx";
 import { cn } from "../../components/ui/cn.ts";
 import {
@@ -148,6 +149,7 @@ export function LiveHeaderBar({
     ? projectBadgeProgress({
         gameId: resolvedGameId,
         badgeMask: liveState?.trainer?.badges ?? null,
+        bossProgressMask: liveState?.trainer?.bossProgressMask ?? null,
         levelCap: levelCap ?? null,
       })
     : null;
@@ -544,43 +546,98 @@ export function LiveHeaderBar({
                   </div>
                 )}
 
-                {liveState && badgeProgress && badgeProgress.badges.length > 0 && (
-                  <div
-                    aria-label={`Badges ${liveState.trainer?.badgeCount ?? 0} of ${badgeProgress.badges.length}`}
-                    className="flex items-center gap-0.5"
-                  >
-                    {badgeProgress.badges.map((badge) => (
-                      <Tooltip key={badge.badgeId}>
-                        <TooltipTrigger asChild>
-                          <span
-                            className={cn(
-                              "inline-flex h-7 w-7 items-center justify-center rounded-md",
-                              badge.status === "next" && "next-badge-highlight",
-                            )}
-                          >
-                            <BadgeSprite
-                              badgeId={badge.badgeId}
-                              badgeName={badge.badgeName}
-                              size={20}
-                              className={badge.status === "locked" ? "opacity-25 grayscale" : ""}
-                            />
-                          </span>
-                        </TooltipTrigger>
-                        <TooltipContent>
-                          <div className="font-medium text-fg">{badge.badgeName} Badge</div>
-                          <div className="text-fg-muted">
-                            {badge.leaderName} · Lv.{badge.aceLevel}
-                            {badge.status === "earned"
-                              ? " · Earned"
-                              : badge.status === "next"
-                                ? " · Next"
-                                : ""}
-                          </div>
-                        </TooltipContent>
-                      </Tooltip>
-                    ))}
-                  </div>
-                )}
+                {liveState &&
+                  badgeProgress &&
+                  (badgeProgress.stage === "league" && badgeProgress.league.length > 0 ? (
+                    <div
+                      aria-label={`Pokémon League ${badgeProgress.league.filter((t) => t.status === "earned").length} of ${badgeProgress.league.length}`}
+                      className="flex items-center gap-0.5"
+                    >
+                      {badgeProgress.league.map((trainer) => (
+                        <div
+                          key={trainer.id}
+                          className={cn(
+                            "flex items-center",
+                            trainer.isChampion && "ml-1 border-l border-border pl-1.5",
+                          )}
+                        >
+                          <Tooltip>
+                            <TooltipTrigger asChild>
+                              <span
+                                className={cn(
+                                  "inline-flex h-7 w-7 items-center justify-center rounded-md",
+                                  trainer.status === "next" && "next-badge-highlight",
+                                  trainer.isChampion &&
+                                    trainer.status === "earned" &&
+                                    "ring-1 ring-shiny/60",
+                                )}
+                              >
+                                <TrainerSprite
+                                  trainerSlug={trainer.trainerSlug}
+                                  trainerName={trainer.name}
+                                  size={26}
+                                  className={
+                                    trainer.status === "locked" ? "opacity-25 grayscale" : ""
+                                  }
+                                />
+                              </span>
+                            </TooltipTrigger>
+                            <TooltipContent>
+                              <div className="font-medium text-fg">{trainer.name}</div>
+                              <div className="text-fg-muted">
+                                {trainer.roleLabel} · Lv.{trainer.aceLevel}
+                                {trainer.status === "earned"
+                                  ? " · Defeated"
+                                  : trainer.status === "next"
+                                    ? " · Next"
+                                    : ""}
+                              </div>
+                            </TooltipContent>
+                          </Tooltip>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    badgeProgress.badges.length > 0 && (
+                      <div
+                        aria-label={`Badges ${liveState.trainer?.badgeCount ?? 0} of ${badgeProgress.badges.length}`}
+                        className="flex items-center gap-0.5"
+                      >
+                        {badgeProgress.badges.map((badge) => (
+                          <Tooltip key={badge.badgeId}>
+                            <TooltipTrigger asChild>
+                              <span
+                                className={cn(
+                                  "inline-flex h-7 w-7 items-center justify-center rounded-md",
+                                  badge.status === "next" && "next-badge-highlight",
+                                )}
+                              >
+                                <BadgeSprite
+                                  badgeId={badge.badgeId}
+                                  badgeName={badge.badgeName}
+                                  size={20}
+                                  className={
+                                    badge.status === "locked" ? "opacity-25 grayscale" : ""
+                                  }
+                                />
+                              </span>
+                            </TooltipTrigger>
+                            <TooltipContent>
+                              <div className="font-medium text-fg">{badge.badgeName} Badge</div>
+                              <div className="text-fg-muted">
+                                {badge.leaderName} · Lv.{badge.aceLevel}
+                                {badge.status === "earned"
+                                  ? " · Earned"
+                                  : badge.status === "next"
+                                    ? " · Next"
+                                    : ""}
+                              </div>
+                            </TooltipContent>
+                          </Tooltip>
+                        ))}
+                      </div>
+                    )
+                  ))}
 
                 {liveState && levelCap && (
                   <LevelCapPopover
