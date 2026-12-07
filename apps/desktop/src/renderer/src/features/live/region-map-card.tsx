@@ -588,7 +588,10 @@ function SubMapEncounterBrowser({
         <div className="shrink-0 text-[10px] font-semibold tracking-wider text-fg-subtle uppercase">
           Caught on this map ({caughtNodes.length})
         </div>
-        <div className="grid h-[120px] auto-rows-max grid-cols-2 gap-1.5 overflow-y-auto pr-0.5">
+        <div
+          onPointerLeave={() => onHoverNode(null)}
+          className="grid h-[120px] auto-rows-max grid-cols-2 gap-1.5 overflow-y-auto pr-0.5"
+        >
           {caughtNodes.map((node) => {
             const mon = node.caughtPokemon;
             const retired = mon ? mon.status === "dead" || mon.linkedDead : false;
@@ -696,7 +699,10 @@ function SubMapEncounterBrowser({
 
       {tab === "open" &&
         (openNodes.length > 0 ? (
-          <div className="flex h-[112px] flex-wrap content-start gap-1.5 overflow-y-auto pr-0.5">
+          <div
+            onPointerLeave={() => onHoverNode(null)}
+            className="flex h-[112px] flex-wrap content-start gap-1.5 overflow-y-auto pr-0.5"
+          >
             {openNodes.map((node) => (
               <button
                 key={node.locationId}
@@ -730,7 +736,10 @@ function SubMapEncounterBrowser({
 
       {tab === "caught" &&
         (caughtNodes.length > 0 ? (
-          <div className="grid h-[112px] auto-rows-max grid-cols-2 gap-1.5 overflow-y-auto pr-0.5">
+          <div
+            onPointerLeave={() => onHoverNode(null)}
+            className="grid h-[112px] auto-rows-max grid-cols-2 gap-1.5 overflow-y-auto pr-0.5"
+          >
             {caughtNodes.map((node) => {
               const mon = node.caughtPokemon;
               const retired = mon ? mon.status === "dead" || mon.linkedDead : false;
@@ -782,7 +791,10 @@ function SubMapEncounterBrowser({
 
       {tab === "failed" &&
         (failedNodes.length > 0 ? (
-          <div className="flex h-[112px] flex-wrap content-start gap-1.5 overflow-y-auto pr-0.5">
+          <div
+            onPointerLeave={() => onHoverNode(null)}
+            className="flex h-[112px] flex-wrap content-start gap-1.5 overflow-y-auto pr-0.5"
+          >
             {failedNodes.map((node) => (
               <button
                 key={node.locationId}

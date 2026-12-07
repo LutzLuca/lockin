@@ -730,5 +730,131 @@ describe("region map registry and projector", () => {
       status: "broken_failed",
       partners: [{ memberId: "m-partner", status: "failed", failedSpeciesName: "Oddish" }],
     });
+
+    // Manual reassignment: if Route 12's wild Pidgey is manually linked into the static group,
+    // its local pokemonId wins over the now-empty wild group's slotKey
+    const reassigned = projectRegionMap({
+      spec: KANTO_REGION_MAP,
+      liveState: makeLiveState({
+        location: { mapHeaderId: 0, locationId: 112, name: "ROUTE 12", settled: true },
+      }),
+      tracker: {
+        areaSlots: [
+          {
+            slotKey: "frlg:loc:112:wild:0",
+            areaKey: "frlg:loc:112",
+            areaName: "ROUTE 12",
+            encounterKind: "wild",
+            status: "caught",
+            primaryPokemonId: "pk-wild",
+            alternativePokemonIds: [],
+            extraPokemonIds: [],
+            failedEncounter: null,
+          },
+        ],
+        pokemon: [
+          {
+            pokemonId: "pk-wild",
+            currentSpeciesId: 16,
+            currentSpeciesName: "Pidgey",
+            displayName: "Buddy",
+            status: "alive",
+            isShiny: false,
+            unresolved: false,
+            areaKey: "frlg:loc:112",
+          },
+        ],
+      },
+      room: {
+        projected: {
+          runNumber: 1,
+          localMemberId: "m-local",
+          groups: [
+            {
+              slotKey: "frlg:loc:112:wild:0",
+              areaKey: "frlg:loc:112",
+              status: "waiting_partner",
+              members: [
+                {
+                  memberId: "m-local",
+                  displayName: "You",
+                  pokemonId: null,
+                  speciesId: null,
+                  speciesName: null,
+                  displayNameMon: null,
+                  isShiny: false,
+                  status: "empty",
+                  failedSpeciesName: null,
+                },
+                {
+                  memberId: "m-partner",
+                  displayName: "Alex",
+                  pokemonId: "pk-partner-oddish",
+                  speciesId: 43,
+                  speciesName: "Oddish",
+                  displayNameMon: "Sprout",
+                  isShiny: false,
+                  status: "alive",
+                  failedSpeciesName: null,
+                },
+              ],
+            },
+            {
+              slotKey: "frlg:loc:112:static:0",
+              areaKey: "frlg:loc:112",
+              status: "linked",
+              members: [
+                {
+                  memberId: "m-local",
+                  displayName: "You",
+                  pokemonId: "pk-wild",
+                  speciesId: 16,
+                  speciesName: "Pidgey",
+                  displayNameMon: "Buddy",
+                  isShiny: false,
+                  status: "alive",
+                  failedSpeciesName: null,
+                },
+                {
+                  memberId: "m-partner",
+                  displayName: "Alex",
+                  pokemonId: "pk-partner-snorlax",
+                  speciesId: 143,
+                  speciesName: "Snorlax",
+                  displayNameMon: "Dozer",
+                  isShiny: false,
+                  status: "alive",
+                  failedSpeciesName: null,
+                },
+              ],
+            },
+          ],
+          members: [
+            {
+              memberId: "m-local",
+              displayName: "You",
+              isLocal: true,
+              leftAtMs: null,
+              boundAttemptId: "att-local",
+              connected: true,
+              telemetry: null,
+            },
+            {
+              memberId: "m-partner",
+              displayName: "Alex",
+              isLocal: false,
+              leftAtMs: null,
+              boundAttemptId: "att-partner",
+              connected: true,
+              telemetry: null,
+            },
+          ],
+        },
+      },
+    });
+    expect(reassigned.nodes.find((n) => n.locationId === 112)?.soulLinkPair).toMatchObject({
+      status: "linked",
+      partners: [{ memberId: "m-partner", speciesName: "Snorlax", pokemonName: "Dozer" }],
+    });
   });
 });

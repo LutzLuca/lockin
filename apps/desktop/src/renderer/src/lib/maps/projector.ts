@@ -342,21 +342,18 @@ export function projectRegionMap({
     }
   }
 
-  // Index Soul Link route pairs by canonical node ID for the active sub-map, keeping all groups so primary wild slots win over static/extra groups.
+  // Index Soul Link route pairs by local pokemonId (authoritative for manual reassignments) and by canonical node ID.
   const localMemberId = room?.projected.localMemberId ?? localMember?.memberId ?? null;
   type IndexedSoulLinkGroup = {
     readonly slotKey: string | null;
     readonly localPokemonId: string | null;
     readonly pair: ProjectedMapLinkPair;
   };
+  const soulLinkGroupByLocalPokemonId = new Map<string, IndexedSoulLinkGroup>();
   const soulLinkGroupsByCanonicalId = new Map<number, IndexedSoulLinkGroup[]>();
   if (room?.projected.groups) {
     for (const group of room.projected.groups) {
       if (group.status === "ignored") continue;
-      const locId = parseAreaKeyLocationId(group.areaKey, spec.areaNamespace);
-      if (locId === null) continue;
-      const mapped = canonicalByLocationId.get(locId);
-      if (!mapped || mapped.subMapId !== activeSubMap.id) continue;
       const localSlot =
         localMemberId !== null
           ? (group.members.find((m) => m.memberId === localMemberId) ?? null)
@@ -382,6 +379,13 @@ export function projectRegionMap({
           partners: partnerSlots,
         },
       };
+      if (entry.localPokemonId && !soulLinkGroupByLocalPokemonId.has(entry.localPokemonId)) {
+        soulLinkGroupByLocalPokemonId.set(entry.localPokemonId, entry);
+      }
+      const locId = parseAreaKeyLocationId(group.areaKey, spec.areaNamespace);
+      if (locId === null) continue;
+      const mapped = canonicalByLocationId.get(locId);
+      if (!mapped || mapped.subMapId !== activeSubMap.id) continue;
       const existing = soulLinkGroupsByCanonicalId.get(mapped.canonicalId);
       if (existing) {
         existing.push(entry);
@@ -574,11 +578,11 @@ export function projectRegionMap({
 
     const candidateGroups = soulLinkGroupsByCanonicalId.get(node.locationId) ?? [];
     const matchedGroup =
+      (primaryCaughtPokemonId
+        ? soulLinkGroupByLocalPokemonId.get(primaryCaughtPokemonId)
+        : undefined) ??
       (primaryResolvedSlot?.slotKey
         ? candidateGroups.find((g) => g.slotKey === primaryResolvedSlot.slotKey)
-        : undefined) ??
-      (primaryCaughtPokemonId
-        ? candidateGroups.find((g) => g.localPokemonId === primaryCaughtPokemonId)
         : undefined) ??
       (primaryWildSlot || node.hasEncounter
         ? candidateGroups.find(
