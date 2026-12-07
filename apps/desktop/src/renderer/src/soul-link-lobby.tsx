@@ -5,19 +5,24 @@ import type {
   SaveRulePresetInput,
   SoulLinkMemberProjection,
   SoulLinkRoomSnapshot,
-  SyncConnectionState,
   UpdateRoomSetupInput,
 } from "@lockin/domain";
+import {
+  AlertTriangle,
+  Check,
+  Copy,
+  Crown,
+  FolderPlus,
+  Play,
+  ScrollText,
+  UserX,
+  WifiOff,
+} from "lucide-react";
 import { useMemo, useState } from "react";
-import { RulesModal, RulesSummaryBar } from "./rules-modal.tsx";
-
-const CONNECTION_STYLES: Readonly<Record<SyncConnectionState, { label: string; dot: string }>> = {
-  connected: { label: "Connected", dot: "bg-emerald-400" },
-  connecting: { label: "Connecting…", dot: "bg-sky-400" },
-  authenticating: { label: "Authenticating…", dot: "bg-sky-400" },
-  disconnected: { label: "Offline", dot: "bg-amber-400" },
-  error: { label: "Disconnected", dot: "bg-rose-400" },
-};
+import { GameCover } from "./components/game-cover.tsx";
+import { Button } from "./components/ui/button.tsx";
+import { cn } from "./components/ui/cn.ts";
+import { RulesModal } from "./rules-modal.tsx";
 
 interface LobbyGameOption {
   readonly gameId: string;
@@ -86,59 +91,43 @@ function buildLobbyGameOptions(
   });
 }
 
-function getMemberReadinessBadge(
+function getMemberReadiness(
   member: SoulLinkMemberProjection,
   setupRevision: number,
   hasGameSelected: boolean,
-): { readonly label: string; readonly className: string; readonly detail: string | null } {
+): {
+  readonly state: "ready" | "warn" | "muted";
+  readonly label: string;
+  readonly detail: string | null;
+} {
   if (!member.connected) {
-    return {
-      label: "Offline",
-      className: "border-slate-700 bg-slate-900 text-slate-400",
-      detail: null,
-    };
+    return { state: "muted", label: "Offline", detail: null };
   }
   const lobby = member.lobbyState;
   if (!lobby) {
-    return {
-      label: "Syncing…",
-      className: "border-sky-500/35 bg-sky-950/40 text-sky-300",
-      detail: null,
-    };
+    return { state: "muted", label: "Syncing…", detail: null };
   }
   if (!hasGameSelected || lobby.readiness === "no_game_selected") {
     const count = lobby.availableGames.length;
     return {
+      state: "muted",
       label: count > 0 ? `${count} ROM${count === 1 ? "" : "s"}` : "No ROMs",
-      className: "border-slate-700 bg-slate-900 text-slate-300",
       detail: null,
     };
   }
   if (lobby.readySetupRevision !== setupRevision) {
-    return {
-      label: "Checking…",
-      className: "border-sky-500/35 bg-sky-950/40 text-sky-300",
-      detail: null,
-    };
+    return { state: "muted", label: "Checking…", detail: null };
   }
   if (lobby.readiness === "ready") {
-    return {
-      label: "Ready ✓",
-      className: "border-emerald-500/40 bg-emerald-500/15 text-emerald-300",
-      detail: lobby.matchedRomLabel,
-    };
+    return { state: "ready", label: "Ready", detail: lobby.matchedRomLabel };
   }
   if (lobby.readiness === "missing_rom") {
-    return {
-      label: "Missing ROM",
-      className: "border-amber-500/40 bg-amber-500/15 text-amber-200",
-      detail: "Add matching ROM to library",
-    };
+    return { state: "warn", label: "Missing ROM", detail: "Add matching ROM to library" };
   }
   return {
+    state: "warn",
     label: "Missing Tools",
-    className: "border-amber-500/40 bg-amber-500/15 text-amber-200",
-    detail: lobby.missingToolsReason,
+    detail: lobby.missingToolsReason ?? "Configure BizHawk & Java in Setup",
   };
 }
 
@@ -177,46 +166,59 @@ export function SoulLinkLobby({
   const [confirmLeave, setConfirmLeave] = useState(false);
   const [rulesModalOpen, setRulesModalOpen] = useState(false);
 
-  const isHost = snapshot.localMemberId === snapshot.hostMemberId;
   const isClosed = snapshot.phase === "closed";
   const isOffline = snapshot.connectionState !== "connected";
-  const connStyle = CONNECTION_STYLES[snapshot.connectionState];
-  const activeMembers = snapshot.projected.members.filter((m) => m.leftAtMs === null);
+  const isHost = snapshot.localMemberId === snapshot.hostMemberId;
+  const activeMembers = useMemo(
+    () => snapshot.projected.members.filter((m) => m.leftAtMs === null),
+    [snapshot.projected.members],
+  );
   const hostMember = activeMembers.find((m) => m.memberId === snapshot.hostMemberId);
+  const hasGameSelected = Boolean(snapshot.setup.gameId);
   const gameOptions = useMemo(() => buildLobbyGameOptions(activeMembers), [activeMembers]);
   const sharedGames = gameOptions.filter((g) => g.sharedByAll);
   const partialGames = gameOptions.filter((g) => !g.sharedByAll);
-  const hasGameSelected = snapshot.setup.gameId !== null;
   const localAvailableRomCount = romLibrary.filter(
     (r) => r.available && r.memoryProfile !== null,
   ).length;
 
   const startGate = useMemo(() => {
-    if (isClosed) return { canStart: false, reason: "Lobby is closed." };
-    if (isOffline) return { canStart: false, reason: "Connect to sync server to start." };
-    if (!hasGameSelected) return { canStart: false, reason: "Select a game to play." };
+    if (isClosed) return { canStart: false, blockers: ["Lobby is closed."] };
+    if (isOffline) return { canStart: false, blockers: ["Reconnect to sync server to start."] };
     if (activeMembers.length < 2) {
-      return { canStart: false, reason: "Waiting for at least 1 more player to join." };
+      return { canStart: false, blockers: ["Need at least 2 players in the lobby."] };
     }
-    const unreadyNames: string[] = [];
+    if (!hasGameSelected) {
+      return { canStart: false, blockers: ["Select a game everyone owns."] };
+    }
+    const blockers: string[] = [];
     for (const member of activeMembers) {
       const lobby = member.lobbyState;
-      const ready =
-        member.connected &&
-        lobby?.readiness === "ready" &&
-        lobby.readySetupRevision === snapshot.setup.setupRevision;
-      if (!ready) {
-        unreadyNames.push(member.displayName);
+      if (!member.connected) {
+        blockers.push(`${member.displayName} is offline`);
+      } else if (!lobby || lobby.readySetupRevision !== snapshot.setup.setupRevision) {
+        blockers.push(`Syncing ${member.displayName}'s readiness`);
+      } else if (lobby.readiness === "missing_rom") {
+        blockers.push(
+          `${member.displayName} is missing ${snapshot.setup.gameLabel ?? "the selected ROM"}`,
+        );
+      } else if (lobby.readiness === "missing_tools") {
+        blockers.push(
+          `${member.displayName}: ${lobby.missingToolsReason ?? "missing BizHawk or Java"}`,
+        );
+      } else if (lobby.readiness !== "ready") {
+        blockers.push(`${member.displayName} is not ready`);
       }
     }
-    if (unreadyNames.length > 0) {
-      return {
-        canStart: false,
-        reason: `Waiting for ${unreadyNames.join(", ")} to be ready.`,
-      };
-    }
-    return { canStart: true, reason: null };
-  }, [activeMembers, hasGameSelected, isClosed, isOffline, snapshot.setup.setupRevision]);
+    return { canStart: blockers.length === 0, blockers };
+  }, [
+    activeMembers,
+    hasGameSelected,
+    isClosed,
+    isOffline,
+    snapshot.setup.gameLabel,
+    snapshot.setup.setupRevision,
+  ]);
 
   const handleCopyCode = () => {
     void navigator.clipboard.writeText(snapshot.roomCode).then(() => {
@@ -259,139 +261,104 @@ export function SoulLinkLobby({
       expectedSetupRevision: snapshot.setup.setupRevision,
       rules: nextRules,
     });
-    if (ok) {
-      setRulesModalOpen(false);
-    }
+    if (ok) setRulesModalOpen(false);
   };
 
   return (
-    <section className="rounded-xl border border-indigo-500/35 bg-slate-900/75 p-4">
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div>
-          <div className="flex flex-wrap items-center gap-2">
-            <h2 className="text-sm font-semibold uppercase tracking-wider text-indigo-300">
-              Soul Link Lobby: {snapshot.roomName}
-            </h2>
-            <button
-              type="button"
-              onClick={handleCopyCode}
-              title="Copy room invite code"
-              className="rounded border border-indigo-500/40 bg-indigo-950/50 px-2 py-0.5 font-mono text-xs font-semibold text-indigo-200 hover:bg-indigo-900/50"
-            >
-              {snapshot.roomCode} {copied ? "✓" : "Copy"}
-            </button>
-            <span className="flex items-center gap-1.5 rounded-full border border-slate-700 bg-slate-950/70 px-2 py-0.5 text-[11px] text-slate-300">
-              <span className={`inline-block h-2 w-2 rounded-full ${connStyle.dot}`} />
-              {isClosed ? "Closed" : connStyle.label}
+    <section className="mx-auto flex w-full max-w-5xl flex-col gap-4 p-4 text-[13px]">
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-surface px-4 py-3">
+        <div className="flex min-w-0 flex-wrap items-center gap-3">
+          <GameCover gameId={snapshot.setup.gameId} size="sm" />
+          <h2 className="truncate text-[15px] font-semibold text-fg">{snapshot.roomName}</h2>
+          <button
+            type="button"
+            onClick={handleCopyCode}
+            title="Copy room invite code"
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded bg-surface-2 px-2.5 py-1 font-mono text-xs text-fg hover:bg-surface-3"
+          >
+            <span>{snapshot.roomCode}</span>
+            {copied ? (
+              <Check className="h-3.5 w-3.5 text-ok" />
+            ) : (
+              <Copy className="h-3.5 w-3.5 text-fg-muted" />
+            )}
+          </button>
+          {isOffline && (
+            <span className="inline-flex items-center gap-1 text-xs text-warn-fg">
+              <WifiOff className="h-3.5 w-3.5" />
+              Offline
             </span>
-          </div>
-          <p className="mt-1 text-xs text-slate-400">
-            Share the invite code above so your partner can join. Runs provision automatically once
-            the host starts.
-          </p>
-          {snapshot.lastError && (
-            <p className="mt-1 text-xs text-amber-300">{snapshot.lastError}</p>
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex items-center gap-2">
           {isClosed ? (
-            <button
-              type="button"
+            <Button
+              size="sm"
+              variant="destructive"
               disabled={busy}
               onClick={() => void onLeaveRoom(true)}
-              className="rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-rose-500 disabled:opacity-40"
             >
               Remove Closed Lobby
-            </button>
+            </Button>
           ) : confirmLeave ? (
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
+            <div className="flex items-center gap-1.5">
+              <Button
+                size="sm"
+                variant="destructive"
                 disabled={busy}
                 onClick={() => {
                   setConfirmLeave(false);
                   void onLeaveRoom(isOffline);
                 }}
-                className="rounded-lg bg-rose-600 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-rose-500"
               >
-                {isOffline ? "Remove Locally" : isHost ? "Confirm Close Lobby" : "Confirm Leave"}
-              </button>
-              <button
-                type="button"
-                onClick={() => setConfirmLeave(false)}
-                className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-300"
-              >
+                {isOffline ? "Remove Locally" : isHost ? "Confirm Close" : "Confirm Leave"}
+              </Button>
+              <Button size="sm" variant="ghost" onClick={() => setConfirmLeave(false)}>
                 Cancel
-              </button>
+              </Button>
             </div>
           ) : (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => setConfirmLeave(true)}
-              className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-400 hover:text-rose-300"
-            >
-              {isHost ? "Close Lobby" : "Leave Lobby"}
-            </button>
+            <Button size="sm" variant="ghost" disabled={busy} onClick={() => setConfirmLeave(true)}>
+              {isHost ? "Close Lobby" : "Leave"}
+            </Button>
           )}
           {onClose && (
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-400 hover:text-white"
-            >
-              Hide
-            </button>
+            <Button size="sm" variant="ghost" onClick={onClose}>
+              Back
+            </Button>
           )}
         </div>
       </div>
 
+      {snapshot.lastError && (
+        <div className="rounded-md border border-warn-border bg-warn-surface px-3.5 py-2 text-xs text-warn-fg">
+          {snapshot.lastError}
+        </div>
+      )}
+
       {isClosed ? (
-        <div className="mt-3 rounded-lg border border-amber-500/40 bg-amber-950/30 px-3 py-2 text-xs text-amber-200">
+        <div className="rounded-lg border border-border bg-surface p-6 text-center text-[13px] text-fg-muted">
           This lobby was closed by the host. You can remove it and create or join another lobby.
         </div>
       ) : (
-        <div className="mt-4 grid gap-4 md:grid-cols-2">
-          <div className="flex flex-col gap-3 rounded-lg border border-slate-800 bg-slate-950/60 p-3">
-            <div className="flex items-center justify-between gap-2">
-              <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-                1. Shared Game &amp; Setup
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+          <div className="space-y-4 rounded-lg border border-border bg-surface p-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-fg-subtle">
+                Game &amp; Setup
               </h3>
               {!isHost && (
-                <span className="text-[11px] text-slate-500">
-                  Controlled by {hostMember?.displayName ?? "Host"}
+                <span className="text-xs text-fg-subtle">
+                  Host: {hostMember?.displayName ?? "Host"}
                 </span>
               )}
             </div>
 
-            <div className="rounded-md border border-slate-800 bg-slate-900/70 px-3 py-2 text-xs">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <span className="text-slate-400">Selected Game: </span>
-                  <span className="font-semibold text-white">
-                    {snapshot.setup.gameLabel ?? "None selected yet"}
-                  </span>
-                </div>
-                {isHost && hasGameSelected && (
-                  <button
-                    type="button"
-                    disabled={busy || isOffline}
-                    onClick={handleClearGame}
-                    className="rounded border border-slate-700 px-2 py-0.5 text-[11px] text-slate-300 hover:bg-slate-800 disabled:opacity-40"
-                  >
-                    Clear
-                  </button>
-                )}
-              </div>
-            </div>
-
             {sharedGames.length > 0 && (
-              <div>
-                <div className="text-[11px] font-medium text-emerald-300">
-                  Shared Games (everyone owns)
-                </div>
-                <div className="mt-1.5 flex flex-wrap gap-1.5">
+              <div className="space-y-2">
+                <div className="text-xs text-fg-muted">Shared games (everyone owns)</div>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                   {sharedGames.map((opt) => {
                     const selected = snapshot.setup.gameId === opt.gameId;
                     return (
@@ -400,13 +367,16 @@ export function SoulLinkLobby({
                         type="button"
                         disabled={!isHost || busy || isOffline}
                         onClick={() => handleSelectGame(opt)}
-                        className={`rounded-md border px-2.5 py-1 text-xs font-medium disabled:cursor-default ${
+                        className={cn(
+                          "flex cursor-pointer items-center gap-2.5 rounded-md border px-3 py-2 text-left transition-colors disabled:cursor-default",
                           selected
-                            ? "border-emerald-400/70 bg-emerald-500/20 text-emerald-200"
-                            : "border-slate-700 bg-slate-900 text-slate-200 hover:border-emerald-500/50 hover:bg-slate-800 disabled:opacity-70"
-                        }`}
+                            ? "border-ok-border bg-ok-surface text-fg"
+                            : "border-border bg-bg/70 text-fg-muted hover:border-border-strong hover:text-fg",
+                        )}
                       >
-                        {opt.gameLabel}
+                        <GameCover gameId={opt.gameId} size="sm" />
+                        <span className="min-w-0 flex-1 truncate font-medium">{opt.gameLabel}</span>
+                        {selected && <Check className="h-4 w-4 shrink-0 text-ok" />}
                       </button>
                     );
                   })}
@@ -415,33 +385,34 @@ export function SoulLinkLobby({
             )}
 
             {partialGames.length > 0 && (
-              <div>
-                <div className="text-[11px] font-medium text-slate-400">
-                  Available on some players
-                </div>
-                <div className="mt-1.5 flex flex-col gap-1">
+              <div className="space-y-2">
+                <div className="text-xs text-fg-subtle">Available on some players</div>
+                <div className="space-y-1.5">
                   {partialGames.map((opt) => {
                     const selected = snapshot.setup.gameId === opt.gameId;
                     return (
                       <div
                         key={opt.gameId}
-                        className="flex flex-wrap items-center justify-between gap-2 rounded border border-slate-800 bg-slate-900/50 px-2.5 py-1.5 text-xs"
+                        className="flex items-center justify-between gap-2 rounded-md bg-bg/70 px-3 py-2"
                       >
-                        <div>
-                          <span className="font-medium text-slate-200">{opt.gameLabel}</span>
-                          <span className="ml-2 text-[11px] text-amber-300/90">
-                            Missing: {opt.missingNames.join(", ")}
-                          </span>
+                        <div className="flex min-w-0 items-center gap-2.5">
+                          <GameCover gameId={opt.gameId} size="sm" />
+                          <div className="min-w-0">
+                            <div className="truncate font-medium text-fg">{opt.gameLabel}</div>
+                            <div className="truncate text-xs text-warn-fg">
+                              Missing: {opt.missingNames.join(", ")}
+                            </div>
+                          </div>
                         </div>
                         {isHost && (
-                          <button
-                            type="button"
+                          <Button
+                            size="xs"
+                            variant={selected ? "secondary" : "ghost"}
                             disabled={busy || isOffline || selected}
                             onClick={() => handleSelectGame(opt)}
-                            className="rounded border border-slate-700 bg-slate-800 px-2 py-0.5 text-[11px] text-slate-200 hover:bg-slate-700 disabled:opacity-40"
                           >
                             {selected ? "Selected" : "Select"}
-                          </button>
+                          </Button>
                         )}
                       </div>
                     );
@@ -451,90 +422,109 @@ export function SoulLinkLobby({
             )}
 
             {gameOptions.length === 0 && (
-              <div className="rounded border border-dashed border-slate-800 px-3 py-2 text-xs text-slate-400">
-                No supported ROMs detected across lobby players yet.{" "}
+              <div className="rounded-md border border-dashed border-border px-3 py-5 text-center text-fg-subtle">
+                No supported ROMs detected yet.
                 {localAvailableRomCount === 0 && (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void onAddRomToLibrary()}
-                    className="ml-1 font-medium text-sky-300 underline hover:text-sky-200"
-                  >
-                    Add a ROM to your library
-                  </button>
+                  <div className="mt-2.5">
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      disabled={busy}
+                      onClick={() => void onAddRomToLibrary()}
+                    >
+                      <FolderPlus className="h-3.5 w-3.5" />
+                      Add ROM
+                    </Button>
+                  </div>
                 )}
               </div>
             )}
 
-            <div className="border-t border-slate-800 pt-2.5 text-xs">
+            {isHost && hasGameSelected && (
+              <div>
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  disabled={busy || isOffline}
+                  onClick={handleClearGame}
+                >
+                  Clear game selection
+                </Button>
+              </div>
+            )}
+
+            <div className="space-y-3 border-t border-border pt-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <span className="font-medium text-slate-300">Randomizer Preset (.rnqs): </span>
-                  <span className="font-mono text-slate-200">
+                <div className="min-w-0">
+                  <div className="font-medium text-fg">Randomizer Preset (.rnqs)</div>
+                  <div className="truncate font-mono text-xs text-fg-subtle">
                     {snapshot.setup.preset ? snapshot.setup.preset.fileName : "None (Vanilla)"}
-                  </span>
+                  </div>
                 </div>
                 {isHost && (
                   <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
+                    <Button
+                      size="sm"
+                      variant="secondary"
                       disabled={busy || isOffline}
                       onClick={() => void onAttachPreset()}
-                      className="rounded bg-slate-800 px-2.5 py-1 text-[11px] font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-40"
                     >
-                      {snapshot.setup.preset ? "Replace .rnqs" : "Attach .rnqs"}
-                    </button>
+                      {snapshot.setup.preset ? "Replace" : "Attach"}
+                    </Button>
                     {snapshot.setup.preset && (
-                      <button
-                        type="button"
+                      <Button
+                        size="sm"
+                        variant="ghost"
                         disabled={busy || isOffline}
                         onClick={handleRemovePreset}
-                        className="rounded border border-slate-700 px-2 py-1 text-[11px] text-slate-400 hover:text-rose-300 disabled:opacity-40"
                       >
                         Remove
-                      </button>
+                      </Button>
                     )}
                   </div>
                 )}
               </div>
-              {snapshot.setup.preset && (
-                <p className="mt-1 text-[11px] text-slate-500">
-                  Synced to every player automatically; each player generates a fresh random seed
-                  per run.
-                </p>
-              )}
-            </div>
 
-            <div className="border-t border-slate-800 pt-2.5">
-              <RulesSummaryBar
-                rules={snapshot.projected.rules}
-                includeSoulLink={true}
-                disabled={!isHost || busy || isOffline}
-                buttonLabel={isHost ? "Edit Rules…" : "Host Rules"}
-                onConfigure={() => setRulesModalOpen(true)}
-              />
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <div className="font-medium text-fg">Soul Link Rules</div>
+                  <div className="text-xs text-fg-subtle">
+                    Shared across all players in this room
+                  </div>
+                </div>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={!isHost || busy || isOffline}
+                  onClick={() => setRulesModalOpen(true)}
+                >
+                  <ScrollText className="h-3.5 w-3.5" />
+                  {isHost ? "Configure Rules" : "Host Managed"}
+                </Button>
+              </div>
             </div>
           </div>
 
-          <div className="flex flex-col justify-between gap-3 rounded-lg border border-slate-800 bg-slate-950/60 p-3">
+          <div className="flex flex-col justify-between gap-4 rounded-lg border border-border bg-surface p-4">
             <div>
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-                  2. Players &amp; Readiness ({activeMembers.length})
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-fg-subtle">
+                  Players ({activeMembers.length})
                 </h3>
-                <button
-                  type="button"
+                <Button
+                  size="sm"
+                  variant="ghost"
                   disabled={busy}
                   onClick={() => void onAddRomToLibrary()}
-                  className="rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-[11px] text-slate-200 hover:bg-slate-800 disabled:opacity-40"
                 >
-                  + Add ROM
-                </button>
+                  <FolderPlus className="h-3.5 w-3.5" />
+                  Add ROM
+                </Button>
               </div>
 
-              <div className="mt-2.5 flex flex-col gap-2">
+              <div className="mt-2.5 space-y-2">
                 {activeMembers.map((member) => {
-                  const badge = getMemberReadinessBadge(
+                  const readiness = getMemberReadiness(
                     member,
                     snapshot.setup.setupRevision,
                     hasGameSelected,
@@ -543,66 +533,69 @@ export function SoulLinkLobby({
                   return (
                     <div
                       key={member.memberId}
-                      className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-800 bg-slate-900/70 px-3 py-2 text-xs"
+                      className="flex items-center justify-between gap-2 rounded-md bg-bg/70 px-3 py-2.5"
                     >
                       <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-1.5">
+                        <div className="flex items-center gap-1.5">
                           <span
-                            className={`inline-block h-2 w-2 rounded-full ${
-                              member.connected ? "bg-emerald-400" : "bg-slate-600"
-                            }`}
-                          />
-                          <span className="font-semibold text-white">{member.displayName}</span>
-                          {memberIsHost && (
-                            <span className="rounded bg-indigo-500/20 px-1.5 py-0.5 text-[10px] font-medium text-indigo-300">
-                              Host
-                            </span>
-                          )}
-                          {member.isLocal && (
-                            <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300">
-                              You
-                            </span>
-                          )}
+                            className={cn(
+                              "truncate font-semibold",
+                              member.connected ? "text-fg" : "text-fg-subtle",
+                            )}
+                          >
+                            {member.displayName}
+                          </span>
+                          {memberIsHost && <Crown className="h-3.5 w-3.5 shrink-0 text-shiny" />}
+                          {member.isLocal && <span className="text-xs text-fg-subtle">(you)</span>}
                         </div>
-                        {badge.detail && (
-                          <div className="mt-0.5 text-[11px] text-slate-400">{badge.detail}</div>
+                        {readiness.detail && (
+                          <div className="truncate text-xs text-fg-subtle">{readiness.detail}</div>
                         )}
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-1.5">
+                      <div className="flex shrink-0 items-center gap-2">
                         <span
-                          className={`rounded border px-2 py-0.5 text-[11px] font-medium ${badge.className}`}
+                          className={cn(
+                            "inline-flex items-center gap-1 text-xs font-medium",
+                            readiness.state === "ready"
+                              ? "text-ok-fg"
+                              : readiness.state === "warn"
+                                ? "text-warn-fg"
+                                : "text-fg-subtle",
+                          )}
                         >
-                          {badge.label}
+                          {readiness.state === "ready" && <Check className="h-3.5 w-3.5 text-ok" />}
+                          {readiness.state === "warn" && (
+                            <AlertTriangle className="h-3.5 w-3.5 text-warn" />
+                          )}
+                          {readiness.label}
                         </span>
+
                         {member.isLocal && member.lobbyState?.readiness === "missing_rom" && (
-                          <button
-                            type="button"
+                          <Button
+                            size="xs"
+                            variant="secondary"
                             disabled={busy}
                             onClick={() => void onAddRomToLibrary()}
-                            className="rounded bg-sky-600 px-2 py-0.5 text-[11px] font-medium text-white hover:bg-sky-500 disabled:opacity-40"
                           >
                             Add ROM
-                          </button>
+                          </Button>
                         )}
                         {member.isLocal && member.lobbyState?.readiness === "missing_tools" && (
-                          <button
-                            type="button"
-                            onClick={onOpenSetup}
-                            className="rounded bg-amber-600 px-2 py-0.5 text-[11px] font-medium text-white hover:bg-amber-500"
-                          >
-                            Open Setup
-                          </button>
+                          <Button size="xs" variant="warn" onClick={onOpenSetup}>
+                            Setup
+                          </Button>
                         )}
                         {isHost && !member.isLocal && (
-                          <button
-                            type="button"
+                          <Button
+                            size="icon-xs"
+                            variant="ghost"
                             disabled={busy || isOffline}
+                            title={`Remove ${member.displayName}`}
                             onClick={() => void onKickMember(member.memberId)}
-                            className="rounded border border-rose-500/35 bg-rose-950/35 px-2 py-0.5 text-[11px] text-rose-300 hover:bg-rose-900/50 disabled:opacity-40"
                           >
-                            Kick
-                          </button>
+                            <UserX className="h-3.5 w-3.5 text-fg-subtle hover:text-danger" />
+                          </Button>
                         )}
                       </div>
                     </div>
@@ -611,26 +604,29 @@ export function SoulLinkLobby({
               </div>
             </div>
 
-            <div className="border-t border-slate-800 pt-3">
-              {isHost ? (
-                <div className="flex flex-col gap-1.5">
-                  <button
-                    type="button"
-                    disabled={busy || !startGate.canStart}
-                    onClick={() => void onPromoteRoom(snapshot.setup.setupRevision)}
-                    className="w-full rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-40"
-                  >
-                    Start Soul Link (Run #1)
-                  </button>
-                  {startGate.reason && (
-                    <p className="text-center text-[11px] text-slate-400">{startGate.reason}</p>
-                  )}
+            <div className="space-y-2 border-t border-border pt-3">
+              {startGate.blockers.length > 0 && (
+                <div className="rounded-md bg-warn-surface/60 px-3 py-2 text-xs text-warn-fg">
+                  {startGate.blockers.join(" · ")}
                 </div>
+              )}
+
+              {isHost ? (
+                <Button
+                  size="default"
+                  variant="default"
+                  disabled={busy || !startGate.canStart}
+                  onClick={() => void onPromoteRoom(snapshot.setup.setupRevision)}
+                  className="w-full"
+                >
+                  <Play className="h-4 w-4" />
+                  Start Soul Link (Run #1)
+                </Button>
               ) : (
-                <p className="text-center text-xs text-slate-400">
+                <p className="text-center text-xs text-fg-muted">
                   {startGate.canStart
-                    ? `All players ready, waiting for ${hostMember?.displayName ?? "the host"} to start Run #1.`
-                    : (startGate.reason ?? "Waiting for host setup…")}
+                    ? `Everyone ready, waiting for ${hostMember?.displayName ?? "host"} to start.`
+                    : "Waiting until all blockers above are resolved."}
                 </p>
               )}
             </div>
@@ -640,7 +636,7 @@ export function SoulLinkLobby({
 
       {rulesModalOpen && isHost && (
         <RulesModal
-          title={`Lobby Rules: ${snapshot.roomName}`}
+          title={`Lobby Rules · ${snapshot.roomName}`}
           mode="soul_link"
           initialRules={snapshot.projected.rules}
           presets={rulePresets}

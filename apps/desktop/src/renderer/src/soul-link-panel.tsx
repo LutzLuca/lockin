@@ -1,193 +1,59 @@
 import {
   formatFailedEncounterReason,
-  type AttemptStatus,
   type RomLibraryEntry,
   type RuleApplyMode,
   type RulePresetRecord,
   type RunRules,
   type SaveRulePresetInput,
-  type SoulLinkGroupStatus,
   type SoulLinkGroupView,
   type SoulLinkMemberProjection,
   type SoulLinkOverridePayload,
   type SoulLinkRoomSnapshot,
   type SoulLinkRoomStats,
-  type SyncConnectionState,
   type UpdateRoomSetupInput,
 } from "@lockin/domain";
+import {
+  AlertTriangle,
+  BarChart3,
+  Check,
+  Copy,
+  Link2Off,
+  LogOut,
+  MoreHorizontal,
+  Play,
+  Plus,
+  RotateCw,
+  ScrollText,
+  Skull,
+  SlidersHorizontal,
+  Sparkles,
+  UserX,
+  WifiOff,
+} from "lucide-react";
 import { useState } from "react";
-import { RulesModal, RulesSummaryBar } from "./rules-modal.tsx";
+import { PokemonSprite } from "./components/pokemon-sprite.tsx";
+import { Button } from "./components/ui/button.tsx";
+import { cn } from "./components/ui/cn.ts";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "./components/ui/dropdown-menu.tsx";
+import { Input, Select } from "./components/ui/input.tsx";
+import { Popover, PopoverContent, PopoverTrigger } from "./components/ui/popover.tsx";
+import { Tooltip, TooltipContent, TooltipTrigger } from "./components/ui/tooltip.tsx";
+import { RulesModal } from "./rules-modal.tsx";
 import { SoulLinkLobby } from "./soul-link-lobby.tsx";
 
-const CONNECTION_STYLES: Readonly<Record<SyncConnectionState, { label: string; dot: string }>> = {
-  connected: { label: "Connected", dot: "bg-emerald-400" },
-  connecting: { label: "Connecting…", dot: "bg-sky-400" },
-  authenticating: { label: "Authenticating…", dot: "bg-sky-400" },
-  disconnected: { label: "Offline (Local)", dot: "bg-amber-400" },
-  error: { label: "Sync Error", dot: "bg-rose-400" },
-};
+type PairFilter = "linked" | "waiting" | "retired" | "all";
 
-const GROUP_STATUS_STYLES: Readonly<Record<SoulLinkGroupStatus, { label: string; badge: string }>> =
-  {
-    linked: {
-      label: "Linked",
-      badge: "border-emerald-500/35 bg-emerald-500/15 text-emerald-300",
-    },
-    waiting_partner: {
-      label: "Waiting",
-      badge: "border-sky-500/35 bg-sky-500/15 text-sky-300",
-    },
-    linked_dead: {
-      label: "Linked Dead",
-      badge: "border-rose-500/40 bg-rose-500/20 text-rose-200",
-    },
-    broken_failed: {
-      label: "Broken",
-      badge: "border-rose-500/35 bg-rose-950/50 text-rose-300",
-    },
-    ignored: {
-      label: "Ignored",
-      badge: "border-slate-700 bg-slate-800 text-slate-400",
-    },
-  };
-
-function memberGridColumns(count: number): string {
-  return count >= 3 ? "sm:grid-cols-2 lg:grid-cols-3" : "sm:grid-cols-2";
+function createCustomGroupId(): string {
+  return `custom:${crypto.randomUUID()}`;
 }
 
-type PairFilter = "active" | "retired" | "all";
-
-function MemberPresenceCard({
-  member,
-  showPrimaryTypes,
-  canKick,
-  busy,
-  onKick,
-}: {
-  readonly member: SoulLinkMemberProjection;
-  readonly showPrimaryTypes: boolean;
-  readonly canKick: boolean;
-  readonly busy: boolean;
-  readonly onKick: () => Promise<boolean>;
-}) {
-  const [confirmKick, setConfirmKick] = useState(false);
-  const telemetry = member.telemetry;
-  const sceneText = !telemetry
-    ? member.connected
-      ? "Online (idle)"
-      : "Offline"
-    : telemetry.scene === "battle"
-      ? `In Battle${telemetry.battle ? ` (${telemetry.battle.kind})` : ""}`
-      : telemetry.scene === "overworld"
-        ? "Overworld"
-        : telemetry.scene === "title"
-          ? "Title"
-          : "Booting";
-
-  return (
-    <div className="rounded-lg border border-slate-800 bg-slate-950/70 px-2.5 py-1.5 text-xs">
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-2">
-          <span
-            className={`inline-block h-2 w-2 shrink-0 rounded-full ${
-              member.connected ? "bg-emerald-400" : "bg-slate-600"
-            }`}
-          />
-          <span className="truncate font-semibold text-white">{member.displayName}</span>
-          {member.isLocal && (
-            <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300">
-              You
-            </span>
-          )}
-        </div>
-        <div className="flex flex-wrap items-center justify-end gap-x-2 gap-y-1 font-mono text-[11px] text-slate-400">
-          {telemetry?.badgeCount !== null && telemetry?.badgeCount !== undefined && (
-            <span>Badges {telemetry.badgeCount}/8</span>
-          )}
-          <span className="text-slate-500">{sceneText}</span>
-          {canKick &&
-            (confirmKick ? (
-              <span className="flex items-center gap-1 font-sans">
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => {
-                    setConfirmKick(false);
-                    void onKick();
-                  }}
-                  className="rounded bg-rose-600 px-1.5 py-0.5 text-[10px] font-medium text-white hover:bg-rose-500 disabled:opacity-40"
-                >
-                  Confirm Kick
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setConfirmKick(false)}
-                  className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-[10px] text-slate-300"
-                >
-                  Cancel
-                </button>
-              </span>
-            ) : (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => setConfirmKick(true)}
-                className="rounded border border-rose-500/30 bg-rose-950/30 px-1.5 py-0.5 font-sans text-[10px] text-rose-300 hover:bg-rose-900/50 disabled:opacity-40"
-              >
-                Kick
-              </button>
-            ))}
-        </div>
-      </div>
-
-      {telemetry?.areaName && (
-        <div className="mt-1 text-[11px] text-slate-400">
-          Location: <span className="text-slate-200">{telemetry.areaName}</span>
-          {telemetry.battle && telemetry.battle.enemies.length > 0 && (
-            <span className="ml-2 text-sky-300">
-              • vs{" "}
-              {telemetry.battle.enemies
-                .map((e) => `${e.speciesName}${e.isShiny ? " ★" : ""} Lv.${e.level}`)
-                .join(", ")}
-            </span>
-          )}
-        </div>
-      )}
-
-      {telemetry && telemetry.party.length > 0 && (
-        <div className="mt-1 flex flex-wrap gap-1">
-          {telemetry.party.map((mon) => {
-            const fainted = !mon.isEgg && mon.hp === 0;
-            const mismatchReason = member.partyMismatchByInstanceKey?.[mon.instanceKey];
-            return (
-              <span
-                key={`${mon.instanceKey}-${mon.slot}`}
-                title={mismatchReason}
-                className={`rounded border px-2 py-0.5 text-[11px] ${
-                  fainted
-                    ? "border-rose-500/40 bg-rose-950/30 text-rose-200"
-                    : mismatchReason
-                      ? "border-amber-500/45 bg-amber-950/30 text-amber-200"
-                      : "border-slate-800 bg-slate-900 text-slate-200"
-                }`}
-              >
-                {mismatchReason && !fainted ? "⚠ " : ""}
-                {mon.displayName}
-                {mon.isShiny ? " ★" : ""}
-                {!mon.isEgg ? ` Lv.${mon.level}` : " (Egg)"}
-                {showPrimaryTypes && mon.primaryTypeName ? (
-                  <span className="ml-1 text-slate-400">[{mon.primaryTypeName}]</span>
-                ) : null}
-              </span>
-            );
-          })}
-        </div>
-      )}
-    </div>
-  );
-}
-
-function GroupRow({
+function PairEditPopover({
   group,
   members,
   disabled,
@@ -198,11 +64,10 @@ function GroupRow({
   readonly disabled: boolean;
   readonly onOverride: (override: SoulLinkOverridePayload) => Promise<boolean>;
 }) {
-  const [editing, setEditing] = useState(false);
+  const [open, setOpen] = useState(false);
   const [targetMemberId, setTargetMemberId] = useState<string>(() => members[0]?.memberId ?? "");
   const [selectedPokemonId, setSelectedPokemonId] = useState<string>("");
 
-  const statusStyle = GROUP_STATUS_STYLES[group.status];
   const selectedMember = members.find((m) => m.memberId === targetMemberId) ?? members[0];
   const candidatePokemon =
     selectedMember?.tracker?.pokemon.filter((m) => m.status !== "ignored") ?? [];
@@ -222,415 +87,224 @@ function GroupRow({
     });
     if (ok) {
       setSelectedPokemonId("");
-      setEditing(false);
+      setOpen(false);
     }
   };
 
   return (
-    <div
-      className={`rounded-lg border px-2.5 py-1 text-xs ${
-        group.status === "linked_dead"
-          ? "border-rose-500/35 bg-rose-950/15"
-          : group.status === "broken_failed"
-            ? "border-rose-500/25 bg-rose-950/10"
-            : group.status === "ignored"
-              ? "border-slate-800 bg-slate-950/30 opacity-65"
-              : group.partyStatus === "mismatch"
-                ? "border-amber-500/40 bg-amber-950/15"
-                : "border-slate-800 bg-slate-950/60"
-      }`}
-    >
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="font-semibold text-white">{group.label}</span>
-          <span
-            className={`rounded border px-1.5 py-0.5 text-[10px] font-medium ${statusStyle.badge}`}
-          >
-            {statusStyle.label}
-          </span>
-          {group.partyStatus === "matched" && (
-            <span className="rounded border border-emerald-500/35 bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300">
-              In Party
-            </span>
-          )}
-          {group.partyStatus === "in_party" && (
-            <span
-              title="In party for connected player(s); waiting for partner telemetry to check parity"
-              className="rounded border border-sky-500/35 bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-medium text-sky-300"
-            >
-              In Party
-            </span>
-          )}
-          {group.partyStatus === "mismatch" && (
-            <span className="rounded border border-amber-500/45 bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-200">
-              Party Mismatch
-            </span>
-          )}
-          {group.overridden && <span className="text-[10px] text-slate-500">(edited)</span>}
-          {group.brokenReason && (
-            <span className="text-[11px] text-rose-300/90">{group.brokenReason}</span>
-          )}
-        </div>
-        <button
-          type="button"
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <Button
+          size="icon-xs"
+          variant="ghost"
           disabled={disabled}
-          onClick={() => setEditing((prev) => !prev)}
-          className="rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-[11px] text-slate-300 hover:bg-slate-800 disabled:opacity-40"
+          aria-label={`Adjust ${group.label} link`}
+          title="Adjust link"
         >
-          {editing ? "Close" : "Adjust Link"}
-        </button>
-      </div>
+          <SlidersHorizontal className="h-3.5 w-3.5" />
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent align="end" className="w-80 space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[13px] font-semibold text-fg">{group.label}</span>
+          {group.overridden && <span className="text-[11px] text-fg-subtle">Manually edited</span>}
+        </div>
 
-      <div
-        className={`mt-1 grid gap-x-3 gap-y-1 border-t border-slate-800/80 pt-1 ${memberGridColumns(group.members.length)}`}
-      >
-        {group.members.map((slot) => (
-          <div
-            key={slot.memberId}
-            className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5"
-          >
-            <span className="max-w-full break-words text-[11px] text-slate-400">
-              {slot.displayName}
-            </span>
-            <div className="min-w-0 max-w-full break-words">
-              {slot.pokemonId ? (
-                <div className="font-medium text-slate-100">
-                  <span
-                    className={
-                      slot.status === "dead" ||
-                      slot.status === "linked_dead" ||
-                      slot.status === "link_broken"
-                        ? "text-rose-200 line-through"
-                        : slot.status === "linked_dead_grace"
-                          ? "text-amber-200"
-                          : "text-white"
-                    }
-                  >
-                    {slot.displayNameMon}
-                  </span>
-                  {slot.isShiny ? " ★" : ""}
-                  {slot.speciesName &&
-                  slot.displayNameMon &&
-                  slot.speciesName.toLowerCase() !== slot.displayNameMon.toLowerCase() ? (
-                    <span className="ml-1 text-[11px] text-slate-400">({slot.speciesName})</span>
-                  ) : null}
-                </div>
-              ) : slot.status === "failed" ? (
-                <div className="text-[11px] text-rose-300">
-                  {slot.failedSpeciesName
-                    ? formatFailedEncounterReason(slot.failedOutcome, slot.failedSpeciesName)
-                    : "Failed encounter"}
-                </div>
-              ) : (
-                <div className="text-[11px] text-slate-500">Not caught yet</div>
-              )}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-1">
-              {group.partyStatus === "mismatch" && slot.inParty === true && (
-                <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-medium text-amber-200">
-                  {slot.inPartyAltName ? `In Party (${slot.inPartyAltName})` : "In Party"}
-                </span>
-              )}
-              {group.partyStatus === "mismatch" && slot.inParty === false && (
-                <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-400">
-                  Not in party
-                </span>
-              )}
-              {slot.status === "dead" && (
-                <span className="rounded bg-rose-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-rose-200">
-                  DEAD
-                </span>
-              )}
-              {slot.status === "linked_dead" && (
-                <span className="rounded bg-rose-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-rose-200">
-                  LINKED DEAD
-                </span>
-              )}
-              {slot.status === "link_broken" && (
-                <span className="rounded bg-rose-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-rose-200">
-                  LINK BROKEN
-                </span>
-              )}
-              {slot.status === "linked_dead_grace" && (
-                <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-200">
-                  RETIRE AFTER BATTLE
-                </span>
-              )}
-              {slot.pokemonId && slot.attemptId && editing && (
-                <button
-                  type="button"
-                  disabled={disabled}
-                  onClick={() =>
-                    void onOverride({
-                      action: "unlink_pokemon",
-                      memberId: slot.memberId,
-                      attemptId: slot.attemptId ?? "",
-                      pokemonId: slot.pokemonId ?? "",
-                    })
-                  }
-                  className="rounded border border-slate-700 bg-slate-950 px-1.5 py-0.5 text-[10px] text-slate-300 hover:bg-slate-800"
-                >
-                  Unlink
-                </button>
-              )}
-            </div>
+        <div className="space-y-1.5">
+          <div className="text-xs text-fg-muted">Assign Pokémon to this link</div>
+          <div className="flex items-center gap-1.5">
+            <Select
+              value={selectedMember?.memberId ?? ""}
+              disabled={disabled}
+              className="w-28"
+              onChange={(e) => {
+                setTargetMemberId(e.target.value);
+                setSelectedPokemonId("");
+              }}
+            >
+              {members.map((m) => (
+                <option key={m.memberId} value={m.memberId}>
+                  {m.displayName}
+                </option>
+              ))}
+            </Select>
+            <Select
+              value={effectivePokemonId}
+              disabled={disabled || candidatePokemon.length === 0}
+              className="min-w-0 flex-1"
+              onChange={(e) => setSelectedPokemonId(e.target.value)}
+            >
+              <option value="">Choose Pokémon…</option>
+              {candidatePokemon.map((mon) => (
+                <option key={mon.pokemonId} value={mon.pokemonId}>
+                  {mon.displayName}
+                  {mon.isShiny ? " ★" : ""} ({mon.currentSpeciesName})
+                </option>
+              ))}
+            </Select>
           </div>
-        ))}
-      </div>
-
-      {editing && (
-        <div className="mt-2.5 flex flex-wrap items-center gap-2 border-t border-slate-800 pt-2">
-          <span className="text-[11px] text-slate-400">Assign:</span>
-          <select
-            value={selectedMember?.memberId ?? ""}
-            disabled={disabled}
-            onChange={(e) => {
-              setTargetMemberId(e.target.value);
-              setSelectedPokemonId("");
-            }}
-            className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] text-white"
-          >
-            {members.map((m) => (
-              <option key={m.memberId} value={m.memberId}>
-                {m.displayName}
-              </option>
-            ))}
-          </select>
-          <select
-            value={effectivePokemonId}
-            disabled={disabled || candidatePokemon.length === 0}
-            onChange={(e) => setSelectedPokemonId(e.target.value)}
-            className="max-w-52 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] text-white"
-          >
-            <option value="">Choose Pokémon…</option>
-            {candidatePokemon.map((mon) => (
-              <option key={mon.pokemonId} value={mon.pokemonId}>
-                {mon.displayName}
-                {mon.isShiny ? " ★" : ""} ({mon.currentSpeciesName})
-              </option>
-            ))}
-          </select>
-          <button
-            type="button"
+          <Button
+            size="sm"
+            variant="default"
             disabled={disabled || !effectivePokemonId}
             onClick={() => void handleAssign()}
-            className="rounded bg-sky-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-sky-500 disabled:opacity-40"
+            className="w-full"
           >
             Pair Here
-          </button>
-
-          <span className="ml-auto flex items-center gap-1.5">
-            {group.statusOverride !== null && (
-              <button
-                type="button"
-                disabled={disabled}
-                onClick={() =>
-                  void onOverride({
-                    action: "override_group_status",
-                    groupId: group.groupId,
-                    status: null,
-                    reason: null,
-                  })
-                }
-                className="rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-300 hover:bg-slate-800"
-              >
-                Reset Auto
-              </button>
-            )}
-            {group.status !== "linked" && (
-              <button
-                type="button"
-                disabled={disabled}
-                onClick={() =>
-                  void onOverride({
-                    action: "override_group_status",
-                    groupId: group.groupId,
-                    status: "active",
-                    reason: null,
-                  })
-                }
-                className="rounded border border-emerald-500/35 bg-emerald-950/35 px-2 py-1 text-[11px] text-emerald-200 hover:bg-emerald-900/40"
-              >
-                Mark Active
-              </button>
-            )}
-            {group.status !== "ignored" && (
-              <button
-                type="button"
-                disabled={disabled}
-                onClick={() =>
-                  void onOverride({
-                    action: "override_group_status",
-                    groupId: group.groupId,
-                    status: "ignored",
-                    reason: null,
-                  })
-                }
-                className="rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-400 hover:bg-slate-800"
-              >
-                Ignore Pair
-              </button>
-            )}
-          </span>
+          </Button>
         </div>
-      )}
-    </div>
+
+        {group.members.some((s) => s.pokemonId && s.attemptId) && (
+          <div className="space-y-1.5 border-t border-border pt-2.5">
+            <div className="text-xs text-fg-muted">Unlink member</div>
+            <div className="flex flex-wrap gap-1.5">
+              {group.members
+                .filter((s) => s.pokemonId && s.attemptId)
+                .map((slot) => (
+                  <Button
+                    key={slot.memberId}
+                    size="xs"
+                    variant="outline"
+                    disabled={disabled}
+                    onClick={() => {
+                      void onOverride({
+                        action: "unlink_pokemon",
+                        memberId: slot.memberId,
+                        attemptId: slot.attemptId ?? "",
+                        pokemonId: slot.pokemonId ?? "",
+                      });
+                    }}
+                  >
+                    Unlink {slot.displayName}
+                  </Button>
+                ))}
+            </div>
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center gap-1.5 border-t border-border pt-2.5">
+          {group.statusOverride !== null && (
+            <Button
+              size="xs"
+              variant="secondary"
+              disabled={disabled}
+              onClick={() => {
+                void onOverride({
+                  action: "override_group_status",
+                  groupId: group.groupId,
+                  status: null,
+                  reason: null,
+                });
+                setOpen(false);
+              }}
+            >
+              Reset Auto
+            </Button>
+          )}
+          {group.status !== "linked" && (
+            <Button
+              size="xs"
+              variant="ok"
+              disabled={disabled}
+              onClick={() => {
+                void onOverride({
+                  action: "override_group_status",
+                  groupId: group.groupId,
+                  status: "active",
+                  reason: null,
+                });
+                setOpen(false);
+              }}
+            >
+              Mark Active
+            </Button>
+          )}
+          {group.status !== "ignored" && (
+            <Button
+              size="xs"
+              variant="ghost"
+              disabled={disabled}
+              onClick={() => {
+                void onOverride({
+                  action: "override_group_status",
+                  groupId: group.groupId,
+                  status: "ignored",
+                  reason: null,
+                });
+                setOpen(false);
+              }}
+            >
+              Ignore Pair
+            </Button>
+          )}
+        </div>
+      </PopoverContent>
+    </Popover>
   );
 }
 
-const RUN_OUTCOME_STYLES: Readonly<Record<AttemptStatus, { label: string; badge: string }>> = {
-  active: {
-    label: "Active",
-    badge: "border-emerald-500/35 bg-emerald-500/15 text-emerald-300",
-  },
-  completed: {
-    label: "Completed",
-    badge: "border-sky-500/35 bg-sky-500/15 text-sky-300",
-  },
-  failed: {
-    label: "Failed",
-    badge: "border-rose-500/35 bg-rose-500/15 text-rose-300",
-  },
-};
-
-function SoulLinkStatsPanel({ stats }: { readonly stats: SoulLinkRoomStats }) {
+function StatsPopover({ stats }: { readonly stats: SoulLinkRoomStats }) {
   const { currentRun, allRunsTotal, runs } = stats;
-  const hasMultipleRuns = allRunsTotal.runCount > 1;
-  const hasAnyTotalDeaths = allRunsTotal.totalKilledMons > 0;
-
   return (
-    <div className="mt-2 rounded-lg border border-slate-800 bg-slate-950/65 px-3 py-2 text-xs">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-300">
-            Run #{currentRun.runNumber} Killed
-          </span>
-          <span
-            className={`rounded-md border px-2 py-0.5 font-mono text-sm font-semibold ${
-              currentRun.totalKilledMons > 0
-                ? "border-rose-500/45 bg-rose-500/20 text-rose-200"
-                : "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
-            }`}
-          >
-            {currentRun.totalKilledMons}
-          </span>
-          <span className="text-[11px] text-slate-400">
+    <Popover>
+      <PopoverTrigger asChild>
+        <Button size="sm" variant="ghost" title="Run stats & attribution">
+          <BarChart3 className="h-3.5 w-3.5" />
+          <span className="font-mono text-xs tabular-nums">{currentRun.totalKilledMons}</span>
+          <span className="hidden text-fg-muted sm:inline">killed</span>
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent align="end" className="w-80 space-y-2.5 text-xs">
+        <div className="flex items-center justify-between">
+          <span className="font-semibold text-fg">Run #{currentRun.runNumber} Casualties</span>
+          <span className="font-mono text-fg-muted tabular-nums">
             {currentRun.totalDirectDeaths} direct · {currentRun.totalLinkedLosses} linked
           </span>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
-          {currentRun.memberAttribution.map((member) => (
-            <span
-              key={member.memberId}
-              title={`${member.displayName}: ${member.directDeaths} direct faint${member.directDeaths === 1 ? "" : "s"} (${member.partnerLossesCaused} partner mon${member.partnerLossesCaused === 1 ? "" : "s"} lost to link), ${member.linkedLossesSuffered} own mon${member.linkedLossesSuffered === 1 ? "" : "s"} lost from partner`}
-              className={`rounded border px-2 py-0.5 text-[11px] ${
-                member.directDeaths > 0
-                  ? "border-rose-500/35 bg-rose-950/30 text-rose-200"
-                  : "border-slate-800 bg-slate-900/80 text-slate-300"
-              }`}
-            >
-              <span className="font-medium text-white">{member.displayName}:</span>{" "}
-              <span className="font-mono font-semibold">{member.directDeaths}</span> direct
-              {member.partnerLossesCaused > 0 && (
-                <span className="text-rose-300/90"> (+{member.partnerLossesCaused} partner)</span>
-              )}
-              {member.linkedLossesSuffered > 0 && (
-                <span className="text-slate-400">
-                  {" "}
-                  · {member.linkedLossesSuffered} from partner
-                </span>
-              )}
-            </span>
+        <div className="space-y-1.5 border-y border-border py-2">
+          {currentRun.memberAttribution.map((m) => (
+            <div key={m.memberId} className="flex items-center justify-between">
+              <span className="font-medium text-fg">{m.displayName}</span>
+              <span className="font-mono text-xs text-fg-muted tabular-nums">
+                {m.directDeaths} direct
+                {m.partnerLossesCaused > 0 ? ` (+${m.partnerLossesCaused} partner)` : ""}
+              </span>
+            </div>
           ))}
         </div>
-      </div>
 
-      {(hasMultipleRuns || hasAnyTotalDeaths) && (
-        <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/70 pt-1.5 text-[11px] text-slate-500">
-          <span>
-            All runs ({allRunsTotal.runCount}):{" "}
-            <span className="font-mono text-slate-400">{allRunsTotal.totalKilledMons}</span> total (
-            {allRunsTotal.totalDirectDeaths} direct, {allRunsTotal.totalLinkedLosses} linked)
-            {allRunsTotal.bestBadgesReached !== null && (
-              <>
-                {" "}
-                · Best: <span className="font-mono">{allRunsTotal.bestBadgesReached}/8</span> badges
-              </>
-            )}
-          </span>
-          <div className="flex flex-wrap items-center gap-2">
-            {allRunsTotal.memberAttribution.map((member) => (
-              <span
-                key={member.memberId}
-                title={`All runs (${allRunsTotal.runCount}) - ${member.displayName}: ${member.directDeaths} direct deaths, ${member.partnerLossesCaused} partner mons taken down, ${member.linkedLossesSuffered} own mons lost from partner`}
-              >
-                {member.displayName}:{" "}
-                <span className="font-mono text-slate-400">{member.directDeaths}</span> direct
-                {member.partnerLossesCaused > 0 && ` (+${member.partnerLossesCaused}p)`}
+        {allRunsTotal.runCount > 1 && (
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-xs text-fg-muted">
+              <span>All {allRunsTotal.runCount} runs</span>
+              <span className="font-mono tabular-nums">
+                {allRunsTotal.totalKilledMons} total
+                {allRunsTotal.bestBadgesReached !== null
+                  ? ` · Best ${allRunsTotal.bestBadgesReached}/8`
+                  : ""}
               </span>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {runs.length > 1 && (
-        <details className="mt-1.5 border-t border-slate-800/70 pt-1.5">
-          <summary className="cursor-pointer text-[11px] font-medium text-slate-400 hover:text-slate-200">
-            Run History ({runs.length} runs)
-          </summary>
-          <div className="mt-1.5 flex flex-col gap-1">
-            {runs.map((run) => {
-              const outcomeStyle = RUN_OUTCOME_STYLES[run.outcome];
-              return (
+            </div>
+            <div className="max-h-36 space-y-1 overflow-y-auto pt-0.5">
+              {runs.map((r) => (
                 <div
-                  key={run.runNumber}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded border border-slate-800/80 bg-slate-900/50 px-2.5 py-1 text-[11px]"
+                  key={r.runNumber}
+                  className="flex items-center justify-between rounded bg-surface-2 px-2.5 py-1 text-xs"
                 >
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-mono font-semibold text-slate-200">
-                      Run #{run.runNumber}
-                    </span>
-                    <span
-                      className={`rounded border px-1.5 py-0.5 text-[10px] font-medium ${outcomeStyle.badge}`}
-                    >
-                      {outcomeStyle.label}
-                    </span>
-                    {run.badgesReached !== null && (
-                      <span className="font-mono text-slate-300">{run.badgesReached}/8 badges</span>
-                    )}
-                    <span className="text-slate-400">
-                      {run.totalKilledMons} killed ({run.totalDirectDeaths} direct,{" "}
-                      {run.totalLinkedLosses} linked)
-                    </span>
-                    {run.wipeCount > 0 && (
-                      <span className="text-amber-300">
-                        {run.wipeCount} wipe{run.wipeCount === 1 ? "" : "s"}
-                      </span>
-                    )}
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2 text-slate-400">
-                    {run.memberAttribution.map((m) => (
-                      <span key={m.memberId}>
-                        {m.displayName}:{" "}
-                        <span className="font-mono text-slate-200">{m.directDeaths}</span> direct
-                        {m.partnerLossesCaused > 0 && ` (+${m.partnerLossesCaused} partner)`}
-                      </span>
-                    ))}
-                  </div>
+                  <span className="font-mono text-fg">Run #{r.runNumber}</span>
+                  <span className="text-fg-muted capitalize">{r.outcome}</span>
+                  <span className="font-mono text-fg-muted tabular-nums">
+                    {r.badgesReached !== null ? `${r.badgesReached}/8` : "-"} · {r.totalKilledMons}{" "}
+                    dead
+                  </span>
                 </div>
-              );
-            })}
+              ))}
+            </div>
           </div>
-        </details>
-      )}
-    </div>
+        )}
+      </PopoverContent>
+    </Popover>
   );
-}
-
-function createCustomGroupId(): string {
-  return `custom:${crypto.randomUUID()}`;
 }
 
 export function SoulLinkPanel({
@@ -639,6 +313,7 @@ export function SoulLinkPanel({
   rulePresets,
   busy,
   canLaunch,
+  embeddedInLive = false,
   onSaveRulePreset,
   onDeleteRulePreset,
   onUpdateSetup,
@@ -660,6 +335,7 @@ export function SoulLinkPanel({
   readonly rulePresets: readonly RulePresetRecord[];
   readonly busy: boolean;
   readonly canLaunch: boolean;
+  readonly embeddedInLive?: boolean;
   readonly onSaveRulePreset: (input: SaveRulePresetInput) => Promise<RulePresetRecord | null>;
   readonly onDeleteRulePreset: (id: string) => Promise<boolean>;
   readonly onUpdateSetup: (input: UpdateRoomSetupInput) => Promise<boolean>;
@@ -683,7 +359,7 @@ export function SoulLinkPanel({
   const [confirmLeave, setConfirmLeave] = useState(false);
   const [rulesModalOpen, setRulesModalOpen] = useState(false);
   const [pairFilter, setPairFilter] = useState<PairFilter | null>(null);
-  const [showCustomLink, setShowCustomLink] = useState(false);
+  const [customPopoverOpen, setCustomPopoverOpen] = useState(false);
   const [customLabel, setCustomLabel] = useState("");
   const [customMonId, setCustomMonId] = useState("");
 
@@ -708,7 +384,6 @@ export function SoulLinkPanel({
     );
   }
 
-  const connStyle = CONNECTION_STYLES[snapshot.connectionState];
   const isOffline = snapshot.connectionState !== "connected";
   const isHost = snapshot.localMemberId === snapshot.hostMemberId;
   const projected = snapshot.projected;
@@ -721,23 +396,24 @@ export function SoulLinkPanel({
   const votedNames = activeMembers
     .filter((m) => nextRunVoteSet.has(m.memberId))
     .map((m) => m.displayName);
-  const waitingVoteNames = activeMembers
-    .filter((m) => !nextRunVoteSet.has(m.memberId))
-    .map((m) => m.displayName);
 
-  const activePairs = projected.groups.filter(
-    (group) => group.status === "linked" || group.status === "waiting_partner",
-  );
+  const linkedPairs = projected.groups.filter((g) => g.status === "linked");
+  const waitingPairs = projected.groups.filter((g) => g.status === "waiting_partner");
   const retiredPairs = projected.groups.filter(
-    (group) => group.status === "broken_failed" || group.status === "linked_dead",
+    (g) => g.status === "broken_failed" || g.status === "linked_dead",
   );
-  const ignoredPairs = projected.groups.filter((group) => group.status === "ignored");
-  const selectedFilter = pairFilter ?? (activePairs.length > 0 ? "active" : "all");
-  const pairFilters = [
-    { id: "active", label: "Active", count: activePairs.length },
-    { id: "retired", label: "Broken & Dead", count: retiredPairs.length },
-    { id: "all", label: "All", count: projected.groups.length },
-  ] as const;
+  const ignoredPairs = projected.groups.filter((g) => g.status === "ignored");
+  const selectedFilter =
+    pairFilter ?? (linkedPairs.length > 0 ? "linked" : waitingPairs.length > 0 ? "waiting" : "all");
+  const visibleGroups =
+    selectedFilter === "linked"
+      ? linkedPairs
+      : selectedFilter === "waiting"
+        ? waitingPairs
+        : selectedFilter === "retired"
+          ? retiredPairs
+          : [...linkedPairs, ...waitingPairs, ...retiredPairs, ...ignoredPairs];
+
   const canShowCustomLink = Boolean(localMember?.boundAttemptId && localUnignoredMons.length > 0);
 
   const handleCopyCode = () => {
@@ -750,10 +426,9 @@ export function SoulLinkPanel({
   const handleCreateCustomGroup = async () => {
     if (!localMember?.boundAttemptId || !customMonId) return;
     const label = customLabel.trim() || "Custom Link";
-    const groupId = createCustomGroupId();
     const ok = await onApplyOverride(snapshot.activeRunNumber, {
       action: "assign_group_member",
-      groupId,
+      groupId: createCustomGroupId(),
       label,
       memberId: localMember.memberId,
       attemptId: localMember.boundAttemptId,
@@ -762,317 +437,420 @@ export function SoulLinkPanel({
     if (ok) {
       setCustomLabel("");
       setCustomMonId("");
+      setCustomPopoverOpen(false);
     }
   };
 
   return (
-    <section className="rounded-xl border border-indigo-500/35 bg-slate-900/75 p-3">
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div>
-          <div className="flex flex-wrap items-center gap-2">
-            <h2 className="text-sm font-semibold uppercase tracking-wider text-indigo-300">
-              Soul Link: {snapshot.roomName}
-            </h2>
-            <button
-              type="button"
-              onClick={handleCopyCode}
-              title="Copy room invite code"
-              className="rounded border border-indigo-500/40 bg-indigo-950/50 px-2 py-0.5 font-mono text-xs font-semibold text-indigo-200 hover:bg-indigo-900/50"
-            >
-              {snapshot.roomCode} {copied ? "✓" : "Copy"}
-            </button>
-            <span className="flex items-center gap-1.5 rounded-full border border-slate-700 bg-slate-950/70 px-2 py-0.5 text-[11px] text-slate-300">
-              <span className={`inline-block h-2 w-2 rounded-full ${connStyle.dot}`} />
-              {connStyle.label}
+    <section
+      className={cn(
+        "mx-auto flex w-full max-w-4xl flex-col gap-3 p-4 text-[13px]",
+        !embeddedInLive && "bg-bg",
+      )}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-surface px-3.5 py-2.5">
+        <div className="flex min-w-0 flex-wrap items-center gap-2.5">
+          <span className="text-[11px] font-semibold uppercase tracking-wider text-fg-subtle">
+            Shared Room
+          </span>
+          <span className="truncate font-semibold text-fg">{snapshot.roomName}</span>
+          <button
+            type="button"
+            onClick={handleCopyCode}
+            title="Copy room invite code"
+            className="inline-flex cursor-pointer items-center gap-1 rounded bg-surface-2 px-2 py-0.5 font-mono text-xs text-fg-muted hover:bg-surface-3 hover:text-fg"
+          >
+            <span>{snapshot.roomCode}</span>
+            {copied ? <Check className="h-3 w-3 text-ok" /> : <Copy className="h-3 w-3" />}
+          </button>
+          <span className="font-mono text-xs text-fg-subtle">Run #{snapshot.activeRunNumber}</span>
+          {isOffline && (
+            <span className="inline-flex items-center gap-1 text-xs text-warn-fg">
+              <WifiOff className="h-3.5 w-3.5" />
+              {snapshot.connectionState === "error" ? "Sync Error" : "Offline"}
             </span>
-            <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-[11px] text-slate-300">
-              Run #{snapshot.activeRunNumber}
-            </span>
-          </div>
-          <p className="mt-1 text-xs text-slate-400">
-            Server: <span className="font-mono text-slate-300">{snapshot.serverUrl}</span> • Synced
-            seq #{projected.appliedServerSeq} • {activeMembers.length} active player
-            {activeMembers.length === 1 ? "" : "s"}
-          </p>
-          {snapshot.lastError && (
-            <p className="mt-1 text-xs text-amber-300">{snapshot.lastError}</p>
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
           {canLaunch && localMember?.boundAttemptId && (
-            <button
-              type="button"
+            <Button
+              size="sm"
+              variant="default"
               disabled={busy}
               onClick={() => {
                 if (localMember.boundAttemptId) {
                   void onLaunchAttempt(localMember.boundAttemptId);
                 }
               }}
-              className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-40"
             >
+              <Play className="h-3.5 w-3.5" />
               Play Run #{snapshot.activeRunNumber}
-            </button>
+            </Button>
           )}
-          <button
-            type="button"
-            aria-pressed={localVotedNextRun}
+
+          {snapshot.stats && <StatsPopover stats={snapshot.stats} />}
+
+          <Button
+            size="sm"
+            variant={localVotedNextRun ? "warn" : "ghost"}
             disabled={busy || isOffline || snapshot.localProvisioning}
             onClick={() => void onVoteNextRun(snapshot.activeRunNumber, !localVotedNextRun)}
-            className={`rounded-lg border px-3 py-1.5 text-xs font-medium disabled:opacity-40 ${
-              localVotedNextRun
-                ? "border-amber-500/50 bg-amber-950/50 text-amber-200 hover:bg-amber-900/50"
-                : "border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700"
-            }`}
           >
-            {localVotedNextRun
-              ? `Cancel Run #${snapshot.activeRunNumber + 1} Vote (${votedNames.length}/${activeMembers.length})`
-              : `Vote Run #${snapshot.activeRunNumber + 1} (${votedNames.length}/${activeMembers.length})`}
-          </button>
-          {confirmLeave ? (
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
+            <RotateCw className="h-3.5 w-3.5" />
+            <span>
+              Next Run ({votedNames.length}/{activeMembers.length})
+            </span>
+          </Button>
+
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button size="icon" variant="ghost" aria-label="Room actions">
+                <MoreHorizontal className="h-4 w-4" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem
+                disabled={busy || isOffline}
+                onSelect={() => setRulesModalOpen(true)}
+              >
+                <ScrollText className="h-3.5 w-3.5 text-fg-muted" />
+                <span>Room Rules</span>
+              </DropdownMenuItem>
+              {isHost &&
+                activeMembers
+                  .filter((m) => !m.isLocal)
+                  .map((m) => (
+                    <DropdownMenuItem
+                      key={m.memberId}
+                      disabled={busy || isOffline}
+                      onSelect={() => void onKickMember(m.memberId)}
+                    >
+                      <UserX className="h-3.5 w-3.5 text-danger" />
+                      <span>Remove {m.displayName}</span>
+                    </DropdownMenuItem>
+                  ))}
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
                 disabled={busy}
-                onClick={() => {
-                  setConfirmLeave(false);
-                  void onLeaveRoom(isOffline);
-                }}
-                className="rounded-lg bg-rose-600 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-rose-500"
+                onSelect={() => setConfirmLeave(true)}
+                className="text-danger-fg"
               >
-                {isOffline ? "Remove Locally" : "Confirm Leave"}
-              </button>
-              <button
-                type="button"
-                onClick={() => setConfirmLeave(false)}
-                className="rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs text-slate-300"
-              >
-                Cancel
-              </button>
-            </div>
-          ) : (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => setConfirmLeave(true)}
-              className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-400 hover:text-rose-300"
-            >
-              Leave
-            </button>
-          )}
+                <LogOut className="h-3.5 w-3.5 text-danger" />
+                <span>{isOffline ? "Remove Locally" : "Leave Room"}</span>
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+
           {onClose && (
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-400 hover:text-white"
-            >
-              Hide
-            </button>
+            <Button size="sm" variant="ghost" onClick={onClose}>
+              Close
+            </Button>
           )}
         </div>
       </div>
 
+      {confirmLeave && (
+        <div className="flex items-center justify-between gap-2 rounded-md border border-danger-border bg-danger-surface px-3.5 py-2 text-xs text-danger-fg">
+          <span>
+            {isOffline
+              ? "Remove this Soul Link room locally?"
+              : `Leave ${snapshot.roomName}? Local attempt files stay intact.`}
+          </span>
+          <div className="flex items-center gap-1.5">
+            <Button
+              size="xs"
+              variant="destructive"
+              disabled={busy}
+              onClick={() => {
+                setConfirmLeave(false);
+                void onLeaveRoom(isOffline);
+              }}
+            >
+              Confirm
+            </Button>
+            <Button size="xs" variant="ghost" onClick={() => setConfirmLeave(false)}>
+              Cancel
+            </Button>
+          </div>
+        </div>
+      )}
+
       {snapshot.localProvisioning && (
-        <div className="mt-2 rounded-lg border border-sky-500/40 bg-sky-950/35 px-3 py-2 text-xs text-sky-200">
+        <div className="rounded-md border border-info-border bg-info-surface px-3.5 py-2 text-xs text-info-fg">
           Provisioning Run #{snapshot.activeRunNumber} locally
           {snapshot.setup.preset ? " (generating fresh randomized seed)" : ""}…
         </div>
       )}
 
       {snapshot.localProvisioningError && (
-        <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rose-500/40 bg-rose-950/40 px-3 py-2 text-xs text-rose-200">
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-danger-border bg-danger-surface px-3.5 py-2 text-xs text-danger-fg">
           <span>Provisioning failed: {snapshot.localProvisioningError}</span>
           <div className="flex items-center gap-1.5">
-            <button
-              type="button"
+            <Button
+              size="xs"
+              variant="secondary"
               disabled={busy}
               onClick={() => void onAddRomToLibrary()}
-              className="rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-200 hover:bg-slate-800"
             >
               Add ROM
-            </button>
-            <button
-              type="button"
+            </Button>
+            <Button
+              size="xs"
+              variant="destructive"
               disabled={busy}
               onClick={() => void onRetryProvisioning()}
-              className="rounded bg-rose-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-rose-500"
             >
               Retry
-            </button>
+            </Button>
           </div>
         </div>
       )}
 
-      {votedNames.length > 0 && (
-        <div className="mt-2 rounded-lg border border-amber-500/35 bg-amber-950/25 px-3 py-1.5 text-xs text-amber-200">
-          Run #{snapshot.activeRunNumber + 1} vote: {votedNames.join(", ")} ready
-          {waitingVoteNames.length > 0 ? `, waiting for ${waitingVoteNames.join(", ")}` : ""}.
-        </div>
-      )}
-
-      <div className="mt-2 flex flex-col gap-1.5">
-        <RulesSummaryBar
-          rules={projected.rules}
-          includeSoulLink={true}
-          disabled={busy || isOffline}
-          buttonLabel="Edit Rules…"
-          onConfigure={() => setRulesModalOpen(true)}
-        />
-        {projected.rules.primaryTypeClause && projected.primaryTypeCoveragePartial && (
-          <span className="text-[11px] text-slate-400">
-            (Partial type coverage: waiting for offline/unknown party telemetry)
-          </span>
-        )}
-        {projected.partyLinkCoveragePartial &&
-          activeMembers.length >= 2 &&
-          projected.groups.some((g) => g.status === "linked") && (
-            <span className="text-[11px] text-slate-400">
-              (Partial party link check: waiting for offline/unloaded partner)
-            </span>
-          )}
-      </div>
-
-      {projected.warnings.length > 0 && (
-        <div className="mt-2 flex flex-col gap-1 rounded-lg border border-amber-500/35 bg-amber-950/25 px-3 py-1.5 text-xs text-amber-200">
-          {projected.warnings.map((w) => (
-            <div
-              key={`${w.code}-${w.pokemonId ?? w.groupId ?? w.areaKey ?? w.primaryTypeName ?? ""}-${w.message}`}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div
+          role="group"
+          aria-label="Filter linked pairs"
+          className="flex flex-wrap items-center gap-1"
+        >
+          {(
+            [
+              { id: "linked", label: "Linked", count: linkedPairs.length },
+              { id: "waiting", label: "Waiting", count: waitingPairs.length },
+              { id: "retired", label: "Dead & Broken", count: retiredPairs.length },
+              { id: "all", label: "All", count: projected.groups.length },
+            ] as const
+          ).map((f) => (
+            <button
+              key={f.id}
+              type="button"
+              aria-pressed={selectedFilter === f.id}
+              onClick={() => setPairFilter(f.id)}
+              className={cn(
+                "cursor-pointer rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
+                selectedFilter === f.id
+                  ? "bg-surface-3 text-fg"
+                  : "text-fg-muted hover:bg-surface-2 hover:text-fg",
+              )}
             >
-              {w.code === "linked_dead_grace" ? "ℹ" : "⚠"} {w.message}
-            </div>
+              {f.label} <span className="font-mono text-[11px] text-fg-subtle">{f.count}</span>
+            </button>
           ))}
         </div>
-      )}
 
-      <div className={`mt-2 grid gap-2 ${memberGridColumns(activeMembers.length)}`}>
-        {activeMembers.map((member) => (
-          <MemberPresenceCard
-            key={member.memberId}
-            member={member}
-            showPrimaryTypes={projected.rules.primaryTypeClause}
-            canKick={isHost && !member.isLocal && !isOffline}
-            busy={busy}
-            onKick={() => onKickMember(member.memberId)}
-          />
-        ))}
+        <div className="flex items-center gap-2.5 text-xs text-fg-subtle">
+          <span className="font-mono tabular-nums">
+            {projected.sharedExcludedFamilyRootIds.length} dupes
+          </span>
+          {canShowCustomLink && (
+            <Popover open={customPopoverOpen} onOpenChange={setCustomPopoverOpen}>
+              <PopoverTrigger asChild>
+                <Button size="sm" variant="outline" disabled={busy || isOffline}>
+                  <Plus className="h-3.5 w-3.5" />
+                  Custom Link
+                </Button>
+              </PopoverTrigger>
+              <PopoverContent align="end" className="w-72 space-y-2.5">
+                <div className="text-[13px] font-semibold text-fg">Create Custom Link</div>
+                <Input
+                  value={customLabel}
+                  disabled={busy || isOffline}
+                  onChange={(e) => setCustomLabel(e.target.value)}
+                  placeholder="Label (e.g. Gift Egg)"
+                />
+                <Select
+                  value={customMonId}
+                  disabled={busy || isOffline}
+                  className="w-full"
+                  onChange={(e) => setCustomMonId(e.target.value)}
+                >
+                  <option value="">Choose your Pokémon…</option>
+                  {localUnignoredMons.map((m) => (
+                    <option key={m.pokemonId} value={m.pokemonId}>
+                      {m.displayName} ({m.currentSpeciesName})
+                    </option>
+                  ))}
+                </Select>
+                <Button
+                  size="sm"
+                  variant="default"
+                  disabled={busy || isOffline || !customMonId}
+                  onClick={() => void handleCreateCustomGroup()}
+                  className="w-full"
+                >
+                  Add Link Group
+                </Button>
+              </PopoverContent>
+            </Popover>
+          )}
+        </div>
       </div>
 
-      {snapshot.stats && <SoulLinkStatsPanel stats={snapshot.stats} />}
-
-      <div className="mt-2">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-            Linked Pairs ({projected.groups.length})
-          </h3>
-          <span className="text-[11px] text-slate-500">
-            Shared excluded families: {projected.sharedExcludedFamilyRootIds.length}
-          </span>
+      {visibleGroups.length === 0 ? (
+        <div className="rounded-lg border border-border bg-surface/50 px-4 py-8 text-center text-[13px] text-fg-subtle">
+          {projected.groups.length === 0
+            ? `No linked encounters recorded in Run #${snapshot.activeRunNumber} yet.`
+            : "No pairs match this filter."}
         </div>
+      ) : (
+        <div className="space-y-1.5">
+          {visibleGroups.map((group) => {
+            const isDead = group.status === "linked_dead" || group.status === "broken_failed";
+            const isMismatch = group.partyStatus === "mismatch";
+            const isInParty = group.partyStatus === "matched" || group.partyStatus === "in_party";
 
-        <div className="my-1.5 flex flex-wrap items-center justify-between gap-2">
-          {projected.groups.length > 0 && (
-            <div role="group" aria-label="Filter linked pairs" className="flex flex-wrap gap-1">
-              {pairFilters.map((filter) => (
-                <button
-                  key={filter.id}
-                  type="button"
-                  aria-pressed={selectedFilter === filter.id}
-                  onClick={() => setPairFilter(filter.id)}
-                  className={`rounded-md px-2 py-1 text-xs font-medium ${
-                    selectedFilter === filter.id
-                      ? "bg-slate-800 text-white"
-                      : "text-slate-400 hover:bg-slate-800/50 hover:text-slate-200"
-                  }`}
-                >
-                  {filter.label} ({filter.count})
-                </button>
-              ))}
-            </div>
-          )}
-          {canShowCustomLink && (
-            <button
-              type="button"
-              aria-expanded={showCustomLink}
-              onClick={() => setShowCustomLink((prev) => !prev)}
-              className="ml-auto rounded border border-indigo-500/40 bg-indigo-950/40 px-2 py-1 text-xs font-medium text-indigo-200 hover:bg-indigo-900/50"
-            >
-              {showCustomLink ? "Hide Custom Link" : "+ Custom Link"}
-            </button>
-          )}
-        </div>
+            return (
+              <div
+                key={group.groupId}
+                className={cn(
+                  "flex flex-wrap items-center justify-between gap-3 rounded-lg border px-3.5 py-2",
+                  isDead
+                    ? "border-danger-border/70 bg-danger-surface/25"
+                    : isMismatch
+                      ? "border-warn-border/70 bg-warn-surface/25"
+                      : isInParty
+                        ? "border-ok-border/60 bg-surface"
+                        : group.status === "ignored"
+                          ? "border-border/60 bg-surface/40 opacity-55"
+                          : "border-border bg-surface/80",
+                )}
+              >
+                <div className="w-36 shrink-0">
+                  <div className="flex items-center gap-1.5">
+                    <span className="truncate font-semibold text-fg">{group.label}</span>
+                    {isDead && <Skull className="h-3.5 w-3.5 shrink-0 text-danger" />}
+                    {!isDead && isMismatch && (
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <Link2Off className="h-3.5 w-3.5 shrink-0 text-warn" />
+                        </TooltipTrigger>
+                        <TooltipContent>
+                          Party mismatch: not all linked mons are in party
+                        </TooltipContent>
+                      </Tooltip>
+                    )}
+                  </div>
+                  {group.brokenReason ? (
+                    <div className="truncate text-[11px] text-danger-fg/90">
+                      {group.brokenReason}
+                    </div>
+                  ) : isInParty ? (
+                    <div className="text-[11px] text-ok-fg/80">In party</div>
+                  ) : group.status === "waiting_partner" ? (
+                    <div className="text-[11px] text-fg-subtle">Waiting on partner</div>
+                  ) : null}
+                </div>
 
-        {canShowCustomLink && showCustomLink && (
-          <div className="mb-2 flex flex-wrap items-center gap-2 rounded-lg border border-slate-800/80 bg-slate-950/40 px-3 py-2 text-xs">
-            <span className="text-[11px] text-slate-400">Create custom link group:</span>
-            <input
-              type="text"
-              value={customLabel}
-              disabled={busy || isOffline}
-              onChange={(e) => setCustomLabel(e.target.value)}
-              placeholder="Label (e.g. Gift Egg)"
-              className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] text-white placeholder:text-slate-500"
-            />
-            <select
-              value={customMonId}
-              disabled={busy || isOffline}
-              onChange={(e) => setCustomMonId(e.target.value)}
-              className="max-w-52 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] text-white"
-            >
-              <option value="">Choose your Pokémon…</option>
-              {localUnignoredMons.map((m) => (
-                <option key={m.pokemonId} value={m.pokemonId}>
-                  {m.displayName} ({m.currentSpeciesName})
-                </option>
-              ))}
-            </select>
-            <button
-              type="button"
-              disabled={busy || isOffline || !customMonId}
-              onClick={() => void handleCreateCustomGroup()}
-              className="rounded bg-indigo-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-indigo-500 disabled:opacity-40"
-            >
-              + Add Group
-            </button>
-          </div>
-        )}
-        {projected.groups.length === 0 ? (
-          <p className="text-xs text-slate-500">
-            No linked encounters recorded in Run #{snapshot.activeRunNumber} yet. Launch Run #
-            {snapshot.activeRunNumber} to auto-link Starter &amp; Route encounters.
-          </p>
-        ) : (
-          <div className="flex flex-col gap-1">
-            {pairFilters.find((filter) => filter.id === selectedFilter)?.count === 0 && (
-              <p className="text-xs text-slate-500">No pairs match this filter.</p>
-            )}
-            {[...activePairs, ...retiredPairs, ...ignoredPairs].map((group) => {
-              const groupFilter =
-                group.status === "linked" || group.status === "waiting_partner"
-                  ? "active"
-                  : group.status === "ignored"
-                    ? "all"
-                    : "retired";
-              return (
-                <div
-                  key={group.groupId}
-                  hidden={selectedFilter !== "all" && selectedFilter !== groupFilter}
-                >
-                  <GroupRow
+                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-5 gap-y-1.5">
+                  {activeMembers.map((member) => {
+                    const slot = group.members.find((s) => s.memberId === member.memberId);
+                    if (!slot || (!slot.pokemonId && slot.status !== "failed")) {
+                      return (
+                        <div
+                          key={member.memberId}
+                          className="flex min-w-36 items-center gap-2 text-xs text-fg-subtle"
+                        >
+                          <span className="font-medium text-fg-muted">{member.displayName}</span>
+                          <span>Open</span>
+                        </div>
+                      );
+                    }
+
+                    if (slot.status === "failed") {
+                      return (
+                        <div
+                          key={member.memberId}
+                          className="flex min-w-36 items-center gap-1.5 text-xs"
+                          title={
+                            slot.failedSpeciesName
+                              ? formatFailedEncounterReason(
+                                  slot.failedOutcome,
+                                  slot.failedSpeciesName,
+                                )
+                              : "Failed encounter"
+                          }
+                        >
+                          <span className="font-medium text-fg-muted">{member.displayName}:</span>
+                          <span className="truncate text-danger-fg/90">
+                            {slot.failedSpeciesName
+                              ? formatFailedEncounterReason(
+                                  slot.failedOutcome,
+                                  slot.failedSpeciesName,
+                                )
+                              : "Failed"}
+                          </span>
+                        </div>
+                      );
+                    }
+
+                    const slotDead =
+                      slot.status === "dead" ||
+                      slot.status === "linked_dead" ||
+                      slot.status === "link_broken";
+                    const slotGrace = slot.status === "linked_dead_grace";
+
+                    return (
+                      <div key={member.memberId} className="flex min-w-36 items-center gap-2">
+                        {slot.speciesId !== null && (
+                          <PokemonSprite
+                            speciesId={slot.speciesId}
+                            speciesName={slot.speciesName ?? undefined}
+                            isShiny={slot.isShiny}
+                            mode="icon"
+                            size={30}
+                            className={slotDead ? "opacity-45 grayscale" : ""}
+                          />
+                        )}
+                        <div className="min-w-0 leading-tight">
+                          <div className="flex items-center gap-1">
+                            <span
+                              className={cn(
+                                "truncate font-medium",
+                                slotDead
+                                  ? "text-danger-fg line-through"
+                                  : slotGrace
+                                    ? "text-warn-fg"
+                                    : "text-fg",
+                              )}
+                            >
+                              {slot.displayNameMon}
+                            </span>
+                            {slot.isShiny && <Sparkles className="h-3 w-3 shrink-0 text-shiny" />}
+                            {isMismatch && slot.inParty === false && (
+                              <AlertTriangle className="h-3 w-3 shrink-0 text-warn" />
+                            )}
+                          </div>
+                          <div className="truncate text-[11px] text-fg-subtle">
+                            {member.displayName}
+                            {slot.speciesName &&
+                            slot.displayNameMon &&
+                            slot.speciesName.toLowerCase() !== slot.displayNameMon.toLowerCase()
+                              ? ` · ${slot.speciesName}`
+                              : ""}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div className="shrink-0">
+                  <PairEditPopover
                     group={group}
                     members={activeMembers}
                     disabled={busy || isOffline}
                     onOverride={(ov) => onApplyOverride(snapshot.activeRunNumber, ov)}
                   />
                 </div>
-              );
-            })}
-          </div>
-        )}
-      </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
 
       {rulesModalOpen && (
         <RulesModal
-          title={`Room Rules: ${snapshot.roomName}`}
+          title={`Room Rules · ${snapshot.roomName}`}
           mode="soul_link"
           initialRules={projected.rules}
           presets={rulePresets}

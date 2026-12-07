@@ -368,8 +368,8 @@ function createMainWindow(): BrowserWindow {
     title: instanceProfile ? `Lockin (${instanceProfile})` : "Lockin",
     width: 1180,
     height: 780,
-    minWidth: 900,
-    minHeight: 620,
+    minWidth: 760,
+    minHeight: 480,
     show: false,
     autoHideMenuBar: true,
     webPreferences: {

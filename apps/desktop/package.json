@@ -14,9 +14,14 @@
   "dependencies": {
     "@effect/sql-sqlite-node": "catalog:",
     "@lockin/domain": "workspace:*",
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
     "effect": "catalog:",
+    "lucide-react": "^1.88.0",
+    "radix-ui": "^1.8.2",
     "react": "catalog:",
-    "react-dom": "catalog:"
+    "react-dom": "catalog:",
+    "tailwind-merge": "^3.7.3"
   },
   "devDependencies": {
     "@effect/vitest": "catalog:",

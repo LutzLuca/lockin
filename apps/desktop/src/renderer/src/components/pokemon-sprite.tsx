@@ -132,7 +132,7 @@ export const PokemonSprite = memo(function PokemonSprite({
         role="img"
         aria-label={speciesName ?? `Pokémon #${speciesId}`}
         style={{ width: size, height: size }}
-        className={`flex shrink-0 items-center justify-center rounded bg-slate-900/70 font-mono text-[10px] font-semibold text-slate-400 select-none ${className}`}
+        className={`flex shrink-0 items-center justify-center rounded bg-surface font-mono text-[10px] font-semibold text-fg-muted select-none ${className}`}
       >
         {label}
       </div>

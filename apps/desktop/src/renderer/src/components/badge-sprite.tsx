@@ -23,7 +23,7 @@ export const BadgeSprite = memo(function BadgeSprite({
         role="img"
         aria-label={`${badgeName} Badge`}
         style={{ width: size, height: size }}
-        className={`inline-flex shrink-0 items-center justify-center rounded-full bg-slate-800 text-[9px] font-semibold text-slate-300 select-none ${className}`}
+        className={`inline-flex shrink-0 items-center justify-center rounded-full bg-surface-2 text-[9px] font-semibold text-fg-muted select-none ${className}`}
       >
         {badgeName.slice(0, 2).toUpperCase()}
       </span>

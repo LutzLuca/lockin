@@ -1,86 +1,125 @@
 import {
   formatFailedEncounterReason,
   type AreaChoice,
-  type AreaSlotStatus,
   type AreaSlotView,
   type AttemptTrackerView,
   type PlayerCorrectionPayload,
   type SlotKind,
+  type SoulLinkLinkedDeathDetail,
   type SoulLinkPokemonEffectiveStatus,
   type TrackedPokemonView,
 } from "@lockin/domain";
-import { useState } from "react";
+import {
+  AlertTriangle,
+  HeartPulse,
+  MoreHorizontal,
+  RotateCcw,
+  Skull,
+  SlidersHorizontal,
+  Sparkles,
+} from "lucide-react";
+import { useMemo, useState } from "react";
+import { PokeBallGlyph } from "./components/pokeball-glyph.tsx";
+import { PokemonSprite } from "./components/pokemon-sprite.tsx";
+import { Button } from "./components/ui/button.tsx";
+import { cn } from "./components/ui/cn.ts";
+import { Combobox, type ComboboxOption } from "./components/ui/combobox.tsx";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "./components/ui/dropdown-menu.tsx";
+import { Select } from "./components/ui/input.tsx";
+import { Popover, PopoverContent, PopoverTrigger } from "./components/ui/popover.tsx";
 import {
   CLASSIFY_KIND_OPTIONS,
-  ENCOUNTER_KIND_LABELS,
   deriveDefaultAreaKey,
   deriveDefaultSlotKind,
   extractLocKeyPrefix,
-  formatLineage,
   formatLocationBadge,
   formatSlotBadge,
   getMetAreaChoice,
 } from "./hooks/tracker-helpers.ts";
 
-type TrackerTab = "roster" | "areas" | "graveyard";
+export type TrackerTab = "areas" | "roster" | "graveyard";
 
-const SLOT_STATUS_STYLES: Readonly<Record<AreaSlotStatus, { label: string; badge: string }>> = {
-  open: { label: "Open", badge: "bg-sky-500/15 text-sky-300 border-sky-500/30" },
-  caught: { label: "Caught", badge: "bg-emerald-500/15 text-emerald-300 border-emerald-500/30" },
-  failed: { label: "Failed", badge: "bg-rose-500/15 text-rose-300 border-rose-500/30" },
-  ignored: { label: "Ignored", badge: "bg-slate-800 text-slate-400 border-slate-700" },
-};
+export interface TrackerChallengeKilledTotals {
+  readonly attemptCount: number;
+  readonly totalKilledMons: number;
+  readonly totalDirectDeaths: number;
+  readonly totalLinkedLosses: number;
+}
 
-function PokemonRow({
+function ClassifyPokemonPopover({
   mon,
   availableAreas,
-  linkedStatus,
   disabled,
   onCorrect,
 }: {
   readonly mon: TrackedPokemonView;
   readonly availableAreas: readonly AreaChoice[];
-  readonly linkedStatus?: SoulLinkPokemonEffectiveStatus | undefined;
   readonly disabled: boolean;
   readonly onCorrect: (payload: PlayerCorrectionPayload) => Promise<void>;
 }) {
   const locPrefix = extractLocKeyPrefix(mon, availableAreas);
-  const [editing, setEditing] = useState(false);
+  const [open, setOpen] = useState(false);
   const [selectedKind, setSelectedKind] = useState<SlotKind>(() => deriveDefaultSlotKind(mon));
   const [selectedAreaKey, setSelectedAreaKey] = useState<string>(() =>
     deriveDefaultAreaKey(mon, locPrefix),
   );
 
-  const locBadge = formatLocationBadge(mon);
-  const lineage = formatLineage(mon);
   const metArea = getMetAreaChoice(mon, locPrefix);
-  const showLineage =
-    !mon.isEgg &&
-    (mon.speciesHistory.length > 1 ||
-      mon.displayName.toLowerCase() !== mon.currentSpeciesName.toLowerCase());
-
-  const areaOptions: AreaChoice[] = [...availableAreas];
-  if (metArea && !areaOptions.some((a) => a.areaKey === metArea.areaKey)) {
-    areaOptions.unshift(metArea);
-  }
-  if (selectedAreaKey && !areaOptions.some((a) => a.areaKey === selectedAreaKey)) {
-    areaOptions.unshift({
-      areaKey: selectedAreaKey,
-      areaName: mon.assignedSlot?.areaName ?? mon.areaName ?? selectedAreaKey,
-    });
-  }
-
-  const handleToggleEdit = () => {
-    setEditing((prev) => {
-      if (!prev) {
-        setSelectedKind(deriveDefaultSlotKind(mon));
-        setSelectedAreaKey(deriveDefaultAreaKey(mon, locPrefix));
+  const areaOptions = useMemo(() => {
+    const byKey = new Map<string, AreaChoice>();
+    if (selectedAreaKey) {
+      byKey.set(selectedAreaKey, {
+        areaKey: selectedAreaKey,
+        areaName: mon.assignedSlot?.areaName ?? mon.areaName ?? selectedAreaKey,
+      });
+    }
+    if (metArea && !byKey.has(metArea.areaKey)) {
+      byKey.set(metArea.areaKey, metArea);
+    }
+    for (const area of availableAreas) {
+      if (!byKey.has(area.areaKey)) {
+        byKey.set(area.areaKey, area);
+      } else {
+        byKey.set(area.areaKey, area);
       }
-      return !prev;
-    });
-  };
+    }
+    return [...byKey.values()];
+  }, [availableAreas, metArea, mon.areaName, mon.assignedSlot?.areaName, selectedAreaKey]);
 
-  const handleSaveClassification = async (ignore: boolean) => {
+  const areaComboboxOptions = useMemo((): readonly ComboboxOption[] => {
+    const nameCounts = new Map<string, number>();
+    for (const area of areaOptions) {
+      const key = area.areaName.trim().toLowerCase();
+      nameCounts.set(key, (nameCounts.get(key) ?? 0) + 1);
+    }
+    return areaOptions.map((area) => {
+      const normName = area.areaName.trim().toLowerCase();
+      const isMet = metArea !== null && area.areaKey === metArea.areaKey;
+      const isDupName = (nameCounts.get(normName) ?? 0) > 1;
+      const suffixMatch = area.areaKey.match(/:(\d+)$/);
+      const idLabel = suffixMatch?.[1] ? `#${suffixMatch[1]}` : area.areaKey;
+      const secondary = isMet
+        ? isDupName
+          ? `Met · ${idLabel}`
+          : "Met"
+        : isDupName
+          ? idLabel
+          : undefined;
+      return {
+        value: area.areaKey,
+        label: area.areaName,
+        searchText: `${area.areaName} ${area.areaKey}`,
+        secondary,
+      };
+    });
+  }, [areaOptions, metArea]);
+
+  const handleSave = async (ignore: boolean) => {
     const chosenArea = areaOptions.find((a) => a.areaKey === selectedAreaKey);
     const useArea = !ignore && selectedKind !== "starter";
     try {
@@ -93,260 +132,287 @@ function PokemonRow({
         areaName: useArea ? (chosenArea?.areaName ?? null) : null,
         ignore,
       });
-      setEditing(false);
+      setOpen(false);
     } catch {
-      // Keep the editor open so the user can retry if persistence failed.
+      // Keep popover open to retry.
     }
   };
 
-  const isLinkRetired = linkedStatus === "linked_dead" || linkedStatus === "link_broken";
-
   return (
-    <div
-      className={`rounded-lg border px-3 py-2.5 text-xs ${
-        mon.status === "dead" || isLinkRetired
-          ? "border-rose-500/35 bg-rose-950/15"
-          : mon.status === "ignored"
-            ? "border-slate-800 bg-slate-950/30 opacity-70"
-            : mon.unresolved
-              ? "border-amber-500/35 bg-amber-950/15"
-              : "border-slate-800 bg-slate-950/60"
-      }`}
+    <Popover
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next);
+        if (next) {
+          setSelectedKind(deriveDefaultSlotKind(mon));
+          setSelectedAreaKey(deriveDefaultAreaKey(mon, locPrefix));
+        }
+      }}
     >
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="font-semibold text-white">{mon.displayName}</span>
-            {mon.isShiny && (
-              <span className="rounded bg-amber-500/20 px-1 py-0.5 text-[10px] font-semibold text-amber-300">
-                ★ SHINY
-              </span>
-            )}
-            {mon.isEgg && (
-              <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300">
-                EGG
-              </span>
-            )}
-            {mon.sourcePokemonId && (
-              <span className="rounded bg-violet-500/15 px-1.5 py-0.5 text-[10px] text-violet-300">
-                Shedinja Split
-              </span>
-            )}
-            <span
-              className={`rounded border px-1.5 py-0.5 text-[10px] font-medium ${
-                mon.unresolved
-                  ? "border-amber-500/30 bg-amber-500/15 text-amber-200"
-                  : mon.status === "ignored"
-                    ? "border-slate-700 bg-slate-800 text-slate-400"
-                    : "border-slate-700/80 bg-slate-900 text-slate-300"
-              }`}
-            >
-              {formatSlotBadge(mon)}
-            </span>
-            {locBadge && (
-              <span className="rounded bg-slate-800/80 px-1.5 py-0.5 text-[10px] text-slate-400">
-                {locBadge}
-                {mon.level !== null ? ` • Lv.${mon.level}` : ""}
-              </span>
-            )}
-            {mon.overridden && (
-              <span className="text-[10px] text-slate-500" title="Adjusted by player correction">
-                (edited)
-              </span>
-            )}
-            {linkedStatus === "linked_dead" && mon.status === "alive" && (
-              <span className="rounded border border-rose-500/45 bg-rose-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-rose-200">
-                LINKED DEAD
-              </span>
-            )}
-            {linkedStatus === "link_broken" && mon.status === "alive" && (
-              <span className="rounded border border-rose-500/45 bg-rose-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-rose-200">
-                LINK BROKEN
-              </span>
-            )}
-            {linkedStatus === "linked_dead_grace" && mon.status === "alive" && (
-              <span className="rounded border border-amber-500/45 bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-200">
-                RETIRE AFTER BATTLE
-              </span>
-            )}
-          </div>
-
-          {showLineage && <div className="mt-0.5 text-[11px] text-slate-400">{lineage}</div>}
-
-          {mon.isEgg && mon.eggLocationName && (
-            <div className="mt-0.5 text-[11px] text-slate-400">
-              Egg received: {mon.eggLocationName}
-            </div>
-          )}
-
-          {!mon.isEgg && mon.unresolved && mon.metLocationName.trim().length > 0 && (
-            <div className="mt-0.5 text-[11px] text-slate-400">Met: {mon.metLocationName}</div>
-          )}
-
-          {mon.status === "dead" && mon.death && (
-            <div className="mt-1 text-[11px] text-rose-300">
-              {mon.death.manual
-                ? `Marked dead manually${mon.death.reason ? `: ${mon.death.reason}` : ""}`
-                : `Fainted${mon.death.level !== null ? ` at Lv.${mon.death.level}` : ""}${
-                    mon.death.areaName ? ` in ${mon.death.areaName}` : ""
-                  }${mon.death.opponentSpeciesName ? ` vs ${mon.death.opponentSpeciesName}` : ""}`}
-            </div>
-          )}
-
-          {mon.status === "alive" && mon.preChallengeFaints > 0 && (
-            <div className="mt-0.5 text-[11px] text-slate-500">
-              {mon.preChallengeFaints} pre-challenge faint{mon.preChallengeFaints > 1 ? "s" : ""}{" "}
-              (before Poké Balls)
-            </div>
-          )}
-
-          {mon.warnings.length > 0 && (
-            <div className="mt-1 flex flex-col gap-0.5">
-              {mon.warnings.map((w) => (
-                <span key={w} className="text-[11px] text-amber-300">
-                  ⚠ {w}
-                </span>
-              ))}
-            </div>
-          )}
+      <PopoverTrigger asChild>
+        <Button
+          size={mon.unresolved ? "sm" : "icon-xs"}
+          variant={mon.unresolved ? "warn" : "ghost"}
+          disabled={disabled}
+          aria-label={`Edit ${mon.displayName}`}
+          title="Classify or edit"
+        >
+          {mon.unresolved ? "Classify" : <SlidersHorizontal className="h-3.5 w-3.5" />}
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent align="end" className="w-72 space-y-2.5 text-xs">
+        <div className="text-[13px] font-semibold text-fg">
+          {mon.displayName}
+          {mon.displayName.toLowerCase() !== mon.currentSpeciesName.toLowerCase()
+            ? ` (${mon.currentSpeciesName})`
+            : ""}
         </div>
 
-        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-          {mon.status === "dead" ? (
-            <button
-              type="button"
-              disabled={disabled}
-              onClick={() =>
-                void onCorrect({
-                  type: "player_correction",
-                  action: "revive_pokemon",
-                  pokemonId: mon.pokemonId,
-                  reason: null,
-                }).catch(() => undefined)
-              }
-              className="rounded border border-emerald-500/40 bg-emerald-950/40 px-2 py-1 text-[11px] font-medium text-emerald-200 hover:bg-emerald-900/50 disabled:opacity-40"
-            >
-              Revive
-            </button>
-          ) : mon.status === "alive" && !isLinkRetired ? (
-            <button
-              type="button"
-              disabled={disabled}
-              onClick={() =>
-                void onCorrect({
-                  type: "player_correction",
-                  action: "mark_pokemon_dead",
-                  pokemonId: mon.pokemonId,
-                  reason: null,
-                }).catch(() => undefined)
-              }
-              className="rounded border border-rose-500/35 bg-rose-950/30 px-2 py-1 text-[11px] font-medium text-rose-200 hover:bg-rose-900/40 disabled:opacity-40"
-            >
-              Mark Dead
-            </button>
-          ) : null}
-
-          {mon.status === "ignored" ? (
-            <button
-              type="button"
-              disabled={disabled}
-              onClick={() =>
-                void onCorrect({
-                  type: "player_correction",
-                  action: "classify_pokemon",
-                  pokemonId: mon.pokemonId,
-                  slotKind: deriveDefaultSlotKind(mon),
-                  areaKey: mon.areaKey,
-                  areaName: mon.areaName,
-                  ignore: false,
-                }).catch(() => undefined)
-              }
-              className="rounded border border-slate-700 bg-slate-800 px-2 py-1 text-[11px] text-slate-200 hover:bg-slate-700 disabled:opacity-40"
-            >
-              Restore
-            </button>
-          ) : (
-            <button
-              type="button"
-              disabled={disabled}
-              onClick={handleToggleEdit}
-              className="rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-300 hover:bg-slate-800 disabled:opacity-40"
-            >
-              {editing ? "Close" : mon.unresolved ? "Classify" : "Edit"}
-            </button>
-          )}
-        </div>
-      </div>
-
-      {editing && mon.status !== "ignored" && (
-        <div className="mt-2.5 flex flex-wrap items-center gap-2 border-t border-slate-800 pt-2">
-          <span className="text-[11px] text-slate-400">Assign as:</span>
-          <select
+        <div className="space-y-2">
+          <Select
             value={selectedKind}
             disabled={disabled}
+            className="w-full"
             onChange={(e) => {
               const matched = CLASSIFY_KIND_OPTIONS.find((opt) => opt.value === e.target.value);
               if (matched) setSelectedKind(matched.value);
             }}
-            className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] text-white disabled:opacity-40"
           >
             {CLASSIFY_KIND_OPTIONS.map((opt) => (
               <option key={opt.value} value={opt.value}>
                 {opt.label}
               </option>
             ))}
-          </select>
+          </Select>
+
           {selectedKind !== "starter" && (
-            <>
-              <span className="text-[11px] text-slate-400">Area:</span>
-              <select
+            <div className="space-y-1.5">
+              <Combobox
+                ariaLabel={`Area for ${mon.displayName}`}
+                options={areaComboboxOptions}
                 value={selectedAreaKey}
+                onValueChange={setSelectedAreaKey}
+                placeholder="Unknown area"
+                searchPlaceholder="Search route or city…"
                 disabled={disabled}
-                onChange={(e) => setSelectedAreaKey(e.target.value)}
-                className="max-w-52 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] text-white disabled:opacity-40"
-              >
-                {selectedAreaKey === "" && <option value="">Unknown area</option>}
-                {areaOptions.map((area) => (
-                  <option key={area.areaKey} value={area.areaKey}>
-                    {area.areaName}
-                  </option>
-                ))}
-              </select>
+              />
               {metArea && selectedAreaKey !== metArea.areaKey && (
-                <button
-                  type="button"
+                <Button
+                  size="xs"
+                  variant="ghost"
                   disabled={disabled}
                   onClick={() => setSelectedAreaKey(metArea.areaKey)}
-                  className="rounded border border-sky-500/35 bg-sky-950/35 px-2 py-1 text-[11px] text-sky-200 hover:bg-sky-900/40 disabled:opacity-40"
                 >
-                  Use {metArea.areaName}
-                </button>
+                  Use met area ({metArea.areaName})
+                </Button>
               )}
-            </>
+            </div>
           )}
-          <button
-            type="button"
+        </div>
+
+        <div className="flex items-center justify-between gap-2 border-t border-border pt-2.5">
+          <Button
+            size="xs"
+            variant="ghost"
             disabled={disabled}
-            onClick={() => void handleSaveClassification(false)}
-            className="rounded bg-sky-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-sky-500 disabled:opacity-40"
+            onClick={() => void handleSave(true)}
+          >
+            Ignore
+          </Button>
+          <Button
+            size="sm"
+            variant="default"
+            disabled={disabled}
+            onClick={() => void handleSave(false)}
           >
             Save
-          </button>
-          <button
-            type="button"
-            disabled={disabled}
-            onClick={() => void handleSaveClassification(true)}
-            className="rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-400 hover:bg-slate-800 hover:text-slate-200 disabled:opacity-40"
-          >
-            Ignore Pokémon
-          </button>
+          </Button>
         </div>
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+function formatGraveyardCause(
+  mon: TrackedPokemonView,
+  linkedStatus: SoulLinkPokemonEffectiveStatus | undefined,
+  linkedDeathDetail: SoulLinkLinkedDeathDetail | undefined,
+): string {
+  if (mon.status === "dead" && mon.death) {
+    if (mon.death.manual) {
+      return mon.death.reason ? `Marked dead: ${mon.death.reason}` : "Marked dead manually";
+    }
+    const parts = ["Fainted"];
+    if (mon.death.level !== null) parts.push(`at Lv.${mon.death.level}`);
+    if (mon.death.opponentSpeciesName) parts.push(`vs ${mon.death.opponentSpeciesName}`);
+    if (mon.death.areaName) parts.push(`in ${mon.death.areaName}`);
+    return parts.join(" ");
+  }
+  if (linkedDeathDetail) {
+    return `Linked loss: ${linkedDeathDetail.sourceMemberName}'s ${linkedDeathDetail.sourcePokemonName} fainted`;
+  }
+  if (linkedStatus === "linked_dead") {
+    return "Linked loss (partner fainted)";
+  }
+  if (linkedStatus === "link_broken") {
+    return "Link broken";
+  }
+  return "Retired";
+}
+
+function CompactPokemonRow({
+  mon,
+  availableAreas,
+  linkedStatus,
+  linkedDeathDetail,
+  graveyardMode = false,
+  disabled,
+  onCorrect,
+}: {
+  readonly mon: TrackedPokemonView;
+  readonly availableAreas: readonly AreaChoice[];
+  readonly linkedStatus?: SoulLinkPokemonEffectiveStatus | undefined;
+  readonly linkedDeathDetail?: SoulLinkLinkedDeathDetail | undefined;
+  readonly graveyardMode?: boolean;
+  readonly disabled: boolean;
+  readonly onCorrect: (payload: PlayerCorrectionPayload) => Promise<void>;
+}) {
+  const isLinkRetired = linkedStatus === "linked_dead" || linkedStatus === "link_broken";
+  const isDead = mon.status === "dead" || isLinkRetired;
+  const locBadge = formatLocationBadge(mon);
+
+  return (
+    <div
+      className={cn(
+        "flex items-center justify-between gap-3 rounded-lg border px-3.5 py-2 text-[13px]",
+        isDead
+          ? "border-danger-border/70 bg-danger-surface/25"
+          : mon.unresolved
+            ? "border-warn-border/70 bg-warn-surface/25"
+            : mon.status === "ignored"
+              ? "border-border/60 bg-surface/40 opacity-55"
+              : "border-border bg-surface/80",
       )}
+    >
+      <div className="flex min-w-0 items-center gap-3">
+        <PokemonSprite
+          speciesId={mon.currentSpeciesId}
+          speciesName={mon.currentSpeciesName}
+          isShiny={mon.isShiny}
+          isEgg={mon.isEgg}
+          mode="icon"
+          size={32}
+          className={isDead ? "opacity-45 grayscale" : ""}
+        />
+        <div className="min-w-0">
+          <div className="flex items-center gap-1.5">
+            <span
+              className={cn(
+                "truncate font-semibold",
+                isDead ? "text-danger-fg line-through" : "text-fg",
+              )}
+            >
+              {mon.displayName}
+            </span>
+            {mon.isShiny && <Sparkles className="h-3.5 w-3.5 shrink-0 text-shiny" />}
+            {!mon.isEgg && mon.level !== null && (
+              <span className="font-mono text-xs text-fg-subtle tabular-nums">Lv.{mon.level}</span>
+            )}
+            {mon.warnings.length > 0 && (
+              <span title={mon.warnings.join(" • ")}>
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-warn" />
+              </span>
+            )}
+          </div>
+
+          {graveyardMode ? (
+            <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-xs">
+              <span className="font-medium text-danger-fg">
+                {formatGraveyardCause(mon, linkedStatus, linkedDeathDetail)}
+              </span>
+              <span className="text-fg-subtle">· {formatSlotBadge(mon)}</span>
+            </div>
+          ) : (
+            <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-xs text-fg-subtle">
+              <span>{formatSlotBadge(mon)}</span>
+              {locBadge && <span>· {locBadge}</span>}
+            </div>
+          )}
+        </div>
+      </div>
+
+      <div className="flex shrink-0 items-center gap-1.5">
+        {mon.status === "dead" ? (
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={disabled}
+            onClick={() =>
+              void onCorrect({
+                type: "player_correction",
+                action: "revive_pokemon",
+                pokemonId: mon.pokemonId,
+                reason: null,
+              }).catch(() => undefined)
+            }
+          >
+            <HeartPulse className="h-3.5 w-3.5 text-ok" />
+            Revive
+          </Button>
+        ) : mon.status === "alive" && !isLinkRetired ? (
+          <Button
+            size="icon-xs"
+            variant="ghost"
+            disabled={disabled}
+            title="Mark dead"
+            aria-label={`Mark ${mon.displayName} dead`}
+            onClick={() =>
+              void onCorrect({
+                type: "player_correction",
+                action: "mark_pokemon_dead",
+                pokemonId: mon.pokemonId,
+                reason: null,
+              }).catch(() => undefined)
+            }
+          >
+            <Skull className="h-3.5 w-3.5 text-fg-subtle hover:text-danger" />
+          </Button>
+        ) : null}
+
+        {mon.status === "ignored" ? (
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={disabled}
+            onClick={() =>
+              void onCorrect({
+                type: "player_correction",
+                action: "classify_pokemon",
+                pokemonId: mon.pokemonId,
+                slotKind: deriveDefaultSlotKind(mon),
+                areaKey: mon.areaKey,
+                areaName: mon.areaName,
+                ignore: false,
+              }).catch(() => undefined)
+            }
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            Restore
+          </Button>
+        ) : (
+          <ClassifyPokemonPopover
+            mon={mon}
+            availableAreas={availableAreas}
+            disabled={disabled}
+            onCorrect={onCorrect}
+          />
+        )}
+      </div>
     </div>
   );
 }
 
-function AreaSlotRow({
+function TidyAreaCell({
   slot,
   pokemonById,
   disabled,
@@ -357,165 +423,132 @@ function AreaSlotRow({
   readonly disabled: boolean;
   readonly onCorrect: (payload: PlayerCorrectionPayload) => Promise<void>;
 }) {
-  const style = SLOT_STATUS_STYLES[slot.status];
   const primary = slot.primaryPokemonId ? pokemonById.get(slot.primaryPokemonId) : undefined;
-  const alts = slot.alternativePokemonIds
-    .map((id) => pokemonById.get(id))
-    .filter((m): m is TrackedPokemonView => m !== undefined);
-  const extras = slot.extraPokemonIds
-    .map((id) => pokemonById.get(id))
-    .filter((m): m is TrackedPokemonView => m !== undefined);
+  const ballVariant =
+    slot.status === "caught" ? "caught" : slot.status === "open" ? "open" : "blocked";
 
   return (
-    <div className="rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2.5 text-xs">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="font-semibold text-white">{slot.areaName}</span>
-            <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300">
-              {ENCOUNTER_KIND_LABELS[slot.encounterKind]}
-            </span>
-            <span className={`rounded border px-1.5 py-0.5 text-[10px] font-medium ${style.badge}`}>
-              {style.label}
-            </span>
-            {slot.overridden && (
-              <span className="text-[10px] text-slate-500" title="Adjusted by player correction">
-                (edited)
-              </span>
-            )}
-          </div>
+    <div className="flex items-center justify-between gap-2 rounded-lg border border-border bg-surface/80 px-3 py-2 text-[13px]">
+      <div className="flex min-w-0 items-center gap-2.5">
+        <PokeBallGlyph variant={ballVariant} size={16} />
+        <span className="truncate font-medium text-fg">{slot.areaName}</span>
+        {slot.encounterKind !== "wild" && (
+          <span className="text-[11px] uppercase tracking-wider text-fg-subtle">
+            {slot.encounterKind}
+          </span>
+        )}
+      </div>
 
-          <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-300">
-            {primary && (
-              <span>
-                Caught:{" "}
-                <span
-                  className={
-                    primary.status === "dead" ? "text-rose-300 line-through" : "text-emerald-300"
-                  }
-                >
-                  {primary.displayName}
-                </span>
-              </span>
-            )}
-            {slot.failedEncounter && (
-              <span className="text-rose-300">
-                {formatFailedEncounterReason(
-                  slot.failedEncounter.outcome,
-                  slot.failedEncounter.speciesName,
-                )}{" "}
-                Lv.{slot.failedEncounter.level}
-              </span>
-            )}
-            {alts.length > 0 && (
-              <span className="text-amber-300">
-                Alt: {alts.map((a) => `${a.displayName}${a.isShiny ? " ★" : ""}`).join(", ")}
-              </span>
-            )}
-            {extras.length > 0 && (
-              <span className="text-amber-200">
-                Extra: {extras.map((e) => e.displayName).join(", ")}
-              </span>
-            )}
-            {slot.rerolls.length > 0 && (
-              <span className="text-slate-400">
-                Rerolled dupes: {slot.rerolls.map((r) => r.speciesName).join(", ")}
-              </span>
-            )}
+      <div className="flex min-w-0 shrink-0 items-center gap-2">
+        {primary ? (
+          <div className="flex items-center gap-1.5">
+            <PokemonSprite
+              speciesId={primary.currentSpeciesId}
+              speciesName={primary.currentSpeciesName}
+              isShiny={primary.isShiny}
+              isEgg={primary.isEgg}
+              mode="icon"
+              size={26}
+              className={primary.status === "dead" ? "opacity-45 grayscale" : ""}
+            />
+            <span
+              className={cn(
+                "max-w-32 truncate text-xs font-medium",
+                primary.status === "dead" ? "text-danger-fg line-through" : "text-fg-muted",
+              )}
+            >
+              {primary.displayName}
+            </span>
           </div>
-        </div>
+        ) : slot.failedEncounter ? (
+          <span className="max-w-36 truncate text-xs text-danger-fg/90">
+            {formatFailedEncounterReason(
+              slot.failedEncounter.outcome,
+              slot.failedEncounter.speciesName,
+            )}
+          </span>
+        ) : (
+          <span className="text-xs text-fg-subtle">
+            {slot.status === "open" ? "Open" : slot.status === "ignored" ? "Ignored" : "Failed"}
+          </span>
+        )}
 
-        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-          {slot.status !== "open" && (
-            <button
-              type="button"
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button
+              size="icon-xs"
+              variant="ghost"
               disabled={disabled}
-              onClick={() =>
-                void onCorrect({
-                  type: "player_correction",
-                  action: "override_area_slot",
-                  areaKey: slot.areaKey,
-                  encounterKind: slot.encounterKind,
-                  status: "open",
-                  reason: null,
-                }).catch(() => undefined)
-              }
-              className="rounded border border-sky-500/35 bg-sky-950/35 px-2 py-1 text-[11px] text-sky-200 hover:bg-sky-900/40 disabled:opacity-40"
+              aria-label={`Edit ${slot.areaName} encounter`}
             >
-              Reopen
-            </button>
-          )}
-          {slot.status === "open" && (
-            <button
-              type="button"
-              disabled={disabled}
-              onClick={() =>
-                void onCorrect({
-                  type: "player_correction",
-                  action: "override_area_slot",
-                  areaKey: slot.areaKey,
-                  encounterKind: slot.encounterKind,
-                  status: "failed",
-                  reason: null,
-                }).catch(() => undefined)
-              }
-              className="rounded border border-rose-500/35 bg-rose-950/30 px-2 py-1 text-[11px] text-rose-200 hover:bg-rose-900/40 disabled:opacity-40"
-            >
-              Mark Failed
-            </button>
-          )}
-          {slot.status !== "ignored" && (
-            <button
-              type="button"
-              disabled={disabled}
-              onClick={() =>
-                void onCorrect({
-                  type: "player_correction",
-                  action: "override_area_slot",
-                  areaKey: slot.areaKey,
-                  encounterKind: slot.encounterKind,
-                  status: "ignored",
-                  reason: null,
-                }).catch(() => undefined)
-              }
-              className="rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-400 hover:bg-slate-800 hover:text-slate-200 disabled:opacity-40"
-            >
-              Ignore
-            </button>
-          )}
-        </div>
+              <MoreHorizontal className="h-3.5 w-3.5" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            {slot.status !== "open" && (
+              <DropdownMenuItem
+                onSelect={() =>
+                  void onCorrect({
+                    type: "player_correction",
+                    action: "override_area_slot",
+                    areaKey: slot.areaKey,
+                    encounterKind: slot.encounterKind,
+                    status: "open",
+                    reason: null,
+                  })
+                }
+              >
+                Reopen Area
+              </DropdownMenuItem>
+            )}
+            {slot.status !== "failed" && (
+              <DropdownMenuItem
+                onSelect={() =>
+                  void onCorrect({
+                    type: "player_correction",
+                    action: "override_area_slot",
+                    areaKey: slot.areaKey,
+                    encounterKind: slot.encounterKind,
+                    status: "failed",
+                    reason: null,
+                  })
+                }
+              >
+                Mark Failed
+              </DropdownMenuItem>
+            )}
+            {slot.status !== "ignored" && (
+              <DropdownMenuItem
+                onSelect={() =>
+                  void onCorrect({
+                    type: "player_correction",
+                    action: "override_area_slot",
+                    areaKey: slot.areaKey,
+                    encounterKind: slot.encounterKind,
+                    status: "ignored",
+                    reason: null,
+                  })
+                }
+              >
+                Ignore Area
+              </DropdownMenuItem>
+            )}
+          </DropdownMenuContent>
+        </DropdownMenu>
       </div>
     </div>
   );
-}
-
-function correctionTargetKey(payload: PlayerCorrectionPayload): string {
-  if (
-    payload.action === "revive_pokemon" ||
-    payload.action === "mark_pokemon_dead" ||
-    payload.action === "classify_pokemon"
-  ) {
-    return `pokemon:${payload.pokemonId}`;
-  }
-  if (payload.action === "override_area_slot") {
-    return `slot:${payload.areaKey}:${payload.encounterKind}`;
-  }
-  return "challenge_started";
-}
-
-export interface TrackerChallengeKilledTotals {
-  readonly attemptCount: number;
-  readonly totalKilledMons: number;
-  readonly totalDirectDeaths: number;
-  readonly totalLinkedLosses: number;
 }
 
 export function TrackerPanel({
   title,
   view,
   linkedStatusByPokemonId,
+  linkedDeathDetails,
   challengeTotals,
   busy,
+  initialTab = "areas",
+  embeddedInLive = false,
   onCorrect,
   onClose,
 }: {
@@ -524,21 +557,27 @@ export function TrackerPanel({
   readonly linkedStatusByPokemonId?:
     | Readonly<Record<string, SoulLinkPokemonEffectiveStatus>>
     | undefined;
+  readonly linkedDeathDetails?: Readonly<Record<string, SoulLinkLinkedDeathDetail>> | undefined;
   readonly challengeTotals?: TrackerChallengeKilledTotals | null | undefined;
   readonly busy: boolean;
+  readonly initialTab?: TrackerTab;
+  readonly embeddedInLive?: boolean;
   readonly onCorrect: (payload: PlayerCorrectionPayload) => Promise<void>;
-  readonly onClose?: (() => void) | undefined;
+  readonly onClose?: () => void;
 }) {
-  const [tab, setTab] = useState<TrackerTab>("roster");
+  const [tab, setTab] = useState<TrackerTab>(initialTab);
   const [pendingTargets, setPendingTargets] = useState<ReadonlySet<string>>(() => new Set());
 
-  const runCorrection = async (payload: PlayerCorrectionPayload): Promise<void> => {
-    const key = correctionTargetKey(payload);
-    setPendingTargets((prev) => {
-      const next = new Set(prev);
-      next.add(key);
-      return next;
-    });
+  const runCorrection = async (payload: PlayerCorrectionPayload) => {
+    const key =
+      payload.action === "override_area_slot"
+        ? `slot:${payload.areaKey}:${payload.encounterKind}`
+        : payload.action === "set_challenge_started" ||
+            payload.action === "set_rules" ||
+            payload.action === "set_e4_items_used"
+          ? "challenge"
+          : `pokemon:${payload.pokemonId}`;
+    setPendingTargets((prev) => new Set(prev).add(key));
     try {
       await onCorrect(payload);
     } finally {
@@ -550,190 +589,109 @@ export function TrackerPanel({
     }
   };
 
-  const pokemonById = new Map(view.pokemon.map((m) => [m.pokemonId, m]));
-  const isLinkRetired = (mon: TrackedPokemonView): boolean => {
-    const linked = linkedStatusByPokemonId?.[mon.pokemonId];
-    return linked === "linked_dead" || linked === "link_broken";
+  const isTargetDisabled = (key: string) => busy || pendingTargets.has(key);
+
+  const pokemonById = new Map(view.pokemon.map((p) => [p.pokemonId, p]));
+  const unresolvedMons = view.pokemon.filter((m) => m.unresolved && m.status !== "ignored");
+  const isEffectivelyDead = (mon: TrackedPokemonView) => {
+    if (mon.status === "dead") return true;
+    const eff = linkedStatusByPokemonId?.[mon.pokemonId];
+    return eff === "linked_dead" || eff === "link_broken";
   };
-  const aliveMons = view.pokemon.filter((m) => m.status === "alive" && !isLinkRetired(m));
-  const deadMons = view.pokemon.filter(
-    (m) => m.status === "dead" || (m.status === "alive" && isLinkRetired(m)),
+  const resolvedAliveMons = view.pokemon.filter(
+    (m) => m.status === "alive" && !m.unresolved && !isEffectivelyDead(m),
   );
+  const resolvedDeadMons = view.pokemon.filter((m) => !m.unresolved && isEffectivelyDead(m));
   const ignoredMons = view.pokemon.filter((m) => m.status === "ignored");
-  const unresolvedMons = view.pokemon.filter((m) => m.status !== "ignored" && m.unresolved);
-
-  // Render each editable Pokémon once: unresolved mons live in the Needs Classification queue above.
-  const resolvedAliveMons = aliveMons.filter((m) => !m.unresolved);
-  const resolvedDeadMons = deadMons.filter((m) => !m.unresolved);
-
-  const partyMons = resolvedAliveMons
-    .filter((m) => m.location === "party")
-    .toSorted((a, b) => (a.partySlot ?? 99) - (b.partySlot ?? 99));
+  const partyMons = resolvedAliveMons.filter((m) => m.location === "party");
   const boxedMons = resolvedAliveMons.filter((m) => m.location === "boxed");
   const otherAliveMons = resolvedAliveMons.filter(
     (m) => m.location !== "party" && m.location !== "boxed",
   );
 
-  const caughtSlots = view.areaSlots.filter((s) => s.status === "caught").length;
-  const failedSlots = view.areaSlots.filter((s) => s.status === "failed").length;
-  const openSlots = view.areaSlots.filter((s) => s.status === "open").length;
-
-  const directDeadCount = view.pokemon.filter((m) => m.status === "dead").length;
-  const linkedDeadCount = view.pokemon.filter((m) => {
-    if (m.status !== "alive") return false;
-    const linked = linkedStatusByPokemonId?.[m.pokemonId];
-    return linked === "linked_dead" || linked === "linked_dead_grace";
-  }).length;
-  const currentRunKilled = directDeadCount + linkedDeadCount;
-
-  const isTargetDisabled = (key: string) => busy || pendingTargets.has(key);
-
   return (
-    <section className="rounded-xl border border-slate-800 bg-slate-900/70 p-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <div className="flex flex-wrap items-center gap-2">
-            <h2 className="text-sm font-semibold uppercase tracking-wider text-slate-200">
-              {title}
-            </h2>
-            <span
-              className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${
-                view.challengeStarted
-                  ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
-                  : "border-amber-500/40 bg-amber-500/15 text-amber-200"
-              }`}
-            >
-              {view.challengeStarted ? "Nuzlocke Rules Active" : "Pre-Challenge (No Poké Balls)"}
-            </span>
+    <section
+      className={cn("mx-auto flex w-full max-w-4xl flex-col gap-3 p-4", !embeddedInLive && "bg-bg")}
+    >
+      {!embeddedInLive && (
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5">
+            <h2 className="text-[15px] font-semibold text-fg">{title}</h2>
+            {!view.challengeStarted && (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={isTargetDisabled("challenge")}
+                onClick={() =>
+                  void runCorrection({
+                    type: "player_correction",
+                    action: "set_challenge_started",
+                    started: true,
+                  })
+                }
+              >
+                Start Challenge
+              </Button>
+            )}
           </div>
-          <p className="mt-1 text-xs text-slate-400">
-            {view.challengeStarted
-              ? view.challengeStartTrigger === "manual"
-                ? "Rules enabled manually. Routine events auto-record; adjust any entry inline."
-                : "Rules activated on receiving Poké Balls. Routine events auto-record; adjust any entry inline."
-              : "Faints and missed wild encounters are logged as facts without penalizing until you receive Poké Balls."}
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            disabled={isTargetDisabled("challenge_started")}
-            onClick={() =>
-              void runCorrection({
-                type: "player_correction",
-                action: "set_challenge_started",
-                started: !view.challengeStarted,
-              }).catch(() => undefined)
-            }
-            className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-40"
-          >
-            {view.challengeStarted ? "Pause Rules" : "Start Rules Now"}
-          </button>
           {onClose && (
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-400 hover:text-white"
-            >
+            <Button size="sm" variant="ghost" onClick={onClose}>
               Close
-            </button>
+            </Button>
           )}
-        </div>
-      </div>
-
-      <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-slate-300">
-        {view.badgesReached !== null && (
-          <span className="rounded bg-slate-950/70 px-2.5 py-1">
-            Badges: <strong className="font-mono text-slate-100">{view.badgesReached}/8</strong>
-          </span>
-        )}
-        <span className="rounded bg-slate-950/70 px-2.5 py-1">
-          Alive: <strong className="text-emerald-300">{aliveMons.length}</strong>
-        </span>
-        <span className="rounded border border-rose-500/30 bg-rose-950/25 px-2.5 py-1 text-rose-100">
-          Killed (Run): <strong className="font-mono text-rose-200">{currentRunKilled}</strong>
-          {linkedDeadCount > 0 && (
-            <span className="ml-1 text-[11px] text-rose-300/85">
-              ({directDeadCount} direct, {linkedDeadCount} partner)
-            </span>
-          )}
-        </span>
-        {challengeTotals &&
-          (challengeTotals.attemptCount > 1 || challengeTotals.totalKilledMons > 0) && (
-            <span
-              title={`Total killed across all ${challengeTotals.attemptCount} attempt${challengeTotals.attemptCount === 1 ? "" : "s"} (${challengeTotals.totalDirectDeaths} direct, ${challengeTotals.totalLinkedLosses} partner-linked)`}
-              className="rounded bg-slate-950/50 px-2 py-1 text-[11px] text-slate-500"
-            >
-              All runs ({challengeTotals.attemptCount}):{" "}
-              <span className="font-mono text-slate-400">{challengeTotals.totalKilledMons}</span>
-            </span>
-          )}
-        <span className="rounded bg-slate-950/70 px-2.5 py-1">
-          Areas: <strong className="text-emerald-300">{caughtSlots}</strong> caught ·{" "}
-          <strong className="text-rose-300">{failedSlots}</strong> failed ·{" "}
-          <strong className="text-sky-300">{openSlots}</strong> open
-        </span>
-        <span className="rounded bg-slate-950/70 px-2.5 py-1">
-          Excluded Families:{" "}
-          <strong className="text-slate-100">{view.excludedFamilyRootIds.length}</strong>
-        </span>
-        {unresolvedMons.length > 0 && (
-          <span className="rounded border border-amber-500/35 bg-amber-950/30 px-2.5 py-1 text-amber-200">
-            Unresolved: <strong>{unresolvedMons.length}</strong>
-          </span>
-        )}
-      </div>
-
-      <div className="mt-2 flex flex-wrap items-center gap-1 border-b border-slate-800 pb-1">
-        {(
-          [
-            { id: "roster", label: `Roster (${resolvedAliveMons.length})` },
-            { id: "areas", label: `Area Encounters (${view.areaSlots.length})` },
-            { id: "graveyard", label: `Graveyard (${resolvedDeadMons.length})` },
-          ] as const
-        ).map((item) => (
-          <button
-            key={item.id}
-            type="button"
-            aria-pressed={tab === item.id}
-            onClick={() => setTab(item.id)}
-            className={`rounded-md px-2.5 py-1 text-xs font-medium transition ${
-              tab === item.id
-                ? "bg-slate-800 text-white"
-                : "text-slate-400 hover:bg-slate-800/50 hover:text-slate-200"
-            }`}
-          >
-            {item.label}
-          </button>
-        ))}
-      </div>
-
-      {view.warnings.length > 0 && (
-        <div className="mt-2 flex flex-col gap-1 rounded-lg border border-amber-500/35 bg-amber-950/25 px-3 py-1.5 text-xs text-amber-200">
-          {view.warnings.map((w) => (
-            <div key={`${w.code}-${w.pokemonId ?? w.slotKey ?? w.message}`}>⚠ {w.message}</div>
-          ))}
         </div>
       )}
 
-      {unresolvedMons.length > 0 && (
-        <div className="mt-2 rounded-lg border border-amber-500/35 bg-amber-950/20 p-2">
-          <div className="mb-2 flex items-center justify-between">
-            <h3 className="text-xs font-semibold uppercase tracking-wider text-amber-200">
-              Needs Classification ({unresolvedMons.length})
-            </h3>
-            <span className="text-[11px] text-amber-300/80">
-              Classify when convenient; gameplay is never blocked
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1">
+          {(
+            [
+              { id: "areas", label: "Routes", count: view.areaSlots.length },
+              { id: "roster", label: "Roster", count: resolvedAliveMons.length },
+              { id: "graveyard", label: "Graveyard", count: resolvedDeadMons.length },
+            ] as const
+          ).map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              aria-pressed={tab === item.id}
+              onClick={() => setTab(item.id)}
+              className={cn(
+                "cursor-pointer rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
+                tab === item.id
+                  ? "bg-surface-3 text-fg"
+                  : "text-fg-muted hover:bg-surface-2 hover:text-fg",
+              )}
+            >
+              {item.label}{" "}
+              <span className="font-mono text-[11px] text-fg-subtle">{item.count}</span>
+            </button>
+          ))}
+        </div>
+
+        <div className="flex items-center gap-3 text-xs text-fg-subtle">
+          <span className="font-mono tabular-nums">{view.excludedFamilyRootIds.length} dupes</span>
+          {challengeTotals && challengeTotals.totalKilledMons > 0 && (
+            <span className="font-mono text-danger-fg/85 tabular-nums">
+              {challengeTotals.totalKilledMons} killed total
             </span>
+          )}
+        </div>
+      </div>
+
+      {unresolvedMons.length > 0 && (
+        <div className="space-y-1.5 rounded-lg border border-warn-border bg-warn-surface/20 p-3">
+          <div className="text-xs font-semibold uppercase tracking-wider text-warn-fg">
+            Needs Classification ({unresolvedMons.length})
           </div>
-          <div className="flex flex-col gap-2">
+          <div className="space-y-1.5">
             {unresolvedMons.map((mon) => (
-              <PokemonRow
+              <CompactPokemonRow
                 key={mon.pokemonId}
                 mon={mon}
                 availableAreas={view.availableAreas}
                 linkedStatus={linkedStatusByPokemonId?.[mon.pokemonId]}
+                linkedDeathDetail={linkedDeathDetails?.[mon.pokemonId]}
                 disabled={isTargetDisabled(`pokemon:${mon.pokemonId}`)}
                 onCorrect={runCorrection}
               />
@@ -742,79 +700,107 @@ export function TrackerPanel({
         </div>
       )}
 
+      {tab === "areas" && (
+        <div>
+          {view.areaSlots.length === 0 ? (
+            <div className="rounded-lg border border-border bg-surface/50 px-4 py-8 text-center text-[13px] text-fg-subtle">
+              No route encounters recorded yet.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
+              {view.areaSlots.map((slot) => (
+                <TidyAreaCell
+                  key={slot.slotKey}
+                  slot={slot}
+                  pokemonById={pokemonById}
+                  disabled={isTargetDisabled(`slot:${slot.areaKey}:${slot.encounterKind}`)}
+                  onCorrect={runCorrection}
+                />
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
       {tab === "roster" && (
-        <div className="mt-2 flex flex-col gap-3">
+        <div className="space-y-4">
           {resolvedAliveMons.length === 0 && ignoredMons.length === 0 ? (
-            <p className="text-xs text-slate-500">
-              {unresolvedMons.length > 0
-                ? "All tracked alive Pokémon are awaiting classification above."
-                : "No tracked Pokémon yet. Launch your attempt in BizHawk to start recording."}
-            </p>
+            <div className="rounded-lg border border-border bg-surface/50 px-4 py-8 text-center text-[13px] text-fg-subtle">
+              No alive Pokémon recorded yet.
+            </div>
           ) : (
             <>
               {partyMons.length > 0 && (
-                <div className="flex flex-col gap-2">
-                  <h3 className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                    Active Party ({partyMons.length})
-                  </h3>
-                  {partyMons.map((mon) => (
-                    <PokemonRow
-                      key={mon.pokemonId}
-                      mon={mon}
-                      availableAreas={view.availableAreas}
-                      linkedStatus={linkedStatusByPokemonId?.[mon.pokemonId]}
-                      disabled={isTargetDisabled(`pokemon:${mon.pokemonId}`)}
-                      onCorrect={runCorrection}
-                    />
-                  ))}
+                <div className="space-y-1.5">
+                  <div className="text-xs font-semibold uppercase tracking-wider text-fg-subtle">
+                    Party ({partyMons.length})
+                  </div>
+                  <div className="space-y-1.5">
+                    {partyMons.map((mon) => (
+                      <CompactPokemonRow
+                        key={mon.pokemonId}
+                        mon={mon}
+                        availableAreas={view.availableAreas}
+                        linkedStatus={linkedStatusByPokemonId?.[mon.pokemonId]}
+                        linkedDeathDetail={linkedDeathDetails?.[mon.pokemonId]}
+                        disabled={isTargetDisabled(`pokemon:${mon.pokemonId}`)}
+                        onCorrect={runCorrection}
+                      />
+                    ))}
+                  </div>
                 </div>
               )}
 
               {boxedMons.length > 0 && (
-                <div className="flex flex-col gap-2">
-                  <h3 className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                    PC Boxed ({boxedMons.length})
-                  </h3>
-                  {boxedMons.map((mon) => (
-                    <PokemonRow
-                      key={mon.pokemonId}
-                      mon={mon}
-                      availableAreas={view.availableAreas}
-                      linkedStatus={linkedStatusByPokemonId?.[mon.pokemonId]}
-                      disabled={isTargetDisabled(`pokemon:${mon.pokemonId}`)}
-                      onCorrect={runCorrection}
-                    />
-                  ))}
+                <div className="space-y-1.5">
+                  <div className="text-xs font-semibold uppercase tracking-wider text-fg-subtle">
+                    Box ({boxedMons.length})
+                  </div>
+                  <div className="space-y-1.5">
+                    {boxedMons.map((mon) => (
+                      <CompactPokemonRow
+                        key={mon.pokemonId}
+                        mon={mon}
+                        availableAreas={view.availableAreas}
+                        linkedStatus={linkedStatusByPokemonId?.[mon.pokemonId]}
+                        linkedDeathDetail={linkedDeathDetails?.[mon.pokemonId]}
+                        disabled={isTargetDisabled(`pokemon:${mon.pokemonId}`)}
+                        onCorrect={runCorrection}
+                      />
+                    ))}
+                  </div>
                 </div>
               )}
 
               {otherAliveMons.length > 0 && (
-                <div className="flex flex-col gap-2">
-                  <h3 className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                    {partyMons.length > 0 || boxedMons.length > 0 ? "Other Tracked" : "Tracked"} (
-                    {otherAliveMons.length})
-                  </h3>
-                  {otherAliveMons.map((mon) => (
-                    <PokemonRow
-                      key={mon.pokemonId}
-                      mon={mon}
-                      availableAreas={view.availableAreas}
-                      linkedStatus={linkedStatusByPokemonId?.[mon.pokemonId]}
-                      disabled={isTargetDisabled(`pokemon:${mon.pokemonId}`)}
-                      onCorrect={runCorrection}
-                    />
-                  ))}
+                <div className="space-y-1.5">
+                  <div className="text-xs font-semibold uppercase tracking-wider text-fg-subtle">
+                    Other ({otherAliveMons.length})
+                  </div>
+                  <div className="space-y-1.5">
+                    {otherAliveMons.map((mon) => (
+                      <CompactPokemonRow
+                        key={mon.pokemonId}
+                        mon={mon}
+                        availableAreas={view.availableAreas}
+                        linkedStatus={linkedStatusByPokemonId?.[mon.pokemonId]}
+                        linkedDeathDetail={linkedDeathDetails?.[mon.pokemonId]}
+                        disabled={isTargetDisabled(`pokemon:${mon.pokemonId}`)}
+                        onCorrect={runCorrection}
+                      />
+                    ))}
+                  </div>
                 </div>
               )}
 
               {ignoredMons.length > 0 && (
-                <details className="rounded-lg border border-slate-800/80 bg-slate-950/30 p-3">
-                  <summary className="cursor-pointer select-none text-xs font-medium text-slate-400">
-                    Ignored Pokémon ({ignoredMons.length})
+                <details className="rounded-lg border border-border bg-surface/40 p-3">
+                  <summary className="cursor-pointer text-xs font-medium text-fg-subtle select-none hover:text-fg">
+                    Ignored ({ignoredMons.length})
                   </summary>
-                  <div className="mt-2 flex flex-col gap-2">
+                  <div className="mt-2 space-y-1.5">
                     {ignoredMons.map((mon) => (
-                      <PokemonRow
+                      <CompactPokemonRow
                         key={mon.pokemonId}
                         mon={mon}
                         availableAreas={view.availableAreas}
@@ -830,55 +816,22 @@ export function TrackerPanel({
         </div>
       )}
 
-      {tab === "areas" && (
-        <div className="mt-3 flex flex-col gap-2">
-          {view.currentAreaName && (
-            <div className="rounded-md border border-slate-800 bg-slate-950/50 px-3 py-1.5 text-xs text-slate-300">
-              Current location: <strong className="text-white">{view.currentAreaName}</strong>
-              {view.currentAreaKey &&
-                !view.areaSlots.some(
-                  (s) => s.areaKey === view.currentAreaKey && s.encounterKind === "wild",
-                ) && (
-                  <span className="ml-2 text-sky-300">• No recorded wild encounter here yet</span>
-                )}
-            </div>
-          )}
-
-          {view.areaSlots.length === 0 ? (
-            <p className="text-xs text-slate-500">
-              No area encounters recorded yet. Areas appear here automatically as you encounter or
-              catch Pokémon.
-            </p>
-          ) : (
-            view.areaSlots.map((slot) => (
-              <AreaSlotRow
-                key={slot.slotKey}
-                slot={slot}
-                pokemonById={pokemonById}
-                disabled={isTargetDisabled(`slot:${slot.areaKey}:${slot.encounterKind}`)}
-                onCorrect={runCorrection}
-              />
-            ))
-          )}
-        </div>
-      )}
-
       {tab === "graveyard" && (
-        <div className="mt-3 flex flex-col gap-3">
+        <div className="space-y-3">
           {resolvedDeadMons.length === 0 ? (
-            <p className="text-xs text-slate-500">
-              {deadMons.length > 0
-                ? "Unclassified fainted Pokémon are shown in Needs Classification above."
-                : "No deaths recorded in this attempt."}
-            </p>
+            <div className="rounded-lg border border-border bg-surface/50 px-4 py-8 text-center text-[13px] text-fg-subtle">
+              No deaths recorded in this run.
+            </div>
           ) : (
-            <div className="flex flex-col gap-2">
+            <div className="space-y-1.5">
               {resolvedDeadMons.map((mon) => (
-                <PokemonRow
+                <CompactPokemonRow
                   key={mon.pokemonId}
                   mon={mon}
                   availableAreas={view.availableAreas}
                   linkedStatus={linkedStatusByPokemonId?.[mon.pokemonId]}
+                  linkedDeathDetail={linkedDeathDetails?.[mon.pokemonId]}
+                  graveyardMode
                   disabled={isTargetDisabled(`pokemon:${mon.pokemonId}`)}
                   onCorrect={runCorrection}
                 />
@@ -887,28 +840,19 @@ export function TrackerPanel({
           )}
 
           {view.wipes.length > 0 && (
-            <div className="rounded-lg border border-slate-800 bg-slate-950/50 p-3 text-xs">
-              <h3 className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                Detected Party Wipes ({view.wipes.length})
-              </h3>
-              <div className="mt-2 flex flex-col gap-1.5">
+            <div className="rounded-lg border border-border bg-surface/60 p-3 text-xs">
+              <div className="mb-1.5 font-semibold uppercase tracking-wider text-fg-subtle">
+                Party Wipes ({view.wipes.length})
+              </div>
+              <div className="space-y-1">
                 {view.wipes.map((wipe) => (
-                  <div
-                    key={wipe.eventId}
-                    className="flex flex-wrap items-center justify-between gap-2 text-[11px]"
-                  >
-                    <span className={wipe.enforced ? "text-rose-300" : "text-slate-400"}>
+                  <div key={wipe.eventId} className="flex items-center justify-between">
+                    <span className={wipe.enforced ? "text-danger-fg" : "text-fg-muted"}>
                       {wipe.areaName ?? "Unknown location"} ({wipe.faintedPokemonIds.length}{" "}
                       fainted)
                     </span>
-                    <span
-                      className={`rounded px-1.5 py-0.5 text-[10px] ${
-                        wipe.enforced
-                          ? "bg-rose-500/15 text-rose-300"
-                          : "bg-slate-800 text-slate-400"
-                      }`}
-                    >
-                      {wipe.enforced ? "Enforced" : "Pre-Challenge"}
+                    <span className="text-fg-subtle">
+                      {wipe.enforced ? "Enforced" : "Pre-challenge"}
                     </span>
                   </div>
                 ))}

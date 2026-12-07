@@ -1,1 +1,189 @@
 @import "tailwindcss";
+
+:root,
+.dark {
+  color-scheme: dark;
+  --bg: #111214;
+  --surface: #17191c;
+  --surface-2: #1e2025;
+  --surface-3: #272a30;
+  --border: #2a2d35;
+  --border-strong: #3b404b;
+
+  --fg: #edeff3;
+  --fg-muted: #989ea9;
+  --fg-subtle: #666c78;
+
+  --primary: #e6e9ef;
+  --primary-fg: #111214;
+
+  --ok: #46b873;
+  --ok-fg: #bcebd0;
+  --ok-surface: #15251c;
+  --ok-border: #264d36;
+
+  --warn: #e0a33b;
+  --warn-fg: #f5d89e;
+  --warn-surface: #272014;
+  --warn-border: #55421f;
+
+  --danger: #e45668;
+  --danger-fg: #f7c2c9;
+  --danger-surface: #2a161a;
+  --danger-border: #5c2831;
+
+  --info: #5d9ee8;
+  --info-fg: #c2dcf7;
+  --info-surface: #141f2d;
+  --info-border: #284669;
+
+  --shiny: #e6b84c;
+  --shiny-fg: #fae3a7;
+  --shiny-surface: #272112;
+  --shiny-border: #59471b;
+}
+
+.light {
+  color-scheme: light;
+  --bg: #f3f4f6;
+  --surface: #ffffff;
+  --surface-2: #f7f8fa;
+  --surface-3: #eceef2;
+  --border: #dcdfe6;
+  --border-strong: #c2c7d1;
+
+  --fg: #16181d;
+  --fg-muted: #555b66;
+  --fg-subtle: #7c8391;
+
+  --primary: #1a1d24;
+  --primary-fg: #f8f9fb;
+
+  --ok: #1f8a4c;
+  --ok-fg: #145c32;
+  --ok-surface: #eaf7ef;
+  --ok-border: #b3e0c5;
+
+  --warn: #b57614;
+  --warn-fg: #7a4d09;
+  --warn-surface: #fdf5e7;
+  --warn-border: #edd09d;
+
+  --danger: #c83347;
+  --danger-fg: #8c1e2d;
+  --danger-surface: #fdecef;
+  --danger-border: #f0b5be;
+
+  --info: #286ec2;
+  --info-fg: #1a4d8c;
+  --info-surface: #ebf3fc;
+  --info-border: #b5d1f2;
+
+  --shiny: #a67812;
+  --shiny-fg: #735108;
+  --shiny-surface: #fcf6e6;
+  --shiny-border: #ead39c;
+}
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-surface-3: var(--surface-3);
+  --color-border: var(--border);
+  --color-border-strong: var(--border-strong);
+
+  --color-fg: var(--fg);
+  --color-fg-muted: var(--fg-muted);
+  --color-fg-subtle: var(--fg-subtle);
+
+  --color-primary: var(--primary);
+  --color-primary-fg: var(--primary-fg);
+
+  --color-ok: var(--ok);
+  --color-ok-fg: var(--ok-fg);
+  --color-ok-surface: var(--ok-surface);
+  --color-ok-border: var(--ok-border);
+
+  --color-warn: var(--warn);
+  --color-warn-fg: var(--warn-fg);
+  --color-warn-surface: var(--warn-surface);
+  --color-warn-border: var(--warn-border);
+
+  --color-danger: var(--danger);
+  --color-danger-fg: var(--danger-fg);
+  --color-danger-surface: var(--danger-surface);
+  --color-danger-border: var(--danger-border);
+
+  --color-info: var(--info);
+  --color-info-fg: var(--info-fg);
+  --color-info-surface: var(--info-surface);
+  --color-info-border: var(--info-border);
+
+  --color-shiny: var(--shiny);
+  --color-shiny-fg: var(--shiny-fg);
+  --color-shiny-surface: var(--shiny-surface);
+  --color-shiny-border: var(--shiny-border);
+
+  --font-sans: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  * {
+    border-color: var(--border);
+  }
+
+  body {
+    background-color: var(--bg);
+    color: var(--fg);
+    font-family: var(--font-sans);
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  }
+
+  ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: var(--bg);
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: var(--surface-3);
+    border-radius: 4px;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background: var(--border-strong);
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes next-badge-breathe {
+  0%,
+  100% {
+    background-color: color-mix(in srgb, var(--info) 16%, var(--surface-2));
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--info) 52%, transparent);
+  }
+  50% {
+    background-color: color-mix(in srgb, var(--info) 30%, var(--surface-2));
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--info) 85%, transparent);
+  }
+}
+
+.next-badge-highlight {
+  animation: next-badge-breathe 3.6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .next-badge-highlight {
+    animation: none;
+    background-color: color-mix(in srgb, var(--info) 22%, var(--surface-2));
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--info) 70%, transparent);
+  }
+}
