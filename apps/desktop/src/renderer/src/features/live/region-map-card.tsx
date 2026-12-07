@@ -369,7 +369,7 @@ export const RegionMapCard = memo(function RegionMapCard({
         <div className="rounded-lg border border-border bg-surface/60 p-2">
           <div
             className="relative mx-auto w-full"
-            style={{ maxWidth: projected.subMap.maxWidthPx ?? 576 }}
+            style={{ maxWidth: projected.subMap.maxWidthPx ?? 448 }}
           >
             <div className="overflow-hidden rounded-md border border-border-strong/70 bg-bg shadow-sm">
               <RegionMapCanvas

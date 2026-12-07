@@ -60,7 +60,7 @@ export const SINNOH_REGION_MAP: RegionMapSpec = {
       imageHeight: 192,
       viewBox: SINNOH_VIEW_BOX,
       cellSize: 7,
-      maxWidthPx: 540,
+      maxWidthPx: 432,
       nodes: [
         // Cities & towns (with indoor location aliases)
         node(1, "Twinleaf Town", "city", false, [[46, 155]]),
