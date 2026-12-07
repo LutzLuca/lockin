@@ -86,12 +86,17 @@ const POCKET_DEFAULT_SPRITE: Readonly<Record<BagPocketId, string | null>> = {
 };
 
 export function resolveItemSpriteSlug({
+  spriteSlug,
   pocket,
   name = "",
 }: {
+  readonly spriteSlug?: string | null | undefined;
   readonly pocket?: BagPocketId | null | undefined;
   readonly name?: string | undefined;
 }): string | null {
+  if (spriteSlug && spriteSlug.trim().length > 0) {
+    return spriteSlug.trim();
+  }
   const trimmed = name.trim();
   if (trimmed.length > 0) {
     for (const [pattern, slug] of ITEM_SPRITE_RULES) {
@@ -179,22 +184,32 @@ function ItemFallbackGlyph({
 }
 
 export function ItemGlyph({
+  spriteSlug,
   pocket,
   name = "",
-  size = 16,
+  size = 24,
   className,
 }: {
+  readonly spriteSlug?: string | null | undefined;
   readonly pocket?: BagPocketId | null | undefined;
   readonly name?: string | undefined;
   readonly size?: number | undefined;
   readonly className?: string | undefined;
 }) {
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
-  const slug = resolveItemSpriteSlug({ pocket, name });
+  const slug = resolveItemSpriteSlug({ spriteSlug, pocket, name });
   const src = slug ? buildItemSpriteUrl(slug) : null;
 
   if (!src || failedSrc === src) {
-    return <ItemFallbackGlyph pocket={pocket} name={name} size={size} className={className} />;
+    const fallbackSize = Math.min(size, 16);
+    return (
+      <span
+        style={{ width: size, height: size }}
+        className="inline-flex shrink-0 items-center justify-center"
+      >
+        <ItemFallbackGlyph pocket={pocket} name={name} size={fallbackSize} className={className} />
+      </span>
+    );
   }
 
   return (
@@ -209,7 +224,7 @@ export function ItemGlyph({
       draggable={false}
       onError={() => setFailedSrc(src)}
       style={{ width: size, height: size }}
-      className={cn("shrink-0 object-contain [image-rendering:pixelated] select-none", className)}
+      className={cn("shrink-0 object-contain select-none", className)}
     />
   );
 }

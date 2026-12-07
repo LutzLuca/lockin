@@ -454,7 +454,7 @@ function evaluatePartyLinkMismatches(params: {
       warnings.push({
         code: "party_link_mismatch",
         groupId: group.groupId,
-        message: `${group.label}: ${inPartyText} in party — ${missingText} not in party.`,
+        message: `${group.label}: ${inPartyText} in party, ${missingText} not in party.`,
       });
       const perMonReason = `${group.label}: ${missingText} not in party`;
       for (const s of inPartySlots) {
@@ -1542,14 +1542,14 @@ export function projectSoulLinkWithLive(
             if (allInGrace) {
               warnings.push({
                 code: "linked_dead_grace",
-                message: `${mon.displayName}'s link partner (${primaryCause.sourcePokemonName} • ${primaryCause.sourceMemberName}) fainted — finish this battle, then box ${mon.displayName}.`,
+                message: `${mon.displayName}'s link partner (${primaryCause.sourcePokemonName} · ${primaryCause.sourceMemberName}) fainted: finish this battle, then box ${mon.displayName}.`,
                 pokemonId: mon.pokemonId,
                 groupId: primaryCause.groupId,
               });
             } else {
               warnings.push({
                 code: "linked_dead_in_party",
-                message: `${mon.displayName}'s link partner (${primaryCause.sourcePokemonName} • ${primaryCause.sourceMemberName}) fainted — box ${mon.displayName} when safe.`,
+                message: `${mon.displayName}'s link partner (${primaryCause.sourcePokemonName} · ${primaryCause.sourceMemberName}) fainted: box ${mon.displayName} when safe.`,
                 pokemonId: mon.pokemonId,
                 groupId: primaryCause.groupId,
               });
@@ -1737,7 +1737,7 @@ export function projectSoulLinkWithLive(
           if (localMon?.location === "party") {
             warnings.push({
               code: "broken_slot_conflict",
-              message: `${group.label}: ${brokenReason ?? "Link broken"} — ${slot.displayNameMon ?? "your Pokémon"} has no linked partner; box ${slot.displayNameMon ?? "it"} when safe.`,
+              message: `${group.label}: ${brokenReason ?? "Link broken"}: ${slot.displayNameMon ?? "your Pokémon"} has no linked partner; box ${slot.displayNameMon ?? "it"} when safe.`,
               pokemonId: slot.pokemonId,
               groupId: group.groupId,
             });
@@ -1940,7 +1940,7 @@ export function projectSoulLinkWithLive(
         if (!group || (group.status !== "linked" && group.status !== "waiting_partner")) continue;
         warnings.push({
           code: "level_cap_link_warning",
-          message: `${group.label}: ${pMon.displayName} (${member.displayName}, Lv ${pMon.level}) exceeds the level cap — this link cannot be used in battle until the cap increases.`,
+          message: `${group.label}: ${pMon.displayName} (${member.displayName}, Lv ${pMon.level}) exceeds the level cap; this link cannot be used in battle until the cap increases.`,
           pokemonId: tracked.pokemonId,
           groupId: group.groupId,
         });
@@ -2004,7 +2004,7 @@ export function projectSoulLinkWithLive(
         const names = legis.map((p) => p.displayName).join(", ");
         warnings.push({
           code: "legendary_limit_exceeded",
-          message: `${member.displayName} has ${legis.length} Legendary/Mythical Pokémon in party (${names}) — limit is ${maxLegi}.`,
+          message: `${member.displayName} has ${legis.length} Legendary/Mythical Pokémon in party (${names}); limit is ${maxLegi}.`,
         });
       }
     }

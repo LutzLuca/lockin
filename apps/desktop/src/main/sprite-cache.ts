@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { ALLOWED_ITEM_SPRITES } from "./item-sprites.ts";
 
 export const LOCKIN_SPRITE_SCHEME = "lockin-sprite";
 
@@ -19,58 +20,6 @@ const ALLOWED_TRAINER_SPRITES = new Set<string>([
   "flint",
   "lucian",
   "cynthia-gen4",
-]);
-
-const ALLOWED_ITEM_SPRITES = new Set<string>([
-  "poke-ball",
-  "great-ball",
-  "ultra-ball",
-  "master-ball",
-  "safari-ball",
-  "net-ball",
-  "dive-ball",
-  "nest-ball",
-  "repeat-ball",
-  "timer-ball",
-  "luxury-ball",
-  "premier-ball",
-  "dusk-ball",
-  "heal-ball",
-  "quick-ball",
-  "cherish-ball",
-  "tm-normal",
-  "hm-normal",
-  "rare-candy",
-  "repel",
-  "super-repel",
-  "max-repel",
-  "potion",
-  "super-potion",
-  "hyper-potion",
-  "max-potion",
-  "full-restore",
-  "full-heal",
-  "antidote",
-  "burn-heal",
-  "ice-heal",
-  "awakening",
-  "paralyze-heal",
-  "revive",
-  "max-revive",
-  "ether",
-  "max-ether",
-  "elixir",
-  "max-elixir",
-  "x-attack",
-  "x-defense",
-  "x-speed",
-  "x-sp-atk",
-  "x-sp-def",
-  "x-accuracy",
-  "dire-hit",
-  "guard-spec",
-  "oran-berry",
-  "sitrus-berry",
 ]);
 
 const MAX_SPECIES_ID = 1025;

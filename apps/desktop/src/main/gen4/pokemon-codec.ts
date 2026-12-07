@@ -43,6 +43,7 @@ import {
   gen4Checksum,
   gen4Crypt,
 } from "./decoder.ts";
+import { resolvePlatinumItemSpriteSlug } from "./items.ts";
 import type { PlatinumRomProfile } from "./platinum-profile.ts";
 import { gen4Characters } from "./tables.ts";
 
@@ -477,7 +478,7 @@ export function decodeGen4EditablePartyPokemon(
       const basePp = getMoveBasePp(moveId, profile);
       moves.push({
         moveId,
-        name: moveId > 0 ? profile?.moves[moveId] || `Move #${moveId}` : "—",
+        name: moveId > 0 ? profile?.moves[moveId] || `Move #${moveId}` : "-",
         pp,
         maxPp: moveId > 0 ? calculateMoveMaxPp(basePp, ppUps) : 0,
         ppUps,
@@ -790,7 +791,7 @@ export function buildPlatinumHeldItemCatalog(
   for (let itemId = 1; itemId <= PLATINUM_MAX_ITEM; itemId++) {
     const name = profile?.items[itemId]?.trim();
     if (!name || name === "-" || name === "???") continue;
-    entries.push({ itemId, name });
+    entries.push({ itemId, name, spriteSlug: resolvePlatinumItemSpriteSlug(itemId, profile) });
   }
   return entries;
 }

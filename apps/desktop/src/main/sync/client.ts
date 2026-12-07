@@ -748,7 +748,7 @@ export class SoulLinkRoomConnection {
                   this.#stalledBindings.add(bindingKey);
                   this.#setState(
                     this.#state,
-                    `Missing local event #${expectedSeq} for bound attempt — upload paused for that binding.`,
+                    `Missing local event #${expectedSeq} for bound attempt; upload paused for that binding.`,
                   );
                 }
               });

@@ -6,6 +6,7 @@ import type {
   ItemCatalogEntry,
   QuickItemPreset,
 } from "@lockin/domain";
+import { resolveGen4ItemSpriteSlug } from "../item-sprites.ts";
 import type { SafeRamBytePatch } from "../safe-ram.ts";
 import type { PlatinumRomProfile } from "./platinum-profile.ts";
 
@@ -205,10 +206,21 @@ export function resolvePlatinumItemName(
     const moveId = profile.tmHmMoves[itemId - 328];
     const moveName = moveId !== undefined ? profile.moves[moveId]?.trim() : undefined;
     if (moveName && moveName.length > 0 && moveName !== "-") {
-      return `${baseName} — ${moveName}`;
+      return `${baseName}: ${moveName}`;
     }
   }
   return baseName;
+}
+
+export function resolvePlatinumItemSpriteSlug(
+  itemId: number,
+  profile?: PlatinumRomProfile | null,
+): string | null {
+  const tmMoveId =
+    itemId >= 328 && itemId <= 427 && profile && profile.tmHmMoves.length >= 100
+      ? profile.tmHmMoves[itemId - 328]
+      : undefined;
+  return resolveGen4ItemSpriteSlug(itemId, tmMoveId);
 }
 
 export function getPlatinumItemPocket(itemId: number): BagPocketId | null {
@@ -224,6 +236,7 @@ export function buildPlatinumItemCatalog(
       (itemId) => ({
         itemId,
         name: resolvePlatinumItemName(itemId, profile),
+        spriteSlug: resolvePlatinumItemSpriteSlug(itemId, profile),
         pocket: spec.id,
         maxQuantity: spec.maxQuantity,
       }),
@@ -243,6 +256,7 @@ export function buildPlatinumQuickPresets(
     id: preset.id,
     label: resolvePlatinumItemName(preset.itemId, profile, preset.fallbackLabel),
     itemId: preset.itemId,
+    spriteSlug: resolvePlatinumItemSpriteSlug(preset.itemId, profile),
     pocket: preset.pocket,
     quantity: preset.quantity,
   }));
@@ -295,6 +309,7 @@ export function decodePlatinumBagPockets(
       itemId: slot.itemId,
       quantity: slot.quantity,
       name: resolvePlatinumItemName(slot.itemId, profile),
+      spriteSlug: resolvePlatinumItemSpriteSlug(slot.itemId, profile),
       maxQuantity: spec.maxQuantity,
       editable: EDITABLE_POCKET_BY_ITEM_ID.get(slot.itemId) === spec.id,
     }));

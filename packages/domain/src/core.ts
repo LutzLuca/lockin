@@ -194,6 +194,7 @@ export interface BagSlotItem {
   readonly itemId: number;
   readonly quantity: number;
   readonly name: string;
+  readonly spriteSlug?: string | null;
   readonly maxQuantity: number;
   readonly editable: boolean;
 }
@@ -209,6 +210,7 @@ export interface BagPocketState {
 export interface ItemCatalogEntry {
   readonly itemId: number;
   readonly name: string;
+  readonly spriteSlug?: string | null;
   readonly pocket: BagPocketId;
   readonly maxQuantity: number;
 }
@@ -217,6 +219,7 @@ export interface QuickItemPreset {
   readonly id: string;
   readonly label: string;
   readonly itemId: number;
+  readonly spriteSlug?: string | null;
   readonly pocket: BagPocketId;
   readonly quantity: number;
 }
@@ -371,6 +374,7 @@ export interface PokemonCatalogMove {
 export interface PokemonCatalogItem {
   readonly itemId: number;
   readonly name: string;
+  readonly spriteSlug?: string | null;
 }
 
 export interface PcBoxOccupancySummary {

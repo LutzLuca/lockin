@@ -6,7 +6,7 @@ export const noTypographicDashCopy: LockinLintRule = {
   meta: {
     type: "problem",
     docs: {
-      description: "Disallow em-dash (—) and en-dash (–) characters in renderer UI copy.",
+      description: "Disallow em-dash (U+2014) and en-dash (U+2013) characters in UI copy.",
     },
     schema: [],
   },
@@ -15,7 +15,7 @@ export const noTypographicDashCopy: LockinLintRule = {
       if (typeof text !== "string") return;
       const match = DASH_RE.exec(text);
       if (!match) return;
-      const label = match[0] === "\u2014" ? "em-dash (—)" : "en-dash (–)";
+      const label = match[0].codePointAt(0) === 0x2014 ? "em-dash (U+2014)" : "en-dash (U+2013)";
       context.report({
         node,
         message: `Avoid ${label} in UI copy; use a plain hyphen (-), comma, or colon instead.`,

@@ -27,14 +27,14 @@
     "unicorn/prefer-node-protocol": "error",
     "lockin/no-section-banner-comments": "error",
     "lockin/require-disable-reason": "error",
-    "lockin/no-inline-schema-codec": "error"
+    "lockin/no-inline-schema-codec": "error",
+    "lockin/no-typographic-dash-copy": "error"
   },
   "ignorePatterns": ["tmp/**", "dist/**", "out/**", "node_modules/**", ".wrangler/**"],
   "overrides": [
     {
       "files": ["apps/desktop/src/renderer/src/**/*.ts", "apps/desktop/src/renderer/src/**/*.tsx"],
       "rules": {
-        "lockin/no-typographic-dash-copy": "error",
         "lockin/no-continuous-animations": "error",
         "lockin/no-sync-setstate-in-effect": "error",
         "lockin/no-hookless-use-prefix": "error"

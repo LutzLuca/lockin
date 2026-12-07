@@ -12,11 +12,20 @@ describe("resolveItemSpriteSlug", () => {
     expect(resolveItemSpriteSlug({ pocket: "pokeballs" })).toBe("poke-ball");
   });
 
+  it("prefers explicit canonical spriteSlug over name/pocket heuristics", () => {
+    expect(
+      resolveItemSpriteSlug({ spriteSlug: "leaf-stone", pocket: "items", name: "Blattstein" }),
+    ).toBe("leaf-stone");
+    expect(
+      resolveItemSpriteSlug({ spriteSlug: "tm-ground", pocket: "tms", name: "TM01: ERDBEBEN" }),
+    ).toBe("tm-ground");
+  });
+
   it("resolves TMs, HMs, berries, and common consumables", () => {
-    expect(resolveItemSpriteSlug({ pocket: "tms", name: "TM01 — ERDBEBEN" })).toBe("tm-normal");
-    expect(resolveItemSpriteSlug({ pocket: "tms", name: "VM01 — ZERSCHNEIDER" })).toBe("hm-normal");
+    expect(resolveItemSpriteSlug({ pocket: "tms", name: "TM01: ERDBEBEN" })).toBe("tm-normal");
+    expect(resolveItemSpriteSlug({ pocket: "tms", name: "VM01: ZERSCHNEIDER" })).toBe("hm-normal");
     expect(resolveItemSpriteSlug({ pocket: "hms" })).toBe("hm-normal");
-    expect(resolveItemSpriteSlug({ name: "HM03 — Surf" })).toBe("hm-normal");
+    expect(resolveItemSpriteSlug({ name: "HM03: Surf" })).toBe("hm-normal");
     expect(resolveItemSpriteSlug({ pocket: "items", name: "SONDERBONBON" })).toBe("rare-candy");
     expect(resolveItemSpriteSlug({ pocket: "items", name: "TOP-SCHUTZ" })).toBe("max-repel");
     expect(resolveItemSpriteSlug({ pocket: "medicine", name: "TOP-GENESUNG" })).toBe(

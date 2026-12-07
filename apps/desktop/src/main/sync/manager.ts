@@ -203,8 +203,7 @@ export function evaluateLocalLobbyState(
           readySetupRevision: room.setup.setupRevision,
           readiness: "missing_tools",
           matchedRomLabel: formatRomEntryLabel(matched),
-          missingToolsReason:
-            "Attached .rnqs preset checksum is invalid — ask host to re-attach it",
+          missingToolsReason: "Attached .rnqs preset checksum is invalid; ask host to re-attach it",
         },
         matchedRomPath: matched.filePath,
       };

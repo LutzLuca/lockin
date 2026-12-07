@@ -61,7 +61,14 @@ export const BagEditorDrawer = memo(function BagEditorDrawer({
           label,
           searchText: `${entry.name} ${entry.itemId}`,
           secondary: owned ? `x${owned}` : undefined,
-          icon: <ItemGlyph pocket={entry.pocket} name={entry.name} size={18} />,
+          icon: (
+            <ItemGlyph
+              spriteSlug={entry.spriteSlug}
+              pocket={entry.pocket}
+              name={entry.name}
+              size={24}
+            />
+          ),
         };
       });
   }, [bag, currentQtyByItemId, effectiveActivePocket]);
@@ -136,7 +143,12 @@ export const BagEditorDrawer = memo(function BagEditorDrawer({
                     }
                     className="font-normal"
                   >
-                    <ItemGlyph pocket={preset.pocket} name={preset.label} size={18} />
+                    <ItemGlyph
+                      spriteSlug={preset.spriteSlug}
+                      pocket={preset.pocket}
+                      name={preset.label}
+                      size={24}
+                    />
                     <span>{label}</span>
                     <span className="font-mono text-[11px] text-fg-subtle tabular-nums">
                       {currentQty > 0 ? `${currentQty}->${preset.quantity}` : `x${preset.quantity}`}
@@ -167,7 +179,7 @@ export const BagEditorDrawer = memo(function BagEditorDrawer({
                         : "text-fg-muted hover:bg-surface-2 hover:text-fg",
                     )}
                   >
-                    <ItemGlyph pocket={pocket.id} size={16} />
+                    <ItemGlyph pocket={pocket.id} size={20} />
                     <span>{pocket.label}</span>
                     <span className="font-mono text-[11px] text-fg-subtle tabular-nums">
                       {pocket.items.length}/{pocket.capacity}
@@ -208,7 +220,12 @@ export const BagEditorDrawer = memo(function BagEditorDrawer({
                             className="flex items-center justify-between gap-2 px-3 py-1.5"
                           >
                             <div className="flex min-w-0 items-center gap-2">
-                              <ItemGlyph pocket="hms" name={entry.name} size={20} />
+                              <ItemGlyph
+                                spriteSlug={entry.spriteSlug}
+                                pocket="hms"
+                                name={entry.name}
+                                size={24}
+                              />
                               <span
                                 className={cn(
                                   "truncate font-normal",
@@ -317,9 +334,10 @@ export const BagEditorDrawer = memo(function BagEditorDrawer({
                             >
                               <div className="flex min-w-0 items-center gap-2">
                                 <ItemGlyph
+                                  spriteSlug={item.spriteSlug}
                                   pocket={effectiveActivePocket}
                                   name={item.name}
-                                  size={20}
+                                  size={24}
                                 />
                                 <span className="truncate font-normal text-fg">{label}</span>
                                 {!item.editable && (

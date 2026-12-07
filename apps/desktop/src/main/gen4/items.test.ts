@@ -88,6 +88,7 @@ describe("Platinum Gen IV bag codec & catalog", () => {
         itemId: 50,
         quantity: 12,
         name: "Sonderbonbon",
+        spriteSlug: "rare-candy",
         maxQuantity: 999,
         editable: true,
       },
@@ -98,7 +99,8 @@ describe("Platinum Gen IV bag codec & catalog", () => {
         slotIndex: 0,
         itemId: 328,
         quantity: 1,
-        name: "TM01 — Erdbeben",
+        name: "TM01: Erdbeben",
+        spriteSlug: "tm-ground",
         maxQuantity: 99,
         editable: true,
       },
@@ -109,7 +111,8 @@ describe("Platinum Gen IV bag codec & catalog", () => {
         slotIndex: 1,
         itemId: 420,
         quantity: 1,
-        name: "VM01 — Zerschneider",
+        name: "VM01: Zerschneider",
+        spriteSlug: "hm-normal",
         maxQuantity: 1,
         editable: true,
       },
@@ -215,14 +218,14 @@ describe("Platinum Gen IV bag codec & catalog", () => {
 
     const catalog = buildPlatinumItemCatalog(profile);
     expect(catalog.some((c) => c.itemId === 50 && c.pocket === "medicine")).toBe(true);
-    expect(catalog.some((c) => c.itemId === 328 && c.name === "TM01 — Erdbeben")).toBe(true);
+    expect(catalog.some((c) => c.itemId === 328 && c.name === "TM01: Erdbeben")).toBe(true);
     expect(
       catalog.some(
         (c) =>
           c.itemId === 420 &&
           c.pocket === "hms" &&
           c.maxQuantity === 1 &&
-          c.name === "VM01 — Zerschneider",
+          c.name === "VM01: Zerschneider",
       ),
     ).toBe(true);
     expect(catalog.some((c) => c.itemId === 428)).toBe(false);

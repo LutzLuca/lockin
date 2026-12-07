@@ -1530,7 +1530,7 @@ export function projectAttemptState(
         const names = legendaries.map((p) => p.displayName).join(", ");
         warnings.push({
           code: "legendary_limit_exceeded",
-          message: `${legendaries.length} Legendary/Mythical Pokémon in party (${names}) — limit is ${finalRules.maxLegendariesInParty}.`,
+          message: `${legendaries.length} Legendary/Mythical Pokémon in party (${names}); limit is ${finalRules.maxLegendariesInParty}.`,
         });
       }
     }

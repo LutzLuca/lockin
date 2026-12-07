@@ -107,6 +107,7 @@ describe("FireRed Gen III bag codec & catalog", () => {
         itemId: 68,
         quantity: 12,
         name: "SONDERBONBON",
+        spriteSlug: "rare-candy",
         maxQuantity: 999,
         editable: true,
       },
@@ -115,6 +116,7 @@ describe("FireRed Gen III bag codec & catalog", () => {
         itemId: 121,
         quantity: 1,
         name: "Item 121",
+        spriteSlug: "orange-mail",
         maxQuantity: 999,
         editable: false,
       },
@@ -125,7 +127,8 @@ describe("FireRed Gen III bag codec & catalog", () => {
         slotIndex: 1,
         itemId: 289,
         quantity: 3,
-        name: "TM01 — ERDBEBEN",
+        name: "TM01: ERDBEBEN",
+        spriteSlug: "tm-ground",
         maxQuantity: 999,
         editable: true,
       },
@@ -136,7 +139,8 @@ describe("FireRed Gen III bag codec & catalog", () => {
         slotIndex: 0,
         itemId: 339,
         quantity: 1,
-        name: "VM01 — ZERSCHNEIDER",
+        name: "VM01: ZERSCHNEIDER",
+        spriteSlug: "hm-normal",
         maxQuantity: 1,
         editable: true,
       },
@@ -281,14 +285,14 @@ describe("FireRed Gen III bag codec & catalog", () => {
 
     const catalog = buildFireRedItemCatalog(profile);
     expect(catalog.some((c) => c.itemId === 68 && c.pocket === "items")).toBe(true);
-    expect(catalog.some((c) => c.itemId === 289 && c.name === "TM01 — ERDBEBEN")).toBe(true);
+    expect(catalog.some((c) => c.itemId === 289 && c.name === "TM01: ERDBEBEN")).toBe(true);
     expect(
       catalog.some(
         (c) =>
           c.itemId === 339 &&
           c.pocket === "hms" &&
           c.maxQuantity === 1 &&
-          c.name === "VM01 — ZERSCHNEIDER",
+          c.name === "VM01: ZERSCHNEIDER",
       ),
     ).toBe(true);
     expect(catalog.some((c) => c.itemId === 346)).toBe(false);

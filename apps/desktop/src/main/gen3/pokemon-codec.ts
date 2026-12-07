@@ -27,6 +27,7 @@ import {
 } from "../pokemon-math.ts";
 import type { SafeRamBytePatch } from "../safe-ram.ts";
 import { decodeGen3String, encodeGen3String } from "./charmap.ts";
+import { resolveFireRedItemSpriteSlug } from "./items.ts";
 import {
   GEN3_PARTY_BUFFER_SIZE,
   GEN3_PARTY_MON_SIZE,
@@ -368,7 +369,7 @@ export function decodeGen3EditablePartyPokemon(
       const basePp = getMoveBasePp(moveId, profile);
       moves.push({
         moveId,
-        name: moveId > 0 ? profile?.moves[moveId] || `Move #${moveId}` : "—",
+        name: moveId > 0 ? profile?.moves[moveId] || `Move #${moveId}` : "-",
         pp,
         maxPp: moveId > 0 ? calculateMoveMaxPp(basePp, ppUps) : 0,
         ppUps,
@@ -680,7 +681,7 @@ export function buildFireRedHeldItemCatalog(
   for (let itemId = 1; itemId <= FIRERED_MAX_ITEM; itemId++) {
     const name = profile?.items[itemId]?.trim();
     if (!name || name === "????????") continue;
-    entries.push({ itemId, name });
+    entries.push({ itemId, name, spriteSlug: resolveFireRedItemSpriteSlug(itemId, profile) });
   }
   return entries;
 }

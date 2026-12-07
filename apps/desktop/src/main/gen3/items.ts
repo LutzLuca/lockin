@@ -7,6 +7,7 @@ import type {
   QuickItemPreset,
 } from "@lockin/domain";
 import type { BagPatchSlot, BagPocketPatch } from "../game-profile.ts";
+import { resolveGen3ItemSpriteSlug } from "../item-sprites.ts";
 import type { SafeRamBytePatch } from "../safe-ram.ts";
 import type { FireRedRomProfile } from "./firered-profile.ts";
 
@@ -196,10 +197,21 @@ export function resolveFireRedItemName(
     const moveId = profile.tmHmMoves[itemId - 289];
     const moveName = moveId !== undefined ? profile.moves[moveId]?.trim() : undefined;
     if (moveName && moveName.length > 0 && moveName !== "-") {
-      return `${baseName} — ${moveName}`;
+      return `${baseName}: ${moveName}`;
     }
   }
   return baseName;
+}
+
+export function resolveFireRedItemSpriteSlug(
+  itemId: number,
+  profile?: FireRedRomProfile | null,
+): string | null {
+  const tmMoveId =
+    itemId >= 289 && itemId <= 346 && profile && profile.tmHmMoves.length >= 58
+      ? profile.tmHmMoves[itemId - 289]
+      : undefined;
+  return resolveGen3ItemSpriteSlug(itemId, tmMoveId);
 }
 
 export function getFireRedItemPocket(itemId: number): BagPocketId | null {
@@ -215,6 +227,7 @@ export function buildFireRedItemCatalog(
     const pocketEntries: ItemCatalogEntry[] = ids.map((itemId) => ({
       itemId,
       name: resolveFireRedItemName(itemId, profile),
+      spriteSlug: resolveFireRedItemSpriteSlug(itemId, profile),
       pocket: spec.id,
       maxQuantity: spec.maxQuantity,
     }));
@@ -233,6 +246,7 @@ export function buildFireRedQuickPresets(
     id: preset.id,
     label: resolveFireRedItemName(preset.itemId, profile, preset.fallbackLabel),
     itemId: preset.itemId,
+    spriteSlug: resolveFireRedItemSpriteSlug(preset.itemId, profile),
     pocket: preset.pocket,
     quantity: preset.quantity,
   }));
@@ -326,6 +340,7 @@ export function decodeFireRedBagPockets(
       itemId: slot.itemId,
       quantity: slot.quantity,
       name: resolveFireRedItemName(slot.itemId, profile),
+      spriteSlug: resolveFireRedItemSpriteSlug(slot.itemId, profile),
       maxQuantity: spec.maxQuantity,
       editable: lockedReason === null && EDITABLE_POCKET_BY_ITEM_ID.get(slot.itemId) === spec.id,
     }));

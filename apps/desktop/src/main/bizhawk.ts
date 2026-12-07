@@ -1078,7 +1078,7 @@ export class BizHawkSession implements SafeRamRegionClient {
             new SafeRamError(
               kind === "write" ? "uncertain_write" : "pre_write_rejected",
               kind === "write"
-                ? `${label} write timed out (emulator may be paused) — outcome unknown; unpause and refresh before retrying.`
+                ? `${label} write timed out (emulator may be paused); outcome unknown, unpause and refresh before retrying.`
                 : `${label} read timed out waiting for BizHawk (make sure emulation is not paused).`,
             ),
           );
