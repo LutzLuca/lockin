@@ -135,7 +135,7 @@ export const PokemonEditorDrawer = memo(function PokemonEditorDrawer({
         value: String(item.itemId),
         label,
         searchText: `${item.name} ${item.itemId}`,
-        icon: <ItemGlyph name={item.name} size={14} />,
+        icon: <ItemGlyph name={item.name} size={18} />,
       });
     }
     return base;

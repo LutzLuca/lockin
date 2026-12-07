@@ -7,6 +7,7 @@ import {
   buildUpstreamSpriteCandidates,
   detectImageContentType,
   parseBadgeSpriteUrl,
+  parseItemSpriteUrl,
   parsePokemonSpriteUrl,
   parseTrainerSpriteUrl,
 } from "./sprite-cache.ts";
@@ -193,6 +194,54 @@ describe("trainer sprites", () => {
     expect(diskHit.status).toBe(200);
     expect(fetchedUrls).toEqual([
       "https://play.pokemonshowdown.com/sprites/trainers/cynthia-gen4.png",
+    ]);
+  });
+});
+
+describe("item sprites", () => {
+  it.each(["poke-ball", "ultra-ball", "dusk-ball", "tm-normal", "hm-normal", "rare-candy"])(
+    "accepts allowlisted item slug %s",
+    (slug) => {
+      expect(parseItemSpriteUrl(`lockin-sprite://item/${slug}.png`)).toBe(slug);
+    },
+  );
+
+  it.each([
+    "lockin-sprite://item/not-allowlisted.png",
+    "lockin-sprite://item/Poke-Ball.png",
+    "lockin-sprite://item/poke-ball.gif",
+    "lockin-sprite://item/../poke-ball.png",
+    "lockin-sprite://item/poke-ball.png?x=1",
+    "lockin-sprite://trainer/poke-ball.png",
+  ])("rejects %s", (url) => {
+    expect(parseItemSpriteUrl(url)).toBeNull();
+  });
+
+  it("fetches the upstream item PNG once and serves it from disk on restart", async () => {
+    const dir = await makeTempDir();
+    const fetchedUrls: string[] = [];
+    const cache = new SpriteCache(dir, {
+      fetchImpl: async (url) => {
+        fetchedUrls.push(url);
+        return new Response(Buffer.from(VALID_PNG));
+      },
+    });
+    const url = "lockin-sprite://item/ultra-ball.png";
+    const image = await cache.handleRequest(new Request(url));
+    expect(image.status).toBe(200);
+    expect(image.headers.get("Content-Type")).toBe("image/png");
+    expect(await readdir(join(dir, "items"))).toEqual(["ultra-ball.png"]);
+
+    const offline = new SpriteCache(dir, {
+      fetchImpl: async (upstreamUrl) => {
+        fetchedUrls.push(upstreamUrl);
+        return new Response(null, { status: 503 });
+      },
+    });
+    const diskHit = await offline.handleRequest(new Request(url));
+    expect(diskHit.status).toBe(200);
+    expect(fetchedUrls).toEqual([
+      "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/items/ultra-ball.png",
     ]);
   });
 });

@@ -21,6 +21,58 @@ const ALLOWED_TRAINER_SPRITES = new Set<string>([
   "cynthia-gen4",
 ]);
 
+const ALLOWED_ITEM_SPRITES = new Set<string>([
+  "poke-ball",
+  "great-ball",
+  "ultra-ball",
+  "master-ball",
+  "safari-ball",
+  "net-ball",
+  "dive-ball",
+  "nest-ball",
+  "repeat-ball",
+  "timer-ball",
+  "luxury-ball",
+  "premier-ball",
+  "dusk-ball",
+  "heal-ball",
+  "quick-ball",
+  "cherish-ball",
+  "tm-normal",
+  "hm-normal",
+  "rare-candy",
+  "repel",
+  "super-repel",
+  "max-repel",
+  "potion",
+  "super-potion",
+  "hyper-potion",
+  "max-potion",
+  "full-restore",
+  "full-heal",
+  "antidote",
+  "burn-heal",
+  "ice-heal",
+  "awakening",
+  "paralyze-heal",
+  "revive",
+  "max-revive",
+  "ether",
+  "max-ether",
+  "elixir",
+  "max-elixir",
+  "x-attack",
+  "x-defense",
+  "x-speed",
+  "x-sp-atk",
+  "x-sp-def",
+  "x-accuracy",
+  "dire-hit",
+  "guard-spec",
+  "oran-berry",
+  "sitrus-berry",
+]);
+
 const MAX_SPECIES_ID = 1025;
 const MAX_SPRITE_BYTES = 2 * 1024 * 1024; // 2 MiB safety cap
 const FETCH_TIMEOUT_MS = 8_000;
@@ -112,6 +164,12 @@ export function parseTrainerSpriteUrl(rawUrl: string): string | null {
   const match = /^lockin-sprite:\/\/trainer\/([a-z0-9-]+)\.png$/.exec(rawUrl);
   const slug = match?.[1];
   return slug && ALLOWED_TRAINER_SPRITES.has(slug) ? slug : null;
+}
+
+export function parseItemSpriteUrl(rawUrl: string): string | null {
+  const match = /^lockin-sprite:\/\/item\/([a-z0-9-]+)\.png$/.exec(rawUrl);
+  const slug = match?.[1];
+  return slug && ALLOWED_ITEM_SPRITES.has(slug) ? slug : null;
 }
 
 export function buildUpstreamSpriteCandidates(
@@ -460,7 +518,8 @@ export class SpriteCache {
     const pokemon = parsePokemonSpriteUrl(request.url);
     const badgeId = parseBadgeSpriteUrl(request.url);
     const trainerSlug = parseTrainerSpriteUrl(request.url);
-    if (!pokemon && badgeId === null && trainerSlug === null) {
+    const itemSlug = parseItemSpriteUrl(request.url);
+    if (!pokemon && badgeId === null && trainerSlug === null && itemSlug === null) {
       return new Response("Invalid sprite URL", { status: 400 });
     }
     const payload = pokemon
@@ -477,17 +536,29 @@ export class SpriteCache {
             ],
             requiredContentType: "image/png",
           })
-        : await this.#getSprite({
-            path: `trainers/${trainerSlug}`,
-            extensions: ["png"],
-            candidates: [
-              {
-                url: `${SHOWDOWN_TRAINERS_BASE}/${trainerSlug}.png`,
-                contentType: "image/png",
-              },
-            ],
-            requiredContentType: "image/png",
-          });
+        : trainerSlug !== null
+          ? await this.#getSprite({
+              path: `trainers/${trainerSlug}`,
+              extensions: ["png"],
+              candidates: [
+                {
+                  url: `${SHOWDOWN_TRAINERS_BASE}/${trainerSlug}.png`,
+                  contentType: "image/png",
+                },
+              ],
+              requiredContentType: "image/png",
+            })
+          : await this.#getSprite({
+              path: `items/${itemSlug}`,
+              extensions: ["png"],
+              candidates: [
+                {
+                  url: `${POKEAPI_SPRITES_BASE}/items/${itemSlug}.png`,
+                  contentType: "image/png",
+                },
+              ],
+              requiredContentType: "image/png",
+            });
     if (!payload) {
       return new Response("Sprite unavailable", {
         status: 404,

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { buildBadgeSpriteUrl, buildTrainerSpriteUrl } from "./sprite-url.ts";
+import { buildBadgeSpriteUrl, buildItemSpriteUrl, buildTrainerSpriteUrl } from "./sprite-url.ts";
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -41,5 +41,24 @@ describe("buildTrainerSpriteUrl", () => {
 
   it.each(["", "Cynthia", "../aaron", "aaron.png", "aaron/1"])("rejects %s", (slug) => {
     expect(buildTrainerSpriteUrl(slug)).toBeNull();
+  });
+});
+
+describe("buildItemSpriteUrl", () => {
+  it("uses the Electron cache scheme for valid item slugs", () => {
+    expect(buildItemSpriteUrl("ultra-ball")).toBe("lockin-sprite://item/ultra-ball.png");
+    expect(buildItemSpriteUrl("tm-normal")).toBe("lockin-sprite://item/tm-normal.png");
+  });
+
+  it("uses the PokeAPI item sprite directly in browser preview", () => {
+    vi.stubEnv("DEV", true);
+    vi.stubGlobal("window", { lockin: { platform: "browser-preview" } });
+    expect(buildItemSpriteUrl("rare-candy")).toBe(
+      "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/items/rare-candy.png",
+    );
+  });
+
+  it.each(["", "Ultra-Ball", "../poke-ball", "poke-ball.png"])("rejects %s", (slug) => {
+    expect(buildItemSpriteUrl(slug)).toBeNull();
   });
 });

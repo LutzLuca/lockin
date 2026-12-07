@@ -60,7 +60,7 @@ export const BagEditorDrawer = memo(function BagEditorDrawer({
           label,
           searchText: `${entry.name} ${entry.itemId}`,
           secondary: owned ? `x${owned}` : undefined,
-          icon: <ItemGlyph pocket={entry.pocket} name={entry.name} size={14} />,
+          icon: <ItemGlyph pocket={entry.pocket} name={entry.name} size={18} />,
         };
       });
   }, [bag, currentQtyByItemId, effectiveActivePocket]);
@@ -135,7 +135,7 @@ export const BagEditorDrawer = memo(function BagEditorDrawer({
                     }
                     className="font-normal"
                   >
-                    <ItemGlyph pocket={preset.pocket} name={preset.label} size={14} />
+                    <ItemGlyph pocket={preset.pocket} name={preset.label} size={18} />
                     <span>{label}</span>
                     <span className="font-mono text-[11px] text-fg-subtle tabular-nums">
                       {currentQty > 0 ? `${currentQty}->${preset.quantity}` : `x${preset.quantity}`}
@@ -166,7 +166,7 @@ export const BagEditorDrawer = memo(function BagEditorDrawer({
                         : "text-fg-muted hover:bg-surface-2 hover:text-fg",
                     )}
                   >
-                    <ItemGlyph pocket={pocket.id} size={13} />
+                    <ItemGlyph pocket={pocket.id} size={16} />
                     <span>{pocket.label}</span>
                     <span className="font-mono text-[11px] text-fg-subtle tabular-nums">
                       {pocket.items.length}/{pocket.capacity}
@@ -236,7 +236,7 @@ export const BagEditorDrawer = memo(function BagEditorDrawer({
                           className="flex items-center justify-between gap-2 px-3 py-1.5"
                         >
                           <div className="flex min-w-0 items-center gap-2">
-                            <ItemGlyph pocket={effectiveActivePocket} name={item.name} size={15} />
+                            <ItemGlyph pocket={effectiveActivePocket} name={item.name} size={20} />
                             <span className="truncate font-normal text-fg">{label}</span>
                             {!item.editable && (
                               <span className="text-[11px] text-fg-subtle">Read-only</span>

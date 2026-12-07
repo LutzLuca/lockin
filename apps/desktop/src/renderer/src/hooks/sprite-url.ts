@@ -93,3 +93,11 @@ export function buildTrainerSpriteUrl(trainerSlug: string): string | null {
   }
   return `lockin-sprite://trainer/${trainerSlug}.png`;
 }
+
+export function buildItemSpriteUrl(itemSlug: string): string | null {
+  if (!/^[a-z0-9-]+$/.test(itemSlug)) return null;
+  if (isBrowserPreview()) {
+    return `https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/items/${itemSlug}.png`;
+  }
+  return `lockin-sprite://item/${itemSlug}.png`;
+}

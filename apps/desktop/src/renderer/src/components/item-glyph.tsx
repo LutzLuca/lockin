@@ -1,5 +1,7 @@
 import type { BagPocketId } from "@lockin/domain";
 import { Cherry, Disc3, FlaskConical, Package, Shield, Sparkles } from "lucide-react";
+import { useState } from "react";
+import { buildItemSpriteUrl } from "../hooks/sprite-url.ts";
 import { PokeBallGlyph } from "./pokeball-glyph.tsx";
 import { cn } from "./ui/cn.ts";
 
@@ -21,7 +23,89 @@ export function formatGameName(raw: string): string {
   });
 }
 
-export function ItemGlyph({
+const ITEM_SPRITE_RULES: readonly (readonly [RegExp, string])[] = [
+  [/^(?:hm|vm)\d/i, "hm-normal"],
+  [/^tm\d/i, "tm-normal"],
+  [/meister\s*ball|master\s*ball/i, "master-ball"],
+  [/hyper\s*ball|ultra\s*ball/i, "ultra-ball"],
+  [/super\s*ball|great\s*ball/i, "great-ball"],
+  [/safari\s*ball/i, "safari-ball"],
+  [/netz\s*ball|net\s*ball/i, "net-ball"],
+  [/tauch\s*ball|dive\s*ball/i, "dive-ball"],
+  [/nest\s*ball/i, "nest-ball"],
+  [/wieder\s*ball|repeat\s*ball/i, "repeat-ball"],
+  [/timer\s*ball/i, "timer-ball"],
+  [/luxus\s*ball|luxury\s*ball/i, "luxury-ball"],
+  [/premier\s*ball/i, "premier-ball"],
+  [/finster\s*ball|dusk\s*ball/i, "dusk-ball"],
+  [/heil\s*ball|heal\s*ball/i, "heal-ball"],
+  [/flott\s*ball|quick\s*ball/i, "quick-ball"],
+  [/jubel\s*ball|cherish\s*ball/i, "cherish-ball"],
+  [/pok[eé]\s*ball/i, "poke-ball"],
+  [/sonderbonbon|rare\s*candy/i, "rare-candy"],
+  [/top-?schutz|max\s*repel/i, "max-repel"],
+  [/super\s*schutz|super\s*repel/i, "super-repel"],
+  [/schutz|repel/i, "repel"],
+  [/top-?genesung|full\s*restore/i, "full-restore"],
+  [/top-?trank|max\s*potion/i, "max-potion"],
+  [/hyper\s*trank|hyper\s*potion/i, "hyper-potion"],
+  [/super\s*trank|super\s*potion/i, "super-potion"],
+  [/trank|potion/i, "potion"],
+  [/hyperheiler|full\s*heal/i, "full-heal"],
+  [/gegengift|antidote/i, "antidote"],
+  [/feuerheiler|burn\s*heal/i, "burn-heal"],
+  [/eisheiler|ice\s*heal/i, "ice-heal"],
+  [/aufwecker|awakening/i, "awakening"],
+  [/para-?heiler|paralyze?\s*heal/i, "paralyze-heal"],
+  [/top-?beleber|max\s*revive/i, "max-revive"],
+  [/beleber|revive/i, "revive"],
+  [/top-?elixier|max\s*elixir/i, "max-elixir"],
+  [/elixier|elixir/i, "elixir"],
+  [/top-?[äa]ther|max\s*ether/i, "max-ether"],
+  [/[äa]ther|ether/i, "ether"],
+  [/x-?angriff|x\s*attack/i, "x-attack"],
+  [/x-?abwehr|x\s*defen[cs]e|x\s*defend/i, "x-defense"],
+  [/x-?tempo|x\s*speed/i, "x-speed"],
+  [/x-?sp\.?\s*ver|x\s*sp\.?\s*def/i, "x-sp-def"],
+  [/x-?spezial|x\s*special|x\s*sp\.?\s*atk/i, "x-sp-atk"],
+  [/x-?treffer|x\s*accuracy/i, "x-accuracy"],
+  [/angriffplus|dire\s*hit/i, "dire-hit"],
+  [/megablock|guard\s*spec/i, "guard-spec"],
+  [/tsitrubeere|sitrus\s*berry/i, "sitrus-berry"],
+  [/sinelbeere|oran\s*berry/i, "oran-berry"],
+];
+
+const POCKET_DEFAULT_SPRITE: Readonly<Record<BagPocketId, string | null>> = {
+  pokeballs: "poke-ball",
+  tms: "tm-normal",
+  berries: "oran-berry",
+  medicine: "potion",
+  battle_items: "x-attack",
+  items: null,
+};
+
+export function resolveItemSpriteSlug({
+  pocket,
+  name = "",
+}: {
+  readonly pocket?: BagPocketId | null | undefined;
+  readonly name?: string | undefined;
+}): string | null {
+  const trimmed = name.trim();
+  if (trimmed.length > 0) {
+    for (const [pattern, slug] of ITEM_SPRITE_RULES) {
+      if (pattern.test(trimmed)) {
+        return slug;
+      }
+    }
+    const lower = trimmed.toLowerCase();
+    if (lower.includes("beere") || lower.includes("berry")) return "oran-berry";
+  }
+
+  return pocket ? POCKET_DEFAULT_SPRITE[pocket] : null;
+}
+
+function ItemFallbackGlyph({
   pocket,
   name = "",
   size = 15,
@@ -29,8 +113,8 @@ export function ItemGlyph({
 }: {
   readonly pocket?: BagPocketId | null | undefined;
   readonly name?: string | undefined;
-  readonly size?: number;
-  readonly className?: string;
+  readonly size?: number | undefined;
+  readonly className?: string | undefined;
 }) {
   const lower = name.toLowerCase();
   if (pocket === "pokeballs" || lower.includes("ball")) {
@@ -85,6 +169,42 @@ export function ItemGlyph({
     <Package
       style={{ width: size, height: size }}
       className={cn("shrink-0 text-fg-muted", className)}
+    />
+  );
+}
+
+export function ItemGlyph({
+  pocket,
+  name = "",
+  size = 16,
+  className,
+}: {
+  readonly pocket?: BagPocketId | null | undefined;
+  readonly name?: string | undefined;
+  readonly size?: number | undefined;
+  readonly className?: string | undefined;
+}) {
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const slug = resolveItemSpriteSlug({ pocket, name });
+  const src = slug ? buildItemSpriteUrl(slug) : null;
+
+  if (!src || failedSrc === src) {
+    return <ItemFallbackGlyph pocket={pocket} name={name} size={size} className={className} />;
+  }
+
+  return (
+    <img
+      src={src}
+      alt=""
+      aria-hidden="true"
+      width={size}
+      height={size}
+      loading="lazy"
+      decoding="async"
+      draggable={false}
+      onError={() => setFailedSrc(src)}
+      style={{ width: size, height: size }}
+      className={cn("shrink-0 object-contain [image-rendering:pixelated] select-none", className)}
     />
   );
 }
