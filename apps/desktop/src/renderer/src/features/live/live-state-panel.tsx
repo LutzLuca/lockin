@@ -10,7 +10,7 @@ import type {
   SpriteStyle,
 } from "@lockin/domain";
 import { Award, Box, Swords, WifiOff } from "lucide-react";
-import { memo, useMemo } from "react";
+import { memo, useMemo, useState } from "react";
 import { PokeBallGlyph } from "../../components/pokeball-glyph.tsx";
 import { PokemonSprite } from "../../components/pokemon-sprite.tsx";
 import { cn } from "../../components/ui/cn.ts";
@@ -18,6 +18,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "../../components/ui/pop
 import { normalizeLocalActiveSlots } from "../../lib/battle-slots.ts";
 import { projectLinkedParty } from "../../lib/linked-party.ts";
 import { resolveLiveGameId } from "../../lib/live-state-view.ts";
+import { getRegionMapSpec } from "../../lib/maps/registry.ts";
 import { BattleStrip } from "./battle-strip.tsx";
 import { LinkedPartyGrid } from "./linked-party-grid.tsx";
 import { RegionMapCard } from "./region-map-card.tsx";
@@ -56,6 +57,7 @@ export const LiveStatePanel = memo(function LiveStatePanel({
   readonly gameId?: GameId | null | undefined;
 }) {
   const resolvedGameId = resolveLiveGameId(gameId, liveState?.profile ?? null);
+  const [showMapContext, setShowMapContext] = useState(false);
 
   const activePartySlots = useMemo(
     () =>
@@ -107,6 +109,7 @@ export const LiveStatePanel = memo(function LiveStatePanel({
   }
 
   const isDisconnected = sessionState === "disconnected";
+  const hasRegionMap = getRegionMapSpec(resolvedGameId) !== null;
   const partnerMembers =
     room?.projected.members.filter((m) => !m.isLocal && m.leftAtMs === null) ?? [];
   const partnerSlotsCount = Math.min(2, partnerMembers.length);
@@ -121,7 +124,7 @@ export const LiveStatePanel = memo(function LiveStatePanel({
   return (
     <div
       className={cn(
-        "mx-auto flex w-full max-w-6xl flex-col gap-4 p-4",
+        "mx-auto flex w-full max-w-6xl flex-col gap-3 p-3.5",
         isDisconnected && "opacity-75",
       )}
     >
@@ -276,7 +279,7 @@ export const LiveStatePanel = memo(function LiveStatePanel({
         />
       </section>
 
-      {partnerMembers.length > 0 && (
+      {(!hasRegionMap || !showMapContext) && partnerMembers.length > 0 && (
         <section aria-label="Partner progress" className="space-y-1.5">
           <div className="px-0.5 text-xs font-semibold uppercase tracking-wider text-fg-subtle">
             {partnerMembers.length === 1 ? "Partner" : `Partners (${partnerMembers.length})`}
@@ -340,6 +343,8 @@ export const LiveStatePanel = memo(function LiveStatePanel({
         tracker={tracker}
         room={room}
         levelCap={levelCap}
+        showContext={showMapContext}
+        onToggleContext={() => setShowMapContext((prev) => !prev)}
       />
     </div>
   );

@@ -2,6 +2,7 @@ import type {
   AreaSlotView,
   LiveGameState,
   LiveLevelCapView,
+  SoulLinkGroupStatus,
   SoulLinkPokemonEffectiveStatus,
   TrackedPokemonView,
 } from "@lockin/domain";
@@ -10,9 +11,11 @@ import { projectBadgeProgress } from "../badges.ts";
 import type {
   MapEncounterStatus,
   ProjectedGymPin,
+  ProjectedMapLinkPair,
   ProjectedMapNode,
   ProjectedMapPokemonSummary,
   ProjectedPartnerPin,
+  ProjectedPartnerSummary,
   ProjectedRegionMap,
   ProjectedSecondaryEncounter,
   RegionMapSpec,
@@ -47,6 +50,21 @@ export interface RegionMapTrackerInput {
 export interface RegionMapRoomInput {
   readonly projected: {
     readonly runNumber: number;
+    readonly localMemberId?: string;
+    readonly groups?: readonly {
+      readonly areaKey: string | null;
+      readonly status: SoulLinkGroupStatus;
+      readonly members: readonly {
+        readonly memberId: string;
+        readonly displayName: string;
+        readonly speciesId: number | null;
+        readonly speciesName: string | null;
+        readonly displayNameMon: string | null;
+        readonly isShiny: boolean;
+        readonly status: SoulLinkPokemonEffectiveStatus | "empty" | "failed";
+        readonly failedSpeciesName: string | null;
+      }[];
+    }[];
     readonly members: readonly {
       readonly memberId: string;
       readonly displayName: string;
@@ -77,7 +95,11 @@ export interface RegionMapRoomInput {
 interface SpecLocationIndex {
   readonly canonicalByLocationId: ReadonlyMap<
     number,
-    { readonly subMapId: string; readonly canonicalId: number }
+    {
+      readonly subMapId: string;
+      readonly canonicalId: number;
+      readonly anchor: readonly [number, number];
+    }
   >;
 }
 
@@ -88,20 +110,23 @@ function getSpecLocationIndex(spec: RegionMapSpec): SpecLocationIndex {
   if (cached) return cached;
   const canonicalByLocationId = new Map<
     number,
-    { readonly subMapId: string; readonly canonicalId: number }
+    {
+      readonly subMapId: string;
+      readonly canonicalId: number;
+      readonly anchor: readonly [number, number];
+    }
   >();
   for (const subMap of spec.subMaps) {
     for (const node of subMap.nodes) {
-      canonicalByLocationId.set(node.locationId, {
+      const entry = {
         subMapId: subMap.id,
         canonicalId: node.locationId,
-      });
+        anchor: [node.x, node.y] as const,
+      };
+      canonicalByLocationId.set(node.locationId, entry);
       if (node.aliasLocationIds) {
         for (const aliasId of node.aliasLocationIds) {
-          canonicalByLocationId.set(aliasId, {
-            subMapId: subMap.id,
-            canonicalId: node.locationId,
-          });
+          canonicalByLocationId.set(aliasId, entry);
         }
       }
     }
@@ -251,37 +276,60 @@ export function projectRegionMap({
     }
   }
 
-  // Resolve Soul Link partner pins for the active sub-map, validating run/attempt binding and namespace.
+  // Resolve Soul Link partners (full-region summaries for the side rail + pins on the active sub-map).
   const partnersByCanonicalId = new Map<number, ProjectedPartnerPin[]>();
+  const partners: ProjectedPartnerSummary[] = [];
   const activeRunNumber = room?.projected.runNumber ?? null;
   const activePartners =
     room?.projected.members.filter((m) => !m.isLocal && m.leftAtMs === null) ?? [];
   for (let i = 0; i < activePartners.length; i++) {
     const member = activePartners[i];
-    const tel = member?.telemetry;
-    if (!member || !tel) continue;
-    if (activeRunNumber !== null && tel.runNumber !== activeRunNumber) continue;
-    if (member.boundAttemptId !== null && tel.attemptId !== member.boundAttemptId) continue;
+    if (!member) continue;
+    const initial = member.displayName.trim().slice(0, 1).toUpperCase() || "?";
+    const colorIndex = i % 4;
 
-    const effectiveAreaKey = tel.areaKey ?? tel.battle?.areaKey ?? null;
-    const locId = parseAreaKeyLocationId(effectiveAreaKey, spec.areaNamespace);
-    if (locId === null) continue;
-    const mapped = canonicalByLocationId.get(locId);
-    if (!mapped || mapped.subMapId !== activeSubMap.id) continue;
+    const rawTel = member.telemetry;
+    const telMatchesRun =
+      rawTel !== null &&
+      (activeRunNumber === null || rawTel.runNumber === activeRunNumber) &&
+      (member.boundAttemptId === null || rawTel.attemptId === member.boundAttemptId);
+    const tel = telMatchesRun ? rawTel : null;
 
-    const enemies = tel.battle?.enemies ?? [];
+    const enemies = tel?.battle?.enemies ?? [];
     const battleEnemySummary =
       enemies.length > 0 ? enemies.map((e) => `${e.speciesName} Lv.${e.level}`).join(", ") : null;
-    const rawAreaName = tel.areaName ?? tel.battle?.areaName ?? "";
+    const rawAreaName = tel?.areaName ?? tel?.battle?.areaName ?? "";
+    const formattedAreaName = rawAreaName ? formatGameName(rawAreaName) : null;
+
+    const effectiveAreaKey = tel?.areaKey ?? tel?.battle?.areaKey ?? null;
+    const locId = parseAreaKeyLocationId(effectiveAreaKey, spec.areaNamespace);
+    const mapped = locId !== null ? (canonicalByLocationId.get(locId) ?? null) : null;
+
+    partners.push({
+      memberId: member.memberId,
+      displayName: member.displayName,
+      initial,
+      colorIndex,
+      connected: member.connected,
+      subMapId: mapped?.subMapId ?? null,
+      locationId: mapped?.canonicalId ?? null,
+      cell: mapped?.anchor ?? null,
+      areaName: formattedAreaName,
+      badgeCount: tel?.badgeCount ?? null,
+      battleEnemySummary,
+    });
+
+    if (!mapped || mapped.subMapId !== activeSubMap.id) continue;
+
     const pin: ProjectedPartnerPin = {
       memberId: member.memberId,
       displayName: member.displayName,
-      initial: member.displayName.trim().slice(0, 1).toUpperCase() || "?",
-      colorIndex: i % 4,
+      initial,
+      colorIndex,
       connected: member.connected,
       locationId: mapped.canonicalId,
-      areaName: rawAreaName ? formatGameName(rawAreaName) : "",
-      badgeCount: tel.badgeCount,
+      areaName: formattedAreaName ?? "",
+      badgeCount: tel?.badgeCount ?? null,
       battleEnemySummary,
     };
     const existing = partnersByCanonicalId.get(mapped.canonicalId);
@@ -289,6 +337,38 @@ export function projectRegionMap({
       existing.push(pin);
     } else {
       partnersByCanonicalId.set(mapped.canonicalId, [pin]);
+    }
+  }
+
+  // Index Soul Link route pairs by canonical node ID for the active sub-map.
+  const localMemberId = room?.projected.localMemberId ?? localMember?.memberId ?? null;
+  const soulLinkPairByCanonicalId = new Map<number, ProjectedMapLinkPair>();
+  if (room?.projected.groups) {
+    for (const group of room.projected.groups) {
+      if (group.status === "ignored") continue;
+      const locId = parseAreaKeyLocationId(group.areaKey, spec.areaNamespace);
+      if (locId === null) continue;
+      const mapped = canonicalByLocationId.get(locId);
+      if (!mapped || mapped.subMapId !== activeSubMap.id) continue;
+      if (soulLinkPairByCanonicalId.has(mapped.canonicalId)) continue;
+      const partnerSlots = group.members
+        .filter((m) => m.memberId !== localMemberId)
+        .map((m) => ({
+          memberId: m.memberId,
+          displayName: m.displayName,
+          speciesId: m.speciesId,
+          speciesName: m.speciesName,
+          pokemonName: m.displayNameMon,
+          isShiny: m.isShiny,
+          status: m.status,
+          failedSpeciesName: m.failedSpeciesName,
+        }));
+      if (partnerSlots.length > 0) {
+        soulLinkPairByCanonicalId.set(mapped.canonicalId, {
+          status: group.status,
+          partners: partnerSlots,
+        });
+      }
     }
   }
 
@@ -345,6 +425,7 @@ export function projectRegionMap({
 
   let openEncounterCount = 0;
   let caughtEncounterCount = 0;
+  let failedEncounterCount = 0;
   const nodes: ProjectedMapNode[] = [];
 
   for (const node of activeSubMap.nodes) {
@@ -410,6 +491,7 @@ export function projectRegionMap({
         encounterStatus = "failed";
         failedSpeciesName = primaryWildSlot.failedEncounter?.speciesName ?? null;
         appendExtraPokemon(primaryWildSlot);
+        failedEncounterCount += 1;
       } else if (primaryWildSlot.status === "open") {
         encounterStatus = "open";
         appendExtraPokemon(primaryWildSlot);
@@ -436,6 +518,7 @@ export function projectRegionMap({
         encounterStatus = "failed";
         failedSpeciesName = fallbackFailed.failedEncounter?.speciesName ?? null;
         appendExtraPokemon(fallbackFailed);
+        failedEncounterCount += 1;
       }
     }
 
@@ -474,6 +557,7 @@ export function projectRegionMap({
       caughtPokemon,
       secondaryEncounters,
       failedSpeciesName,
+      soulLinkPair: soulLinkPairByCanonicalId.get(node.locationId) ?? null,
       gym: gymByLocationId.get(node.locationId) ?? null,
     });
   }
@@ -488,6 +572,7 @@ export function projectRegionMap({
     subMap: activeSubMap,
     subMaps: spec.subMaps.map((m) => ({ id: m.id, label: m.label })),
     nodes,
+    partners,
     playerLocationId:
       resolvedPlayer && resolvedPlayer.subMapId === activeSubMap.id
         ? resolvedPlayer.canonicalId
@@ -496,5 +581,6 @@ export function projectRegionMap({
     unmappedPlayerLocationName,
     openEncounterCount,
     caughtEncounterCount,
+    failedEncounterCount,
   };
 }

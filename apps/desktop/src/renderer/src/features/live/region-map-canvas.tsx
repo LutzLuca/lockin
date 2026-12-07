@@ -6,7 +6,7 @@ import type {
   ProjectedRegionMap,
 } from "../../lib/maps/types.ts";
 
-const PARTNER_PIN_COLORS = ["#46b873", "#e0a33b", "#a78bfa", "#f472b6"] as const;
+export const PARTNER_PIN_COLORS = ["#46b873", "#e0a33b", "#a78bfa", "#f472b6"] as const;
 
 export interface HoveredMapCell {
   readonly subMapId: string;
@@ -180,7 +180,7 @@ export const RegionMapCanvas = memo(function RegionMapCanvas({
       role="img"
       aria-label={`${map.regionName} region map (${subMap.label})`}
       className="block h-auto w-full select-none"
-      onMouseLeave={() => onHoverCell(null)}
+      onPointerLeave={() => onHoverCell(null)}
       onClick={(e) => {
         if (e.target === e.currentTarget) {
           onDismissSelection();
@@ -200,6 +200,7 @@ export const RegionMapCanvas = memo(function RegionMapCanvas({
         width={subMap.imageWidth}
         height={subMap.imageHeight}
         style={{ imageRendering: "pixelated" }}
+        onPointerEnter={() => onHoverCell(null)}
         onClick={onDismissSelection}
       />
 
@@ -389,9 +390,12 @@ export const RegionMapCanvas = memo(function RegionMapCanvas({
               tabIndex={0}
               aria-label={cell.names.join(" / ")}
               className="cursor-pointer focus:outline-none"
-              onMouseEnter={() => onHoverCell(payload)}
-              onMouseLeave={() => onHoverCell(null)}
-              onFocus={() => onHoverCell(payload)}
+              onPointerEnter={() => onHoverCell(payload)}
+              onFocus={(e) => {
+                if (e.currentTarget.matches(":focus-visible")) {
+                  onHoverCell(payload);
+                }
+              }}
               onBlur={() => onHoverCell(null)}
               onClick={() => onSelectCell(payload)}
               onKeyDown={(e) => {

@@ -1,4 +1,9 @@
-import type { GameId, TrackedPokemonStatus } from "@lockin/domain";
+import type {
+  GameId,
+  SoulLinkGroupStatus,
+  SoulLinkPokemonEffectiveStatus,
+  TrackedPokemonStatus,
+} from "@lockin/domain";
 
 export type MapAreaKind = "city" | "route" | "dungeon";
 
@@ -83,6 +88,36 @@ export interface ProjectedPartnerPin {
   readonly battleEnemySummary: string | null;
 }
 
+export interface ProjectedPartnerSummary {
+  readonly memberId: string;
+  readonly displayName: string;
+  readonly initial: string;
+  readonly colorIndex: number;
+  readonly connected: boolean;
+  readonly subMapId: string | null;
+  readonly locationId: number | null;
+  readonly cell: readonly [number, number] | null;
+  readonly areaName: string | null;
+  readonly badgeCount: number | null;
+  readonly battleEnemySummary: string | null;
+}
+
+export interface ProjectedMapLinkPartnerSlot {
+  readonly memberId: string;
+  readonly displayName: string;
+  readonly speciesId: number | null;
+  readonly speciesName: string | null;
+  readonly pokemonName: string | null;
+  readonly isShiny: boolean;
+  readonly status: SoulLinkPokemonEffectiveStatus | "empty" | "failed";
+  readonly failedSpeciesName: string | null;
+}
+
+export interface ProjectedMapLinkPair {
+  readonly status: SoulLinkGroupStatus;
+  readonly partners: readonly ProjectedMapLinkPartnerSlot[];
+}
+
 export interface ProjectedGymPin extends MapGymSpec {
   readonly status: "earned" | "next" | "locked";
   readonly nextTargetName: string | null;
@@ -101,6 +136,7 @@ export interface ProjectedMapNode extends MapAreaNode {
   readonly caughtPokemon: ProjectedMapPokemonSummary | null;
   readonly secondaryEncounters: readonly ProjectedSecondaryEncounter[];
   readonly failedSpeciesName: string | null;
+  readonly soulLinkPair: ProjectedMapLinkPair | null;
   readonly gym: ProjectedGymPin | null;
 }
 
@@ -109,9 +145,11 @@ export interface ProjectedRegionMap {
   readonly subMap: RegionSubMapSpec;
   readonly subMaps: readonly { readonly id: string; readonly label: string }[];
   readonly nodes: readonly ProjectedMapNode[];
+  readonly partners: readonly ProjectedPartnerSummary[];
   readonly playerLocationId: number | null;
   readonly playerSubMapId: string | null;
   readonly unmappedPlayerLocationName: string | null;
   readonly openEncounterCount: number;
   readonly caughtEncounterCount: number;
+  readonly failedEncounterCount: number;
 }

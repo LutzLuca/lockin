@@ -61,7 +61,7 @@ function PartnerSpriteTile({
           type="button"
           aria-label={tooltipLines.join(", ")}
           className={cn(
-            "relative flex h-[62px] w-[58px] shrink-0 cursor-default flex-col items-center justify-center rounded-md border focus-visible:ring-1 focus-visible:ring-fg-muted focus-visible:outline-none",
+            "relative flex h-[54px] w-[52px] shrink-0 cursor-default flex-col items-center justify-center rounded-md border focus-visible:ring-1 focus-visible:ring-fg-muted focus-visible:outline-none",
             isDead
               ? "border-danger-border/80 bg-danger-surface/65"
               : hasWarn
@@ -72,7 +72,7 @@ function PartnerSpriteTile({
           )}
         >
           {ownerInitial && (
-            <span className="absolute top-1 left-1.5 font-mono text-[9px] leading-none font-semibold text-fg-subtle select-none">
+            <span className="absolute top-0.5 left-1 font-mono text-[9px] leading-none font-semibold text-fg-subtle select-none">
               {ownerInitial}
             </span>
           )}
@@ -85,7 +85,7 @@ function PartnerSpriteTile({
               mode="static"
               spriteStyle={spriteStyle}
               gameId={gameId}
-              size={42}
+              size={36}
               className={isDead || isFainted ? "opacity-45 grayscale" : ""}
             />
           ) : (
@@ -95,7 +95,7 @@ function PartnerSpriteTile({
           )}
 
           {partner.hp !== null && partner.maxHp !== null && partner.maxHp > 0 && !partner.isEgg && (
-            <div className="mt-0.5 h-[3px] w-10 overflow-hidden rounded-[1px] bg-surface-3">
+            <div className="mt-0.5 h-[3px] w-9 overflow-hidden rounded-[1px] bg-surface-3">
               <div
                 className={cn("h-full", hpBarTone(partner.hp, partner.maxHp))}
                 style={{ width: `${pct}%` }}
@@ -169,12 +169,12 @@ function PartySlotCell({
   return (
     <div
       className={cn(
-        "flex min-h-[98px] items-center justify-between gap-3.5 px-4 py-3",
+        "flex min-h-[76px] items-center justify-between gap-3 px-3 py-2",
         surfaceClass,
         borderClassName,
       )}
     >
-      <div className="flex min-w-0 flex-1 items-center gap-3.5">
+      <div className="flex min-w-0 flex-1 items-center gap-3">
         <PokemonSprite
           speciesId={mon.speciesId}
           speciesName={mon.speciesName}
@@ -183,7 +183,7 @@ function PartySlotCell({
           mode="animated"
           spriteStyle={spriteStyle}
           gameId={gameId}
-          size={72}
+          size={54}
           className={isHardDead || isFainted ? "opacity-45 grayscale" : ""}
         />
 
@@ -192,7 +192,7 @@ function PartySlotCell({
             <div className="flex min-w-0 items-center gap-1.5">
               <span
                 className={cn(
-                  "truncate text-[15px] font-semibold leading-tight",
+                  "truncate text-[14px] font-semibold leading-tight",
                   isHardDead ? "text-danger-fg line-through" : "text-fg",
                 )}
               >
@@ -254,8 +254,8 @@ function PartySlotCell({
 
           {!mon.isEgg ? (
             <>
-              <div className="mt-2 flex items-center gap-2.5">
-                <div className="h-1.5 w-full max-w-48 overflow-hidden rounded-[2px] bg-surface-3">
+              <div className="mt-1.5 flex items-center gap-2">
+                <div className="h-1.5 w-full max-w-44 overflow-hidden rounded-[2px] bg-surface-3">
                   <div
                     className={cn(
                       "h-full transition-[width] duration-150",
@@ -264,12 +264,12 @@ function PartySlotCell({
                     style={{ width: `${pct}%` }}
                   />
                 </div>
-                <span className="shrink-0 font-mono text-xs text-fg-muted tabular-nums">
+                <span className="shrink-0 font-mono text-[11px] text-fg-muted tabular-nums">
                   {mon.hp}/{mon.maxHp}
                 </span>
               </div>
 
-              <div className="mt-1.5 flex items-center gap-2 text-xs text-fg-subtle">
+              <div className="mt-1 flex items-center gap-1.5 text-[11px] text-fg-subtle">
                 {mon.statusConditions.map((cond) => (
                   <StatusTag key={cond} condition={cond} />
                 ))}
@@ -302,9 +302,9 @@ function PartySlotCell({
 
       {slot.isSoulLink && partnerSlotsCount > 0 && (
         <div
-          className="flex shrink-0 items-center gap-2 border-l border-border/80 pl-3"
+          className="flex shrink-0 items-center gap-2 border-l border-border/80 pl-2.5"
           style={{
-            minWidth: partnerSlotsCount >= 2 ? 152 : 86,
+            minWidth: partnerSlotsCount >= 2 ? 138 : 78,
           }}
         >
           {slot.mismatchReason || slot.deathState === "link_broken" ? (
@@ -330,7 +330,7 @@ function PartySlotCell({
                     <button
                       type="button"
                       title={`${slot.overflowPartners.length} more linked partner${slot.overflowPartners.length === 1 ? "" : "s"}`}
-                      className="inline-flex h-[62px] w-7 shrink-0 cursor-pointer items-center justify-center rounded-md border border-border bg-surface-2 font-mono text-xs font-semibold text-fg-muted hover:bg-surface-3 hover:text-fg"
+                      className="inline-flex h-[54px] w-7 shrink-0 cursor-pointer items-center justify-center rounded-md border border-border bg-surface-2 font-mono text-xs font-semibold text-fg-muted hover:bg-surface-3 hover:text-fg"
                     >
                       +{slot.overflowPartners.length}
                     </button>

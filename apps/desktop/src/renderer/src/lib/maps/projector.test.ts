@@ -406,4 +406,171 @@ describe("region map registry and projector", () => {
     expect(cleared.playerLocationId).toBe(50);
     expect(cleared.nodes.find((n) => n.locationId === 15)?.gym?.status).toBe("earned");
   });
+
+  it("projects failedEncounterCount, full-region partners, and route Soul Link pairs", () => {
+    const projected = projectRegionMap({
+      spec: KANTO_REGION_MAP,
+      liveState: makeLiveState({
+        location: { mapHeaderId: 0, locationId: 101, name: "ROUTE 1", settled: true },
+      }),
+      tracker: {
+        areaSlots: [
+          {
+            areaKey: "frlg:loc:102",
+            areaName: "ROUTE 2",
+            encounterKind: "wild",
+            status: "failed",
+            primaryPokemonId: null,
+            alternativePokemonIds: [],
+            extraPokemonIds: [],
+            failedEncounter: {
+              eventId: "ev-fail-1",
+              speciesId: 19,
+              speciesName: "Rattata",
+              familyRootId: 19,
+              level: 4,
+              isShiny: false,
+              outcome: "fled",
+              atMs: 1_000,
+            },
+          },
+        ],
+        pokemon: [],
+      },
+      room: {
+        projected: {
+          runNumber: 2,
+          localMemberId: "m-local",
+          groups: [
+            {
+              areaKey: "frlg:loc:101",
+              status: "linked",
+              members: [
+                {
+                  memberId: "m-local",
+                  displayName: "You",
+                  speciesId: 16,
+                  speciesName: "Pidgey",
+                  displayNameMon: "Sky",
+                  isShiny: false,
+                  status: "alive",
+                  failedSpeciesName: null,
+                },
+                {
+                  memberId: "m-sevii",
+                  displayName: "Alex",
+                  speciesId: 19,
+                  speciesName: "Rattata",
+                  displayNameMon: "Fang",
+                  isShiny: false,
+                  status: "alive",
+                  failedSpeciesName: null,
+                },
+              ],
+            },
+            {
+              areaKey: "frlg:loc:103",
+              status: "ignored",
+              members: [
+                {
+                  memberId: "m-sevii",
+                  displayName: "Alex",
+                  speciesId: 21,
+                  speciesName: "Spearow",
+                  displayNameMon: "Beak",
+                  isShiny: false,
+                  status: "alive",
+                  failedSpeciesName: null,
+                },
+              ],
+            },
+          ],
+          members: [
+            {
+              memberId: "m-local",
+              displayName: "You",
+              isLocal: true,
+              leftAtMs: null,
+              boundAttemptId: "att-local",
+              connected: true,
+              telemetry: null,
+            },
+            {
+              memberId: "m-sevii",
+              displayName: "Alex",
+              isLocal: false,
+              leftAtMs: null,
+              boundAttemptId: "att-alex",
+              connected: true,
+              telemetry: {
+                runNumber: 2,
+                attemptId: "att-alex",
+                areaKey: "frlg:loc:143",
+                areaName: "EILAND EINS",
+                badgeCount: 7,
+                battle: null,
+              },
+            },
+            {
+              memberId: "m-stale",
+              displayName: "Sam",
+              isLocal: false,
+              leftAtMs: null,
+              boundAttemptId: "att-sam",
+              connected: false,
+              telemetry: {
+                runNumber: 1,
+                attemptId: "att-old",
+                areaKey: "frlg:loc:91",
+                areaName: "AZURIA CITY",
+                badgeCount: 2,
+                battle: null,
+              },
+            },
+          ],
+        },
+      },
+    });
+
+    expect(projected.failedEncounterCount).toBe(1);
+
+    // Full-region partner list keeps cross-submap partners with locate coordinates and strips stale telemetry
+    expect(projected.partners).toHaveLength(2);
+    expect(projected.partners[0]).toMatchObject({
+      memberId: "m-sevii",
+      subMapId: "sevii_123",
+      locationId: 143,
+      areaName: "Eiland Eins",
+      badgeCount: 7,
+    });
+    expect(projected.partners[0]?.cell).not.toBeNull();
+    expect(projected.partners[1]).toMatchObject({
+      memberId: "m-stale",
+      connected: false,
+      subMapId: null,
+      locationId: null,
+      cell: null,
+      areaName: null,
+      badgeCount: null,
+    });
+
+    // Soul Link pair attaches partner slot to Route 1 and ignores ignored groups
+    const route1 = projected.nodes.find((n) => n.locationId === 101);
+    expect(route1?.soulLinkPair).toEqual({
+      status: "linked",
+      partners: [
+        {
+          memberId: "m-sevii",
+          displayName: "Alex",
+          speciesId: 19,
+          speciesName: "Rattata",
+          pokemonName: "Fang",
+          isShiny: false,
+          status: "alive",
+          failedSpeciesName: null,
+        },
+      ],
+    });
+    expect(projected.nodes.find((n) => n.locationId === 103)?.soulLinkPair).toBeNull();
+  });
 });
