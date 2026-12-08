@@ -72,6 +72,7 @@ export function ChallengesView({
   settings,
   busy,
   onAddRomToLibrary,
+  onPickPreset,
   onSaveRulePreset,
   onDeleteRulePreset,
   onSaveRandomizerPreset,
@@ -109,6 +110,7 @@ export function ChallengesView({
   readonly settings: ToolSettings;
   readonly busy: boolean;
   readonly onAddRomToLibrary: () => Promise<RomLibraryEntry | null>;
+  readonly onPickPreset: () => Promise<string | null>;
   readonly onSaveRulePreset: (input: SaveRulePresetInput) => Promise<RulePresetRecord | null>;
   readonly onDeleteRulePreset: (id: string) => Promise<boolean>;
   readonly onSaveRandomizerPreset: (
@@ -643,6 +645,7 @@ export function ChallengesView({
         initialRandomizerPresetId={initialRandomizerPresetId}
         busy={busy}
         onAddRomToLibrary={onAddRomToLibrary}
+        onPickPreset={onPickPreset}
         onSaveRulePreset={onSaveRulePreset}
         onDeleteRulePreset={onDeleteRulePreset}
         onSaveRandomizerPreset={onSaveRandomizerPreset}

@@ -95,6 +95,100 @@ const SAMPLE_FIRERED_RANDOMIZER_SETTINGS = {
     MISC_TWEAK_BITS.lowerCasePokemonNames,
 };
 
+const SAMPLE_EXTERNAL_RNQS_SETTINGS = {
+  ...DEFAULT_RANDOMIZER_SETTINGS,
+  startersMod: "random_with_two_evolutions" as const,
+  wildPokemonMod: "random" as const,
+  wildPokemonRestrictionMod: "similar_strength" as const,
+  trainersMod: "random" as const,
+  trainersUsePokemonOfSimilarStrength: true,
+  changeImpossibleEvolutions: true,
+  miscTweaksMask: MISC_TWEAK_BITS.fastestText | MISC_TWEAK_BITS.lowerCasePokemonNames,
+};
+
+const SHA256_K = new Uint32Array([
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+]);
+
+function sha256Hex(data: Uint8Array): string {
+  const paddedLen = Math.ceil((data.length + 9) / 64) * 64;
+  const buf = new Uint8Array(paddedLen);
+  buf.set(data);
+  buf[data.length] = 0x80;
+  const view = new DataView(buf.buffer);
+  const bitLen = data.length * 8;
+  view.setUint32(paddedLen - 8, Math.floor(bitLen / 0x1_0000_0000), false);
+  view.setUint32(paddedLen - 4, bitLen >>> 0, false);
+
+  let h0 = 0x6a09e667;
+  let h1 = 0xbb67ae85;
+  let h2 = 0x3c6ef372;
+  let h3 = 0xa54ff53a;
+  let h4 = 0x510e527f;
+  let h5 = 0x9b05688c;
+  let h6 = 0x1f83d9ab;
+  let h7 = 0x5be0cd19;
+  const w = new Uint32Array(64);
+
+  for (let offset = 0; offset < paddedLen; offset += 64) {
+    for (let i = 0; i < 16; i += 1) {
+      w[i] = view.getUint32(offset + i * 4, false);
+    }
+    for (let i = 16; i < 64; i += 1) {
+      const w15 = w[i - 15] ?? 0;
+      const w2 = w[i - 2] ?? 0;
+      const s0 = ((w15 >>> 7) | (w15 << 25)) ^ ((w15 >>> 18) | (w15 << 14)) ^ (w15 >>> 3);
+      const s1 = ((w2 >>> 17) | (w2 << 15)) ^ ((w2 >>> 19) | (w2 << 13)) ^ (w2 >>> 10);
+      w[i] = ((w[i - 16] ?? 0) + s0 + (w[i - 7] ?? 0) + s1) >>> 0;
+    }
+
+    let a = h0;
+    let b = h1;
+    let c = h2;
+    let d = h3;
+    let e = h4;
+    let f = h5;
+    let g = h6;
+    let h = h7;
+
+    for (let i = 0; i < 64; i += 1) {
+      const s1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
+      const ch = (e & f) ^ (~e & g);
+      const temp1 = (h + s1 + ch + (SHA256_K[i] ?? 0) + (w[i] ?? 0)) >>> 0;
+      const s0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const temp2 = (s0 + maj) >>> 0;
+
+      h = g;
+      g = f;
+      f = e;
+      e = (d + temp1) >>> 0;
+      d = c;
+      c = b;
+      b = a;
+      a = (temp1 + temp2) >>> 0;
+    }
+
+    h0 = (h0 + a) >>> 0;
+    h1 = (h1 + b) >>> 0;
+    h2 = (h2 + c) >>> 0;
+    h3 = (h3 + d) >>> 0;
+    h4 = (h4 + e) >>> 0;
+    h5 = (h5 + f) >>> 0;
+    h6 = (h6 + g) >>> 0;
+    h7 = (h7 + h) >>> 0;
+  }
+
+  return [h0, h1, h2, h3, h4, h5, h6, h7].map((n) => n.toString(16).padStart(8, "0")).join("");
+}
+
 function parseScenario(): PreviewScenario {
   const raw = new URLSearchParams(window.location.search).get("scenario");
   if (
@@ -1673,6 +1767,7 @@ function buildActiveRoomSnapshot(
 }
 
 function buildLobbyRoomSnapshot(): SoulLinkRoomSnapshot {
+  const samplePresetBytes = encodeRnqsBytes(SAMPLE_PLATINUM_RANDOMIZER_SETTINGS);
   return {
     roomId: "room-lobby-1",
     challengeId: null,
@@ -1690,8 +1785,8 @@ function buildLobbyRoomSnapshot(): SoulLinkRoomSnapshot {
       preferredRomSha256: PLATINUM_SHA,
       preset: {
         fileName: "Platinum-Balanced-Hardcore.rnqs",
-        sha256: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
-        bytesBase64: encodeBase64Bytes(encodeRnqsBytes(SAMPLE_PLATINUM_RANDOMIZER_SETTINGS)),
+        sha256: sha256Hex(samplePresetBytes),
+        bytesBase64: encodeBase64Bytes(samplePresetBytes),
       },
     },
     activeRunNumber: 0,
@@ -2330,7 +2425,7 @@ function createPreviewApi(scenario: PreviewScenario): LockinDesktopApi {
     },
     importRnqsPreset: async (filePath) => ({
       fileName: filePath.split(/[\\/]/).pop() ?? "imported.rnqs",
-      settings: randomizerPresets[0]?.settings ?? DEFAULT_RANDOMIZER_SETTINGS,
+      settings: SAMPLE_EXTERNAL_RNQS_SETTINGS,
       sourceVersion: 321,
     }),
     createAttempt: async (challengeId, randomize) => {
@@ -2595,6 +2690,22 @@ function createPreviewApi(scenario: PreviewScenario): LockinDesktopApi {
       emitRooms();
     },
     updateRoomSetup: async (input) => {
+      if (
+        input.presetPath !== undefined &&
+        input.presetPath !== null &&
+        input.randomizerSettings !== undefined &&
+        input.randomizerSettings !== null
+      ) {
+        throw new Error("Cannot provide both presetPath and randomizerSettings.");
+      }
+      const existingRoom = syncRooms.find((room) => room.roomId === input.roomId);
+      if (!existingRoom) throw new Error("Room not found");
+      if (existingRoom.setup.setupRevision !== input.expectedSetupRevision) {
+        throw new Error(
+          `Lobby setup changed (expected rev ${input.expectedSetupRevision}, current rev ${existingRoom.setup.setupRevision}).`,
+        );
+      }
+
       let updated: SoulLinkRoomSnapshot | undefined;
       syncRooms = syncRooms.map((room) => {
         if (room.roomId !== input.roomId) return room;
@@ -2607,15 +2718,24 @@ function createPreviewApi(scenario: PreviewScenario): LockinDesktopApi {
           const safeStem = rawName.replace(/\.rnqs$/i, "").replaceAll(/[^a-zA-Z0-9._-]+/g, "-");
           nextPreset = {
             fileName: `${safeStem || "lockin-randomizer"}.rnqs`,
-            sha256: "0".repeat(64),
+            sha256: sha256Hex(bytes),
+            bytesBase64: encodeBase64Bytes(bytes),
+          };
+        } else if (input.presetPath !== undefined) {
+          const bytes = encodeRnqsBytes(SAMPLE_EXTERNAL_RNQS_SETTINGS);
+          const fileName = input.presetPath.split(/[\\/]/).pop() ?? "preset.rnqs";
+          nextPreset = {
+            fileName,
+            sha256: sha256Hex(bytes),
             bytesBase64: encodeBase64Bytes(bytes),
           };
         }
+        const nextRevision = room.setup.setupRevision + 1;
         updated = {
           ...room,
           setup: {
             ...room.setup,
-            setupRevision: room.setup.setupRevision + 1,
+            setupRevision: nextRevision,
             gameId: input.gameId !== undefined ? input.gameId : room.setup.gameId,
             gameLabel: input.gameLabel !== undefined ? input.gameLabel : room.setup.gameLabel,
             preferredRomSha256:
@@ -2627,6 +2747,17 @@ function createPreviewApi(scenario: PreviewScenario): LockinDesktopApi {
           projected: {
             ...room.projected,
             rules: input.rules ?? room.projected.rules,
+            members: room.projected.members.map((m) =>
+              m.lobbyState
+                ? {
+                    ...m,
+                    lobbyState: {
+                      ...m.lobbyState,
+                      readySetupRevision: nextRevision,
+                    },
+                  }
+                : m,
+            ),
           },
         };
         return updated;

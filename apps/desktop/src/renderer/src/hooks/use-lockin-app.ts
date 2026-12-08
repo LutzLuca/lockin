@@ -284,14 +284,16 @@ export function useLockinApp() {
       api.listRomLibrary(),
       api.listChallenges(),
       api.listRulePresets(),
+      api.listRandomizerPresets(),
       api.hasDebugTrace(),
-    ]).then(([s, ts, roms, ch, presets, traceAvailable]) => {
+    ]).then(([s, ts, roms, ch, presets, randoPresets, traceAvailable]) => {
       if (cancelled) return;
       setSettings(s);
       setToolStatus(ts);
       setRomLibrary(roms);
       setChallenges(ch);
       setRulePresets(presets);
+      setRandomizerPresets(randoPresets);
       setHasTrace((prev) => prev || traceAvailable);
     });
 
@@ -516,15 +518,9 @@ export function useLockinApp() {
 
   const handleImportRnqsPreset = useCallback(async (): Promise<ImportedRnqsPreset | null> => {
     if (!api) return null;
-    setError(null);
-    try {
-      const picked = await api.pickFile("preset");
-      if (!picked) return null;
-      return await api.importRnqsPreset(picked);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-      return null;
-    }
+    const picked = await api.pickFile("preset");
+    if (!picked) return null;
+    return api.importRnqsPreset(picked);
   }, [api]);
 
   const handleLoadPokemonEditor = useCallback(() => {

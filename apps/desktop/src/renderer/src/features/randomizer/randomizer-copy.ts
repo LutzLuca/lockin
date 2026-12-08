@@ -222,24 +222,25 @@ export const MIN_CATCH_RATE_TIERS: readonly {
     level: 1,
     name: "Normal",
     summary:
-      "Basic floor: ~10% (Gen 3-4) or ~18% (Gen 5) with a full-HP Poke Ball; ~5% for Legendaries.",
+      "Full-HP, no-status Poke Ball floor: ~10% (Gen 3-4) or ~18% (Gen 5) for normal Pokemon; ~5% (Gen 3-4) or ~10% (Gen 5) for Legendaries.",
   },
   {
     level: 2,
     name: "Buffed",
-    summary: "Noticeably easier: ~17% (Gen 3-4) or ~26% (Gen 5) at full HP; ~9% for Legendaries.",
+    summary:
+      "Full-HP, no-status Poke Ball floor: ~17% (Gen 3-4) or ~26% (Gen 5) for normal Pokemon; ~9% (Gen 3-4) or ~16% (Gen 5) for Legendaries.",
   },
   {
     level: 3,
     name: "Super",
     summary:
-      "Comfortable Nuzlocke pace: ~27% (Gen 3-4) or ~37% (Gen 5) at full HP; ~14% for Legendaries.",
+      "Full-HP, no-status Poke Ball floor: ~27% (Gen 3-4) or ~37% (Gen 5) for normal Pokemon; ~14% (Gen 3-4) or ~22% (Gen 5) for Legendaries.",
   },
   {
     level: 4,
     name: "Ultra",
     summary:
-      "Very forgiving: ~34% (Gen 3-4) or ~44% (Gen 5) at full HP for all Pokemon including Legendaries.",
+      "Full-HP, no-status Poke Ball floor: ~34% (Gen 3-4) or ~44% (Gen 5) for all Pokemon, including Legendaries.",
   },
   {
     level: 5,

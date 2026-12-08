@@ -1,5 +1,5 @@
 import {
-  getGameGeneration,
+  getRomRandomizerCapabilities,
   hasMiscTweak,
   toggleMiscTweak,
   type AbilitiesMod,
@@ -77,9 +77,10 @@ export function RandomizerSectionContent({
   onUpdate,
   onPatch,
 }: RandomizerSectionProps) {
-  const gen = getGameGeneration(gameId);
-  const maxDexForGame = gen === 3 ? 386 : gen === 4 ? 493 : 649;
-  const maxSelectableGen = gen ?? 5;
+  const caps = getRomRandomizerCapabilities(gameId);
+  const gen = caps.generation;
+  const maxDexForGame = caps.maxCustomStarterDex;
+  const maxSelectableGen = caps.maxSelectableGen;
 
   if (category === "general") {
     const gr = draft.genRestrictions;
@@ -151,7 +152,8 @@ export function RandomizerSectionContent({
 
               {noGenSelected && (
                 <p className="rounded border border-warn-border bg-warn-surface/60 px-2.5 py-1.5 text-xs text-warn-fg">
-                  Select at least one generation, otherwise PokeRandoZX will reject this preset.
+                  Select at least one generation compatible with this ROM, otherwise PokeRandoZX
+                  will have no valid species pool.
                 </p>
               )}
             </div>
@@ -162,7 +164,7 @@ export function RandomizerSectionContent({
           title="Global Safety & Race Options"
           subtitle="High-level behavior that affects randomization output and alternate forms."
         >
-          {gen !== 3 && (
+          {caps.supportsBanIrregularAltFormes && (
             <ToggleRow
               id="rando-ban-irregular-alt"
               label="Exclude In-Battle & Fusion Forms"
@@ -176,8 +178,8 @@ export function RandomizerSectionContent({
 
           <ToggleRow
             id="rando-race-mode"
-            label="Race Mode (Hide Spoiler Log & Verify Seed)"
-            description="Disables saving a spoiler log and generates a check value so players racing the same seed can verify identical ROMs. Requires wild or trainer randomization to be enabled."
+            label="Race Mode (Suppress Spoiler Log)"
+            description="Prevents Lockin from saving a spoiler log next to the randomized ROM. Requires either Wild Pokemon or Trainer Pokemon randomization. (Note: PokeRandoZX CLI does not print the GUI race check value.)"
             note={
               draft.raceMode &&
               draft.wildPokemonMod === "unchanged" &&
@@ -591,12 +593,12 @@ export function RandomizerSectionContent({
                 disabled={readOnly}
                 onCheckedChange={(v) => onUpdate("evosForceChange", v)}
               />
-              {gen !== 3 && (
+              {caps.supportsEvoAltFormes && (
                 <ToggleRow
                   id="rando-evo-alt-formes"
                   label="Allow Alternate Forms as Evolutions"
-                  description="Allows Pokemon to evolve into alternate forms (such as Rotom appliances or Deoxys forms)."
-                  badge="Gen 4+"
+                  description="Allows Pokemon to evolve into alternate forms where supported."
+                  badge="Gen 5+"
                   checked={draft.evosAllowAltFormes}
                   disabled={readOnly}
                   onCheckedChange={(v) => onUpdate("evosAllowAltFormes", v)}
@@ -691,47 +693,44 @@ export function RandomizerSectionContent({
               </div>
               <p className="text-[11px] text-fg-subtle">
                 0 = Random. Examples: 1 Bulbasaur, 4 Charmander, 7 Squirtle, 25 Pikachu, 133 Eevee,
-                387 Turtwig, 390 Chimchar, 393 Piplup (max #{maxDexForGame}).
+                387 Turtwig, 390 Chimchar, 393 Piplup (max #{maxDexForGame}
+                {caps.excludedFinalDexName
+                  ? `; PokeRandoZX replaces ${caps.excludedFinalDexName} due to an upper-bound check`
+                  : ""}
+                ).
               </p>
             </div>
           )}
 
-          <div className="space-y-3 border-t border-border pt-3">
-            {gen !== 3 && draft.startersMod !== "unchanged" && (
+          {caps.supportsStarterHeldItems && (
+            <div className="space-y-3 border-t border-border pt-3">
               <ToggleRow
-                id="rando-starter-alt-formes"
-                label="Allow Alternate Forms as Starters"
-                description="Allows alternate forms (such as Rotom appliances or Deoxys forms) to appear as starter options."
-                badge="Gen 4+"
-                checked={draft.allowStarterAltFormes}
+                id="rando-starter-held-items"
+                label="Randomize Starter Held Items"
+                description="Gives starters a random held item when received (in Gen 3 and Gen 4 DP/Platinum, all three starters share the rolled item)."
+                badge={caps.starterHeldItemsNeedsV461 ? "ZX v4.6.1+" : "Gen 3 / DPPt"}
+                badgeTone={caps.starterHeldItemsNeedsV461 ? "info" : "neutral"}
+                note={
+                  caps.starterHeldItemsNeedsV461
+                    ? "Starter held items in Diamond/Pearl/Platinum require PokeRandoZX v4.6.1 or newer (ignored on v4.6.0)."
+                    : undefined
+                }
+                checked={draft.randomizeStartersHeldItems}
                 disabled={readOnly}
-                onCheckedChange={(v) => onUpdate("allowStarterAltFormes", v)}
+                onCheckedChange={(v) => onUpdate("randomizeStartersHeldItems", v)}
               />
-            )}
-            {(gen === null || gen === 3) && (
-              <>
+              {draft.randomizeStartersHeldItems && (
                 <ToggleRow
-                  id="rando-starter-held-items"
-                  label="Randomize Starter Held Items"
-                  description="Gives starters a random held item when received (in Gen 3, all three starters share the same rolled item)."
-                  badge="Gen 3"
-                  checked={draft.randomizeStartersHeldItems}
+                  id="rando-starter-ban-bad-items"
+                  label="Exclude Useless Starter Held Items"
+                  description="Removes mail, low-value berries, and junk items from the starter held-item pool."
+                  checked={draft.banBadRandomStarterHeldItems}
                   disabled={readOnly}
-                  onCheckedChange={(v) => onUpdate("randomizeStartersHeldItems", v)}
+                  onCheckedChange={(v) => onUpdate("banBadRandomStarterHeldItems", v)}
                 />
-                {draft.randomizeStartersHeldItems && (
-                  <ToggleRow
-                    id="rando-starter-ban-bad-items"
-                    label="Exclude Useless Starter Held Items"
-                    description="Removes mail, low-value berries, and junk items from the starter held-item pool."
-                    checked={draft.banBadRandomStarterHeldItems}
-                    disabled={readOnly}
-                    onCheckedChange={(v) => onUpdate("banBadRandomStarterHeldItems", v)}
-                  />
-                )}
-              </>
-            )}
-          </div>
+              )}
+            </div>
+          )}
         </SettingSection>
 
         <SettingSection
@@ -792,27 +791,28 @@ export function RandomizerSectionContent({
               </>
             )}
 
-            {gen !== 3 && draft.staticPokemonMod !== "unchanged" && (
-              <>
-                <ToggleRow
-                  id="rando-static-alt-formes"
-                  label="Allow Alternate Forms for Statics"
-                  description="Lets alternate forms appear in static, gift, and legendary encounters."
-                  badge="Gen 4+"
-                  checked={draft.allowStaticAltFormes}
-                  disabled={readOnly}
-                  onCheckedChange={(v) => onUpdate("allowStaticAltFormes", v)}
-                />
-                <ToggleRow
-                  id="rando-static-fix-music"
-                  label="Preserve Special Encounter Music"
-                  description="Keeps iconic Legendary battle themes playing on randomized static encounters (note: in Gen 4-5, that theme will also play if you encounter that species in the wild)."
-                  badge="Gen 4+"
-                  checked={draft.correctStaticMusic}
-                  disabled={readOnly}
-                  onCheckedChange={(v) => onUpdate("correctStaticMusic", v)}
-                />
-              </>
+            {caps.supportsStaticAltFormes && draft.staticPokemonMod !== "unchanged" && (
+              <ToggleRow
+                id="rando-static-alt-formes"
+                label="Allow Alternate Forms for Statics"
+                description="Lets alternate forms appear in static, gift, and legendary encounters."
+                badge="Gen 5+"
+                checked={draft.allowStaticAltFormes}
+                disabled={readOnly}
+                onCheckedChange={(v) => onUpdate("allowStaticAltFormes", v)}
+              />
+            )}
+
+            {caps.supportsStaticMusicFix && draft.staticPokemonMod !== "unchanged" && (
+              <ToggleRow
+                id="rando-static-fix-music"
+                label="Preserve Special Encounter Music"
+                description="Keeps iconic Legendary battle themes playing on randomized static encounters (note: in Gen 4-5, that theme will also play if you encounter that species in the wild)."
+                badge="Gen 4+"
+                checked={draft.correctStaticMusic}
+                disabled={readOnly}
+                onCheckedChange={(v) => onUpdate("correctStaticMusic", v)}
+              />
             )}
 
             <ToggleSliderRow
@@ -823,7 +823,7 @@ export function RandomizerSectionContent({
               value={draft.staticLevelModifier}
               min={-50}
               max={50}
-              step={2}
+              step={1}
               formatValue={formatSignedPercent}
               disabled={readOnly}
               onCheckedChange={(v) => onUpdate("staticLevelModified", v)}
@@ -920,6 +920,11 @@ export function RandomizerSectionContent({
         onUpdate("wildPokemonMod", next);
       }
     };
+
+    const canBalanceShakingGrass =
+      caps.supportsShakingGrass &&
+      draft.wildPokemonMod === "random" &&
+      draft.wildPokemonRestrictionMod === "similar_strength";
 
     return (
       <div className="space-y-4">
@@ -1038,7 +1043,7 @@ export function RandomizerSectionContent({
             value={draft.wildLevelModifier}
             min={-50}
             max={50}
-            step={2}
+            step={1}
             formatValue={formatSignedPercent}
             disabled={readOnly}
             onCheckedChange={(v) => onUpdate("wildLevelsModified", v)}
@@ -1055,34 +1060,34 @@ export function RandomizerSectionContent({
                 disabled={readOnly}
                 onCheckedChange={(v) => onUpdate("blockWildLegendaries", v)}
               />
-              {gen !== 3 && (
+              {caps.supportsTimeBasedEncounters && (
                 <ToggleRow
                   id="rando-wild-time-encounters"
                   label="Separate Morning / Day / Night & Season Tables"
-                  description="Randomizes each time-of-day or season encounter slot separately instead of using one shared table for the whole route."
-                  badge="Gen 4+"
+                  description="Randomizes each time-of-day (HGSS) or season (Gen 5) encounter table separately instead of using one shared table for the whole route."
+                  badge="HGSS / Gen 5"
                   checked={draft.useTimeBasedEncounters}
                   disabled={readOnly}
                   onCheckedChange={(v) => onUpdate("useTimeBasedEncounters", v)}
                 />
               )}
-              {(gen === null || gen === 5) && (
+              {canBalanceShakingGrass && (
                 <ToggleRow
                   id="rando-wild-shaking-grass"
                   label="Balance Shaking Grass Encounters"
-                  description="Tones down high-BST rare spawns in early Gen 5 rustling grass, dust clouds, and rippling water."
+                  description="Tones down high-BST rare spawns in early Gen 5 rustling grass, dust clouds, and rippling water (applies to Random + Similar Strength)."
                   badge="Gen 5"
                   checked={draft.balanceShakingGrass}
                   disabled={readOnly}
                   onCheckedChange={(v) => onUpdate("balanceShakingGrass", v)}
                 />
               )}
-              {gen !== 3 && (
+              {caps.supportsWildAltFormes && (
                 <ToggleRow
                   id="rando-wild-alt-formes"
                   label="Allow Alternate Forms in the Wild"
-                  description="Allows alternate forms (like Rotom appliances or Deoxys forms) to appear as wild encounters."
-                  badge="Gen 4+"
+                  description="Allows alternate forms to appear as wild encounters."
+                  badge="Gen 5+"
                   checked={draft.allowWildAltFormes}
                   disabled={readOnly}
                   onCheckedChange={(v) => onUpdate("allowWildAltFormes", v)}
@@ -1118,8 +1123,9 @@ export function RandomizerSectionContent({
 
   if (category === "trainers") {
     const trainersRandomized = draft.trainersMod !== "unchanged";
-    const isTypeThemed =
-      draft.trainersMod === "type_themed" || draft.trainersMod === "type_themed_elite4_gyms";
+    const canRivalCarryStarter =
+      draft.evolutionsMod !== "random_every_level" &&
+      (draft.startersMod !== "unchanged" || trainersRandomized);
     const anyTrainerHeldItems =
       draft.randomizeHeldItemsForBossTrainerPokemon ||
       draft.randomizeHeldItemsForImportantTrainerPokemon ||
@@ -1142,7 +1148,7 @@ export function RandomizerSectionContent({
         description:
           "Spreads species evenly across all trainers in the game so you do not keep seeing the same few Pokemon over and over.",
       },
-      ...(gen === null || gen === 5
+      ...(caps.supportsMainPlaythroughTrainers
         ? [
             {
               value: "main_playthrough" as const,
@@ -1181,6 +1187,19 @@ export function RandomizerSectionContent({
             options={trainerOptions}
           />
 
+          {canRivalCarryStarter && (
+            <div className="border-t border-border pt-3">
+              <ToggleRow
+                id="rando-trainer-rival-starter"
+                label="Rival Keeps Their Starter Line"
+                description="Ensures your Rival brings their chosen starter (evolved at later encounters) in every rival battle while randomizing the rest of their team."
+                checked={draft.rivalCarriesStarterThroughout}
+                disabled={readOnly}
+                onCheckedChange={(v) => onUpdate("rivalCarriesStarterThroughout", v)}
+              />
+            </div>
+          )}
+
           {trainersRandomized && (
             <div className="space-y-3 border-t border-border pt-3">
               <ToggleRow
@@ -1191,15 +1210,7 @@ export function RandomizerSectionContent({
                 disabled={readOnly}
                 onCheckedChange={(v) => onUpdate("trainersUsePokemonOfSimilarStrength", v)}
               />
-              <ToggleRow
-                id="rando-trainer-rival-starter"
-                label="Rival Keeps Their Starter Line"
-                description="Ensures your Rival brings their chosen starter (evolved at later encounters) in every rival battle while randomizing the rest of their team."
-                checked={draft.rivalCarriesStarterThroughout}
-                disabled={readOnly}
-                onCheckedChange={(v) => onUpdate("rivalCarriesStarterThroughout", v)}
-              />
-              {isTypeThemed && (
+              {draft.trainersMod === "type_themed" && (
                 <ToggleRow
                   id="rando-trainer-weight-types"
                   label="Weight Trainer Types by Species Count"
@@ -1225,31 +1236,17 @@ export function RandomizerSectionContent({
                 disabled={readOnly}
                 onCheckedChange={(v) => onUpdate("trainersBlockEarlyWonderGuard", v)}
               />
-              <ToggleSliderRow
-                id="rando-trainer-force-evo"
-                label="Force Fully Evolved Above Level"
-                description="Any trainer Pokemon at or above this level is forced to be fully evolved, keeping mid- and late-game fights challenging."
-                checked={draft.trainersForceFullyEvolved}
-                value={draft.trainersForceFullyEvolvedLevel}
-                min={30}
-                max={65}
-                step={1}
-                formatValue={(v) => `Lv ${v}+`}
-                disabled={readOnly}
-                onCheckedChange={(v) => onUpdate("trainersForceFullyEvolved", v)}
-                onValueChange={(v) => onUpdate("trainersForceFullyEvolvedLevel", v)}
-              />
               <ToggleStepperRow
                 id="rando-trainer-e4-unique"
                 label="Unique Ace Pokemon for Elite Four & Champion"
-                description="Reserves 1 or 2 signature highest-level Pokemon per League member that cannot appear on any other trainer in the game."
+                description="Reserves 1 or 2 signature highest-level Pokemon per League member that cannot appear on any other trainer (applies to initial Pokemon League battles, not post-game rematches)."
                 value={draft.eliteFourUniquePokemonNumber}
                 maxActive={2}
                 formatActive={(v) => `${v} unique`}
                 disabled={readOnly}
                 onChange={(v) => onUpdate("eliteFourUniquePokemonNumber", v)}
               />
-              {gen !== 3 && (
+              {caps.supportsTrainerAltFormes && (
                 <ToggleRow
                   id="rando-trainer-alt-formes"
                   label="Allow Alternate Forms on Trainers"
@@ -1266,7 +1263,7 @@ export function RandomizerSectionContent({
 
         <SettingSection
           title="Difficulty, Levels & Battle Format"
-          subtitle="Works even if trainer species are left unrandomized."
+          subtitle="These options work even if trainer species are left unrandomized."
         >
           <ToggleSliderRow
             id="rando-trainer-level-mod"
@@ -1276,11 +1273,26 @@ export function RandomizerSectionContent({
             value={draft.trainersLevelModifier}
             min={-50}
             max={50}
-            step={2}
+            step={1}
             formatValue={formatSignedPercent}
             disabled={readOnly}
             onCheckedChange={(v) => onUpdate("trainersLevelModified", v)}
             onValueChange={(v) => onUpdate("trainersLevelModifier", v)}
+          />
+
+          <ToggleSliderRow
+            id="rando-trainer-force-evo"
+            label="Force Fully Evolved Above Level"
+            description="Any trainer Pokemon at or above this level is evolved to its final stage, keeping mid- and late-game fights challenging."
+            checked={draft.trainersForceFullyEvolved}
+            value={draft.trainersForceFullyEvolvedLevel}
+            min={30}
+            max={65}
+            step={1}
+            formatValue={(v) => `Lv ${v}+`}
+            disabled={readOnly}
+            onCheckedChange={(v) => onUpdate("trainersForceFullyEvolved", v)}
+            onValueChange={(v) => onUpdate("trainersForceFullyEvolvedLevel", v)}
           />
 
           <ToggleRow
@@ -1401,14 +1413,6 @@ export function RandomizerSectionContent({
 
           <div className="space-y-2.5 border-t border-border pt-3">
             <ToggleRow
-              id="rando-trainer-shiny"
-              label="Random Shiny Trainer Pokemon (1/256)"
-              description="Gives every enemy trainer Pokemon a 1-in-256 chance of appearing shiny."
-              checked={draft.shinyChance}
-              disabled={readOnly}
-              onCheckedChange={(v) => onUpdate("shinyChance", v)}
-            />
-            <ToggleRow
               id="rando-trainer-names"
               label="Randomize Trainer Names"
               description="Replaces individual trainer names with random names."
@@ -1509,7 +1513,7 @@ export function RandomizerSectionContent({
               disabled={readOnly}
               onCheckedChange={(v) => onUpdate("randomizeMoveTypes", v)}
             />
-            {gen !== 3 && (
+            {caps.supportsPhysicalSpecialSplit && (
               <ToggleRow
                 id="rando-move-category"
                 label="Randomize Physical / Special Split"
@@ -1559,63 +1563,55 @@ export function RandomizerSectionContent({
             ]}
           />
 
-          {(draft.movesetsMod === "random_prefer_same_type" ||
-            draft.movesetsMod === "completely_random") && (
+          {!isMetronome && (
             <div className="space-y-3 border-t border-border pt-3">
-              <ToggleSliderRow
-                id="rando-moves-guaranteed-lv1"
-                label="Guarantee Level 1 Starting Moves"
-                description="Ensures every Pokemon starts with at least this many moves at Level 1 (set to 4 so every caught Pokemon starts with a full moveset)."
-                checked={draft.startWithGuaranteedMoves}
-                value={draft.guaranteedMoveCount}
-                min={2}
-                max={4}
-                step={1}
-                formatValue={(v) => `${v} moves`}
-                disabled={readOnly}
-                onCheckedChange={(v) => onUpdate("startWithGuaranteedMoves", v)}
-                onValueChange={(v) => onUpdate("guaranteedMoveCount", v)}
-              />
               <ToggleRow
                 id="rando-moves-reorder"
                 label="Sort Damaging Moves Weakest to Strongest"
-                description="Arranges randomized damaging moves so weaker attacks are learned early and heavy hitters unlock at higher levels."
+                description="Arranges damaging moves in level-up learnsets so weaker attacks are learned early and heavy hitters unlock at higher levels."
                 checked={draft.reorderDamagingMoves}
                 disabled={readOnly}
                 onCheckedChange={(v) => onUpdate("reorderDamagingMoves", v)}
               />
-              <ToggleRow
-                id="rando-moves-ban-broken"
-                label="Ban Early-Game Broken Moves"
-                description="Removes fixed-damage run-enders (Dragon Rage and SonicBoom) from randomized level-up learnsets."
-                checked={draft.blockBrokenMovesetMoves}
-                disabled={readOnly}
-                onCheckedChange={(v) => onUpdate("blockBrokenMovesetMoves", v)}
-              />
-              <ToggleSliderRow
-                id="rando-moves-good-damaging"
-                label="Force Minimum % of Solid Damaging Moves"
-                description="Guarantees at least this percentage of each randomized learnset consists of reliable damaging attacks instead of status moves."
-                checked={draft.movesetsForceGoodDamaging}
-                value={draft.movesetsGoodDamagingPercent}
-                min={0}
-                max={100}
-                step={5}
-                formatValue={(v) => `${v}%`}
-                disabled={readOnly}
-                onCheckedChange={(v) => onUpdate("movesetsForceGoodDamaging", v)}
-                onValueChange={(v) => onUpdate("movesetsGoodDamagingPercent", v)}
-              />
-              {gen !== 3 && (
-                <ToggleRow
-                  id="rando-moves-evo-all"
-                  label="Learn a Move Upon Every Evolution"
-                  description="Grants every evolving species a new move automatically right when it evolves."
-                  badge="Gen 4+"
-                  checked={draft.evolutionMovesForAll}
-                  disabled={readOnly}
-                  onCheckedChange={(v) => onUpdate("evolutionMovesForAll", v)}
-                />
+              {draft.movesetsMod !== "unchanged" && (
+                <>
+                  <ToggleSliderRow
+                    id="rando-moves-guaranteed-lv1"
+                    label="Guarantee Level 1 Starting Moves"
+                    description="Ensures every Pokemon starts with at least this many moves at Level 1 (set to 4 so every caught Pokemon starts with a full moveset)."
+                    checked={draft.startWithGuaranteedMoves}
+                    value={draft.guaranteedMoveCount}
+                    min={2}
+                    max={4}
+                    step={1}
+                    formatValue={(v) => `${v} moves`}
+                    disabled={readOnly}
+                    onCheckedChange={(v) => onUpdate("startWithGuaranteedMoves", v)}
+                    onValueChange={(v) => onUpdate("guaranteedMoveCount", v)}
+                  />
+                  <ToggleRow
+                    id="rando-moves-ban-broken"
+                    label="Ban Early-Game Broken Moves"
+                    description="Removes fixed-damage run-enders (Dragon Rage and SonicBoom) from randomized level-up learnsets."
+                    checked={draft.blockBrokenMovesetMoves}
+                    disabled={readOnly}
+                    onCheckedChange={(v) => onUpdate("blockBrokenMovesetMoves", v)}
+                  />
+                  <ToggleSliderRow
+                    id="rando-moves-good-damaging"
+                    label="Force Minimum % of Solid Damaging Moves"
+                    description="Guarantees at least this percentage of each randomized learnset consists of reliable damaging attacks instead of status moves."
+                    checked={draft.movesetsForceGoodDamaging}
+                    value={draft.movesetsGoodDamagingPercent}
+                    min={0}
+                    max={100}
+                    step={1}
+                    formatValue={(v) => `${v}%`}
+                    disabled={readOnly}
+                    onCheckedChange={(v) => onUpdate("movesetsForceGoodDamaging", v)}
+                    onValueChange={(v) => onUpdate("movesetsGoodDamagingPercent", v)}
+                  />
+                </>
               )}
             </div>
           )}
@@ -1623,7 +1619,7 @@ export function RandomizerSectionContent({
 
         <SettingSection
           title="TMs & HMs"
-          subtitle="Randomize what moves TMs contain (HMs stay intact so you cannot softlock) and who can learn them."
+          subtitle="Randomize which moves TMs teach (HM moves themselves are never replaced). Compatibility below controls who can learn each TM and HM."
         >
           <ModeRadioList<TMsMod>
             name="TM moves mode"
@@ -1672,7 +1668,7 @@ export function RandomizerSectionContent({
                 value={draft.tmsGoodDamagingPercent}
                 min={0}
                 max={100}
-                step={5}
+                step={1}
                 formatValue={(v) => `${v}%`}
                 disabled={readOnly}
                 onCheckedChange={(v) => onUpdate("tmsForceGoodDamaging", v)}
@@ -1720,19 +1716,15 @@ export function RandomizerSectionContent({
             />
 
             {draft.tmsHmsCompatibilityMod !== "full" && (
-              <ToggleRow
-                id="rando-full-hm-compat"
-                label="Everyone Can Learn All HMs"
-                description="Lets any Pokemon learn Surf, Fly, Cut, Strength, Rock Smash, etc. so you never need an HM slave in a Nuzlocke."
-                checked={draft.fullHMCompat}
-                disabled={readOnly}
-                onCheckedChange={(v) => onUpdate("fullHMCompat", v)}
-              />
-            )}
-
-            {(draft.tmsHmsCompatibilityMod === "random_prefer_type" ||
-              draft.tmsHmsCompatibilityMod === "completely_random") && (
               <>
+                <ToggleRow
+                  id="rando-full-hm-compat"
+                  label="Everyone Can Learn All HMs"
+                  description="Lets any Pokemon learn Surf, Fly, Cut, Strength, Rock Smash, etc. so you cannot get stuck without a compatible HM user."
+                  checked={draft.fullHMCompat}
+                  disabled={readOnly}
+                  onCheckedChange={(v) => onUpdate("fullHMCompat", v)}
+                />
                 <ToggleRow
                   id="rando-tm-sanity"
                   label="Always Allow TMs Already Learned by Level-Up"
@@ -1741,120 +1733,123 @@ export function RandomizerSectionContent({
                   disabled={readOnly}
                   onCheckedChange={(v) => onUpdate("tmLevelUpMoveSanity", v)}
                 />
-                <ToggleRow
-                  id="rando-tm-follow-evos"
-                  label="Inherit TM Compatibility on Evolution"
-                  description="Evolved Pokemon keep all TMs their pre-evolution could learn, plus extra chances for newly gained types."
-                  checked={draft.tmsFollowEvolutions}
-                  disabled={readOnly}
-                  onCheckedChange={(v) => onUpdate("tmsFollowEvolutions", v)}
-                />
               </>
+            )}
+
+            {(draft.tmsHmsCompatibilityMod === "random_prefer_type" ||
+              draft.tmsHmsCompatibilityMod === "completely_random") && (
+              <ToggleRow
+                id="rando-tm-follow-evos"
+                label="Inherit TM Compatibility on Evolution"
+                description="Evolved Pokemon keep all TMs their pre-evolution could learn, plus extra chances for newly gained types."
+                checked={draft.tmsFollowEvolutions}
+                disabled={readOnly}
+                onCheckedChange={(v) => onUpdate("tmsFollowEvolutions", v)}
+              />
             )}
           </div>
         </SettingSection>
 
-        <SettingSection
-          title="Move Tutors"
-          subtitle="Randomize moves taught by Move Tutor NPCs (such as FireRed's tutors and Platinum's Shard Tutors)."
-        >
-          <ModeRadioList<TMsMod>
-            name="Move tutor moves mode"
-            value={draft.moveTutorMovesMod}
-            readOnly={readOnly || isMetronome}
-            columns={2}
-            onChange={(v) => onUpdate("moveTutorMovesMod", v)}
-            options={[
-              {
-                value: "unchanged",
-                label: "Keep Original Tutor Moves",
-                description: "Move Tutors teach their original moves.",
-              },
-              {
-                value: "random",
-                label: "Randomize Tutor Moves",
-                description:
-                  "Gives every Move Tutor a unique random move that will not duplicate TMs or HMs.",
-              },
-            ]}
-          />
-
-          {draft.moveTutorMovesMod === "random" && !isMetronome && (
-            <div className="space-y-3 border-t border-border pt-3">
-              <ToggleRow
-                id="rando-tutor-keep-field"
-                label="Keep Utility Field-Move Tutors"
-                description="Leaves field-use Move Tutors (such as Headbutt) unchanged."
-                checked={draft.keepFieldMoveTutors}
-                disabled={readOnly}
-                onCheckedChange={(v) => onUpdate("keepFieldMoveTutors", v)}
-              />
-              <ToggleRow
-                id="rando-tutor-ban-broken"
-                label="Ban Early-Game Broken Tutor Moves"
-                description="Excludes Dragon Rage and SonicBoom from randomized Move Tutors."
-                checked={draft.blockBrokenTutorMoves}
-                disabled={readOnly}
-                onCheckedChange={(v) => onUpdate("blockBrokenTutorMoves", v)}
-              />
-              <ToggleSliderRow
-                id="rando-tutor-good-damaging"
-                label="Force Minimum % of Solid Damaging Tutors"
-                description="Ensures at least this percentage of randomized Tutor moves are reliable damaging attacks."
-                checked={draft.tutorsForceGoodDamaging}
-                value={draft.tutorsGoodDamagingPercent}
-                min={0}
-                max={100}
-                step={5}
-                formatValue={(v) => `${v}%`}
-                disabled={readOnly}
-                onCheckedChange={(v) => onUpdate("tutorsForceGoodDamaging", v)}
-                onValueChange={(v) => onUpdate("tutorsGoodDamagingPercent", v)}
-              />
-            </div>
-          )}
-
-          <div className="space-y-3 border-t border-border pt-3">
-            <div>
-              <div className="text-xs font-medium text-fg">Move Tutor Learnability</div>
-              <div className="text-xs text-fg-subtle">
-                Choose which Pokemon can learn moves from Move Tutors.
-              </div>
-            </div>
-            <ModeRadioList<MoveCompatMod>
-              name="Move tutor compatibility mode"
-              value={draft.moveTutorsCompatibilityMod}
-              readOnly={readOnly}
+        {caps.supportsMoveTutors && (
+          <SettingSection
+            title="Move Tutors"
+            subtitle="Randomize moves taught by Move Tutor NPCs (such as FireRed's tutors and Platinum's Shard Tutors)."
+          >
+            <ModeRadioList<TMsMod>
+              name="Move tutor moves mode"
+              value={draft.moveTutorMovesMod}
+              readOnly={readOnly || isMetronome}
               columns={2}
-              onChange={(v) => onUpdate("moveTutorsCompatibilityMod", v)}
+              onChange={(v) => onUpdate("moveTutorMovesMod", v)}
               options={[
                 {
                   value: "unchanged",
-                  label: "Unchanged",
-                  description: "Keep vanilla Move Tutor compatibility.",
+                  label: "Keep Original Tutor Moves",
+                  description: "Move Tutors teach their original moves.",
                 },
                 {
-                  value: "random_prefer_type",
-                  label: "Random (Prefer Same Type)",
+                  value: "random",
+                  label: "Randomize Tutor Moves",
                   description:
-                    "90% learnable if matching type, 50% for Normal moves, 25% otherwise.",
-                },
-                {
-                  value: "completely_random",
-                  label: "Completely Random (50/50)",
-                  description: "Flat 50% chance for any Pokemon to learn each Tutor move.",
-                },
-                {
-                  value: "full",
-                  label: "Everyone Learns Every Tutor Move",
-                  description: "Every Pokemon can learn every Move Tutor move.",
+                    "Gives every Move Tutor a unique random move that will not duplicate TMs or HMs.",
                 },
               ]}
             />
 
-            {(draft.moveTutorsCompatibilityMod === "random_prefer_type" ||
-              draft.moveTutorsCompatibilityMod === "completely_random") && (
-              <>
+            {draft.moveTutorMovesMod === "random" && !isMetronome && (
+              <div className="space-y-3 border-t border-border pt-3">
+                <ToggleRow
+                  id="rando-tutor-keep-field"
+                  label="Keep Utility Field-Move Tutors"
+                  description="Leaves field-use Move Tutors (such as Headbutt) unchanged."
+                  checked={draft.keepFieldMoveTutors}
+                  disabled={readOnly}
+                  onCheckedChange={(v) => onUpdate("keepFieldMoveTutors", v)}
+                />
+                <ToggleRow
+                  id="rando-tutor-ban-broken"
+                  label="Ban Early-Game Broken Tutor Moves"
+                  description="Excludes Dragon Rage and SonicBoom from randomized Move Tutors."
+                  checked={draft.blockBrokenTutorMoves}
+                  disabled={readOnly}
+                  onCheckedChange={(v) => onUpdate("blockBrokenTutorMoves", v)}
+                />
+                <ToggleSliderRow
+                  id="rando-tutor-good-damaging"
+                  label="Force Minimum % of Solid Damaging Tutors"
+                  description="Ensures at least this percentage of randomized Tutor moves are reliable damaging attacks."
+                  checked={draft.tutorsForceGoodDamaging}
+                  value={draft.tutorsGoodDamagingPercent}
+                  min={0}
+                  max={100}
+                  step={1}
+                  formatValue={(v) => `${v}%`}
+                  disabled={readOnly}
+                  onCheckedChange={(v) => onUpdate("tutorsForceGoodDamaging", v)}
+                  onValueChange={(v) => onUpdate("tutorsGoodDamagingPercent", v)}
+                />
+              </div>
+            )}
+
+            <div className="space-y-3 border-t border-border pt-3">
+              <div>
+                <div className="text-xs font-medium text-fg">Move Tutor Learnability</div>
+                <div className="text-xs text-fg-subtle">
+                  Choose which Pokemon can learn moves from Move Tutors.
+                </div>
+              </div>
+              <ModeRadioList<MoveCompatMod>
+                name="Move tutor compatibility mode"
+                value={draft.moveTutorsCompatibilityMod}
+                readOnly={readOnly}
+                columns={2}
+                onChange={(v) => onUpdate("moveTutorsCompatibilityMod", v)}
+                options={[
+                  {
+                    value: "unchanged",
+                    label: "Unchanged",
+                    description: "Keep vanilla Move Tutor compatibility.",
+                  },
+                  {
+                    value: "random_prefer_type",
+                    label: "Random (Prefer Same Type)",
+                    description:
+                      "90% learnable if matching type, 50% for Normal moves, 25% otherwise.",
+                  },
+                  {
+                    value: "completely_random",
+                    label: "Completely Random (50/50)",
+                    description: "Flat 50% chance for any Pokemon to learn each Tutor move.",
+                  },
+                  {
+                    value: "full",
+                    label: "Everyone Learns Every Tutor Move",
+                    description: "Every Pokemon can learn every Move Tutor move.",
+                  },
+                ]}
+              />
+
+              {draft.moveTutorsCompatibilityMod !== "full" && (
                 <ToggleRow
                   id="rando-tutor-sanity"
                   label="Always Allow Tutors Already Learned by Level-Up"
@@ -1863,6 +1858,10 @@ export function RandomizerSectionContent({
                   disabled={readOnly}
                   onCheckedChange={(v) => onUpdate("tutorLevelUpMoveSanity", v)}
                 />
+              )}
+
+              {(draft.moveTutorsCompatibilityMod === "random_prefer_type" ||
+                draft.moveTutorsCompatibilityMod === "completely_random") && (
                 <ToggleRow
                   id="rando-tutor-follow-evos"
                   label="Inherit Tutor Compatibility on Evolution"
@@ -1871,10 +1870,10 @@ export function RandomizerSectionContent({
                   disabled={readOnly}
                   onCheckedChange={(v) => onUpdate("tutorFollowEvolutions", v)}
                 />
-              </>
-            )}
-          </div>
-        </SettingSection>
+              )}
+            </div>
+          </SettingSection>
+        )}
       </div>
     );
   }
@@ -1936,87 +1935,90 @@ export function RandomizerSectionContent({
         )}
       </SettingSection>
 
-      <SettingSection
-        title="Special Shops & Marts"
-        subtitle="Modify non-standard specialty shops (like Department Stores and herbal/vitamins shops; standard Poke Ball & Potion stock stays usable)."
-      >
-        <ModeRadioList<ShopItemsMod>
-          name="Shop items mode"
-          value={draft.shopItemsMod}
-          readOnly={readOnly}
-          onChange={(v) => onUpdate("shopItemsMod", v)}
-          options={[
-            {
-              value: "unchanged",
-              label: "Unchanged",
-              description: "Keep all shop inventories vanilla.",
-            },
-            {
-              value: "shuffle",
-              label: "Shuffle Specialty Shop Items",
-              description: "Redistributes existing specialty shop items across different shops.",
-            },
-            {
-              value: "random",
-              label: "Randomize Specialty Shop Items",
-              description: "Stocks specialty shops with brand-new random items.",
-            },
-          ]}
-        />
+      {caps.supportsShopRandomization && (
+        <SettingSection
+          title="Special Shops & Marts"
+          badge="Gen 4+"
+          subtitle="Modify non-standard specialty shops (like Department Stores and herbal/vitamins shops; standard Poke Ball & Potion stock stays usable)."
+        >
+          <ModeRadioList<ShopItemsMod>
+            name="Shop items mode"
+            value={draft.shopItemsMod}
+            readOnly={readOnly}
+            onChange={(v) => onUpdate("shopItemsMod", v)}
+            options={[
+              {
+                value: "unchanged",
+                label: "Unchanged",
+                description: "Keep all shop inventories vanilla.",
+              },
+              {
+                value: "shuffle",
+                label: "Shuffle Specialty Shop Items",
+                description: "Redistributes existing specialty shop items across different shops.",
+              },
+              {
+                value: "random",
+                label: "Randomize Specialty Shop Items",
+                description: "Stocks specialty shops with brand-new random items.",
+              },
+            ]}
+          />
 
-        {draft.shopItemsMod === "random" && (
-          <div className="space-y-3 border-t border-border pt-3">
-            <ToggleRow
-              id="rando-shop-balance-prices"
-              label="Balance Shop Prices"
-              description="Re-prices items that normally have broken or dirt-cheap buy prices (strongly recommended when randomizing shops)."
-              checked={draft.balanceShopPrices}
-              disabled={readOnly}
-              onCheckedChange={(v) => onUpdate("balanceShopPrices", v)}
-            />
-            <ToggleRow
-              id="rando-shop-ban-op"
-              label="Ban Overpowered Shop Items"
-              description="Prevents Lucky Eggs and high-profit sellable items from appearing in shops."
-              checked={draft.banOPShopItems}
-              disabled={readOnly}
-              onCheckedChange={(v) => onUpdate("banOPShopItems", v)}
-            />
-            <ToggleRow
-              id="rando-shop-ban-bad"
-              label="Exclude Useless Shop Items"
-              description="Removes mail and low-utility berries from shop shelves."
-              checked={draft.banBadRandomShopItems}
-              disabled={readOnly}
-              onCheckedChange={(v) => onUpdate("banBadRandomShopItems", v)}
-            />
-            <ToggleRow
-              id="rando-shop-ban-regular"
-              label="Exclude Standard Mart Items"
-              description="Avoids filling specialty shops with everyday items already sold at regular Poke Marts."
-              checked={draft.banRegularShopItems}
-              disabled={readOnly}
-              onCheckedChange={(v) => onUpdate("banRegularShopItems", v)}
-            />
-            <ToggleRow
-              id="rando-shop-guarantee-evo"
-              label="Guarantee All Evolution Items"
-              description="Ensures every Evolution Stone and held evolution item is sold in at least one shop."
-              checked={draft.guaranteeEvolutionItems}
-              disabled={readOnly}
-              onCheckedChange={(v) => onUpdate("guaranteeEvolutionItems", v)}
-            />
-            <ToggleRow
-              id="rando-shop-guarantee-x"
-              label="Guarantee All X-Battle Items"
-              description="Ensures every X-stat item, Guard Spec., and Dire Hit appears in at least one shop."
-              checked={draft.guaranteeXItems}
-              disabled={readOnly}
-              onCheckedChange={(v) => onUpdate("guaranteeXItems", v)}
-            />
-          </div>
-        )}
-      </SettingSection>
+          {draft.shopItemsMod === "random" && (
+            <div className="space-y-3 border-t border-border pt-3">
+              <ToggleRow
+                id="rando-shop-balance-prices"
+                label="Balance Shop Prices"
+                description="Re-prices items that normally have broken or dirt-cheap buy prices (strongly recommended when randomizing shops)."
+                checked={draft.balanceShopPrices}
+                disabled={readOnly}
+                onCheckedChange={(v) => onUpdate("balanceShopPrices", v)}
+              />
+              <ToggleRow
+                id="rando-shop-ban-op"
+                label="Ban Overpowered Shop Items"
+                description="Prevents Lucky Eggs and high-profit sellable items from appearing in shops."
+                checked={draft.banOPShopItems}
+                disabled={readOnly}
+                onCheckedChange={(v) => onUpdate("banOPShopItems", v)}
+              />
+              <ToggleRow
+                id="rando-shop-ban-bad"
+                label="Exclude Useless Shop Items"
+                description="Removes mail and low-utility berries from shop shelves."
+                checked={draft.banBadRandomShopItems}
+                disabled={readOnly}
+                onCheckedChange={(v) => onUpdate("banBadRandomShopItems", v)}
+              />
+              <ToggleRow
+                id="rando-shop-ban-regular"
+                label="Exclude Standard Mart Items"
+                description="Avoids filling specialty shops with everyday items already sold at regular Poke Marts."
+                checked={draft.banRegularShopItems}
+                disabled={readOnly}
+                onCheckedChange={(v) => onUpdate("banRegularShopItems", v)}
+              />
+              <ToggleRow
+                id="rando-shop-guarantee-evo"
+                label="Guarantee All Evolution Items"
+                description="Ensures every Evolution Stone and held evolution item is sold in at least one shop."
+                checked={draft.guaranteeEvolutionItems}
+                disabled={readOnly}
+                onCheckedChange={(v) => onUpdate("guaranteeEvolutionItems", v)}
+              />
+              <ToggleRow
+                id="rando-shop-guarantee-x"
+                label="Guarantee All X-Battle Items"
+                description="Ensures every X-stat item, Guard Spec., and Dire Hit appears in at least one shop."
+                checked={draft.guaranteeXItems}
+                disabled={readOnly}
+                onCheckedChange={(v) => onUpdate("guaranteeXItems", v)}
+              />
+            </div>
+          )}
+        </SettingSection>
+      )}
 
       <SettingSection
         title="Pickup Ability Drops"

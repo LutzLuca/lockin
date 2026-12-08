@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useRef, type KeyboardEvent, type ReactNode } from "react";
 import { cn } from "../../components/ui/cn.ts";
 import { Switch } from "../../components/ui/switch.tsx";
 
@@ -56,25 +56,65 @@ export function ModeRadioList<T extends string>({
   readonly onChange: (next: T) => void;
   readonly columns?: 1 | 2;
 }) {
+  const buttonRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const enabledIndices = options
+    .map((opt, idx) => (readOnly || opt.disabled ? -1 : idx))
+    .filter((idx) => idx >= 0);
+  const selectedIndex = options.findIndex((opt) => opt.value === value);
+  const tabbableIndex =
+    selectedIndex >= 0 && enabledIndices.includes(selectedIndex)
+      ? selectedIndex
+      : (enabledIndices[0] ?? -1);
+
+  const handleKeyDown = (event: KeyboardEvent<HTMLButtonElement>, currentIdx: number) => {
+    if (readOnly || enabledIndices.length === 0) return;
+    const pos = enabledIndices.indexOf(currentIdx);
+    if (pos < 0) return;
+
+    let nextIdx: number | null = null;
+    if (event.key === "ArrowDown" || event.key === "ArrowRight") {
+      nextIdx = enabledIndices[(pos + 1) % enabledIndices.length] ?? null;
+    } else if (event.key === "ArrowUp" || event.key === "ArrowLeft") {
+      nextIdx = enabledIndices[(pos - 1 + enabledIndices.length) % enabledIndices.length] ?? null;
+    } else if (event.key === "Home") {
+      nextIdx = enabledIndices[0] ?? null;
+    } else if (event.key === "End") {
+      nextIdx = enabledIndices[enabledIndices.length - 1] ?? null;
+    }
+    if (nextIdx === null) return;
+
+    event.preventDefault();
+    const targetOption = options[nextIdx];
+    if (targetOption) {
+      onChange(targetOption.value);
+      buttonRefs.current[nextIdx]?.focus();
+    }
+  };
+
   return (
     <div
       role="radiogroup"
       aria-label={name}
       className={cn("grid gap-2", columns === 2 ? "grid-cols-1 sm:grid-cols-2" : "grid-cols-1")}
     >
-      {options.map((opt) => {
+      {options.map((opt, idx) => {
         const selected = value === opt.value;
         const disabled = readOnly || Boolean(opt.disabled);
         return (
           <button
             key={opt.value}
+            ref={(el) => {
+              buttonRefs.current[idx] = el;
+            }}
             type="button"
             role="radio"
             aria-checked={selected}
+            tabIndex={disabled ? -1 : idx === tabbableIndex ? 0 : -1}
             disabled={disabled}
             onClick={() => onChange(opt.value)}
+            onKeyDown={(e) => handleKeyDown(e, idx)}
             className={cn(
-              "flex items-start gap-2.5 rounded-md border px-3 py-2.5 text-left transition-colors",
+              "flex items-start gap-2.5 rounded-md border px-3 py-2.5 text-left transition-colors focus-visible:ring-1 focus-visible:ring-fg-muted focus-visible:outline-none",
               disabled ? "cursor-default opacity-60" : "cursor-pointer",
               selected
                 ? "border-ok-border bg-ok-surface/45 text-fg"

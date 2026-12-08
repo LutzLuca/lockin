@@ -3,6 +3,7 @@ import {
   decodeRnqsFromBase64,
   formatRandomizerSummaryParts,
   isRandomizerSettingsModified,
+  validateRandomizerSettings,
   type ImportedRnqsPreset,
   type RandomizerPresetRecord,
   type RandomizerSettings,
@@ -187,21 +188,37 @@ export function SoulLinkLobby({
   const [copied, setCopied] = useState(false);
   const [confirmLeave, setConfirmLeave] = useState(false);
   const [rulesModalOpen, setRulesModalOpen] = useState(false);
-  const [randomizerModalOpen, setRandomizerModalOpen] = useState(false);
+  const [randomizerModalState, setRandomizerModalState] = useState<{
+    readonly openedRevision: number;
+    readonly reloadCount: number;
+  } | null>(null);
 
-  const decodedRoomPreset = useMemo((): RandomizerSettings | null => {
+  const decodedRoomPreset = useMemo(() => {
     const b64 = snapshot.setup.preset?.bytesBase64;
-    if (!b64) return null;
+    if (!b64) return { kind: "none" as const };
     try {
-      return decodeRnqsFromBase64(b64).settings;
-    } catch {
-      return null;
+      return { kind: "decoded" as const, settings: decodeRnqsFromBase64(b64).settings };
+    } catch (err) {
+      return {
+        kind: "undecodable" as const,
+        reason: err instanceof Error ? err.message : "Unsupported or legacy .rnqs format.",
+      };
     }
   }, [snapshot.setup.preset?.bytesBase64]);
 
+  const decodedSettings = decodedRoomPreset.kind === "decoded" ? decodedRoomPreset.settings : null;
+
   const roomRandoSummaryParts = useMemo(
-    () => (decodedRoomPreset ? formatRandomizerSummaryParts(decodedRoomPreset) : []),
-    [decodedRoomPreset],
+    () => (decodedSettings ? formatRandomizerSummaryParts(decodedSettings) : []),
+    [decodedSettings],
+  );
+
+  const presetCompatibilityError = useMemo(
+    () =>
+      decodedSettings
+        ? (validateRandomizerSettings(decodedSettings, snapshot.setup.gameId)[0] ?? null)
+        : null,
+    [decodedSettings, snapshot.setup.gameId],
   );
 
   const isClosed = snapshot.phase === "closed";
@@ -230,6 +247,9 @@ export function SoulLinkLobby({
       return { canStart: false, blockers: ["Select a game everyone owns."] };
     }
     const blockers: string[] = [];
+    if (presetCompatibilityError) {
+      blockers.push(presetCompatibilityError);
+    }
     for (const member of activeMembers) {
       const lobby = member.lobbyState;
       if (!member.connected) {
@@ -254,6 +274,7 @@ export function SoulLinkLobby({
     hasGameSelected,
     isClosed,
     isOffline,
+    presetCompatibilityError,
     snapshot.setup.gameLabel,
     snapshot.setup.setupRevision,
   ]);
@@ -302,6 +323,13 @@ export function SoulLinkLobby({
     if (ok) setRulesModalOpen(false);
   };
 
+  const openRandomizerModal = () => {
+    setRandomizerModalState({
+      openedRevision: snapshot.setup.setupRevision,
+      reloadCount: 0,
+    });
+  };
+
   const handleApplyRandomizerSettings = async (
     nextSettings: RandomizerSettings,
     meta: { readonly profileId: string | null; readonly profileName: string | null },
@@ -309,11 +337,11 @@ export function SoulLinkLobby({
     const hasChanges = isRandomizerSettingsModified(nextSettings);
     const ok = await onUpdateSetup({
       roomId: snapshot.roomId,
-      expectedSetupRevision: snapshot.setup.setupRevision,
+      expectedSetupRevision: randomizerModalState?.openedRevision ?? snapshot.setup.setupRevision,
       randomizerSettings: hasChanges ? nextSettings : null,
       ...(hasChanges && meta.profileName ? { randomizerPresetName: meta.profileName } : {}),
     });
-    if (ok) setRandomizerModalOpen(false);
+    if (ok) setRandomizerModalState(null);
   };
 
   const handleQuickSelectProfile = (presetId: string) => {
@@ -535,10 +563,12 @@ export function SoulLinkLobby({
                         size="sm"
                         variant="secondary"
                         disabled={busy || isOffline}
-                        onClick={() => setRandomizerModalOpen(true)}
+                        onClick={openRandomizerModal}
                       >
                         <Shuffle className="h-3.5 w-3.5" />
-                        Configure
+                        {decodedRoomPreset.kind === "undecodable"
+                          ? "Replace Settings"
+                          : "Configure"}
                       </Button>
                       <Button
                         size="sm"
@@ -560,12 +590,8 @@ export function SoulLinkLobby({
                       )}
                     </div>
                   ) : (
-                    decodedRoomPreset && (
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        onClick={() => setRandomizerModalOpen(true)}
-                      >
+                    decodedSettings && (
+                      <Button size="sm" variant="secondary" onClick={openRandomizerModal}>
                         <Eye className="h-3.5 w-3.5" />
                         View Settings
                       </Button>
@@ -590,6 +616,20 @@ export function SoulLinkLobby({
                       </option>
                     ))}
                   </Select>
+                )}
+
+                {decodedRoomPreset.kind === "undecodable" && (
+                  <div className="rounded border border-border bg-bg/80 px-2.5 py-1.5 text-xs text-fg-muted">
+                    External or legacy .rnqs preset. Cannot be edited inline; Lockin will distribute
+                    and apply it verbatim for every player.
+                  </div>
+                )}
+
+                {presetCompatibilityError && (
+                  <div className="flex items-center gap-1.5 rounded border border-warn-border bg-warn-surface/60 px-2.5 py-1.5 text-xs text-warn-fg">
+                    <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                    {presetCompatibilityError}
+                  </div>
                 )}
 
                 {roomRandoSummaryParts.length > 0 && (
@@ -776,22 +816,38 @@ export function SoulLinkLobby({
         />
       )}
 
-      {randomizerModalOpen && (
+      {randomizerModalState && (
         <RandomizerModal
+          key={`${snapshot.roomId}:${randomizerModalState.reloadCount}`}
           title={`Lobby Randomizer · ${snapshot.roomName}`}
           gameId={snapshot.setup.gameId}
-          initialSettings={decodedRoomPreset ?? DEFAULT_RANDOMIZER_SETTINGS}
-          initialProfileName={snapshot.setup.preset?.fileName.replace(/\.rnqs$/i, "") ?? ""}
+          initialSettings={decodedSettings ?? DEFAULT_RANDOMIZER_SETTINGS}
+          initialProfileName={
+            decodedSettings ? (snapshot.setup.preset?.fileName.replace(/\.rnqs$/i, "") ?? "") : ""
+          }
           presets={randomizerPresets}
           readOnly={!isHost}
           busy={busy || isOffline}
+          staleNotice={
+            isHost && snapshot.setup.setupRevision !== randomizerModalState.openedRevision
+              ? "Lobby setup changed while this editor was open. Reload latest room settings before applying."
+              : null
+          }
+          onReloadFromRoom={() =>
+            setRandomizerModalState((prev) =>
+              prev
+                ? {
+                    openedRevision: snapshot.setup.setupRevision,
+                    reloadCount: prev.reloadCount + 1,
+                  }
+                : null,
+            )
+          }
           onSavePreset={onSaveRandomizerPreset}
           onDeletePreset={onDeleteRandomizerPreset}
           onImportRnqs={onImportRnqsPreset}
-          onApply={(nextSettings, meta) => {
-            void handleApplyRandomizerSettings(nextSettings, meta);
-          }}
-          onClose={() => setRandomizerModalOpen(false)}
+          onApply={handleApplyRandomizerSettings}
+          onClose={() => setRandomizerModalState(null)}
         />
       )}
     </section>

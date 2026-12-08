@@ -6,6 +6,8 @@ import {
   formatRandomizerSummaryParts,
   getGameGeneration,
   isRandomizerSettingsModified,
+  randomizerSettingsEqual,
+  validateRandomizerSettings,
   type ImportedRnqsPreset,
   type RandomizerCategoryId,
   type RandomizerPresetRecord,
@@ -14,9 +16,11 @@ import {
 } from "@lockin/domain";
 import { Schema } from "effect";
 import {
+  AlertTriangle,
   Backpack,
   Dna,
   FileUp,
+  RotateCcw,
   Search,
   Shield,
   SlidersHorizontal,
@@ -36,6 +40,7 @@ import {
   DialogTitle,
 } from "../../components/ui/dialog.tsx";
 import { Input, Select } from "../../components/ui/input.tsx";
+import { cleanIpcErrorMessage } from "../../components/ui/toast-stack.tsx";
 import { RANDOMIZER_CATEGORIES } from "./randomizer-copy.ts";
 import { RandomizerSectionContent } from "./randomizer-sections.tsx";
 
@@ -52,6 +57,20 @@ const CATEGORY_ICONS: Record<RandomizerCategoryId, ComponentType<{ className?: s
   items_tweaks: Backpack,
 };
 
+function cloneRandomizerSettings(settings: RandomizerSettings): RandomizerSettings {
+  return {
+    ...settings,
+    genRestrictions: { ...settings.genRestrictions },
+    customStarters: [
+      settings.customStarters[0],
+      settings.customStarters[1],
+      settings.customStarters[2],
+    ],
+  };
+}
+
+type PendingAction = "save" | "delete" | "import" | "apply" | null;
+
 export function RandomizerModal({
   title,
   gameId = null,
@@ -61,6 +80,8 @@ export function RandomizerModal({
   presets,
   readOnly = false,
   busy = false,
+  staleNotice = null,
+  onReloadFromRoom,
   onSavePreset,
   onDeletePreset,
   onImportRnqs,
@@ -75,6 +96,8 @@ export function RandomizerModal({
   readonly presets: readonly RandomizerPresetRecord[];
   readonly readOnly?: boolean;
   readonly busy?: boolean;
+  readonly staleNotice?: string | null;
+  readonly onReloadFromRoom?: (() => void) | undefined;
   readonly onSavePreset?: (
     input: SaveRandomizerPresetInput,
   ) => Promise<RandomizerPresetRecord | null>;
@@ -86,53 +109,47 @@ export function RandomizerModal({
   ) => Promise<void> | void;
   readonly onClose: () => void;
 }) {
-  const [draft, setDraft] = useState<RandomizerSettings>(() => ({
-    ...initialSettings,
-    genRestrictions: { ...initialSettings.genRestrictions },
-    customStarters: [...initialSettings.customStarters] as [number, number, number],
-  }));
+  const [draft, setDraft] = useState<RandomizerSettings>(() =>
+    cloneRandomizerSettings(initialSettings),
+  );
   const [activeCategory, setActiveCategory] = useState<RandomizerCategoryId>("wild");
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedPresetId, setSelectedPresetId] = useState<string>(initialProfileId);
   const [presetNameDraft, setPresetNameDraft] = useState<string>(initialProfileName);
-  const [savingPreset, setSavingPreset] = useState(false);
-  const [importing, setImporting] = useState(false);
-  const [presetFeedback, setPresetFeedback] = useState<string | null>(null);
+  const [pendingAction, setPendingAction] = useState<PendingAction>(null);
+  const [presetFeedback, setPresetFeedback] = useState<{
+    readonly tone: "ok" | "error";
+    readonly message: string;
+  } | null>(null);
 
+  const effectiveDraft = readOnly ? initialSettings : draft;
   const selectedPreset = presets.find((p) => p.id === selectedPresetId) ?? null;
+  const isPresetModified =
+    !readOnly &&
+    selectedPreset !== null &&
+    !randomizerSettingsEqual(draft, selectedPreset.settings);
+  const isPending = busy || pendingAction !== null;
   const gen = getGameGeneration(gameId);
 
-  const categoryCounts = useMemo(() => countCategoryChanges(draft), [draft]);
-  const summaryParts = useMemo(() => formatRandomizerSummaryParts(draft), [draft]);
-  const hasChanges = useMemo(() => isRandomizerSettingsModified(draft), [draft]);
+  const categoryCounts = useMemo(() => countCategoryChanges(effectiveDraft), [effectiveDraft]);
+  const summaryParts = useMemo(
+    () => formatRandomizerSummaryParts(effectiveDraft),
+    [effectiveDraft],
+  );
+  const hasChanges = useMemo(() => isRandomizerSettingsModified(effectiveDraft), [effectiveDraft]);
   const activeCategoryCount = useMemo(
     () => Object.values(categoryCounts).filter((n) => n > 0).length,
     [categoryCounts],
   );
 
-  const validationError = useMemo(() => {
-    const maxGen = gen ?? 5;
-    if (draft.limitPokemon) {
-      const gr = draft.genRestrictions;
-      const anyAllowed =
-        gr.allowGen1 ||
-        gr.allowGen2 ||
-        gr.allowGen3 ||
-        (maxGen >= 4 && gr.allowGen4) ||
-        (maxGen >= 5 && gr.allowGen5);
-      if (!anyAllowed) {
-        return "Select at least one allowed generation in General & Pool.";
-      }
-    }
-    if (
-      draft.raceMode &&
-      draft.wildPokemonMod === "unchanged" &&
-      draft.trainersMod === "unchanged"
-    ) {
-      return "Race Mode requires either Wild Pokemon or Trainer Pokemon randomization.";
-    }
-    return null;
-  }, [draft, gen]);
+  const applyValidationError = useMemo(
+    () => validateRandomizerSettings(effectiveDraft, gameId)[0] ?? null,
+    [effectiveDraft, gameId],
+  );
+  const saveValidationError = useMemo(
+    () => validateRandomizerSettings(draft, null)[0] ?? null,
+    [draft],
+  );
 
   const filteredCategories = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -145,8 +162,14 @@ export function RandomizerModal({
     );
   }, [searchQuery]);
 
-  const displayedCategoryMeta =
-    RANDOMIZER_CATEGORIES.find((c) => c.id === activeCategory) ?? RANDOMIZER_CATEGORIES[0];
+  const displayedCategoryId: RandomizerCategoryId | null = filteredCategories.some(
+    (cat) => cat.id === activeCategory,
+  )
+    ? activeCategory
+    : (filteredCategories[0]?.id ?? null);
+  const displayedCategoryMeta = displayedCategoryId
+    ? (RANDOMIZER_CATEGORIES.find((c) => c.id === displayedCategoryId) ?? null)
+    : null;
 
   const updateDraft = <K extends keyof RandomizerSettings>(
     key: K,
@@ -164,19 +187,22 @@ export function RandomizerModal({
     setPresetFeedback(null);
     const found = presets.find((p) => p.id === id);
     if (found) {
-      setDraft({
-        ...found.settings,
-        genRestrictions: { ...found.settings.genRestrictions },
-        customStarters: [...found.settings.customStarters] as [number, number, number],
-      });
+      setDraft(cloneRandomizerSettings(found.settings));
       setPresetNameDraft(found.name);
     }
   };
 
+  const handleReloadSelectedPreset = () => {
+    if (!selectedPreset || isPending) return;
+    setDraft(cloneRandomizerSettings(selectedPreset.settings));
+    setPresetNameDraft(selectedPreset.name);
+    setPresetFeedback({ tone: "ok", message: `Reloaded "${selectedPreset.name}".` });
+  };
+
   const handleSavePreset = async (overwriteExisting: boolean) => {
     const name = presetNameDraft.trim();
-    if (!name || savingPreset || !onSavePreset) return;
-    setSavingPreset(true);
+    if (!name || isPending || !onSavePreset || saveValidationError) return;
+    setPendingAction("save");
     setPresetFeedback(null);
     try {
       const saved = await onSavePreset({
@@ -187,52 +213,102 @@ export function RandomizerModal({
       if (saved) {
         setSelectedPresetId(saved.id);
         setPresetNameDraft(saved.name);
-        setPresetFeedback(
-          overwriteExisting ? `Updated "${saved.name}".` : `Saved profile "${saved.name}".`,
-        );
+        setPresetFeedback({
+          tone: "ok",
+          message: overwriteExisting
+            ? `Updated "${saved.name}".`
+            : `Saved profile "${saved.name}".`,
+        });
+      } else {
+        setPresetFeedback({
+          tone: "error",
+          message: "Could not save profile.",
+        });
       }
+    } catch (err) {
+      setPresetFeedback({
+        tone: "error",
+        message: cleanIpcErrorMessage(err instanceof Error ? err.message : String(err)),
+      });
     } finally {
-      setSavingPreset(false);
+      setPendingAction(null);
     }
   };
 
   const handleDeleteSelectedPreset = async () => {
-    if (!selectedPreset || savingPreset || !onDeletePreset) return;
-    setSavingPreset(true);
+    if (!selectedPreset || isPending || !onDeletePreset) return;
+    setPendingAction("delete");
     setPresetFeedback(null);
     try {
       const ok = await onDeletePreset(selectedPreset.id);
       if (ok) {
         setSelectedPresetId("");
         setPresetNameDraft("");
-        setPresetFeedback(`Deleted "${selectedPreset.name}".`);
+        setPresetFeedback({ tone: "ok", message: `Deleted "${selectedPreset.name}".` });
+      } else {
+        setPresetFeedback({ tone: "error", message: "Could not delete profile." });
       }
+    } catch (err) {
+      setPresetFeedback({
+        tone: "error",
+        message: cleanIpcErrorMessage(err instanceof Error ? err.message : String(err)),
+      });
     } finally {
-      setSavingPreset(false);
+      setPendingAction(null);
     }
   };
 
   const handleImportRnqs = async () => {
-    if (!onImportRnqs || importing) return;
-    setImporting(true);
+    if (!onImportRnqs || isPending) return;
+    setPendingAction("import");
     setPresetFeedback(null);
     try {
       const imported = await onImportRnqs();
       if (imported) {
-        setDraft({
-          ...imported.settings,
-          genRestrictions: { ...imported.settings.genRestrictions },
-          customStarters: [...imported.settings.customStarters] as [number, number, number],
-        });
+        setDraft(cloneRandomizerSettings(imported.settings));
         setSelectedPresetId("");
         const stem = imported.fileName.replace(/\.rnqs$/i, "");
         if (!presetNameDraft.trim() && stem) {
           setPresetNameDraft(stem.slice(0, 80));
         }
-        setPresetFeedback(`Imported settings from "${imported.fileName}".`);
+        setPresetFeedback({
+          tone: "ok",
+          message: `Imported settings from "${imported.fileName}".`,
+        });
       }
+    } catch (err) {
+      setPresetFeedback({
+        tone: "error",
+        message: cleanIpcErrorMessage(err instanceof Error ? err.message : String(err)),
+      });
     } finally {
-      setImporting(false);
+      setPendingAction(null);
+    }
+  };
+
+  const handleApply = async () => {
+    if (!onApply || isPending || Boolean(applyValidationError) || Boolean(staleNotice)) return;
+    setPendingAction("apply");
+    setPresetFeedback(null);
+    try {
+      const trimmedName = presetNameDraft.trim();
+      const matchesSelectedPreset = selectedPreset !== null && !isPresetModified;
+      const profileId = matchesSelectedPreset ? selectedPreset.id : null;
+      const profileName = matchesSelectedPreset
+        ? selectedPreset.name
+        : selectedPreset !== null
+          ? trimmedName && trimmedName !== selectedPreset.name
+            ? trimmedName
+            : `${selectedPreset.name} (Edited)`
+          : trimmedName || null;
+      await onApply(draft, { profileId, profileName });
+    } catch (err) {
+      setPresetFeedback({
+        tone: "error",
+        message: cleanIpcErrorMessage(err instanceof Error ? err.message : String(err)),
+      });
+    } finally {
+      setPendingAction(null);
     }
   };
 
@@ -263,12 +339,28 @@ export function RandomizerModal({
           </DialogDescription>
         </DialogHeader>
 
+        {!readOnly && staleNotice && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-warn-border bg-warn-surface/70 px-4 py-2 text-xs text-warn-fg">
+            <span className="flex items-center gap-1.5">
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+              {staleNotice}
+            </span>
+            {onReloadFromRoom && (
+              <Button size="xs" variant="secondary" disabled={isPending} onClick={onReloadFromRoom}>
+                <RotateCcw className="h-3 w-3" />
+                Reload Latest
+              </Button>
+            )}
+          </div>
+        )}
+
         {!readOnly && (
           <div className="border-b border-border bg-bg/60 px-4 py-2.5 text-[13px]">
             <div className="flex flex-wrap items-center gap-2">
               <Select
                 aria-label="Load saved randomizer profile"
-                value={selectedPresetId}
+                value={selectedPreset ? selectedPreset.id : ""}
+                disabled={isPending}
                 onChange={(e) => handleLoadPreset(e.target.value)}
                 className="min-w-48"
               >
@@ -283,17 +375,32 @@ export function RandomizerModal({
               </Select>
               <Input
                 type="text"
+                aria-label="Randomizer profile name"
                 value={presetNameDraft}
+                disabled={isPending}
                 onChange={(e) => setPresetNameDraft(e.target.value)}
                 placeholder="Profile name (e.g. Platinum Balanced)"
                 maxLength={80}
                 className="min-w-44 flex-1"
               />
+              {isPresetModified && (
+                <span className="inline-flex items-center gap-1 rounded border border-warn-border bg-warn-surface/60 px-2 py-0.5 text-[11px] text-warn-fg">
+                  Edited
+                  <button
+                    type="button"
+                    disabled={isPending}
+                    onClick={handleReloadSelectedPreset}
+                    className="ml-0.5 cursor-pointer underline hover:text-fg disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    Reload
+                  </button>
+                </span>
+              )}
               {onSavePreset && (
                 <Button
                   size="sm"
                   variant="secondary"
-                  disabled={!presetNameDraft.trim() || savingPreset}
+                  disabled={!presetNameDraft.trim() || isPending || Boolean(saveValidationError)}
                   onClick={() => void handleSavePreset(false)}
                 >
                   Save New
@@ -303,7 +410,7 @@ export function RandomizerModal({
                 <Button
                   size="sm"
                   variant="secondary"
-                  disabled={!presetNameDraft.trim() || savingPreset}
+                  disabled={!presetNameDraft.trim() || isPending || Boolean(saveValidationError)}
                   onClick={() => void handleSavePreset(true)}
                 >
                   Update
@@ -313,7 +420,7 @@ export function RandomizerModal({
                 <Button
                   size="sm"
                   variant="destructive"
-                  disabled={savingPreset}
+                  disabled={isPending}
                   onClick={() => void handleDeleteSelectedPreset()}
                 >
                   Delete
@@ -323,7 +430,7 @@ export function RandomizerModal({
                 <Button
                   size="sm"
                   variant="outline"
-                  disabled={importing || savingPreset}
+                  disabled={isPending}
                   onClick={() => void handleImportRnqs()}
                 >
                   <FileUp className="h-3.5 w-3.5" />
@@ -333,24 +440,29 @@ export function RandomizerModal({
               <Button
                 size="sm"
                 variant="ghost"
+                disabled={isPending}
                 onClick={() => {
-                  setDraft({
-                    ...DEFAULT_RANDOMIZER_SETTINGS,
-                    genRestrictions: { ...DEFAULT_RANDOMIZER_SETTINGS.genRestrictions },
-                    customStarters: [...DEFAULT_RANDOMIZER_SETTINGS.customStarters] as [
-                      number,
-                      number,
-                      number,
-                    ],
-                  });
+                  setDraft(cloneRandomizerSettings(DEFAULT_RANDOMIZER_SETTINGS));
                   setSelectedPresetId("");
-                  setPresetFeedback("Reset all settings to vanilla defaults.");
+                  setPresetFeedback({
+                    tone: "ok",
+                    message: "Reset all settings to vanilla defaults.",
+                  });
                 }}
               >
                 Vanilla
               </Button>
             </div>
-            {presetFeedback && <p className="mt-1.5 text-xs text-ok-fg">{presetFeedback}</p>}
+            {presetFeedback && (
+              <p
+                className={cn(
+                  "mt-1.5 text-xs",
+                  presetFeedback.tone === "error" ? "text-danger-fg" : "text-ok-fg",
+                )}
+              >
+                {presetFeedback.message}
+              </p>
+            )}
           </div>
         )}
 
@@ -361,10 +473,10 @@ export function RandomizerModal({
                 <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-fg-subtle" />
                 <Input
                   type="text"
-                  aria-label="Filter randomizer categories"
+                  aria-label="Filter categories"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Find setting..."
+                  placeholder="Filter categories..."
                   className="h-7 pl-8 text-xs"
                 />
               </div>
@@ -377,11 +489,12 @@ export function RandomizerModal({
               {filteredCategories.map((cat) => {
                 const Icon = CATEGORY_ICONS[cat.id];
                 const count = categoryCounts[cat.id];
-                const isActive = activeCategory === cat.id;
+                const isActive = displayedCategoryId === cat.id;
                 return (
                   <button
                     key={cat.id}
                     type="button"
+                    aria-current={isActive ? "page" : undefined}
                     onClick={() => setActiveCategory(cat.id)}
                     className={cn(
                       "flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2.5 py-2 text-left text-xs transition-colors",
@@ -444,28 +557,41 @@ export function RandomizerModal({
           </aside>
 
           <div className="flex-1 overflow-y-auto px-5 py-4">
-            {displayedCategoryMeta && (
-              <div className="mb-4">
-                <h2 className="text-sm font-semibold text-fg">{displayedCategoryMeta.label}</h2>
-                <p className="mt-0.5 text-xs text-fg-muted">{displayedCategoryMeta.description}</p>
+            {displayedCategoryId && displayedCategoryMeta ? (
+              <>
+                <div className="mb-4">
+                  <h2 className="text-sm font-semibold text-fg">{displayedCategoryMeta.label}</h2>
+                  <p className="mt-0.5 text-xs text-fg-muted">
+                    {displayedCategoryMeta.description}
+                  </p>
+                </div>
+
+                <RandomizerSectionContent
+                  category={displayedCategoryId}
+                  draft={effectiveDraft}
+                  gameId={gameId}
+                  readOnly={readOnly}
+                  onUpdate={updateDraft}
+                  onPatch={patchDraft}
+                />
+              </>
+            ) : (
+              <div className="flex h-full flex-col items-center justify-center gap-2 text-center">
+                <p className="text-xs text-fg-muted">
+                  No randomizer categories match &ldquo;{searchQuery.trim()}&rdquo;.
+                </p>
+                <Button size="sm" variant="secondary" onClick={() => setSearchQuery("")}>
+                  Clear filter
+                </Button>
               </div>
             )}
-
-            <RandomizerSectionContent
-              category={activeCategory}
-              draft={draft}
-              gameId={gameId}
-              readOnly={readOnly}
-              onUpdate={updateDraft}
-              onPatch={patchDraft}
-            />
           </div>
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border bg-surface-2/50 px-4 py-3 text-xs">
           <div className="min-w-0 flex-1">
-            {validationError ? (
-              <span className="text-warn-fg">{validationError}</span>
+            {applyValidationError ? (
+              <span className="text-warn-fg">{applyValidationError}</span>
             ) : hasChanges ? (
               <span className="text-fg-muted">
                 {activeCategoryCount} {activeCategoryCount === 1 ? "category" : "categories"} active
@@ -486,21 +612,14 @@ export function RandomizerModal({
               </Button>
             ) : (
               <>
-                <Button size="default" variant="ghost" onClick={onClose}>
+                <Button size="default" variant="ghost" disabled={isPending} onClick={onClose}>
                   Cancel
                 </Button>
                 <Button
                   size="default"
                   variant="default"
-                  disabled={busy || Boolean(validationError)}
-                  onClick={() => {
-                    if (!onApply) return;
-                    const trimmedName = presetNameDraft.trim();
-                    void onApply(draft, {
-                      profileId: selectedPreset?.id ?? null,
-                      profileName: selectedPreset?.name ?? (trimmedName || null),
-                    });
-                  }}
+                  disabled={isPending || Boolean(applyValidationError) || Boolean(staleNotice)}
+                  onClick={() => void handleApply()}
                 >
                   {hasChanges ? "Apply Randomizer" : "Use Vanilla"}
                 </Button>

@@ -5,6 +5,7 @@ import {
   formatRandomizerSummaryParts,
   formatRunRulesSummaryParts,
   isRandomizerSettingsModified,
+  validateRandomizerSettings,
   type CreateChallengeInput,
   type ImportedRnqsPreset,
   type RandomizerPresetRecord,
@@ -15,7 +16,7 @@ import {
   type SaveRandomizerPresetInput,
   type SaveRulePresetInput,
 } from "@lockin/domain";
-import { AlertTriangle, FolderPlus, ScrollText, Shuffle } from "lucide-react";
+import { AlertTriangle, FileUp, FolderPlus, ScrollText, Shuffle, X } from "lucide-react";
 import { useMemo, useState } from "react";
 import { GameCover } from "../../components/game-cover.tsx";
 import { Button } from "../../components/ui/button.tsx";
@@ -43,6 +44,7 @@ export function NewSoloChallengeDialog({
   initialRandomizerPresetId = "",
   busy,
   onAddRomToLibrary,
+  onPickPreset,
   onSaveRulePreset,
   onDeleteRulePreset,
   onSaveRandomizerPreset,
@@ -61,6 +63,7 @@ export function NewSoloChallengeDialog({
   readonly initialRandomizerPresetId?: string;
   readonly busy: boolean;
   readonly onAddRomToLibrary: () => Promise<RomLibraryEntry | null>;
+  readonly onPickPreset: () => Promise<string | null>;
   readonly onSaveRulePreset: (input: SaveRulePresetInput) => Promise<RulePresetRecord | null>;
   readonly onDeleteRulePreset: (id: string) => Promise<boolean>;
   readonly onSaveRandomizerPreset: (
@@ -84,6 +87,7 @@ export function NewSoloChallengeDialog({
   const [randomizerLabel, setRandomizerLabel] = useState<string | null>(
     () => initialPreset?.name ?? null,
   );
+  const [externalPresetPath, setExternalPresetPath] = useState<string | null>(null);
   const [rules, setRules] = useState<RunRules>(() => ({ ...DEFAULT_RUN_RULES }));
   const [randomizeFirst, setRandomizeFirst] = useState(true);
   const [rulesModalOpen, setRulesModalOpen] = useState(false);
@@ -95,10 +99,35 @@ export function NewSoloChallengeDialog({
     (initialSelectedRomId ? availableRoms.find((r) => r.id === initialSelectedRomId) : null) ??
     null;
 
-  const randoSummaryParts = useMemo(
-    () => (randomizerSettings ? formatRandomizerSummaryParts(randomizerSettings) : []),
-    [randomizerSettings],
-  );
+  const linkedProfile = selectedRandomizerProfileId
+    ? (randomizerPresets.find((p) => p.id === selectedRandomizerProfileId) ?? null)
+    : null;
+  const effectiveProfileId = linkedProfile?.id ?? "";
+  const effectiveRandomizerLabel = externalPresetPath
+    ? (externalPresetPath.split(/[\\/]/).pop() ?? externalPresetPath)
+    : linkedProfile
+      ? linkedProfile.name
+      : selectedRandomizerProfileId
+        ? "Custom Settings"
+        : randomizerLabel;
+
+  const hasExternalPreset = externalPresetPath !== null;
+  const activeBuiltInSettings =
+    !hasExternalPreset &&
+    randomizerSettings !== null &&
+    isRandomizerSettingsModified(randomizerSettings)
+      ? randomizerSettings
+      : null;
+  const hasBuiltInRandomizer = activeBuiltInSettings !== null;
+  const isRandomizedActive = hasExternalPreset || hasBuiltInRandomizer;
+  const selectedGameId = selectedRom?.gameId ?? null;
+
+  const randoSummaryParts = activeBuiltInSettings
+    ? formatRandomizerSummaryParts(activeBuiltInSettings)
+    : [];
+  const randomizerValidationError = activeBuiltInSettings
+    ? (validateRandomizerSettings(activeBuiltInSettings, selectedGameId)[0] ?? null)
+    : null;
   const ruleSummaryParts = useMemo(
     () => formatRunRulesSummaryParts(rules, { includeSoulLink: false }),
     [rules],
@@ -124,27 +153,43 @@ export function NewSoloChallengeDialog({
       setSelectedRandomizerProfileId("");
       setRandomizerSettings(null);
       setRandomizerLabel(null);
+      setExternalPresetPath(null);
       return;
     }
     const found = randomizerPresets.find((p) => p.id === value);
     if (!found) return;
+    const wasRandomized = isRandomizedActive;
+    setExternalPresetPath(null);
     setSelectedRandomizerProfileId(found.id);
     setRandomizerSettings(found.settings);
     setRandomizerLabel(found.name);
-    setRandomizeFirst(true);
+    if (!wasRandomized) {
+      setRandomizeFirst(true);
+    }
+  };
+
+  const handlePickExternalPreset = async () => {
+    const picked = await onPickPreset();
+    if (!picked) return;
+    const wasRandomized = isRandomizedActive;
+    setExternalPresetPath(picked);
+    setRandomizerSettings(null);
+    setSelectedRandomizerProfileId("");
+    setRandomizerLabel(null);
+    if (!wasRandomized) {
+      setRandomizeFirst(true);
+    }
   };
 
   const handleCreate = async () => {
-    if (!selectedRom || !name.trim()) return;
-    const hasRandomizer =
-      randomizerSettings !== null && isRandomizerSettingsModified(randomizerSettings);
+    if (!selectedRom || !name.trim() || randomizerValidationError) return;
     const ok = await onCreateChallenge({
       name: name.trim(),
       mode: "solo",
       romPath: selectedRom.filePath,
-      presetPath: null,
-      randomizerSettings: hasRandomizer ? randomizerSettings : null,
-      randomizeFirstAttempt: randomizeFirst && hasRandomizer,
+      presetPath: hasExternalPreset ? externalPresetPath : null,
+      randomizerSettings: hasBuiltInRandomizer ? randomizerSettings : null,
+      randomizeFirstAttempt: randomizeFirst && isRandomizedActive,
       rules,
     });
     if (ok) {
@@ -153,22 +198,20 @@ export function NewSoloChallengeDialog({
       setRandomizerSettings(null);
       setSelectedRandomizerProfileId("");
       setRandomizerLabel(null);
+      setExternalPresetPath(null);
       setRules({ ...DEFAULT_RUN_RULES });
       setRandomizeFirst(true);
       onOpenChange(false);
     }
   };
 
-  const selectValue = selectedRandomizerProfileId
-    ? randomizerPresets.some((p) => p.id === selectedRandomizerProfileId)
-      ? selectedRandomizerProfileId
-      : "__custom__"
-    : randomizerSettings
-      ? "__custom__"
-      : "";
-
-  const isRandomizedActive =
-    randomizerSettings !== null && isRandomizerSettingsModified(randomizerSettings);
+  const selectValue = hasExternalPreset
+    ? "__external__"
+    : effectiveProfileId
+      ? effectiveProfileId
+      : hasBuiltInRandomizer
+        ? "__custom__"
+        : "";
 
   return (
     <>
@@ -240,24 +283,32 @@ export function NewSoloChallengeDialog({
             <div className="space-y-2.5 rounded-md border border-border bg-bg/60 p-3">
               <div className="flex items-center justify-between gap-2">
                 <div className="text-xs font-medium text-fg-muted">Randomizer (PokeRandoZX)</div>
-                <span className="font-mono text-[11px] text-fg-subtle">
-                  {isRandomizedActive ? (randomizerLabel ?? "Custom Profile") : "Vanilla"}
+                <span className="truncate font-mono text-[11px] text-fg-subtle">
+                  {isRandomizedActive ? (effectiveRandomizerLabel ?? "Custom Profile") : "Vanilla"}
                 </span>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <Select
                   aria-label="Select randomizer profile"
                   value={selectValue}
                   onChange={(e) => {
-                    if (e.target.value === "__custom__") return;
+                    if (e.target.value === "__custom__" || e.target.value === "__external__")
+                      return;
                     handleSelectRandomizerProfile(e.target.value);
                   }}
                   className="min-w-0 flex-1 text-xs"
                 >
                   <option value="">Vanilla (No Randomizer)</option>
                   {selectValue === "__custom__" && (
-                    <option value="__custom__">{randomizerLabel ?? "Custom Settings"}</option>
+                    <option value="__custom__">
+                      {effectiveRandomizerLabel ?? "Custom Settings"}
+                    </option>
+                  )}
+                  {selectValue === "__external__" && (
+                    <option value="__external__">
+                      File: {effectiveRandomizerLabel ?? "External .rnqs"}
+                    </option>
                   )}
                   {randomizerPresets.map((preset) => (
                     <option key={preset.id} value={preset.id}>
@@ -274,10 +325,39 @@ export function NewSoloChallengeDialog({
                   <Shuffle className="h-3.5 w-3.5" />
                   Configure
                 </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={busy}
+                  title="Attach an existing PokeRandoZX .rnqs file verbatim"
+                  onClick={() => void handlePickExternalPreset()}
+                >
+                  <FileUp className="h-3.5 w-3.5" />
+                  .rnqs File
+                </Button>
               </div>
 
               {isRandomizedActive && (
                 <div className="space-y-2 pt-0.5">
+                  {hasExternalPreset && externalPresetPath && (
+                    <div className="flex items-center justify-between gap-2 rounded border border-border bg-surface px-2.5 py-1.5 text-xs">
+                      <div className="min-w-0">
+                        <div className="truncate font-mono text-fg">{effectiveRandomizerLabel}</div>
+                        <div className="text-[11px] text-fg-subtle">
+                          External .rnqs file (copied and used verbatim for each run)
+                        </div>
+                      </div>
+                      <Button
+                        size="icon-xs"
+                        variant="ghost"
+                        aria-label="Remove external .rnqs file"
+                        onClick={() => setExternalPresetPath(null)}
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </Button>
+                    </div>
+                  )}
+
                   {randoSummaryParts.length > 0 && (
                     <div className="flex flex-wrap gap-1">
                       {randoSummaryParts.slice(0, 6).map((part) => (
@@ -293,6 +373,13 @@ export function NewSoloChallengeDialog({
                           +{randoSummaryParts.length - 6} more
                         </span>
                       )}
+                    </div>
+                  )}
+
+                  {randomizerValidationError && (
+                    <div className="flex items-center gap-1.5 rounded border border-warn-border bg-warn-surface/60 px-2.5 py-1.5 text-xs text-warn-fg">
+                      <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                      {randomizerValidationError}
                     </div>
                   )}
 
@@ -349,6 +436,7 @@ export function NewSoloChallengeDialog({
                   !selectedRom ||
                   !name.trim() ||
                   busy ||
+                  Boolean(randomizerValidationError) ||
                   (isRandomizedActive && randomizeFirst && !randomizerReady)
                 }
                 onClick={() => void handleCreate()}
@@ -381,19 +469,23 @@ export function NewSoloChallengeDialog({
           title="Challenge Randomizer Settings"
           gameId={selectedRom?.gameId ?? null}
           initialSettings={randomizerSettings ?? DEFAULT_RANDOMIZER_SETTINGS}
-          initialProfileId={selectedRandomizerProfileId}
-          initialProfileName={randomizerLabel ?? ""}
+          initialProfileId={effectiveProfileId}
+          initialProfileName={hasExternalPreset ? "" : (effectiveRandomizerLabel ?? "")}
           presets={randomizerPresets}
           busy={busy}
           onSavePreset={onSaveRandomizerPreset}
           onDeletePreset={onDeleteRandomizerPreset}
           onImportRnqs={onImportRnqsPreset}
           onApply={(nextSettings, meta) => {
+            const wasRandomized = isRandomizedActive;
+            setExternalPresetPath(null);
             if (isRandomizerSettingsModified(nextSettings)) {
               setRandomizerSettings(nextSettings);
               setSelectedRandomizerProfileId(meta.profileId ?? "");
               setRandomizerLabel(meta.profileName ?? "Custom Settings");
-              setRandomizeFirst(true);
+              if (!wasRandomized) {
+                setRandomizeFirst(true);
+              }
             } else {
               setRandomizerSettings(null);
               setSelectedRandomizerProfileId("");

@@ -86,6 +86,7 @@ export function App() {
     handleAddRomToLibrary,
     handleScanRomFolder,
     handleRemoveRomFromLibrary,
+    handlePickPreset,
     handleCreateChallenge,
     handleDeleteChallenge,
     handleExportTrace,
@@ -615,6 +616,7 @@ export function App() {
               settings={settings}
               busy={Boolean(busy)}
               onAddRomToLibrary={handleAddRomToLibrary}
+              onPickPreset={handlePickPreset}
               onSaveRulePreset={handleSaveRulePreset}
               onDeleteRulePreset={handleDeleteRulePreset}
               onSaveRandomizerPreset={handleSaveRandomizerPreset}
