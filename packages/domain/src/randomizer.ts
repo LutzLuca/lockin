@@ -634,23 +634,33 @@ export function encodeBase64Bytes(bytes: Uint8Array): string {
 }
 
 export function decodeBase64Bytes(input: string): Uint8Array {
-  const cleaned = input.replaceAll(/\s+/g, "");
-  if (cleaned.length === 0 || cleaned.length % 4 !== 0) {
+  if (input.length === 0 || input.length % 4 !== 0) {
     throw new Error("Invalid base64 payload in .rnqs settings.");
   }
-  let padding = 0;
-  if (cleaned.endsWith("==")) padding = 2;
-  else if (cleaned.endsWith("=")) padding = 1;
-
-  const outLen = (cleaned.length / 4) * 3 - padding;
+  if (/[^A-Za-z0-9+/=]/.test(input)) {
+    throw new Error("Invalid base64 character in .rnqs settings.");
+  }
+  const firstPad = input.indexOf("=");
+  if (firstPad !== -1) {
+    const validPadTail =
+      (firstPad === input.length - 1 && input[input.length - 1] === "=") ||
+      (firstPad === input.length - 2 &&
+        input[input.length - 2] === "=" &&
+        input[input.length - 1] === "=");
+    if (!validPadTail) {
+      throw new Error("Invalid base64 padding in .rnqs settings.");
+    }
+  }
+  const padding = firstPad === -1 ? 0 : input.length - firstPad;
+  const outLen = (input.length / 4) * 3 - padding;
   const out = new Uint8Array(outLen);
   let outIdx = 0;
 
-  for (let i = 0; i < cleaned.length; i += 4) {
-    const c0 = cleaned.charCodeAt(i);
-    const c1 = cleaned.charCodeAt(i + 1);
-    const c2 = cleaned.charCodeAt(i + 2);
-    const c3 = cleaned.charCodeAt(i + 3);
+  for (let i = 0; i < input.length; i += 4) {
+    const c0 = input.charCodeAt(i);
+    const c1 = input.charCodeAt(i + 1);
+    const c2 = input.charCodeAt(i + 2);
+    const c3 = input.charCodeAt(i + 3);
     const v0 = c0 < 128 ? (BASE64_LOOKUP[c0] ?? -1) : -1;
     const v1 = c1 < 128 ? (BASE64_LOOKUP[c1] ?? -1) : -1;
     const isPad2 = c2 === 61;
@@ -659,6 +669,12 @@ export function decodeBase64Bytes(input: string): Uint8Array {
     const v3 = isPad3 ? 0 : c3 < 128 ? (BASE64_LOOKUP[c3] ?? -1) : -1;
     if (v0 < 0 || v1 < 0 || v2 < 0 || v3 < 0) {
       throw new Error("Invalid base64 character in .rnqs settings.");
+    }
+    if (isPad2 && (v1 & 0x0f) !== 0) {
+      throw new Error("Non-canonical base64 padding bits in .rnqs settings.");
+    }
+    if (!isPad2 && isPad3 && (v2 & 0x03) !== 0) {
+      throw new Error("Non-canonical base64 padding bits in .rnqs settings.");
     }
     const triple = (v0 << 18) | (v1 << 12) | (v2 << 6) | v3;
     if (outIdx < outLen) out[outIdx++] = (triple >>> 16) & 0xff;
@@ -730,6 +746,8 @@ function expCurveToByte(curve: ExpCurve): number {
 
 function expCurveFromByte(value: number): ExpCurve {
   switch (value) {
+    case 0:
+      return "medium_fast";
     case 1:
       return "erratic";
     case 2:
@@ -741,7 +759,7 @@ function expCurveFromByte(value: number): ExpCurve {
     case 5:
       return "slow";
     default:
-      return "medium_fast";
+      throw new Error(`Invalid EXP curve byte in .rnqs settings: ${value}`);
   }
 }
 
@@ -758,8 +776,8 @@ function genRestrictionsToInt(g: GenRestrictions): number {
   );
 }
 
-function genRestrictionsFromInt(mask: number): GenRestrictions {
-  if (mask === 0) {
+function genRestrictionsFromInt(mask: number, limitPokemon: boolean): GenRestrictions {
+  if (mask === 0 && !limitPokemon) {
     return { ...DEFAULT_GEN_RESTRICTIONS };
   }
   return {
@@ -778,15 +796,24 @@ function clampInt(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, Math.trunc(value)));
 }
 
+const decodeValidatedRandomizerSettings = Schema.decodeUnknownSync(RandomizerSettingsSchema);
+
 function restoreEnumFromBits<T extends string>(
   byte: number,
   entries: readonly (readonly [T, number])[],
   fallback: T,
+  fieldName: string,
 ): T {
+  let matched: T | null = null;
   for (const [label, bitIdx] of entries) {
-    if (bit(byte, bitIdx)) return label;
+    if (bit(byte, bitIdx)) {
+      if (matched !== null) {
+        throw new Error(`Conflicting enum bits in .rnqs field "${fieldName}".`);
+      }
+      matched = label;
+    }
   }
-  return fallback;
+  return matched ?? fallback;
 }
 
 export function encodeRnqsString(
@@ -1109,19 +1136,50 @@ export function encodeRnqsString(
 export function encodeRnqsBytes(
   settings: RandomizerSettings,
   options?: {
-    readonly version?: number;
+    readonly version?: 321 | 322;
     readonly romName?: string;
     readonly customNamesChecksum?: number;
   },
 ): Uint8Array {
+  const version = options?.version ?? RNQS_ENCODE_VERSION;
   const b64 = encodeRnqsString(settings, options);
   const out = new Uint8Array(8 + b64.length);
-  writeInt32BE(out, 0, options?.version ?? RNQS_ENCODE_VERSION);
+  writeInt32BE(out, 0, version);
   writeInt32BE(out, 4, b64.length);
   for (let i = 0; i < b64.length; i++) {
     out[8 + i] = b64.charCodeAt(i);
   }
   return out;
+}
+
+function getSettingsDataLengthForVersion(version: number): number {
+  if (version < 314) return 46;
+  if (version < 315) return 48;
+  if (version < 317) return 49;
+  if (version < 319) return 50;
+  return RNQS_SETTINGS_DATA_LENGTH;
+}
+
+function validateRawSettingsBlockStructure(data: Uint8Array, settingsDataLength: number): void {
+  if (data.length < settingsDataLength + 9) {
+    throw new Error("Invalid .rnqs payload: data block is too short.");
+  }
+  const payloadLen = data.length - 8;
+  const expectedCrc = readInt32BE(data, payloadLen);
+  const actualCrc = computeCrc32(data, payloadLen);
+  if (expectedCrc !== actualCrc) {
+    throw new Error("Invalid .rnqs payload: CRC-32 checksum mismatch.");
+  }
+  const romNameLen = data[settingsDataLength] ?? 0;
+  if (settingsDataLength + 1 + romNameLen !== payloadLen) {
+    throw new Error("Invalid .rnqs payload: unexpected ROM name length.");
+  }
+  for (let i = 0; i < romNameLen; i++) {
+    const ch = data[settingsDataLength + 1 + i] ?? 0;
+    if (ch > 0x7f) {
+      throw new Error("Invalid .rnqs payload: non-ASCII character in ROM name.");
+    }
+  }
 }
 
 function upgradeLegacySettingsBlock(oldVersion: number, raw: Uint8Array): Uint8Array {
@@ -1178,46 +1236,47 @@ export function decodeRnqsString(settingsString: string): RandomizerSettings {
 }
 
 function decodeSettingsDataBlock(data: Uint8Array): RandomizerSettings {
-  if (data.length < RNQS_SETTINGS_DATA_LENGTH + 9) {
-    throw new Error("Invalid .rnqs payload: data block is too short.");
-  }
-
-  const payloadLen = data.length - 8;
-  const expectedCrc = readInt32BE(data, payloadLen);
-  const actualCrc = computeCrc32(data, payloadLen);
-  if (expectedCrc !== actualCrc) {
-    throw new Error("Invalid .rnqs payload: CRC-32 checksum mismatch.");
-  }
-
-  const romNameLen = data[RNQS_SETTINGS_DATA_LENGTH] ?? 0;
-  if (RNQS_SETTINGS_DATA_LENGTH + 1 + romNameLen !== payloadLen) {
-    throw new Error("Invalid .rnqs payload: unexpected ROM name length.");
-  }
+  validateRawSettingsBlockStructure(data, RNQS_SETTINGS_DATA_LENGTH);
 
   const b = (idx: number) => data[idx] ?? 0;
 
   const customStarter = (offset: number): number => {
     const raw = readUint16LE(data, offset);
     if (raw === 0xffff) return 0;
-    return clampInt(raw, 0, 2000);
+    if (raw > 2000) {
+      throw new Error(`Out-of-range custom starter index in .rnqs settings: ${raw}`);
+    }
+    return raw;
   };
 
   const genMask = readInt32BE(data, 28);
-  const miscTweaksMask = readInt32BE(data, 32) & 0x7fffffff;
+  const rawTweaks = readInt32BE(data, 32);
+  if ((rawTweaks & 0x80000000) !== 0) {
+    throw new Error("Invalid .rnqs payload: negative misc tweaks bitmask.");
+  }
+  const miscTweaksMask = rawTweaks;
 
-  const wildRestriction: WildPokemonRestrictionMod = bit(b(15), 2)
-    ? "none"
-    : bit(b(16), 2)
-      ? "similar_strength"
-      : bit(b(15), 0)
-        ? "catch_em_all"
-        : bit(b(15), 3)
-          ? "type_theme_areas"
-          : "none";
+  const wildRestrictionFlags: [WildPokemonRestrictionMod, boolean][] = [
+    ["none", bit(b(15), 2)],
+    ["similar_strength", bit(b(16), 2)],
+    ["catch_em_all", bit(b(15), 0)],
+    ["type_theme_areas", bit(b(15), 3)],
+  ];
+  let wildRestriction: WildPokemonRestrictionMod | null = null;
+  for (const [mode, set] of wildRestrictionFlags) {
+    if (set) {
+      if (wildRestriction !== null) {
+        throw new Error('Conflicting enum bits in .rnqs field "wildPokemonRestrictionMod".');
+      }
+      wildRestriction = mode;
+    }
+  }
 
-  return {
-    limitPokemon: bit(b(2), 5),
-    genRestrictions: genRestrictionsFromInt(genMask),
+  const limitPokemon = bit(b(2), 5);
+
+  const parsed: RandomizerSettings = {
+    limitPokemon,
+    genRestrictions: genRestrictionsFromInt(genMask, limitPokemon),
     raceMode: bit(b(2), 3),
     banIrregularAltFormes: bit(b(49), 3),
 
@@ -1229,12 +1288,13 @@ function decodeSettingsDataBlock(data: Uint8Array): RandomizerSettings {
         ["random", 1],
       ],
       "unchanged",
+      "baseStatisticsMod",
     ),
     baseStatsFollowEvolutions: bit(b(1), 0),
     baseStatsFollowMegaEvolutions: bit(b(1), 6),
     assignEvoStatsRandomly: bit(b(1), 7),
     updateBaseStats: bit(b(1), 5),
-    updateBaseStatsToGeneration: clampInt(b(44), 0, 9),
+    updateBaseStatsToGeneration: b(44),
     standardizeExpCurves: bit(b(1), 4),
     selectedExpCurve: expCurveFromByte(b(46)),
     expCurveMod: restoreEnumFromBits<ExpCurveMod>(
@@ -1245,6 +1305,7 @@ function decodeSettingsDataBlock(data: Uint8Array): RandomizerSettings {
         ["all", 2],
       ],
       "legendaries",
+      "expCurveMod",
     ),
 
     typesMod: restoreEnumFromBits<TypesMod>(
@@ -1255,6 +1316,7 @@ function decodeSettingsDataBlock(data: Uint8Array): RandomizerSettings {
         ["completely_random", 1],
       ],
       "unchanged",
+      "typesMod",
     ),
     typesFollowMegaEvolutions: bit(b(2), 6),
     dualTypeOnly: bit(b(2), 7),
@@ -1266,6 +1328,7 @@ function decodeSettingsDataBlock(data: Uint8Array): RandomizerSettings {
         ["randomize", 1],
       ],
       "unchanged",
+      "abilitiesMod",
     ),
     allowWonderGuard: bit(b(3), 2),
     abilitiesFollowEvolutions: bit(b(3), 3),
@@ -1284,6 +1347,7 @@ function decodeSettingsDataBlock(data: Uint8Array): RandomizerSettings {
         ["random_every_level", 7],
       ],
       "unchanged",
+      "evolutionsMod",
     ),
     evosSimilarStrength: bit(b(26), 2),
     evosSameTyping: bit(b(26), 3),
@@ -1303,6 +1367,7 @@ function decodeSettingsDataBlock(data: Uint8Array): RandomizerSettings {
         ["random_with_two_evolutions", 3],
       ],
       "unchanged",
+      "startersMod",
     ),
     customStarters: [customStarter(5), customStarter(7), customStarter(9)],
     allowStarterAltFormes: bit(b(4), 6),
@@ -1318,13 +1383,14 @@ function decodeSettingsDataBlock(data: Uint8Array): RandomizerSettings {
         ["similar_strength", 3],
       ],
       "unchanged",
+      "staticPokemonMod",
     ),
     limitMainGameLegendaries: bit(b(17), 4),
     limit600: bit(b(17), 5),
     allowStaticAltFormes: bit(b(17), 6),
     swapStaticMegaEvos: bit(b(17), 7),
     staticLevelModified: bit(b(47), 7),
-    staticLevelModifier: clampInt((b(47) & 0x7f) - 50, -50, 50),
+    staticLevelModifier: (b(47) & 0x7f) - 50,
     correctStaticMusic: bit(b(25), 5),
 
     inGameTradesMod: restoreEnumFromBits<InGameTradesMod>(
@@ -1335,6 +1401,7 @@ function decodeSettingsDataBlock(data: Uint8Array): RandomizerSettings {
         ["randomize_given_and_requested", 0],
       ],
       "unchanged",
+      "inGameTradesMod",
     ),
     randomizeInGameTradesNicknames: bit(b(23), 4),
     randomizeInGameTradesOTs: bit(b(23), 5),
@@ -1347,7 +1414,7 @@ function decodeSettingsDataBlock(data: Uint8Array): RandomizerSettings {
     randomizeMoveTypes: bit(b(25), 3),
     randomizeMoveCategory: bit(b(25), 4),
     updateMoves: bit(b(0), 1),
-    updateMovesToGeneration: clampInt(b(45), 0, 9),
+    updateMovesToGeneration: b(45),
     updateMovesLegacy: bit(b(0), 2),
 
     movesetsMod: restoreEnumFromBits<MovesetsMod>(
@@ -1359,12 +1426,13 @@ function decodeSettingsDataBlock(data: Uint8Array): RandomizerSettings {
         ["metronome_only", 3],
       ],
       "unchanged",
+      "movesetsMod",
     ),
     startWithGuaranteedMoves: bit(b(11), 4),
-    guaranteedMoveCount: clampInt(((b(11) & 0xc0) >>> 6) + 2, 2, 4),
+    guaranteedMoveCount: ((b(11) & 0xc0) >>> 6) + 2,
     reorderDamagingMoves: bit(b(11), 5),
     movesetsForceGoodDamaging: bit(b(12), 7),
-    movesetsGoodDamagingPercent: clampInt(b(12) & 0x7f, 0, 100),
+    movesetsGoodDamagingPercent: b(12) & 0x7f,
     blockBrokenMovesetMoves: bit(b(39), 3),
     evolutionMovesForAll: bit(b(41), 6),
 
@@ -1379,6 +1447,7 @@ function decodeSettingsDataBlock(data: Uint8Array): RandomizerSettings {
         ["type_themed_elite4_gyms", 5],
       ],
       "unchanged",
+      "trainersMod",
     ),
     rivalCarriesStarterThroughout: bit(b(27), 1),
     trainersUsePokemonOfSimilarStrength: bit(b(27), 0),
@@ -1388,15 +1457,15 @@ function decodeSettingsDataBlock(data: Uint8Array): RandomizerSettings {
     randomizeTrainerNames: bit(b(0), 3),
     randomizeTrainerClassNames: bit(b(0), 4),
     trainersForceFullyEvolved: bit(b(14), 7),
-    trainersForceFullyEvolvedLevel: clampInt(b(14) & 0x7f, 1, 100),
+    trainersForceFullyEvolvedLevel: b(14) & 0x7f,
     trainersLevelModified: bit(b(36), 7),
-    trainersLevelModifier: clampInt((b(36) & 0x7f) - 50, -50, 50),
-    eliteFourUniquePokemonNumber: clampInt(b(50) & 0x07, 0, 2),
+    trainersLevelModifier: (b(36) & 0x7f) - 50,
+    eliteFourUniquePokemonNumber: b(50) & 0x07,
     allowTrainerAlternateFormes: bit(b(39), 6),
     swapTrainerMegaEvos: bit(b(27), 5),
-    additionalBossTrainerPokemon: clampInt((b(40) & 0x0e) >>> 1, 0, 5),
-    additionalImportantTrainerPokemon: clampInt((b(40) & 0x70) >>> 4, 0, 5),
-    additionalRegularTrainerPokemon: clampInt(b(41) & 0x07, 0, 5),
+    additionalBossTrainerPokemon: (b(40) & 0x0e) >>> 1,
+    additionalImportantTrainerPokemon: (b(40) & 0x70) >>> 4,
+    additionalRegularTrainerPokemon: b(41) & 0x07,
     randomizeHeldItemsForBossTrainerPokemon: bit(b(48), 0),
     randomizeHeldItemsForImportantTrainerPokemon: bit(b(48), 1),
     randomizeHeldItemsForRegularTrainerPokemon: bit(b(48), 2),
@@ -1416,17 +1485,18 @@ function decodeSettingsDataBlock(data: Uint8Array): RandomizerSettings {
         ["global_mapping", 4],
       ],
       "unchanged",
+      "wildPokemonMod",
     ),
-    wildPokemonRestrictionMod: wildRestriction,
+    wildPokemonRestrictionMod: wildRestriction ?? "none",
     useTimeBasedEncounters: bit(b(15), 7),
     blockWildLegendaries: bit(b(16), 1),
     useMinimumCatchRate: bit(b(16), 0),
-    minimumCatchRateLevel: clampInt(((b(50) & 0x38) >>> 3) + 1, 1, 5),
+    minimumCatchRateLevel: ((b(50) & 0x38) >>> 3) + 1,
     randomizeWildPokemonHeldItems: bit(b(16), 3),
     banBadRandomWildPokemonHeldItems: bit(b(16), 4),
     balanceShakingGrass: bit(b(16), 7),
     wildLevelsModified: bit(b(38), 7),
-    wildLevelModifier: clampInt((b(38) & 0x7f) - 50, -50, 50),
+    wildLevelModifier: (b(38) & 0x7f) - 50,
     allowWildAltFormes: bit(b(39), 7),
 
     totemPokemonMod: restoreEnumFromBits<TotemPokemonMod>(
@@ -1437,6 +1507,7 @@ function decodeSettingsDataBlock(data: Uint8Array): RandomizerSettings {
         ["similar_strength", 2],
       ],
       "unchanged",
+      "totemPokemonMod",
     ),
     allyPokemonMod: restoreEnumFromBits<TotemPokemonMod>(
       b(42),
@@ -1446,6 +1517,7 @@ function decodeSettingsDataBlock(data: Uint8Array): RandomizerSettings {
         ["similar_strength", 5],
       ],
       "unchanged",
+      "allyPokemonMod",
     ),
     auraMod: restoreEnumFromBits<AuraMod>(
       b(41),
@@ -1455,10 +1527,11 @@ function decodeSettingsDataBlock(data: Uint8Array): RandomizerSettings {
         ["same_strength", 5],
       ],
       "unchanged",
+      "auraMod",
     ),
     randomizeTotemHeldItems: bit(b(42), 6),
     totemLevelsModified: bit(b(43), 7),
-    totemLevelModifier: clampInt((b(43) & 0x7f) - 50, -50, 50),
+    totemLevelModifier: (b(43) & 0x7f) - 50,
     allowTotemAltFormes: bit(b(42), 7),
 
     tmsMod: restoreEnumFromBits<TMsMod>(
@@ -1468,6 +1541,7 @@ function decodeSettingsDataBlock(data: Uint8Array): RandomizerSettings {
         ["random", 3],
       ],
       "unchanged",
+      "tmsMod",
     ),
     tmsHmsCompatibilityMod: restoreEnumFromBits<MoveCompatMod>(
       b(18),
@@ -1478,12 +1552,13 @@ function decodeSettingsDataBlock(data: Uint8Array): RandomizerSettings {
         ["full", 7],
       ],
       "unchanged",
+      "tmsHmsCompatibilityMod",
     ),
     tmLevelUpMoveSanity: bit(b(18), 5),
     keepFieldMoveTMs: bit(b(18), 6),
     fullHMCompat: bit(b(19), 0),
     tmsForceGoodDamaging: bit(b(20), 7),
-    tmsGoodDamagingPercent: clampInt(b(20) & 0x7f, 0, 100),
+    tmsGoodDamagingPercent: b(20) & 0x7f,
     blockBrokenTMMoves: bit(b(39), 4),
     tmsFollowEvolutions: bit(b(19), 1),
 
@@ -1494,6 +1569,7 @@ function decodeSettingsDataBlock(data: Uint8Array): RandomizerSettings {
         ["random", 3],
       ],
       "unchanged",
+      "moveTutorMovesMod",
     ),
     moveTutorsCompatibilityMod: restoreEnumFromBits<MoveCompatMod>(
       b(21),
@@ -1504,11 +1580,12 @@ function decodeSettingsDataBlock(data: Uint8Array): RandomizerSettings {
         ["full", 7],
       ],
       "unchanged",
+      "moveTutorsCompatibilityMod",
     ),
     tutorLevelUpMoveSanity: bit(b(21), 5),
     keepFieldMoveTutors: bit(b(21), 6),
     tutorsForceGoodDamaging: bit(b(22), 7),
-    tutorsGoodDamagingPercent: clampInt(b(22) & 0x7f, 0, 100),
+    tutorsGoodDamagingPercent: b(22) & 0x7f,
     blockBrokenTutorMoves: bit(b(39), 5),
     tutorFollowEvolutions: bit(b(19), 2),
 
@@ -1521,6 +1598,7 @@ function decodeSettingsDataBlock(data: Uint8Array): RandomizerSettings {
         ["random_even", 4],
       ],
       "unchanged",
+      "fieldItemsMod",
     ),
     banBadRandomFieldItems: bit(b(24), 3),
 
@@ -1532,6 +1610,7 @@ function decodeSettingsDataBlock(data: Uint8Array): RandomizerSettings {
         ["random", 0],
       ],
       "unchanged",
+      "shopItemsMod",
     ),
     banBadRandomShopItems: bit(b(37), 3),
     banRegularShopItems: bit(b(37), 4),
@@ -1547,11 +1626,14 @@ function decodeSettingsDataBlock(data: Uint8Array): RandomizerSettings {
         ["random", 0],
       ],
       "unchanged",
+      "pickupItemsMod",
     ),
     banBadRandomPickupItems: bit(b(49), 2),
 
     miscTweaksMask,
   };
+
+  return decodeValidatedRandomizerSettings(parsed);
 }
 
 export function decodeRnqsBytes(bytes: Uint8Array): {
@@ -1573,15 +1655,21 @@ export function decodeRnqsBytes(bytes: Uint8Array): {
     );
   }
   const strLength = readInt32BE(bytes, 4);
-  if (strLength <= 0 || 8 + strLength > bytes.length) {
-    throw new Error("Invalid .rnqs file: declared settings length is out of bounds.");
+  if (strLength <= 0 || 8 + strLength !== bytes.length) {
+    throw new Error("Invalid .rnqs file: declared settings length does not match file size.");
   }
   let settingsString = "";
   for (let i = 0; i < strLength; i++) {
-    settingsString += String.fromCharCode(bytes[8 + i] ?? 0);
+    const ch = bytes[8 + i] ?? 0;
+    if (ch > 0x7f) {
+      throw new Error("Invalid .rnqs file: non-ASCII character in encoded settings string.");
+    }
+    settingsString += String.fromCharCode(ch);
   }
 
   let data = decodeBase64Bytes(settingsString);
+  const originalDataLength = getSettingsDataLengthForVersion(version);
+  validateRawSettingsBlockStructure(data, originalDataLength);
   if (version < RNQS_ENCODE_VERSION) {
     data = upgradeLegacySettingsBlock(version, data);
   }
@@ -1641,100 +1729,245 @@ export type RandomizerCategoryId =
   | "moves_tms"
   | "items_tweaks";
 
-export function countCategoryChanges(s: RandomizerSettings): Record<RandomizerCategoryId, number> {
-  const general =
-    (s.limitPokemon ? 1 : 0) + (s.banIrregularAltFormes ? 1 : 0) + (s.raceMode ? 1 : 0);
+export interface RomRandomizerCapabilities {
+  readonly generation: 3 | 4 | 5 | null;
+  readonly maxSelectableGen: 3 | 4 | 5;
+  readonly maxCustomStarterDex: number;
+  readonly excludedFinalDexName: string | null;
+  readonly supportsStarterHeldItems: boolean;
+  readonly starterHeldItemsNeedsV461: boolean;
+  readonly supportsTimeBasedEncounters: boolean;
+  readonly supportsWildAltFormes: boolean;
+  readonly supportsStaticAltFormes: boolean;
+  readonly supportsTrainerAltFormes: boolean;
+  readonly supportsEvoAltFormes: boolean;
+  readonly supportsStaticMusicFix: boolean;
+  readonly supportsPhysicalSpecialSplit: boolean;
+  readonly supportsShopRandomization: boolean;
+  readonly supportsShakingGrass: boolean;
+  readonly supportsMoveTutors: boolean;
+  readonly supportsMainPlaythroughTrainers: boolean;
+  readonly supportsBanIrregularAltFormes: boolean;
+}
 
-  const traits =
-    (s.baseStatisticsMod !== "unchanged" ? 1 : 0) +
-    (s.updateBaseStats ? 1 : 0) +
-    (s.standardizeExpCurves ? 1 : 0) +
-    (s.typesMod !== "unchanged" ? 1 : 0) +
-    (s.abilitiesMod !== "unchanged" ? 1 : 0);
-
-  const evolutions =
-    (s.evolutionsMod !== "unchanged" ? 1 : 0) +
-    (s.changeImpossibleEvolutions ? 1 : 0) +
-    (s.makeEvolutionsEasier ? 1 : 0) +
-    (s.removeTimeBasedEvolutions ? 1 : 0);
-
-  const startersStatics =
-    (s.startersMod !== "unchanged" ? 1 : 0) +
-    (s.randomizeStartersHeldItems ? 1 : 0) +
-    (s.staticPokemonMod !== "unchanged" ? 1 : 0) +
-    (s.staticLevelModified ? 1 : 0) +
-    (s.inGameTradesMod !== "unchanged" ? 1 : 0);
-
-  const wild =
-    (s.wildPokemonMod !== "unchanged" ? 1 : 0) +
-    (s.useMinimumCatchRate ? 1 : 0) +
-    (s.randomizeWildPokemonHeldItems ? 1 : 0) +
-    (s.wildLevelsModified ? 1 : 0);
-
-  const trainers =
-    (s.trainersMod !== "unchanged" ? 1 : 0) +
-    (s.trainersLevelModified ? 1 : 0) +
-    (s.doubleBattleMode ? 1 : 0) +
-    (s.additionalBossTrainerPokemon > 0 ||
-    s.additionalImportantTrainerPokemon > 0 ||
-    s.additionalRegularTrainerPokemon > 0
-      ? 1
-      : 0) +
-    (s.randomizeHeldItemsForBossTrainerPokemon ||
-    s.randomizeHeldItemsForImportantTrainerPokemon ||
-    s.randomizeHeldItemsForRegularTrainerPokemon
-      ? 1
-      : 0) +
-    (s.betterTrainerMovesets ? 1 : 0) +
-    (s.randomizeTrainerNames || s.randomizeTrainerClassNames ? 1 : 0);
-
-  const movesTms =
-    (s.randomizeMovePowers ||
-    s.randomizeMoveAccuracies ||
-    s.randomizeMovePPs ||
-    s.randomizeMoveTypes ||
-    s.randomizeMoveCategory
-      ? 1
-      : 0) +
-    (s.updateMoves ? 1 : 0) +
-    (s.movesetsMod !== "unchanged" ? 1 : 0) +
-    (s.tmsMod !== "unchanged" ? 1 : 0) +
-    (s.tmsHmsCompatibilityMod !== "unchanged" || s.fullHMCompat ? 1 : 0) +
-    (s.moveTutorMovesMod !== "unchanged" ? 1 : 0) +
-    (s.moveTutorsCompatibilityMod !== "unchanged" ? 1 : 0);
-
-  let tweakCount = 0;
-  let m = s.miscTweaksMask >>> 0;
-  while (m !== 0) {
-    tweakCount += m & 1;
-    m >>>= 1;
-  }
-
-  const itemsTweaks =
-    (s.fieldItemsMod !== "unchanged" ? 1 : 0) +
-    (s.shopItemsMod !== "unchanged" ? 1 : 0) +
-    (s.pickupItemsMod !== "unchanged" ? 1 : 0) +
-    (tweakCount > 0 ? 1 : 0);
+export function getRomRandomizerCapabilities(
+  gameId: string | null | undefined,
+): RomRandomizerCapabilities {
+  const normalized = !gameId || gameId === "unknown" ? null : gameId;
+  const gen = getGameGeneration(normalized);
+  const isDpPt = normalized === "diamond" || normalized === "pearl" || normalized === "platinum";
+  const isHgss = normalized === "heartgold" || normalized === "soulsilver";
 
   return {
-    general,
-    traits,
-    evolutions,
-    starters_statics: startersStatics,
-    wild,
-    trainers,
-    moves_tms: movesTms,
-    items_tweaks: itemsTweaks,
+    generation: gen,
+    maxSelectableGen: gen ?? 5,
+    // PokeRandoZX Settings.tweakForRom checks customStarters[i] >= romPokemon.size() after +1,
+    // which rejects the very last species index (#386 Deoxys, #493 Arceus, #649 Genesect).
+    maxCustomStarterDex: gen === 3 ? 385 : gen === 4 ? 492 : 648,
+    excludedFinalDexName:
+      gen === 3 ? "#386 Deoxys" : gen === 4 ? "#493 Arceus" : gen === 5 ? "#649 Genesect" : null,
+    supportsStarterHeldItems: normalized === null || gen === 3 || isDpPt,
+    starterHeldItemsNeedsV461: isDpPt,
+    supportsTimeBasedEncounters: normalized === null || isHgss || gen === 5,
+    supportsWildAltFormes: normalized === null || gen === 5,
+    supportsStaticAltFormes: normalized === null || gen === 5,
+    supportsTrainerAltFormes: normalized === null || gen === 4 || gen === 5,
+    supportsEvoAltFormes: normalized === null || gen === 5,
+    supportsStaticMusicFix: normalized === null || gen === 4 || gen === 5,
+    supportsPhysicalSpecialSplit: normalized === null || gen === 4 || gen === 5,
+    supportsShopRandomization: normalized === null || gen === 4 || gen === 5,
+    supportsShakingGrass: normalized === null || gen === 5,
+    supportsMoveTutors:
+      normalized === null ||
+      (normalized !== "ruby" &&
+        normalized !== "sapphire" &&
+        normalized !== "diamond" &&
+        normalized !== "pearl"),
+    supportsMainPlaythroughTrainers: normalized === null || gen === 5,
+    supportsBanIrregularAltFormes: normalized === null || gen === 5,
   };
 }
 
-export function isRandomizerSettingsModified(s: RandomizerSettings): boolean {
-  const counts = countCategoryChanges(s);
-  return Object.values(counts).some((c) => c > 0);
+export function validateRandomizerSettings(
+  settings: RandomizerSettings,
+  gameId?: string | null,
+): readonly string[] {
+  const errors: string[] = [];
+  const caps = getRomRandomizerCapabilities(gameId);
+
+  if (settings.limitPokemon) {
+    const gr = settings.genRestrictions;
+    const anyAllowedForGame =
+      gr.allowGen1 ||
+      gr.allowGen2 ||
+      gr.allowGen3 ||
+      (caps.maxSelectableGen >= 4 && gr.allowGen4) ||
+      (caps.maxSelectableGen >= 5 && gr.allowGen5) ||
+      (caps.generation === null && (gr.allowGen6 || gr.allowGen7));
+    if (!anyAllowedForGame) {
+      errors.push(
+        caps.generation !== null
+          ? `Allowed generation pool has no Gen 1-${caps.generation} species enabled for this ROM.`
+          : "Select at least one allowed generation in General & Pool.",
+      );
+    }
+  }
+
+  if (
+    settings.raceMode &&
+    settings.wildPokemonMod === "unchanged" &&
+    settings.trainersMod === "unchanged"
+  ) {
+    errors.push("Race Mode requires either Wild Pokemon or Trainer Pokemon randomization.");
+  }
+
+  if (
+    settings.wildPokemonMod === "global_mapping" &&
+    (settings.wildPokemonRestrictionMod === "catch_em_all" ||
+      settings.wildPokemonRestrictionMod === "type_theme_areas")
+  ) {
+    errors.push(
+      "Global 1-to-1 wild mapping cannot be combined with Catch 'Em All or Type-Themed Areas.",
+    );
+  }
+
+  if (settings.startersMod === "custom" && caps.generation !== null) {
+    for (let i = 0; i < 3; i++) {
+      const dex = settings.customStarters[i] ?? 0;
+      if (dex > caps.maxCustomStarterDex) {
+        errors.push(
+          `Custom Starter #${i + 1} (#${dex}) exceeds the maximum supported Dex #${caps.maxCustomStarterDex} for Gen ${caps.generation} in PokeRandoZX.`,
+        );
+      }
+    }
+  }
+
+  return errors;
 }
 
-export function formatRandomizerSummaryParts(s: RandomizerSettings): readonly string[] {
-  const parts: string[] = [];
+export function randomizerSettingsEqual(a: RandomizerSettings, b: RandomizerSettings): boolean {
+  return encodeRnqsString(a) === encodeRnqsString(b);
+}
+
+export interface RandomizerActiveEffect {
+  readonly category: RandomizerCategoryId;
+  readonly label: string;
+}
+
+export function collectActiveRandomizerEffects(
+  s: RandomizerSettings,
+): readonly RandomizerActiveEffect[] {
+  const effects: RandomizerActiveEffect[] = [];
+
+  if (s.limitPokemon) {
+    const gens: string[] = [];
+    if (s.genRestrictions.allowGen1) gens.push("1");
+    if (s.genRestrictions.allowGen2) gens.push("2");
+    if (s.genRestrictions.allowGen3) gens.push("3");
+    if (s.genRestrictions.allowGen4) gens.push("4");
+    if (s.genRestrictions.allowGen5) gens.push("5");
+    if (s.genRestrictions.allowGen6) gens.push("6");
+    if (s.genRestrictions.allowGen7) gens.push("7");
+    effects.push({
+      category: "general",
+      label: gens.length > 0 ? `Pool: Gen ${gens.join("/")}` : "Pool Restricted",
+    });
+  }
+  if (s.banIrregularAltFormes) {
+    effects.push({ category: "general", label: "No Irregular Formes" });
+  }
+  if (s.raceMode) {
+    effects.push({ category: "general", label: "Race Mode" });
+  }
+
+  if (s.baseStatisticsMod !== "unchanged") {
+    effects.push({
+      category: "traits",
+      label: s.baseStatisticsMod === "shuffle" ? "Shuffled Stats" : "Random Stats",
+    });
+  }
+  if (s.updateBaseStats) {
+    effects.push({
+      category: "traits",
+      label: `Gen ${s.updateBaseStatsToGeneration || 6} Base Stats`,
+    });
+  }
+  if (s.standardizeExpCurves) {
+    effects.push({ category: "traits", label: "Standardized EXP" });
+  }
+  if (s.typesMod !== "unchanged") {
+    effects.push({
+      category: "traits",
+      label: s.typesMod === "random_follow_evolutions" ? "Random Types (Evos)" : "Random Types",
+    });
+  }
+  if (s.abilitiesMod === "randomize") {
+    effects.push({ category: "traits", label: "Random Abilities" });
+  }
+
+  if (s.evolutionsMod !== "unchanged") {
+    effects.push({
+      category: "evolutions",
+      label: s.evolutionsMod === "random_every_level" ? "Evo Every Level" : "Random Evos",
+    });
+  }
+  if (s.changeImpossibleEvolutions) {
+    effects.push({ category: "evolutions", label: "Fix Impossible Evos" });
+  }
+  if (s.makeEvolutionsEasier) {
+    effects.push({ category: "evolutions", label: "Easier Evos" });
+  }
+  if (s.removeTimeBasedEvolutions) {
+    effects.push({ category: "evolutions", label: "No Time-Locked Evos" });
+  }
+
+  if (s.startersMod !== "unchanged") {
+    const starterLabel =
+      s.startersMod === "random_with_two_evolutions"
+        ? "3-Stage Random"
+        : s.startersMod === "custom"
+          ? "Custom"
+          : "Random";
+    effects.push({ category: "starters_statics", label: `Starters: ${starterLabel}` });
+  }
+  if (s.randomizeStartersHeldItems) {
+    effects.push({ category: "starters_statics", label: "Starter Held Items" });
+  }
+  if (s.staticPokemonMod !== "unchanged") {
+    effects.push({
+      category: "starters_statics",
+      label:
+        s.staticPokemonMod === "random_matching"
+          ? "Statics: Matched"
+          : s.staticPokemonMod === "similar_strength"
+            ? "Statics: Similar BST"
+            : "Statics: Random",
+    });
+  }
+  if (s.staticLevelModified) {
+    effects.push({
+      category: "starters_statics",
+      label: `Static Lv ${s.staticLevelModifier > 0 ? "+" : ""}${s.staticLevelModifier}%`,
+    });
+  }
+  if (s.inGameTradesMod !== "unchanged") {
+    effects.push({
+      category: "starters_statics",
+      label:
+        s.inGameTradesMod === "randomize_given_and_requested"
+          ? "Trades: Both Sides"
+          : "Trades: Received",
+    });
+  }
+  if (
+    s.totemPokemonMod !== "unchanged" ||
+    s.allyPokemonMod !== "unchanged" ||
+    s.auraMod !== "unchanged" ||
+    s.totemLevelsModified ||
+    s.randomizeTotemHeldItems
+  ) {
+    effects.push({ category: "starters_statics", label: "Totem Pokemon" });
+  }
 
   if (s.wildPokemonMod !== "unchanged") {
     const modeLabel =
@@ -1751,7 +1984,25 @@ export function formatRandomizerSummaryParts(s: RandomizerSettings): readonly st
           : s.wildPokemonRestrictionMod === "type_theme_areas"
             ? " (Type Areas)"
             : "";
-    parts.push(`Wild: ${modeLabel}${ruleSuffix}`);
+    effects.push({ category: "wild", label: `Wild: ${modeLabel}${ruleSuffix}` });
+  }
+  if (s.useMinimumCatchRate) {
+    effects.push({
+      category: "wild",
+      label:
+        s.minimumCatchRateLevel === 5
+          ? "Guaranteed Catch"
+          : `Min Catch Lv ${s.minimumCatchRateLevel}`,
+    });
+  }
+  if (s.wildLevelsModified) {
+    effects.push({
+      category: "wild",
+      label: `Wild Lv ${s.wildLevelModifier > 0 ? "+" : ""}${s.wildLevelModifier}%`,
+    });
+  }
+  if (s.randomizeWildPokemonHeldItems) {
+    effects.push({ category: "wild", label: "Wild Held Items" });
   }
 
   if (s.trainersMod !== "unchanged") {
@@ -1765,59 +2016,119 @@ export function formatRandomizerSummaryParts(s: RandomizerSettings): readonly st
             : s.trainersMod === "main_playthrough"
               ? "Even Main"
               : "Random";
-    const lvSuffix =
-      s.trainersLevelModified && s.trainersLevelModifier !== 0
-        ? ` ${s.trainersLevelModifier > 0 ? "+" : ""}${s.trainersLevelModifier}%`
-        : "";
-    parts.push(`Trainers: ${modeLabel}${lvSuffix}`);
-  } else if (s.trainersLevelModified && s.trainersLevelModifier !== 0) {
-    parts.push(`Trainer Lv ${s.trainersLevelModifier > 0 ? "+" : ""}${s.trainersLevelModifier}%`);
+    effects.push({ category: "trainers", label: `Trainers: ${modeLabel}` });
+  }
+  if (s.trainersLevelModified) {
+    effects.push({
+      category: "trainers",
+      label: `Trainer Lv ${s.trainersLevelModifier > 0 ? "+" : ""}${s.trainersLevelModifier}%`,
+    });
+  }
+  if (s.trainersForceFullyEvolved) {
+    effects.push({
+      category: "trainers",
+      label: `Fully Evolved Lv ${s.trainersForceFullyEvolvedLevel}+`,
+    });
+  }
+  if (s.doubleBattleMode) {
+    effects.push({ category: "trainers", label: "Double Battles" });
+  }
+  if (
+    s.additionalBossTrainerPokemon > 0 ||
+    s.additionalImportantTrainerPokemon > 0 ||
+    s.additionalRegularTrainerPokemon > 0
+  ) {
+    effects.push({ category: "trainers", label: "Extra Trainer Slots" });
+  }
+  if (s.betterTrainerMovesets) {
+    effects.push({ category: "trainers", label: "Smarter Trainer Moves" });
+  }
+  if (
+    s.randomizeHeldItemsForBossTrainerPokemon ||
+    s.randomizeHeldItemsForImportantTrainerPokemon ||
+    s.randomizeHeldItemsForRegularTrainerPokemon
+  ) {
+    effects.push({ category: "trainers", label: "Trainer Held Items" });
+  }
+  if (s.shinyChance) {
+    effects.push({ category: "trainers", label: "Shiny Trainers" });
+  }
+  if (s.randomizeTrainerNames || s.randomizeTrainerClassNames) {
+    effects.push({ category: "trainers", label: "Random Trainer Names" });
   }
 
-  if (s.startersMod !== "unchanged") {
-    const starterLabel =
-      s.startersMod === "random_with_two_evolutions"
-        ? "3-Stage Random"
-        : s.startersMod === "custom"
-          ? "Custom"
-          : "Random";
-    parts.push(`Starters: ${starterLabel}`);
+  if (s.updateMoves) {
+    effects.push({
+      category: "moves_tms",
+      label: `Gen ${s.updateMovesToGeneration || 6} Move Data`,
+    });
   }
-
-  if (s.staticPokemonMod !== "unchanged") {
-    parts.push(
-      s.staticPokemonMod === "random_matching"
-        ? "Statics: Matched"
-        : s.staticPokemonMod === "similar_strength"
-          ? "Statics: Similar BST"
-          : "Statics: Random",
-    );
-  }
-
-  if (s.abilitiesMod === "randomize") parts.push("Random Abilities");
-  if (s.typesMod !== "unchanged") parts.push("Random Types");
-  if (s.baseStatisticsMod !== "unchanged") {
-    parts.push(s.baseStatisticsMod === "shuffle" ? "Shuffled Stats" : "Random Stats");
+  if (
+    s.randomizeMovePowers ||
+    s.randomizeMoveAccuracies ||
+    s.randomizeMovePPs ||
+    s.randomizeMoveTypes ||
+    s.randomizeMoveCategory
+  ) {
+    effects.push({ category: "moves_tms", label: "Random Move Stats" });
   }
   if (s.movesetsMod !== "unchanged") {
-    parts.push(s.movesetsMod === "metronome_only" ? "Metronome Only" : "Random Movesets");
+    effects.push({
+      category: "moves_tms",
+      label: s.movesetsMod === "metronome_only" ? "Metronome Only" : "Random Movesets",
+    });
   }
-  if (s.evolutionsMod !== "unchanged") {
-    parts.push(s.evolutionsMod === "random_every_level" ? "Evo Every Level" : "Random Evos");
+  if (s.reorderDamagingMoves && s.movesetsMod !== "metronome_only") {
+    effects.push({ category: "moves_tms", label: "Sorted Damaging Moves" });
   }
-  if (s.changeImpossibleEvolutions) parts.push("Fix Impossible Evos");
-  if (s.makeEvolutionsEasier) parts.push("Easier Evos");
-  if (s.tmsMod === "random") parts.push("Random TMs");
-  if (s.fieldItemsMod !== "unchanged") parts.push("Random Field Items");
-  if (s.shopItemsMod !== "unchanged") parts.push("Random Shops");
-  if (s.useMinimumCatchRate) {
-    parts.push(
-      s.minimumCatchRateLevel === 5
-        ? "Guaranteed Catch"
-        : `Min Catch Lv ${s.minimumCatchRateLevel}`,
-    );
+  if (s.tmsMod === "random" && s.movesetsMod !== "metronome_only") {
+    effects.push({ category: "moves_tms", label: "Random TMs" });
   }
-  if (s.doubleBattleMode) parts.push("Double Battles");
+  if (s.tmsHmsCompatibilityMod !== "unchanged") {
+    effects.push({
+      category: "moves_tms",
+      label: s.tmsHmsCompatibilityMod === "full" ? "Full TM/HM Compat" : "Random TM/HM Compat",
+    });
+  }
+  if (s.fullHMCompat && s.tmsHmsCompatibilityMod !== "full") {
+    effects.push({ category: "moves_tms", label: "Full HM Compat" });
+  }
+  if (s.tmLevelUpMoveSanity && s.tmsHmsCompatibilityMod !== "full") {
+    effects.push({ category: "moves_tms", label: "TM Level-Up Sanity" });
+  }
+  if (s.moveTutorMovesMod === "random" && s.movesetsMod !== "metronome_only") {
+    effects.push({ category: "moves_tms", label: "Random Move Tutors" });
+  }
+  if (s.moveTutorsCompatibilityMod !== "unchanged") {
+    effects.push({
+      category: "moves_tms",
+      label: s.moveTutorsCompatibilityMod === "full" ? "Full Tutor Compat" : "Random Tutor Compat",
+    });
+  }
+  if (s.tutorLevelUpMoveSanity && s.moveTutorsCompatibilityMod !== "full") {
+    effects.push({ category: "moves_tms", label: "Tutor Level-Up Sanity" });
+  }
+
+  if (s.fieldItemsMod !== "unchanged") {
+    effects.push({
+      category: "items_tweaks",
+      label:
+        s.fieldItemsMod === "shuffle"
+          ? "Shuffled Field Items"
+          : s.fieldItemsMod === "random_even"
+            ? "Even Field Items"
+            : "Random Field Items",
+    });
+  }
+  if (s.shopItemsMod !== "unchanged") {
+    effects.push({
+      category: "items_tweaks",
+      label: s.shopItemsMod === "shuffle" ? "Shuffled Shops" : "Random Shops",
+    });
+  }
+  if (s.pickupItemsMod === "random") {
+    effects.push({ category: "items_tweaks", label: "Random Pickup" });
+  }
 
   let tweakCount = 0;
   let m = s.miscTweaksMask >>> 0;
@@ -1826,8 +2137,36 @@ export function formatRandomizerSummaryParts(s: RandomizerSettings): readonly st
     m >>>= 1;
   }
   if (tweakCount > 0) {
-    parts.push(`${tweakCount} ROM ${tweakCount === 1 ? "Tweak" : "Tweaks"}`);
+    effects.push({
+      category: "items_tweaks",
+      label: `${tweakCount} ROM ${tweakCount === 1 ? "Tweak" : "Tweaks"}`,
+    });
   }
 
-  return parts;
+  return effects;
+}
+
+export function countCategoryChanges(s: RandomizerSettings): Record<RandomizerCategoryId, number> {
+  const counts: Record<RandomizerCategoryId, number> = {
+    general: 0,
+    traits: 0,
+    evolutions: 0,
+    starters_statics: 0,
+    wild: 0,
+    trainers: 0,
+    moves_tms: 0,
+    items_tweaks: 0,
+  };
+  for (const effect of collectActiveRandomizerEffects(s)) {
+    counts[effect.category]++;
+  }
+  return counts;
+}
+
+export function isRandomizerSettingsModified(s: RandomizerSettings): boolean {
+  return collectActiveRandomizerEffects(s).length > 0;
+}
+
+export function formatRandomizerSummaryParts(s: RandomizerSettings): readonly string[] {
+  return collectActiveRandomizerEffects(s).map((e) => e.label);
 }

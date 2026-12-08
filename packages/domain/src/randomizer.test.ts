@@ -12,10 +12,58 @@ import {
   encodeRnqsBytes,
   encodeRnqsString,
   formatRandomizerSummaryParts,
+  getRomRandomizerCapabilities,
   isRandomizerSettingsModified,
+  randomizerSettingsEqual,
   toggleMiscTweak,
+  validateRandomizerSettings,
   type RandomizerSettings,
 } from "./randomizer.ts";
+
+function crc32(bytes: Uint8Array, length: number): number {
+  let crc = 0xffffffff;
+  for (let i = 0; i < length; i++) {
+    crc ^= bytes[i] ?? 0;
+    for (let k = 0; k < 8; k++) {
+      crc = (crc & 1) !== 0 ? 0xedb88320 ^ (crc >>> 1) : crc >>> 1;
+    }
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function buildVersionedRnqsFixture(
+  version: number,
+  settingsBytes: Uint8Array,
+  romName = "",
+): Uint8Array {
+  const payloadLen = settingsBytes.length + 1 + romName.length;
+  const block = new Uint8Array(payloadLen + 8);
+  block.set(settingsBytes, 0);
+  block[settingsBytes.length] = romName.length;
+  for (let i = 0; i < romName.length; i++) {
+    block[settingsBytes.length + 1 + i] = romName.charCodeAt(i);
+  }
+  const checksum = crc32(block, payloadLen);
+  block[payloadLen] = (checksum >>> 24) & 0xff;
+  block[payloadLen + 1] = (checksum >>> 16) & 0xff;
+  block[payloadLen + 2] = (checksum >>> 8) & 0xff;
+  block[payloadLen + 3] = checksum & 0xff;
+
+  const b64 = encodeBase64Bytes(block);
+  const file = new Uint8Array(8 + b64.length);
+  file[0] = (version >>> 24) & 0xff;
+  file[1] = (version >>> 16) & 0xff;
+  file[2] = (version >>> 8) & 0xff;
+  file[3] = version & 0xff;
+  file[4] = (b64.length >>> 24) & 0xff;
+  file[5] = (b64.length >>> 16) & 0xff;
+  file[6] = (b64.length >>> 8) & 0xff;
+  file[7] = b64.length & 0xff;
+  for (let i = 0; i < b64.length; i++) {
+    file[8 + i] = b64.charCodeAt(i);
+  }
+  return file;
+}
 
 describe("PokeRandoZX .rnqs codec", () => {
   it("round-trips default settings losslessly", () => {
@@ -26,6 +74,7 @@ describe("PokeRandoZX .rnqs codec", () => {
     expect(decoded.settings).toEqual(DEFAULT_RANDOMIZER_SETTINGS);
     expect(isRandomizerSettingsModified(decoded.settings)).toBe(false);
     expect(formatRandomizerSummaryParts(decoded.settings)).toEqual([]);
+    expect(randomizerSettingsEqual(decoded.settings, DEFAULT_RANDOMIZER_SETTINGS)).toBe(true);
   });
 
   it("round-trips a heavily customized settings profile across all 51 bytes", () => {
@@ -218,6 +267,7 @@ describe("PokeRandoZX .rnqs codec", () => {
 
     const b64 = encodeBase64Bytes(bytes);
     expect(decodeRnqsFromBase64(b64).settings).toEqual(custom);
+    expect(decodeRnqsString(encodeRnqsString(custom))).toEqual(custom);
 
     const counts = countCategoryChanges(custom);
     expect(counts.general).toBe(3);
@@ -228,89 +278,197 @@ describe("PokeRandoZX .rnqs codec", () => {
 
     const summary = formatRandomizerSummaryParts(custom);
     expect(summary).toContain("Wild: Area 1:1 (Similar BST)");
-    expect(summary).toContain("Trainers: Gym/E4 Types +24%");
+    expect(summary).toContain("Trainers: Gym/E4 Types");
+    expect(summary).toContain("Trainer Lv +24%");
     expect(summary).toContain("Guaranteed Catch");
     expect(summary).toContain("6 ROM Tweaks");
   });
 
-  it("encodes and decodes settings strings directly", () => {
-    const profile: RandomizerSettings = {
-      ...DEFAULT_RANDOMIZER_SETTINGS,
-      startersMod: "random_with_two_evolutions",
-      wildPokemonMod: "global_mapping",
-      wildPokemonRestrictionMod: "catch_em_all",
-      trainersMod: "distributed",
-      evolutionsMod: "random_every_level",
-      movesetsMod: "metronome_only",
-      fieldItemsMod: "shuffle",
-      shopItemsMod: "shuffle",
-      inGameTradesMod: "randomize_given",
-      staticPokemonMod: "random_matching",
-      baseStatisticsMod: "shuffle",
-      typesMod: "completely_random",
-      tmsHmsCompatibilityMod: "completely_random",
-      moveTutorsCompatibilityMod: "completely_random",
-      expCurveMod: "all",
-      selectedExpCurve: "fluctuating",
-    };
+  it("treats every standalone ZX option as active with a non-empty summary", () => {
+    const standaloneCases: readonly [string, Partial<RandomizerSettings>, string][] = [
+      ["TM level-up sanity", { tmLevelUpMoveSanity: true }, "TM Level-Up Sanity"],
+      ["Tutor level-up sanity", { tutorLevelUpMoveSanity: true }, "Tutor Level-Up Sanity"],
+      ["Reorder damaging moves", { reorderDamagingMoves: true }, "Sorted Damaging Moves"],
+      [
+        "Trainers force fully evolved",
+        { trainersForceFullyEvolved: true, trainersForceFullyEvolvedLevel: 35 },
+        "Fully Evolved Lv 35+",
+      ],
+      ["Wild held items", { randomizeWildPokemonHeldItems: true }, "Wild Held Items"],
+      ["Wild level scaling", { wildLevelsModified: true, wildLevelModifier: 10 }, "Wild Lv +10%"],
+      ["Shuffled field items", { fieldItemsMod: "shuffle" }, "Shuffled Field Items"],
+      ["Shuffled shops", { shopItemsMod: "shuffle" }, "Shuffled Shops"],
+    ];
 
-    const str = encodeRnqsString(profile);
-    expect(decodeRnqsString(str)).toEqual(profile);
+    for (const [, patch, expectedLabel] of standaloneCases) {
+      const s: RandomizerSettings = { ...DEFAULT_RANDOMIZER_SETTINGS, ...patch };
+      expect(isRandomizerSettingsModified(s)).toBe(true);
+      const summary = formatRandomizerSummaryParts(s);
+      expect(summary).toContain(expectedLabel);
+      const totalCategoryCount = Object.values(countCategoryChanges(s)).reduce((a, b) => a + b, 0);
+      expect(totalCategoryCount).toBe(summary.length);
+    }
   });
 
-  it("rejects corrupted CRC-32 checksums and unsupported versions", () => {
+  it("validates target-game pool, race mode, wild rules, and custom starter caps", () => {
+    expect(validateRandomizerSettings(DEFAULT_RANDOMIZER_SETTINGS, "firered")).toEqual([]);
+
+    const gen4Only: RandomizerSettings = {
+      ...DEFAULT_RANDOMIZER_SETTINGS,
+      limitPokemon: true,
+      genRestrictions: {
+        allowGen1: false,
+        allowGen2: false,
+        allowGen3: false,
+        allowGen4: true,
+        allowGen5: false,
+        allowGen6: false,
+        allowGen7: false,
+        allowEvolutionaryRelatives: false,
+      },
+    };
+    expect(validateRandomizerSettings(gen4Only, "platinum")).toEqual([]);
+    expect(validateRandomizerSettings(gen4Only, "firered").length).toBeGreaterThan(0);
+
+    const zeroPool: RandomizerSettings = {
+      ...DEFAULT_RANDOMIZER_SETTINGS,
+      limitPokemon: true,
+      genRestrictions: {
+        allowGen1: false,
+        allowGen2: false,
+        allowGen3: false,
+        allowGen4: false,
+        allowGen5: false,
+        allowGen6: false,
+        allowGen7: false,
+        allowEvolutionaryRelatives: false,
+      },
+    };
+    expect(validateRandomizerSettings(zeroPool, null).length).toBeGreaterThan(0);
+
+    const badRace: RandomizerSettings = { ...DEFAULT_RANDOMIZER_SETTINGS, raceMode: true };
+    expect(validateRandomizerSettings(badRace, "platinum").length).toBeGreaterThan(0);
+
+    const badWildCombo: RandomizerSettings = {
+      ...DEFAULT_RANDOMIZER_SETTINGS,
+      wildPokemonMod: "global_mapping",
+      wildPokemonRestrictionMod: "catch_em_all",
+    };
+    expect(validateRandomizerSettings(badWildCombo, "platinum").length).toBeGreaterThan(0);
+
+    const deoxysStarter: RandomizerSettings = {
+      ...DEFAULT_RANDOMIZER_SETTINGS,
+      startersMod: "custom",
+      customStarters: [386, 0, 0],
+    };
+    expect(validateRandomizerSettings(deoxysStarter, "firered").length).toBeGreaterThan(0);
+    expect(validateRandomizerSettings(deoxysStarter, "platinum")).toEqual([]);
+
+    const arceusStarter: RandomizerSettings = {
+      ...DEFAULT_RANDOMIZER_SETTINGS,
+      startersMod: "custom",
+      customStarters: [493, 0, 0],
+    };
+    expect(validateRandomizerSettings(arceusStarter, "platinum").length).toBeGreaterThan(0);
+
+    expect(getRomRandomizerCapabilities("platinum").supportsTimeBasedEncounters).toBe(false);
+    expect(getRomRandomizerCapabilities("heartgold").supportsTimeBasedEncounters).toBe(true);
+    expect(getRomRandomizerCapabilities("platinum").supportsStarterHeldItems).toBe(true);
+    expect(getRomRandomizerCapabilities("platinum").supportsWildAltFormes).toBe(false);
+  });
+
+  it("rejects corrupted CRCs, trailing bytes, invalid base64 padding, and conflicting enum bits", () => {
     const bytes = encodeRnqsBytes(DEFAULT_RANDOMIZER_SETTINGS);
+
     const corrupted = new Uint8Array(bytes);
-    // Flip a character inside the base64 payload.
     const idx = corrupted.length - 6;
     corrupted[idx] = corrupted[idx] === 65 ? 66 : 65;
-    expect(() => decodeRnqsBytes(corrupted)).toThrow(/CRC-32|Invalid/);
+    expect(() => decodeRnqsBytes(corrupted)).toThrow(/CRC-32|Invalid|padding/);
 
-    const futureVersion = encodeRnqsBytes(DEFAULT_RANDOMIZER_SETTINGS, { version: 399 });
+    const withTrailing = new Uint8Array(bytes.length + 2);
+    withTrailing.set(bytes, 0);
+    withTrailing[bytes.length] = 0x20;
+    withTrailing[bytes.length + 1] = 0x0a;
+    expect(() => decodeRnqsBytes(withTrailing)).toThrow(/length does not match/);
+
+    expect(() => decodeBase64Bytes("AB=C")).toThrow(/padding/);
+    expect(() => decodeBase64Bytes("AB==")).toThrow(/Non-canonical/);
+
+    const conflictingBytes = decodeBase64Bytes(encodeRnqsString(DEFAULT_RANDOMIZER_SETTINGS)).slice(
+      0,
+      51,
+    );
+    // Set both SHUFFLE (bit 2) and RANDOM (bit 1) alongside UNCHANGED (bit 3) in byte 1.
+    conflictingBytes[1] = (conflictingBytes[1] ?? 0) | 0x06;
+    const conflictingFile = buildVersionedRnqsFixture(321, conflictingBytes);
+    expect(() => decodeRnqsBytes(conflictingFile)).toThrow(/Conflicting enum bits/);
+
+    const futureVersion = new Uint8Array(bytes);
+    futureVersion[0] = 0;
+    futureVersion[1] = 0;
+    futureVersion[2] = 0x01;
+    futureVersion[3] = 0x8f;
     expect(() => decodeRnqsBytes(futureVersion)).toThrow(/newer version/);
 
-    const ancientVersion = encodeRnqsBytes(DEFAULT_RANDOMIZER_SETTINGS, { version: 172 });
+    const ancientVersion = new Uint8Array(bytes);
+    ancientVersion[0] = 0;
+    ancientVersion[1] = 0;
+    ancientVersion[2] = 0;
+    ancientVersion[3] = 172;
     expect(() => decodeRnqsBytes(ancientVersion)).toThrow(/Unsupported \.rnqs version/);
   });
 
-  it("upgrades v4.5.1 (version 320) minimum catch rate bits cleanly", () => {
-    // Construct a v320 settings block where minimum catch rate level 3 was stored in byte 16 bits 5..6.
-    const base = encodeRnqsBytes(
-      {
-        ...DEFAULT_RANDOMIZER_SETTINGS,
-        useMinimumCatchRate: true,
-        minimumCatchRateLevel: 1,
-      },
-      { version: 320 },
-    );
+  it("validates original CRC before migrating legacy v311..v320 fixtures", () => {
+    const base51 = decodeBase64Bytes(encodeRnqsString(DEFAULT_RANDOMIZER_SETTINGS)).slice(0, 51);
 
-    const strLen =
-      (((base[4] ?? 0) << 24) | ((base[5] ?? 0) << 16) | ((base[6] ?? 0) << 8) | (base[7] ?? 0)) >>>
-      0;
-    let b64 = "";
-    for (let i = 0; i < strLen; i++) {
-      b64 += String.fromCharCode(base[8 + i] ?? 0);
+    // v311 (46 bytes)
+    const v311Data = base51.slice(0, 46);
+    v311Data[32] = 0;
+    v311Data[33] = 0;
+    v311Data[34] = 0x02; // forceChallengeMode bit (1 << 9) should be cleared by <315 migration
+    v311Data[35] = 0x08; // fastestText (1 << 3) stays
+    const v311Valid = buildVersionedRnqsFixture(311, v311Data, "FRLG");
+    const decoded311 = decodeRnqsBytes(v311Valid);
+    expect(decoded311.version).toBe(311);
+    expect(decoded311.settings.miscTweaksMask).toBe(MISC_TWEAK_BITS.fastestText);
+    expect(decoded311.settings.customStarters).toEqual([1, 1, 1]);
+
+    // v314 (48 bytes)
+    const v314Valid = buildVersionedRnqsFixture(314, base51.slice(0, 48));
+    expect(decodeRnqsBytes(v314Valid).version).toBe(314);
+
+    // v315 (49 bytes)
+    const v315Valid = buildVersionedRnqsFixture(315, base51.slice(0, 49));
+    expect(decodeRnqsBytes(v315Valid).version).toBe(315);
+
+    // v317 (50 bytes)
+    const v317Valid = buildVersionedRnqsFixture(317, base51.slice(0, 50));
+    expect(decodeRnqsBytes(v317Valid).version).toBe(317);
+
+    // v320 (51 bytes) with min catch rate level 3 stored in byte 16 bits 5..6 and valid original CRC
+    const v320Data = base51.slice(0, 51);
+    v320Data[16] = (v320Data[16] ?? 0) | 0x01 | (2 << 5);
+    v320Data[50] = (v320Data[50] ?? 0) & ~0x38;
+    const v320Valid = buildVersionedRnqsFixture(320, v320Data);
+    const decoded320 = decodeRnqsBytes(v320Valid);
+    expect(decoded320.version).toBe(320);
+    expect(decoded320.settings.useMinimumCatchRate).toBe(true);
+    expect(decoded320.settings.minimumCatchRateLevel).toBe(3);
+
+    // Flipping a bit in a v320 fixture without recomputing its CRC MUST be rejected!
+    let v320DamagedB64 = "";
+    for (let i = 8; i < v320Valid.length; i++) {
+      v320DamagedB64 += String.fromCharCode(v320Valid[i] ?? 0);
     }
-
-    // Re-encode with level 3 (encoded value 2 -> 2 << 5 = 0x40) in byte 16 and 0 in byte 50 bits 3..5.
-    const raw = decodeBase64Bytes(b64);
-    raw[16] = (raw[16] ?? 0) | (2 << 5);
-    raw[50] = (raw[50] ?? 0) & ~0x38;
-    const upgradedB64 = encodeBase64Bytes(raw);
-    const v320File = new Uint8Array(8 + upgradedB64.length);
-    v320File.set(base.subarray(0, 4), 0);
-    v320File[4] = (upgradedB64.length >>> 24) & 0xff;
-    v320File[5] = (upgradedB64.length >>> 16) & 0xff;
-    v320File[6] = (upgradedB64.length >>> 8) & 0xff;
-    v320File[7] = upgradedB64.length & 0xff;
-    for (let i = 0; i < upgradedB64.length; i++) {
-      v320File[8 + i] = upgradedB64.charCodeAt(i);
+    const v320Raw = decodeBase64Bytes(v320DamagedB64);
+    v320Raw[0] = (v320Raw[0] ?? 0) ^ 0x01;
+    const damagedStr = encodeBase64Bytes(v320Raw);
+    const v320Damaged = new Uint8Array(8 + damagedStr.length);
+    v320Damaged.set(v320Valid.subarray(0, 8), 0);
+    for (let i = 0; i < damagedStr.length; i++) {
+      v320Damaged[8 + i] = damagedStr.charCodeAt(i);
     }
-
-    const decoded = decodeRnqsBytes(v320File);
-    expect(decoded.version).toBe(320);
-    expect(decoded.settings.useMinimumCatchRate).toBe(true);
-    expect(decoded.settings.minimumCatchRateLevel).toBe(3);
+    expect(() => decodeRnqsBytes(v320Damaged)).toThrow(/CRC-32/);
   });
 
   it("toggles misc tweak bitmasks cleanly", () => {
