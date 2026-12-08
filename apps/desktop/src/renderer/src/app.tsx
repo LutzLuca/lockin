@@ -30,6 +30,7 @@ export function App() {
     romLibrary,
     challenges,
     rulePresets,
+    randomizerPresets,
     unlinkedRooms,
     activeToolDrawer,
     setActiveToolDrawer,
@@ -72,6 +73,9 @@ export function App() {
     handleSetE4ItemsUsed,
     handleSaveRulePreset,
     handleDeleteRulePreset,
+    handleSaveRandomizerPreset,
+    handleDeleteRandomizerPreset,
+    handleImportRnqsPreset,
     handleLoadPokemonEditor,
     handleSpawnPokemon,
     handleEditPartyPokemon,
@@ -82,7 +86,6 @@ export function App() {
     handleAddRomToLibrary,
     handleScanRomFolder,
     handleRemoveRomFromLibrary,
-    handlePickPreset,
     handleCreateChallenge,
     handleDeleteChallenge,
     handleExportTrace,
@@ -454,11 +457,15 @@ export function App() {
                   snapshot={activeSessionRoom}
                   romLibrary={romLibrary}
                   rulePresets={rulePresets}
+                  randomizerPresets={randomizerPresets}
                   busy={Boolean(busy)}
                   canLaunch={false}
                   embeddedInLive
                   onSaveRulePreset={handleSaveRulePreset}
                   onDeleteRulePreset={handleDeleteRulePreset}
+                  onSaveRandomizerPreset={handleSaveRandomizerPreset}
+                  onDeleteRandomizerPreset={handleDeleteRandomizerPreset}
+                  onImportRnqsPreset={handleImportRnqsPreset}
                   onUpdateSetup={handleUpdateRoomSetup}
                   onAttachPreset={() => handlePickAndAttachRoomPreset(activeSessionRoom)}
                   onPromoteRoom={(expectedSetupRevision) =>
@@ -522,10 +529,14 @@ export function App() {
               snapshot={otherRoom}
               romLibrary={romLibrary}
               rulePresets={rulePresets}
+              randomizerPresets={randomizerPresets}
               busy={Boolean(busy)}
               canLaunch={!activeRunning && Boolean(toolStatus?.bizhawkOk)}
               onSaveRulePreset={handleSaveRulePreset}
               onDeleteRulePreset={handleDeleteRulePreset}
+              onSaveRandomizerPreset={handleSaveRandomizerPreset}
+              onDeleteRandomizerPreset={handleDeleteRandomizerPreset}
+              onImportRnqsPreset={handleImportRnqsPreset}
               onUpdateSetup={handleUpdateRoomSetup}
               onAttachPreset={() => handlePickAndAttachRoomPreset(otherRoom)}
               onPromoteRoom={(expectedSetupRevision) =>
@@ -581,15 +592,19 @@ export function App() {
               syncRoomByChallengeId={syncRoomByChallengeId}
               romLibrary={romLibrary}
               rulePresets={rulePresets}
+              randomizerPresets={randomizerPresets}
               session={session}
               activeRunning={activeRunning}
               canLaunchBizhawk={Boolean(toolStatus?.bizhawkOk)}
+              randomizerReady={Boolean(toolStatus?.randomizerOk && toolStatus.javaOk)}
               settings={settings}
               busy={Boolean(busy)}
               onAddRomToLibrary={handleAddRomToLibrary}
-              onPickPreset={handlePickPreset}
               onSaveRulePreset={handleSaveRulePreset}
               onDeleteRulePreset={handleDeleteRulePreset}
+              onSaveRandomizerPreset={handleSaveRandomizerPreset}
+              onDeleteRandomizerPreset={handleDeleteRandomizerPreset}
+              onImportRnqsPreset={handleImportRnqsPreset}
               onCreateChallenge={handleCreateChallenge}
               onEditChallengeRules={(id) => setEditingChallengeRulesId(id)}
               onCreateAttempt={handleCreateAttempt}

@@ -3,9 +3,12 @@ import type {
   AttemptStatus,
   ChallengeWithAttempts,
   CreateChallengeInput,
+  ImportedRnqsPreset,
   LiveSessionStatus,
+  RandomizerPresetRecord,
   RomLibraryEntry,
   RulePresetRecord,
+  SaveRandomizerPresetInput,
   SaveRulePresetInput,
   SoulLinkRoomSnapshot,
   ToolSettings,
@@ -57,15 +60,22 @@ export function ChallengesView({
   syncRoomByChallengeId,
   romLibrary,
   rulePresets,
+  randomizerPresets,
   session,
   activeRunning,
   canLaunchBizhawk,
+  randomizerReady = true,
+  initialSoloDialogOpen = false,
+  initialSoloRomId = "",
+  initialRandomizerModalOpen = false,
   settings,
   busy,
   onAddRomToLibrary,
-  onPickPreset,
   onSaveRulePreset,
   onDeleteRulePreset,
+  onSaveRandomizerPreset,
+  onDeleteRandomizerPreset,
+  onImportRnqsPreset,
   onCreateChallenge,
   onEditChallengeRules,
   onCreateAttempt,
@@ -86,15 +96,24 @@ export function ChallengesView({
   readonly syncRoomByChallengeId: ReadonlyMap<string, SoulLinkRoomSnapshot>;
   readonly romLibrary: readonly RomLibraryEntry[];
   readonly rulePresets: readonly RulePresetRecord[];
+  readonly randomizerPresets: readonly RandomizerPresetRecord[];
   readonly session: LiveSessionStatus | null;
   readonly activeRunning: boolean;
   readonly canLaunchBizhawk: boolean;
+  readonly randomizerReady?: boolean;
+  readonly initialSoloDialogOpen?: boolean;
+  readonly initialSoloRomId?: string;
+  readonly initialRandomizerModalOpen?: boolean;
   readonly settings: ToolSettings;
   readonly busy: boolean;
   readonly onAddRomToLibrary: () => Promise<RomLibraryEntry | null>;
-  readonly onPickPreset: () => Promise<string | null>;
   readonly onSaveRulePreset: (input: SaveRulePresetInput) => Promise<RulePresetRecord | null>;
   readonly onDeleteRulePreset: (id: string) => Promise<boolean>;
+  readonly onSaveRandomizerPreset: (
+    input: SaveRandomizerPresetInput,
+  ) => Promise<RandomizerPresetRecord | null>;
+  readonly onDeleteRandomizerPreset: (id: string) => Promise<boolean>;
+  readonly onImportRnqsPreset: () => Promise<ImportedRnqsPreset | null>;
   readonly onCreateChallenge: (input: CreateChallengeInput) => Promise<boolean>;
   readonly onEditChallengeRules: (challengeId: string) => void;
   readonly onCreateAttempt: (challengeId: string, randomize: boolean) => Promise<boolean>;
@@ -131,7 +150,7 @@ export function ChallengesView({
   ) => Promise<boolean>;
 }) {
   const [lobbyDialog, setLobbyDialog] = useState<"closed" | "create" | "join">("closed");
-  const [soloDialogOpen, setSoloDialogOpen] = useState(false);
+  const [soloDialogOpen, setSoloDialogOpen] = useState(initialSoloDialogOpen);
   const [lobbyDisplayName, setLobbyDisplayName] = useState("");
   const [lobbyRoomName, setLobbyRoomName] = useState("");
   const [lobbyRoomCode, setLobbyRoomCode] = useState("");
@@ -615,11 +634,17 @@ export function ChallengesView({
         onOpenChange={setSoloDialogOpen}
         romLibrary={romLibrary}
         rulePresets={rulePresets}
+        randomizerPresets={randomizerPresets}
+        randomizerReady={randomizerReady}
+        initialSelectedRomId={initialSoloRomId}
+        initialRandomizerModalOpen={initialRandomizerModalOpen}
         busy={busy}
         onAddRomToLibrary={onAddRomToLibrary}
-        onPickPreset={onPickPreset}
         onSaveRulePreset={onSaveRulePreset}
         onDeleteRulePreset={onDeleteRulePreset}
+        onSaveRandomizerPreset={onSaveRandomizerPreset}
+        onDeleteRandomizerPreset={onDeleteRandomizerPreset}
+        onImportRnqsPreset={onImportRnqsPreset}
         onCreateChallenge={onCreateChallenge}
       />
     </div>

@@ -1,9 +1,12 @@
 import {
   formatFailedEncounterReason,
+  type ImportedRnqsPreset,
+  type RandomizerPresetRecord,
   type RomLibraryEntry,
   type RuleApplyMode,
   type RulePresetRecord,
   type RunRules,
+  type SaveRandomizerPresetInput,
   type SaveRulePresetInput,
   type SoulLinkGroupView,
   type SoulLinkMemberProjection,
@@ -312,11 +315,15 @@ export function SoulLinkPanel({
   snapshot,
   romLibrary,
   rulePresets,
+  randomizerPresets,
   busy,
   canLaunch,
   embeddedInLive = false,
   onSaveRulePreset,
   onDeleteRulePreset,
+  onSaveRandomizerPreset,
+  onDeleteRandomizerPreset,
+  onImportRnqsPreset,
   onUpdateSetup,
   onAttachPreset,
   onPromoteRoom,
@@ -334,11 +341,17 @@ export function SoulLinkPanel({
   readonly snapshot: SoulLinkRoomSnapshot;
   readonly romLibrary: readonly RomLibraryEntry[];
   readonly rulePresets: readonly RulePresetRecord[];
+  readonly randomizerPresets: readonly RandomizerPresetRecord[];
   readonly busy: boolean;
   readonly canLaunch: boolean;
   readonly embeddedInLive?: boolean;
   readonly onSaveRulePreset: (input: SaveRulePresetInput) => Promise<RulePresetRecord | null>;
   readonly onDeleteRulePreset: (id: string) => Promise<boolean>;
+  readonly onSaveRandomizerPreset: (
+    input: SaveRandomizerPresetInput,
+  ) => Promise<RandomizerPresetRecord | null>;
+  readonly onDeleteRandomizerPreset: (id: string) => Promise<boolean>;
+  readonly onImportRnqsPreset: () => Promise<ImportedRnqsPreset | null>;
   readonly onUpdateSetup: (input: UpdateRoomSetupInput) => Promise<boolean>;
   readonly onAttachPreset: () => Promise<boolean>;
   readonly onPromoteRoom: (expectedSetupRevision: number) => Promise<boolean>;
@@ -370,9 +383,13 @@ export function SoulLinkPanel({
         snapshot={snapshot}
         romLibrary={romLibrary}
         rulePresets={rulePresets}
+        randomizerPresets={randomizerPresets}
         busy={busy}
         onSaveRulePreset={onSaveRulePreset}
         onDeleteRulePreset={onDeleteRulePreset}
+        onSaveRandomizerPreset={onSaveRandomizerPreset}
+        onDeleteRandomizerPreset={onDeleteRandomizerPreset}
+        onImportRnqsPreset={onImportRnqsPreset}
         onUpdateSetup={onUpdateSetup}
         onAttachPreset={onAttachPreset}
         onPromoteRoom={onPromoteRoom}

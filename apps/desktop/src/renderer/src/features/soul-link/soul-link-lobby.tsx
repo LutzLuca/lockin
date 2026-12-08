@@ -1,20 +1,30 @@
-import type {
-  RomLibraryEntry,
-  RulePresetRecord,
-  RunRules,
-  SaveRulePresetInput,
-  SoulLinkMemberProjection,
-  SoulLinkRoomSnapshot,
-  UpdateRoomSetupInput,
+import {
+  DEFAULT_RANDOMIZER_SETTINGS,
+  decodeRnqsFromBase64,
+  formatRandomizerSummaryParts,
+  isRandomizerSettingsModified,
+  type ImportedRnqsPreset,
+  type RandomizerPresetRecord,
+  type RandomizerSettings,
+  type RomLibraryEntry,
+  type RulePresetRecord,
+  type RunRules,
+  type SaveRandomizerPresetInput,
+  type SaveRulePresetInput,
+  type SoulLinkMemberProjection,
+  type SoulLinkRoomSnapshot,
+  type UpdateRoomSetupInput,
 } from "@lockin/domain";
 import {
   AlertTriangle,
   Check,
   Copy,
   Crown,
+  Eye,
   FolderPlus,
   Play,
   ScrollText,
+  Shuffle,
   UserX,
   WifiOff,
 } from "lucide-react";
@@ -22,7 +32,9 @@ import { useMemo, useState } from "react";
 import { GameCover } from "../../components/game-cover.tsx";
 import { Button } from "../../components/ui/button.tsx";
 import { cn } from "../../components/ui/cn.ts";
+import { Select } from "../../components/ui/input.tsx";
 import { RulesModal } from "../challenges/rules-modal.tsx";
+import { RandomizerModal } from "../randomizer/randomizer-modal.tsx";
 
 interface LobbyGameOption {
   readonly gameId: string;
@@ -135,9 +147,13 @@ export function SoulLinkLobby({
   snapshot,
   romLibrary,
   rulePresets,
+  randomizerPresets,
   busy,
   onSaveRulePreset,
   onDeleteRulePreset,
+  onSaveRandomizerPreset,
+  onDeleteRandomizerPreset,
+  onImportRnqsPreset,
   onUpdateSetup,
   onAttachPreset,
   onPromoteRoom,
@@ -150,9 +166,15 @@ export function SoulLinkLobby({
   readonly snapshot: SoulLinkRoomSnapshot;
   readonly romLibrary: readonly RomLibraryEntry[];
   readonly rulePresets: readonly RulePresetRecord[];
+  readonly randomizerPresets: readonly RandomizerPresetRecord[];
   readonly busy: boolean;
   readonly onSaveRulePreset: (input: SaveRulePresetInput) => Promise<RulePresetRecord | null>;
   readonly onDeleteRulePreset: (id: string) => Promise<boolean>;
+  readonly onSaveRandomizerPreset: (
+    input: SaveRandomizerPresetInput,
+  ) => Promise<RandomizerPresetRecord | null>;
+  readonly onDeleteRandomizerPreset: (id: string) => Promise<boolean>;
+  readonly onImportRnqsPreset: () => Promise<ImportedRnqsPreset | null>;
   readonly onUpdateSetup: (input: UpdateRoomSetupInput) => Promise<boolean>;
   readonly onAttachPreset: () => Promise<boolean>;
   readonly onPromoteRoom: (expectedSetupRevision: number) => Promise<boolean>;
@@ -165,6 +187,22 @@ export function SoulLinkLobby({
   const [copied, setCopied] = useState(false);
   const [confirmLeave, setConfirmLeave] = useState(false);
   const [rulesModalOpen, setRulesModalOpen] = useState(false);
+  const [randomizerModalOpen, setRandomizerModalOpen] = useState(false);
+
+  const decodedRoomPreset = useMemo((): RandomizerSettings | null => {
+    const b64 = snapshot.setup.preset?.bytesBase64;
+    if (!b64) return null;
+    try {
+      return decodeRnqsFromBase64(b64).settings;
+    } catch {
+      return null;
+    }
+  }, [snapshot.setup.preset?.bytesBase64]);
+
+  const roomRandoSummaryParts = useMemo(
+    () => (decodedRoomPreset ? formatRandomizerSummaryParts(decodedRoomPreset) : []),
+    [decodedRoomPreset],
+  );
 
   const isClosed = snapshot.phase === "closed";
   const isOffline = snapshot.connectionState !== "connected";
@@ -262,6 +300,35 @@ export function SoulLinkLobby({
       rules: nextRules,
     });
     if (ok) setRulesModalOpen(false);
+  };
+
+  const handleApplyRandomizerSettings = async (
+    nextSettings: RandomizerSettings,
+    meta: { readonly profileId: string | null; readonly profileName: string | null },
+  ) => {
+    const hasChanges = isRandomizerSettingsModified(nextSettings);
+    const ok = await onUpdateSetup({
+      roomId: snapshot.roomId,
+      expectedSetupRevision: snapshot.setup.setupRevision,
+      randomizerSettings: hasChanges ? nextSettings : null,
+      ...(hasChanges && meta.profileName ? { randomizerPresetName: meta.profileName } : {}),
+    });
+    if (ok) setRandomizerModalOpen(false);
+  };
+
+  const handleQuickSelectProfile = (presetId: string) => {
+    if (!presetId) {
+      handleRemovePreset();
+      return;
+    }
+    const found = randomizerPresets.find((p) => p.id === presetId);
+    if (!found) return;
+    void onUpdateSetup({
+      roomId: snapshot.roomId,
+      expectedSetupRevision: snapshot.setup.setupRevision,
+      randomizerSettings: found.settings,
+      randomizerPresetName: found.name,
+    });
   };
 
   return (
@@ -454,32 +521,91 @@ export function SoulLinkLobby({
             )}
 
             <div className="space-y-3 border-t border-border pt-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="min-w-0">
-                  <div className="font-medium text-fg">Randomizer Preset (.rnqs)</div>
-                  <div className="truncate font-mono text-xs text-fg-subtle">
-                    {snapshot.setup.preset ? snapshot.setup.preset.fileName : "None (Vanilla)"}
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="font-medium text-fg">Randomizer (PokeRandoZX)</div>
+                    <div className="truncate font-mono text-xs text-fg-subtle">
+                      {snapshot.setup.preset ? snapshot.setup.preset.fileName : "None (Vanilla)"}
+                    </div>
                   </div>
-                </div>
-                {isHost && (
-                  <div className="flex items-center gap-1.5">
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      disabled={busy || isOffline}
-                      onClick={() => void onAttachPreset()}
-                    >
-                      {snapshot.setup.preset ? "Replace" : "Attach"}
-                    </Button>
-                    {snapshot.setup.preset && (
+                  {isHost ? (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        disabled={busy || isOffline}
+                        onClick={() => setRandomizerModalOpen(true)}
+                      >
+                        <Shuffle className="h-3.5 w-3.5" />
+                        Configure
+                      </Button>
                       <Button
                         size="sm"
                         variant="ghost"
                         disabled={busy || isOffline}
-                        onClick={handleRemovePreset}
+                        onClick={() => void onAttachPreset()}
                       >
-                        Remove
+                        .rnqs File
                       </Button>
+                      {snapshot.setup.preset && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={busy || isOffline}
+                          onClick={handleRemovePreset}
+                        >
+                          Remove
+                        </Button>
+                      )}
+                    </div>
+                  ) : (
+                    decodedRoomPreset && (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => setRandomizerModalOpen(true)}
+                      >
+                        <Eye className="h-3.5 w-3.5" />
+                        View Settings
+                      </Button>
+                    )
+                  )}
+                </div>
+
+                {isHost && randomizerPresets.length > 0 && (
+                  <Select
+                    aria-label="Quick apply saved randomizer profile"
+                    value=""
+                    disabled={busy || isOffline}
+                    onChange={(e) => {
+                      if (e.target.value) handleQuickSelectProfile(e.target.value);
+                    }}
+                    className="w-full text-xs"
+                  >
+                    <option value="">Quick apply saved profile...</option>
+                    {randomizerPresets.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </Select>
+                )}
+
+                {roomRandoSummaryParts.length > 0 && (
+                  <div className="flex flex-wrap gap-1">
+                    {roomRandoSummaryParts.slice(0, 6).map((part) => (
+                      <span
+                        key={part}
+                        className="rounded border border-border bg-bg/80 px-1.5 py-0.5 text-[11px] text-fg-muted"
+                      >
+                        {part}
+                      </span>
+                    ))}
+                    {roomRandoSummaryParts.length > 6 && (
+                      <span className="px-1 py-0.5 text-[11px] text-fg-subtle">
+                        +{roomRandoSummaryParts.length - 6} more
+                      </span>
                     )}
                   </div>
                 )}
@@ -647,6 +773,25 @@ export function SoulLinkLobby({
             void handleApplyRules(nextRules);
           }}
           onClose={() => setRulesModalOpen(false)}
+        />
+      )}
+
+      {randomizerModalOpen && (
+        <RandomizerModal
+          title={`Lobby Randomizer · ${snapshot.roomName}`}
+          gameId={snapshot.setup.gameId}
+          initialSettings={decodedRoomPreset ?? DEFAULT_RANDOMIZER_SETTINGS}
+          initialProfileName={snapshot.setup.preset?.fileName.replace(/\.rnqs$/i, "") ?? ""}
+          presets={randomizerPresets}
+          readOnly={!isHost}
+          busy={busy || isOffline}
+          onSavePreset={onSaveRandomizerPreset}
+          onDeletePreset={onDeleteRandomizerPreset}
+          onImportRnqs={onImportRnqsPreset}
+          onApply={(nextSettings, meta) => {
+            void handleApplyRandomizerSettings(nextSettings, meta);
+          }}
+          onClose={() => setRandomizerModalOpen(false)}
         />
       )}
     </section>

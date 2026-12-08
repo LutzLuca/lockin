@@ -8,15 +8,18 @@ import {
   type CreateChallengeInput,
   type CreateSyncRoomInput,
   type EditPartyPokemonInput,
+  type ImportedRnqsPreset,
   type JoinSyncRoomInput,
   type LevelCapOverride,
   type LiveGameState,
   type LiveSessionStatus,
   type PlayerCorrectionPayload,
+  type RandomizerPresetRecord,
   type RomLibraryEntry,
   type RuleApplyMode,
   type RulePresetRecord,
   type RunRules,
+  type SaveRandomizerPresetInput,
   type SaveRulePresetInput,
   type SoulLinkOverridePayload,
   type SoulLinkRoomSnapshot,
@@ -51,6 +54,7 @@ export function useLockinApp() {
   const [romLibrary, setRomLibrary] = useState<readonly RomLibraryEntry[]>([]);
   const [challenges, setChallenges] = useState<readonly ChallengeWithAttempts[]>([]);
   const [rulePresets, setRulePresets] = useState<readonly RulePresetRecord[]>([]);
+  const [randomizerPresets, setRandomizerPresets] = useState<readonly RandomizerPresetRecord[]>([]);
   const [syncRooms, setSyncRooms] = useState<readonly SoulLinkRoomSnapshot[]>([]);
   const [workspace, setWorkspace] = useState<Workspace | null>(null);
   const [liveTab, setLiveTab] = useState<LiveSubTab>("live");
@@ -92,12 +96,13 @@ export function useLockinApp() {
   const refreshData = useCallback(async () => {
     if (!api) return;
     const startSyncSeq = syncPushSeq.current;
-    const [s, ts, roms, ch, presets, rooms] = await Promise.all([
+    const [s, ts, roms, ch, presets, randoPresets, rooms] = await Promise.all([
       api.getSettings(),
       api.checkToolStatus(),
       api.listRomLibrary(),
       api.listChallenges(),
       api.listRulePresets(),
+      api.listRandomizerPresets(),
       api.listSyncRooms(),
     ]);
     setSettings(s);
@@ -105,6 +110,7 @@ export function useLockinApp() {
     setRomLibrary(roms);
     setChallenges(ch);
     setRulePresets(presets);
+    setRandomizerPresets(randoPresets);
     if (syncPushSeq.current === startSyncSeq) {
       setSyncRooms(rooms);
     }
@@ -473,6 +479,53 @@ export function useLockinApp() {
     },
     [api],
   );
+
+  const handleSaveRandomizerPreset = useCallback(
+    async (input: SaveRandomizerPresetInput): Promise<RandomizerPresetRecord | null> => {
+      if (!api) return null;
+      setError(null);
+      try {
+        const saved = await api.saveRandomizerPreset(input);
+        const list = await api.listRandomizerPresets();
+        setRandomizerPresets(list);
+        return saved;
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+        return null;
+      }
+    },
+    [api],
+  );
+
+  const handleDeleteRandomizerPreset = useCallback(
+    async (id: string): Promise<boolean> => {
+      if (!api) return false;
+      setError(null);
+      try {
+        await api.deleteRandomizerPreset(id);
+        const list = await api.listRandomizerPresets();
+        setRandomizerPresets(list);
+        return true;
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+        return false;
+      }
+    },
+    [api],
+  );
+
+  const handleImportRnqsPreset = useCallback(async (): Promise<ImportedRnqsPreset | null> => {
+    if (!api) return null;
+    setError(null);
+    try {
+      const picked = await api.pickFile("preset");
+      if (!picked) return null;
+      return await api.importRnqsPreset(picked);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+      return null;
+    }
+  }, [api]);
 
   const handleLoadPokemonEditor = useCallback(() => {
     if (!api) return Promise.reject(new Error("Desktop preload bridge unavailable."));
@@ -1021,6 +1074,7 @@ export function useLockinApp() {
     romLibrary,
     challenges,
     rulePresets,
+    randomizerPresets,
     unlinkedRooms,
     activeToolDrawer,
     setActiveToolDrawer,
@@ -1063,6 +1117,9 @@ export function useLockinApp() {
     handleSetE4ItemsUsed,
     handleSaveRulePreset,
     handleDeleteRulePreset,
+    handleSaveRandomizerPreset,
+    handleDeleteRandomizerPreset,
+    handleImportRnqsPreset,
     handleLoadPokemonEditor,
     handleSpawnPokemon,
     handleEditPartyPokemon,
