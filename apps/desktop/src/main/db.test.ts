@@ -1,6 +1,11 @@
 import { SqliteClient } from "@effect/sql-sqlite-node";
 import { describe, expect, it } from "@effect/vitest";
-import { DEFAULT_RUN_RULES, DEFAULT_SYNC_SERVER_URL } from "@lockin/domain";
+import {
+  DEFAULT_RANDOMIZER_SETTINGS,
+  DEFAULT_RUN_RULES,
+  DEFAULT_SYNC_SERVER_URL,
+  MISC_TWEAK_BITS,
+} from "@lockin/domain";
 import { Effect, Exit, Layer } from "effect";
 import { LockinDb } from "./db.ts";
 
@@ -246,6 +251,30 @@ describe("LockinDb (Effect SqlSchema)", () => {
 
         yield* db.deleteRulePreset("preset-1");
         expect(yield* db.listRulePresets()).toHaveLength(0);
+
+        yield* db.saveRandomizerPreset({
+          id: "rando-1",
+          name: "Platinum Standard Rando",
+          settings: {
+            ...DEFAULT_RANDOMIZER_SETTINGS,
+            wildPokemonMod: "area_mapping",
+            wildPokemonRestrictionMod: "similar_strength",
+            trainersMod: "random",
+            trainersLevelModified: true,
+            trainersLevelModifier: 15,
+            miscTweaksMask: MISC_TWEAK_BITS.fastestText | MISC_TWEAK_BITS.fasterHpAndExpBars,
+          },
+          createdAtMs: now + 3150,
+          updatedAtMs: now + 3150,
+        });
+        const randoPresets = yield* db.listRandomizerPresets();
+        expect(randoPresets).toHaveLength(1);
+        expect(randoPresets[0]?.name).toBe("Platinum Standard Rando");
+        expect(randoPresets[0]?.settings.wildPokemonMod).toBe("area_mapping");
+        expect(randoPresets[0]?.settings.trainersLevelModifier).toBe(15);
+
+        yield* db.deleteRandomizerPreset("rando-1");
+        expect(yield* db.listRandomizerPresets()).toHaveLength(0);
 
         yield* db.upsertAttemptDebugPokemon("att-1", {
           instanceKey: "deadbeef:00010002:std",

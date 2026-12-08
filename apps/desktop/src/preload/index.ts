@@ -14,6 +14,7 @@ import type {
   LiveSessionStatus,
   PlayerCorrectionPayload,
   PromoteSyncRoomInput,
+  SaveRandomizerPresetInput,
   SaveRulePresetInput,
   SetDebugPokemonIgnoredInput,
   SoulLinkRoomSnapshot,
@@ -50,6 +51,13 @@ const api: LockinDesktopApi = {
   saveRulePreset: (input: SaveRulePresetInput) =>
     ipcRenderer.invoke("lockin:saveRulePreset", input),
   deleteRulePreset: (id: string) => ipcRenderer.invoke("lockin:deleteRulePreset", { id }),
+  listRandomizerPresets: () => ipcRenderer.invoke("lockin:listRandomizerPresets"),
+  saveRandomizerPreset: (input: SaveRandomizerPresetInput) =>
+    ipcRenderer.invoke("lockin:saveRandomizerPreset", input),
+  deleteRandomizerPreset: (id: string) =>
+    ipcRenderer.invoke("lockin:deleteRandomizerPreset", { id }),
+  importRnqsPreset: (filePath: string) =>
+    ipcRenderer.invoke("lockin:importRnqsPreset", { filePath }),
   createAttempt: (challengeId: string, randomize: boolean) =>
     ipcRenderer.invoke("lockin:createAttempt", { challengeId, randomize }),
   setAttemptStatus: (attemptId: string, status: AttemptStatus) =>

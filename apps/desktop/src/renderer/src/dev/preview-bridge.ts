@@ -1,7 +1,11 @@
 import {
+  DEFAULT_RANDOMIZER_SETTINGS,
   DEFAULT_RUN_RULES,
   DEFAULT_SYNC_SERVER_URL,
   LEVEL_CAP_RULE_ADJUSTED_HARDCORE,
+  MISC_TWEAK_BITS,
+  encodeBase64Bytes,
+  encodeRnqsBytes,
   type ApplyBagEditsInput,
   type AttemptCheckpointRecord,
   type AttemptRecord,
@@ -15,6 +19,7 @@ import {
   type LiveGameState,
   type LivePokemonEditorState,
   type LiveSessionStatus,
+  type RandomizerPresetRecord,
   type RomLibraryEntry,
   type RulePresetRecord,
   type SoulLinkRoomSnapshot,
@@ -2105,6 +2110,71 @@ function createPreviewApi(scenario: PreviewScenario): LockinDesktopApi {
             ]
           : [];
 
+  let randomizerPresets: RandomizerPresetRecord[] = [
+    {
+      id: "rando-preset-plat",
+      name: "Platinum Balanced Hardcore",
+      settings: {
+        ...DEFAULT_RANDOMIZER_SETTINGS,
+        startersMod: "random_with_two_evolutions",
+        wildPokemonMod: "area_mapping",
+        wildPokemonRestrictionMod: "similar_strength",
+        useMinimumCatchRate: true,
+        minimumCatchRateLevel: 3,
+        trainersMod: "type_themed_elite4_gyms",
+        trainersUsePokemonOfSimilarStrength: true,
+        trainersForceFullyEvolved: true,
+        trainersForceFullyEvolvedLevel: 36,
+        trainersLevelModified: true,
+        trainersLevelModifier: 15,
+        betterTrainerMovesets: true,
+        changeImpossibleEvolutions: true,
+        makeEvolutionsEasier: true,
+        tmsMod: "random",
+        tmsForceGoodDamaging: true,
+        tmsGoodDamagingPercent: 50,
+        fieldItemsMod: "random_even",
+        banBadRandomFieldItems: true,
+        miscTweaksMask:
+          MISC_TWEAK_BITS.fastestText |
+          MISC_TWEAK_BITS.lowerCasePokemonNames |
+          MISC_TWEAK_BITS.runWithoutRunningShoes |
+          MISC_TWEAK_BITS.fasterHpAndExpBars |
+          MISC_TWEAK_BITS.fastDistortionWorld,
+      },
+      createdAtMs: NOW - 86_400_000,
+      updatedAtMs: NOW - 86_400_000,
+    },
+    {
+      id: "rando-preset-fr",
+      name: "FireRed Full Chaos",
+      settings: {
+        ...DEFAULT_RANDOMIZER_SETTINGS,
+        startersMod: "completely_random",
+        abilitiesMod: "randomize",
+        banTrappingAbilities: true,
+        banNegativeAbilities: true,
+        typesMod: "random_follow_evolutions",
+        wildPokemonMod: "random",
+        wildPokemonRestrictionMod: "catch_em_all",
+        trainersMod: "random",
+        rivalCarriesStarterThroughout: true,
+        movesetsMod: "random_prefer_same_type",
+        startWithGuaranteedMoves: true,
+        guaranteedMoveCount: 4,
+        reorderDamagingMoves: true,
+        changeImpossibleEvolutions: true,
+        miscTweaksMask:
+          MISC_TWEAK_BITS.fastestText |
+          MISC_TWEAK_BITS.nationalDexAtStart |
+          MISC_TWEAK_BITS.runningShoesIndoors |
+          MISC_TWEAK_BITS.lowerCasePokemonNames,
+      },
+      createdAtMs: NOW - 172_800_000,
+      updatedAtMs: NOW - 172_800_000,
+    },
+  ];
+
   let bagState = buildLiveBagState();
   const editorState = buildPokemonEditorState(party);
 
@@ -2231,6 +2301,28 @@ function createPreviewApi(scenario: PreviewScenario): LockinDesktopApi {
     deleteRulePreset: async (id) => {
       rulePresets = rulePresets.filter((p) => p.id !== id);
     },
+    listRandomizerPresets: async () => randomizerPresets,
+    saveRandomizerPreset: async (input) => {
+      const now = Date.now();
+      const existing = input.id ? randomizerPresets.find((p) => p.id === input.id) : undefined;
+      const record: RandomizerPresetRecord = {
+        id: existing?.id ?? input.id ?? `rando-preset-${now}`,
+        name: input.name,
+        settings: input.settings,
+        createdAtMs: existing?.createdAtMs ?? now,
+        updatedAtMs: now,
+      };
+      randomizerPresets = [record, ...randomizerPresets.filter((p) => p.id !== record.id)];
+      return record;
+    },
+    deleteRandomizerPreset: async (id) => {
+      randomizerPresets = randomizerPresets.filter((p) => p.id !== id);
+    },
+    importRnqsPreset: async (filePath) => ({
+      fileName: filePath.split(/[\\/]/).pop() ?? "imported.rnqs",
+      settings: randomizerPresets[0]?.settings ?? DEFAULT_RANDOMIZER_SETTINGS,
+      sourceVersion: 321,
+    }),
     createAttempt: async (challengeId, randomize) => {
       const target = challenges.find((c) => c.id === challengeId);
       const nextNum = (target?.attempts[0]?.attemptNumber ?? 0) + 1;
@@ -2496,6 +2588,19 @@ function createPreviewApi(scenario: PreviewScenario): LockinDesktopApi {
       let updated: SoulLinkRoomSnapshot | undefined;
       syncRooms = syncRooms.map((room) => {
         if (room.roomId !== input.roomId) return room;
+        let nextPreset = room.setup.preset;
+        if (input.randomizerSettings === null || input.presetPath === null) {
+          nextPreset = null;
+        } else if (input.randomizerSettings !== undefined) {
+          const bytes = encodeRnqsBytes(input.randomizerSettings);
+          const rawName = (input.randomizerPresetName ?? "lockin-randomizer").trim();
+          const safeStem = rawName.replace(/\.rnqs$/i, "").replaceAll(/[^a-zA-Z0-9._-]+/g, "-");
+          nextPreset = {
+            fileName: `${safeStem || "lockin-randomizer"}.rnqs`,
+            sha256: "0".repeat(64),
+            bytesBase64: encodeBase64Bytes(bytes),
+          };
+        }
         updated = {
           ...room,
           setup: {
@@ -2507,6 +2612,7 @@ function createPreviewApi(scenario: PreviewScenario): LockinDesktopApi {
               input.preferredRomSha256 !== undefined
                 ? input.preferredRomSha256
                 : room.setup.preferredRomSha256,
+            preset: nextPreset,
           },
           projected: {
             ...room.projected,

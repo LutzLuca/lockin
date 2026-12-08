@@ -5,6 +5,8 @@ import { SqliteClient } from "@effect/sql-sqlite-node";
 import {
   DEFAULT_RUN_RULES,
   MAX_PRESET_DECODED_BYTES,
+  decodeRnqsBytes,
+  encodeRnqsBytes,
   resolveAttemptTimeline,
   resolveAttemptTimelineAtSeq,
   resolveEffectiveAttemptEvents,
@@ -24,6 +26,7 @@ import {
   type DebugPokemonRecord,
   type EditPartyPokemonInput,
   type GameSystem,
+  type ImportedRnqsPreset,
   type JoinSyncRoomInput,
   type KickSyncMemberInput,
   type LevelCapOverride,
@@ -35,11 +38,13 @@ import {
   type MemoryProfileId,
   type PlayerCorrectionPayload,
   type PromoteSyncRoomInput,
+  type RandomizerPresetRecord,
   type RomIdentity,
   type RomLibraryEntry,
   type RoomPresetPayload,
   type RulePresetRecord,
   type RunRules,
+  type SaveRandomizerPresetInput,
   type SaveRulePresetInput,
   type ScanRomFolderResult,
   type SetDebugPokemonIgnoredInput,
@@ -1321,6 +1326,44 @@ export class LockinService {
     await this.#runDb((db) => db.deleteRulePreset(id));
   }
 
+  async listRandomizerPresets(): Promise<readonly RandomizerPresetRecord[]> {
+    return this.#runDb((db) => db.listRandomizerPresets());
+  }
+
+  async saveRandomizerPreset(input: SaveRandomizerPresetInput): Promise<RandomizerPresetRecord> {
+    const trimmedName = input.name.trim();
+    if (!trimmedName) {
+      throw new Error("Profile name is required.");
+    }
+    const now = Date.now();
+    const existingList = await this.listRandomizerPresets();
+    const existing = input.id ? existingList.find((p) => p.id === input.id) : undefined;
+    const record: RandomizerPresetRecord = {
+      id: existing?.id ?? input.id ?? randomUUID(),
+      name: trimmedName,
+      settings: input.settings,
+      createdAtMs: existing?.createdAtMs ?? now,
+      updatedAtMs: now,
+    };
+    await this.#runDb((db) => db.saveRandomizerPreset(record));
+    return record;
+  }
+
+  async deleteRandomizerPreset(id: string): Promise<void> {
+    await this.#runDb((db) => db.deleteRandomizerPreset(id));
+  }
+
+  async importRnqsPreset(filePath: string): Promise<ImportedRnqsPreset> {
+    const payload = await this.#readPresetFileForSetup(filePath);
+    const bytes = new Uint8Array(Buffer.from(payload.bytesBase64, "base64"));
+    const decoded = decodeRnqsBytes(bytes);
+    return {
+      fileName: payload.fileName,
+      settings: decoded.settings,
+      sourceVersion: decoded.version,
+    };
+  }
+
   async updateChallengeRules(input: UpdateChallengeRulesInput): Promise<void> {
     await this.#runDb((db) => db.updateChallengeRules(input.challengeId, input.rules, Date.now()));
     const targetAttemptId =
@@ -1966,54 +2009,74 @@ export class LockinService {
     const challengeId = randomUUID();
     const attemptId = randomUUID();
 
-    const prepared = await this.#prepareAttemptFiles({
-      challengeId,
-      attemptId,
-      baseRomPath: input.romPath,
-      system: rom.system,
-      presetPath: input.presetPath,
-      randomize: input.randomizeFirstAttempt,
-    });
+    let resolvedPresetPath = input.presetPath;
+    let generatedChallengeDir: string | null = null;
+    if (!resolvedPresetPath && input.randomizerSettings) {
+      const challengeDir = join(this.#dataDir, "challenges", challengeId);
+      await mkdir(challengeDir, { recursive: true });
+      const presetFilePath = join(challengeDir, "preset.rnqs");
+      await writeFile(presetFilePath, encodeRnqsBytes(input.randomizerSettings));
+      resolvedPresetPath = presetFilePath;
+      generatedChallengeDir = challengeDir;
+    }
 
     try {
-      return await this.#runDb((db) =>
-        db.createChallengeWithFirstAttempt(
-          {
-            id: challengeId,
-            name: trimmedName,
-            mode: input.mode,
-            gameId: rom.gameId,
-            gameCode: rom.gameCode,
-            system: rom.system,
-            language: rom.language,
-            baseRomPath: input.romPath,
-            baseRomSha256: rom.sha256,
-            presetPath: input.presetPath,
-            rules: input.rules,
-            createdAtMs: now,
-            updatedAtMs: now,
-          },
-          {
-            id: attemptId,
-            challengeId,
-            ...(options?.firstAttemptNumber !== undefined
-              ? { attemptNumber: options.firstAttemptNumber }
-              : {}),
-            status: "active",
-            attemptDir: prepared.attemptDir,
-            romPath: prepared.romPath,
-            romSha256: prepared.romSha256,
-            randomized: prepared.randomized,
-            randomizerSeed: prepared.randomizerSeed,
-            initialRules: input.rules,
-            createdAtMs: now,
-            updatedAtMs: now,
-          },
-          options?.linkSyncRoomId ? { linkSyncRoomId: options.linkSyncRoomId } : undefined,
-        ),
-      );
+      const prepared = await this.#prepareAttemptFiles({
+        challengeId,
+        attemptId,
+        baseRomPath: input.romPath,
+        system: rom.system,
+        presetPath: resolvedPresetPath,
+        randomize: input.randomizeFirstAttempt,
+      });
+
+      try {
+        return await this.#runDb((db) =>
+          db.createChallengeWithFirstAttempt(
+            {
+              id: challengeId,
+              name: trimmedName,
+              mode: input.mode,
+              gameId: rom.gameId,
+              gameCode: rom.gameCode,
+              system: rom.system,
+              language: rom.language,
+              baseRomPath: input.romPath,
+              baseRomSha256: rom.sha256,
+              presetPath: resolvedPresetPath,
+              rules: input.rules,
+              createdAtMs: now,
+              updatedAtMs: now,
+            },
+            {
+              id: attemptId,
+              challengeId,
+              ...(options?.firstAttemptNumber !== undefined
+                ? { attemptNumber: options.firstAttemptNumber }
+                : {}),
+              status: "active",
+              attemptDir: prepared.attemptDir,
+              romPath: prepared.romPath,
+              romSha256: prepared.romSha256,
+              randomized: prepared.randomized,
+              randomizerSeed: prepared.randomizerSeed,
+              initialRules: input.rules,
+              createdAtMs: now,
+              updatedAtMs: now,
+            },
+            options?.linkSyncRoomId ? { linkSyncRoomId: options.linkSyncRoomId } : undefined,
+          ),
+        );
+      } catch (err) {
+        if (!generatedChallengeDir) {
+          await rm(prepared.attemptDir, { recursive: true, force: true }).catch(() => undefined);
+        }
+        throw err;
+      }
     } catch (err) {
-      await rm(prepared.attemptDir, { recursive: true, force: true }).catch(() => undefined);
+      if (generatedChallengeDir) {
+        await rm(generatedChallengeDir, { recursive: true, force: true }).catch(() => undefined);
+      }
       throw err;
     }
   }

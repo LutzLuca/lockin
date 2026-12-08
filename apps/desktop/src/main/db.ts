@@ -9,6 +9,7 @@ import {
   GameIdSchema,
   GameSystemSchema,
   LevelCapOverrideSchema,
+  RandomizerSettingsSchema,
   RomLanguageSchema,
   RoomLogPayloadSchema,
   RoomPhaseSchema,
@@ -31,6 +32,7 @@ import {
   type DebugPokemonRecord,
   type LevelCapOverride,
   type MemberRunBinding,
+  type RandomizerPresetRecord,
   type RoomLogEntry,
   type RoomMemberInfo,
   type RoomPhase,
@@ -89,6 +91,14 @@ const RulePresetRowSchema = Schema.Struct({
   id: Schema.String,
   name: Schema.String,
   rules: Schema.fromJsonString(RunRulesSchema),
+  createdAtMs: Schema.Number,
+  updatedAtMs: Schema.Number,
+});
+
+const RandomizerPresetRowSchema = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  settings: Schema.fromJsonString(RandomizerSettingsSchema),
   createdAtMs: Schema.Number,
   updatedAtMs: Schema.Number,
 });
@@ -267,6 +277,9 @@ const encodeRoomLogPayloadJson = Schema.encodeSync(Schema.fromJsonString(RoomLog
 const encodeRoomSetupJson = Schema.encodeSync(Schema.fromJsonString(RoomSetupSchema));
 const encodeNextRunVotesJson = Schema.encodeSync(NextRunVotesJsonSchema);
 const encodeRunRulesJson = Schema.encodeSync(Schema.fromJsonString(RunRulesSchema));
+const encodeRandomizerSettingsJson = Schema.encodeSync(
+  Schema.fromJsonString(RandomizerSettingsSchema),
+);
 
 export interface NewAttemptEventInput {
   readonly id: string;
@@ -511,6 +524,21 @@ const makeLockinDb = Effect.gen(function* () {
         created_at_ms AS createdAtMs,
         updated_at_ms AS updatedAtMs
       FROM rule_presets
+      ORDER BY updated_at_ms DESC, name ASC
+    `,
+  });
+
+  const selectAllRandomizerPresets = SqlSchema.findAll({
+    Request: Schema.Void,
+    Result: RandomizerPresetRowSchema,
+    execute: () => sql`
+      SELECT
+        id,
+        name,
+        settings_json AS settings,
+        created_at_ms AS createdAtMs,
+        updated_at_ms AS updatedAtMs
+      FROM randomizer_presets
       ORDER BY updated_at_ms DESC, name ASC
     `,
   });
@@ -1023,6 +1051,15 @@ const makeLockinDb = Effect.gen(function* () {
       )
     `;
     yield* sql`
+      CREATE TABLE IF NOT EXISTS randomizer_presets (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        settings_json TEXT NOT NULL,
+        created_at_ms INTEGER NOT NULL,
+        updated_at_ms INTEGER NOT NULL
+      )
+    `;
+    yield* sql`
       CREATE TABLE IF NOT EXISTS rom_library (
         id TEXT PRIMARY KEY,
         file_path TEXT NOT NULL UNIQUE,
@@ -1490,6 +1527,27 @@ const makeLockinDb = Effect.gen(function* () {
 
   const deleteRulePreset = (id: string) =>
     sql`DELETE FROM rule_presets WHERE id = ${id}`.pipe(Effect.asVoid);
+
+  const listRandomizerPresets = selectAllRandomizerPresets(undefined);
+
+  const saveRandomizerPreset = (preset: RandomizerPresetRecord) =>
+    sql`
+      INSERT INTO randomizer_presets (id, name, settings_json, created_at_ms, updated_at_ms)
+      VALUES (
+        ${preset.id},
+        ${preset.name},
+        ${encodeRandomizerSettingsJson(preset.settings)},
+        ${preset.createdAtMs},
+        ${preset.updatedAtMs}
+      )
+      ON CONFLICT(id) DO UPDATE SET
+        name = excluded.name,
+        settings_json = excluded.settings_json,
+        updated_at_ms = excluded.updated_at_ms
+    `.pipe(Effect.asVoid);
+
+  const deleteRandomizerPreset = (id: string) =>
+    sql`DELETE FROM randomizer_presets WHERE id = ${id}`.pipe(Effect.asVoid);
 
   const appendAttemptEvents = (
     attemptId: string,
@@ -2169,6 +2227,9 @@ const makeLockinDb = Effect.gen(function* () {
     listRulePresets: () => listRulePresets,
     saveRulePreset,
     deleteRulePreset,
+    listRandomizerPresets: () => listRandomizerPresets,
+    saveRandomizerPreset,
+    deleteRandomizerPreset,
     allocateAndInsertAttempt,
     setAttemptLatestCheckpoint: (
       attemptId: string,

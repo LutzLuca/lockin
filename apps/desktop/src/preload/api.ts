@@ -10,6 +10,7 @@ import type {
   CreateSyncRoomInput,
   EditPartyPokemonInput,
   FilePickerKind,
+  ImportedRnqsPreset,
   JoinSyncRoomInput,
   KickSyncMemberInput,
   LevelCapOverride,
@@ -19,9 +20,11 @@ import type {
   LiveSessionStatus,
   PlayerCorrectionPayload,
   PromoteSyncRoomInput,
+  RandomizerPresetRecord,
   RomIdentity,
   RomLibraryEntry,
   RulePresetRecord,
+  SaveRandomizerPresetInput,
   SaveRulePresetInput,
   ScanRomFolderResult,
   SetDebugPokemonIgnoredInput,
@@ -58,6 +61,12 @@ export interface LockinDesktopApi {
   readonly listRulePresets: () => Promise<readonly RulePresetRecord[]>;
   readonly saveRulePreset: (input: SaveRulePresetInput) => Promise<RulePresetRecord>;
   readonly deleteRulePreset: (id: string) => Promise<void>;
+  readonly listRandomizerPresets: () => Promise<readonly RandomizerPresetRecord[]>;
+  readonly saveRandomizerPreset: (
+    input: SaveRandomizerPresetInput,
+  ) => Promise<RandomizerPresetRecord>;
+  readonly deleteRandomizerPreset: (id: string) => Promise<void>;
+  readonly importRnqsPreset: (filePath: string) => Promise<ImportedRnqsPreset>;
   readonly createAttempt: (challengeId: string, randomize: boolean) => Promise<AttemptRecord>;
   readonly setAttemptStatus: (attemptId: string, status: AttemptStatus) => Promise<void>;
   readonly launchAttempt: (attemptId: string) => Promise<LiveSessionStatus>;

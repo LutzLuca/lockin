@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import {
   DEFAULT_RUN_RULES,
   MAX_PRESET_DECODED_BYTES,
+  encodeRnqsBytes,
   formatCanonicalAreaKey,
   normalizeRoomCode,
   type ApplySoulLinkOverrideInput,
@@ -814,7 +815,23 @@ export class SoulLinkManager {
             : room.setup.preferredRomSha256;
 
       let preset: RoomPresetPayload | null = room.setup.preset;
-      if (input.presetPath === null) {
+      if (input.randomizerSettings === null) {
+        preset = null;
+      } else if (input.randomizerSettings !== undefined) {
+        const bytes = encodeRnqsBytes(input.randomizerSettings);
+        const sha256 = createHash("sha256").update(bytes).digest("hex");
+        const rawName = (input.randomizerPresetName ?? "lockin-randomizer").trim();
+        const safeStem = rawName
+          .replace(/\.rnqs$/i, "")
+          .replaceAll(/[^a-zA-Z0-9._-]+/g, "-")
+          .replaceAll(/^-+|-+$/g, "")
+          .slice(0, 60);
+        preset = {
+          fileName: `${safeStem || "lockin-randomizer"}.rnqs`,
+          sha256,
+          bytesBase64: Buffer.from(bytes).toString("base64"),
+        };
+      } else if (input.presetPath === null) {
         preset = null;
       } else if (input.presetPath !== undefined) {
         preset = await this.#readPresetFileForSetup(input.presetPath);

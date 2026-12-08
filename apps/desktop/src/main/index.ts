@@ -9,9 +9,11 @@ import {
   CreateSyncRoomInputSchema,
   DeleteChallengeInputSchema,
   DeleteCheckpointInputSchema,
+  DeleteRandomizerPresetInputSchema,
   DeleteRulePresetInputSchema,
   EditPartyPokemonInputSchema,
   FilePickerKindSchema,
+  ImportRnqsPresetInputSchema,
   JoinSyncRoomInputSchema,
   KickSyncMemberInputSchema,
   LeaveSyncRoomInputSchema,
@@ -19,6 +21,7 @@ import {
   PromoteSyncRoomInputSchema,
   RestoreCheckpointInputSchema,
   RetryRoomProvisioningInputSchema,
+  SaveRandomizerPresetInputSchema,
   SaveRulePresetInputSchema,
   SetAttemptLevelCapOverrideInputSchema,
   SetAttemptStatusInputSchema,
@@ -129,6 +132,9 @@ const decodeDeleteChallenge = Schema.decodeUnknownSync(DeleteChallengeInputSchem
 const decodeUpdateChallengeRules = Schema.decodeUnknownSync(UpdateChallengeRulesInputSchema);
 const decodeSaveRulePreset = Schema.decodeUnknownSync(SaveRulePresetInputSchema);
 const decodeDeleteRulePreset = Schema.decodeUnknownSync(DeleteRulePresetInputSchema);
+const decodeSaveRandomizerPreset = Schema.decodeUnknownSync(SaveRandomizerPresetInputSchema);
+const decodeDeleteRandomizerPreset = Schema.decodeUnknownSync(DeleteRandomizerPresetInputSchema);
+const decodeImportRnqsPreset = Schema.decodeUnknownSync(ImportRnqsPresetInputSchema);
 const decodeCreateAttempt = Schema.decodeUnknownSync(CreateAttemptInputSchema);
 const decodeSetAttemptStatus = Schema.decodeUnknownSync(SetAttemptStatusInputSchema);
 const decodeSetAttemptLevelCapOverride = Schema.decodeUnknownSync(
@@ -241,6 +247,20 @@ function registerIpcHandlers(): void {
   handleIpc("lockin:deleteRulePreset", (_event, rawInput: unknown) =>
     getService().deleteRulePreset(decodeDeleteRulePreset(rawInput).id),
   );
+  handleIpc("lockin:listRandomizerPresets", () => getService().listRandomizerPresets());
+  handleIpc("lockin:saveRandomizerPreset", (_event, rawInput: unknown) =>
+    getService().saveRandomizerPreset(decodeSaveRandomizerPreset(rawInput)),
+  );
+  handleIpc("lockin:deleteRandomizerPreset", (_event, rawInput: unknown) =>
+    getService().deleteRandomizerPreset(decodeDeleteRandomizerPreset(rawInput).id),
+  );
+  handleIpc("lockin:importRnqsPreset", (_event, rawInput: unknown) => {
+    const { filePath } = decodeImportRnqsPreset(rawInput);
+    if (!approvedPresetPaths.has(resolve(filePath))) {
+      throw new Error("Preset file must be selected via the native file picker.");
+    }
+    return getService().importRnqsPreset(filePath);
+  });
   handleIpc("lockin:createAttempt", (_event, rawInput: unknown) => {
     const { challengeId, randomize } = decodeCreateAttempt(rawInput);
     return getService().createAttempt(challengeId, randomize);
