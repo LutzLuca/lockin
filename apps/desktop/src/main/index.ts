@@ -25,6 +25,7 @@ import {
   SetDebugPokemonIgnoredInputSchema,
   SetSteadyRepelInputSchema,
   SpawnPokemonInputSchema,
+  SwitchToActiveRoomRunInputSchema,
   ToolSettingsSchema,
   UpdateChallengeRulesInputSchema,
   UpdateRoomSetupInputSchema,
@@ -147,6 +148,7 @@ const decodePromoteSyncRoom = Schema.decodeUnknownSync(PromoteSyncRoomInputSchem
 const decodeKickSyncMember = Schema.decodeUnknownSync(KickSyncMemberInputSchema);
 const decodeVoteNextRun = Schema.decodeUnknownSync(VoteNextRunInputSchema);
 const decodeRetryRoomProvisioning = Schema.decodeUnknownSync(RetryRoomProvisioningInputSchema);
+const decodeSwitchToActiveRoomRun = Schema.decodeUnknownSync(SwitchToActiveRoomRunInputSchema);
 const decodeUpdateSyncRules = Schema.decodeUnknownSync(UpdateSyncRulesInputSchema);
 const decodeApplySoulLinkOverride = Schema.decodeUnknownSync(ApplySoulLinkOverrideInputSchema);
 const decodeRestoreCheckpoint = Schema.decodeUnknownSync(RestoreCheckpointInputSchema);
@@ -337,6 +339,9 @@ function registerIpcHandlers(): void {
   );
   handleIpc("lockin:retryRoomProvisioning", (_event, rawInput: unknown) =>
     getService().retryRoomProvisioning(decodeRetryRoomProvisioning(rawInput).roomId),
+  );
+  handleIpc("lockin:switchToActiveRoomRun", (_event, rawInput: unknown) =>
+    getService().switchToActiveRoomRun(decodeSwitchToActiveRoomRun(rawInput).roomId),
   );
   handleIpc("lockin:updateSyncRules", (_event, rawInput: unknown) =>
     getService().updateSyncRules(decodeUpdateSyncRules(rawInput)),

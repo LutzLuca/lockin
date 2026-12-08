@@ -44,6 +44,7 @@ import {
 import { Input, Select } from "../../components/ui/input.tsx";
 import { Popover, PopoverContent, PopoverTrigger } from "../../components/ui/popover.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../../components/ui/tooltip.tsx";
+import { projectSoulLinkNextRunVote } from "../../lib/soul-link-wipe.ts";
 import { RulesModal } from "../challenges/rules-modal.tsx";
 import { SoulLinkLobby } from "./soul-link-lobby.tsx";
 
@@ -391,11 +392,7 @@ export function SoulLinkPanel({
   const localMember = projected.members.find((m) => m.isLocal);
   const localUnignoredMons =
     localMember?.tracker?.pokemon.filter((m) => m.status !== "ignored") ?? [];
-  const nextRunVoteSet = new Set(snapshot.nextRunVotes);
-  const localVotedNextRun = nextRunVoteSet.has(snapshot.localMemberId);
-  const votedNames = activeMembers
-    .filter((m) => nextRunVoteSet.has(m.memberId))
-    .map((m) => m.displayName);
+  const nextRunVote = projectSoulLinkNextRunVote(snapshot);
 
   const linkedPairs = projected.groups.filter((g) => g.status === "linked");
   const waitingPairs = projected.groups.filter((g) => g.status === "waiting_partner");
@@ -493,13 +490,14 @@ export function SoulLinkPanel({
 
           <Button
             size="sm"
-            variant={localVotedNextRun ? "warn" : "ghost"}
-            disabled={busy || isOffline || snapshot.localProvisioning}
-            onClick={() => void onVoteNextRun(snapshot.activeRunNumber, !localVotedNextRun)}
+            variant={nextRunVote.localVoted ? "warn" : "ghost"}
+            aria-pressed={nextRunVote.localVoted}
+            disabled={busy || nextRunVote.isOffline || nextRunVote.localProvisioning}
+            onClick={() => void onVoteNextRun(nextRunVote.runNumber, !nextRunVote.localVoted)}
           >
             <RotateCw className="h-3.5 w-3.5" />
             <span>
-              Next Run ({votedNames.length}/{activeMembers.length})
+              Next Run ({nextRunVote.votedCount}/{nextRunVote.activeMemberCount})
             </span>
           </Button>
 

@@ -80,6 +80,7 @@ export function useLockinApp() {
   const receivedSyncPush = useRef(false);
   const syncPushSeq = useRef(0);
   const prevActiveAttemptRef = useRef<string | null>(null);
+  const lastLaunchedAttemptIdRef = useRef<string | null>(null);
   const inspectedAttemptIdRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -140,6 +141,17 @@ export function useLockinApp() {
       if (next.state === "idle" || next.state === "error") {
         setActiveToolDrawer(null);
       }
+      const launchedNewAttempt =
+        next.state === "launching" &&
+        next.attemptId !== null &&
+        next.attemptId !== lastLaunchedAttemptIdRef.current;
+      if (launchedNewAttempt) {
+        lastLaunchedAttemptIdRef.current = next.attemptId;
+        setLiveTab("live");
+        setWorkspace(null);
+      } else if (next.attemptId !== null) {
+        lastLaunchedAttemptIdRef.current = next.attemptId;
+      }
       const cpChanged = next.lastCheckpointPath !== lastSeenCheckpointPath.current;
       if (cpChanged) {
         lastSeenCheckpointPath.current = next.lastCheckpointPath;
@@ -178,7 +190,7 @@ export function useLockinApp() {
             .catch(() => undefined);
         }
       }
-      if (next.state === "idle" || cpChanged || rewindChanged) {
+      if (next.state === "idle" || cpChanged || rewindChanged || launchedNewAttempt) {
         void api.listChallenges().then((list) => {
           if (!cancelled) setChallenges(list);
         });
@@ -297,15 +309,16 @@ export function useLockinApp() {
         : null,
     [activeChallengeId, syncRooms],
   );
-  const activeLocalLinkedStatus = useMemo(
-    () => activeSessionRoom?.projected.members.find((m) => m.isLocal)?.pokemonEffectiveStatus,
-    [activeSessionRoom],
-  );
   const activeRoomBoundToAttempt = useMemo(() => {
     if (!activeSessionRoom || !activeAttemptId) return null;
     const localMember = activeSessionRoom.projected.members.find((m) => m.isLocal);
     return localMember?.boundAttemptId === activeAttemptId ? activeSessionRoom : null;
   }, [activeSessionRoom, activeAttemptId]);
+  const activeLocalLinkedStatus = useMemo(
+    () =>
+      activeRoomBoundToAttempt?.projected.members.find((m) => m.isLocal)?.pokemonEffectiveStatus,
+    [activeRoomBoundToAttempt],
+  );
   const partyMismatchesByInstance = useMemo(() => {
     const record = activeRoomBoundToAttempt?.projected.members.find(
       (m) => m.isLocal,
@@ -789,6 +802,19 @@ export function useLockinApp() {
     [api, runAction],
   );
 
+  const handleSwitchToActiveRoomRun = useCallback(
+    (roomId: string) => {
+      if (!api) return Promise.resolve(false);
+      return runAction("Switching to active Soul Link run...", async () => {
+        await api.switchToActiveRoomRun(roomId);
+        setLiveTab("live");
+        setWorkspace(null);
+        window.scrollTo(0, 0);
+      });
+    },
+    [api, runAction],
+  );
+
   const handleUpdateChallengeRules = useCallback(
     async (input: {
       readonly challengeId: string;
@@ -1014,6 +1040,7 @@ export function useLockinApp() {
     setEditingChallengeRulesId,
     activeRunning,
     activeSessionRoom,
+    activeRoomBoundToAttempt,
     activeLocalLinkedStatus,
     partyMismatchesByInstance,
     deadInstanceKeys,
@@ -1062,6 +1089,7 @@ export function useLockinApp() {
     handleCreateAttempt,
     handleSetAttemptStatus,
     handleLaunchAttempt,
+    handleSwitchToActiveRoomRun,
     handleUpdateChallengeRules,
     handleCreateSyncRoom,
     handleJoinSyncRoom,

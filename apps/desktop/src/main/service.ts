@@ -104,7 +104,7 @@ import {
   type SafeRamRegionClient,
   type SafeRamRegionReadResult,
 } from "./safe-ram.ts";
-import { SoulLinkManager } from "./sync/manager.ts";
+import { SoulLinkManager, type RoomRunStateChangeEvent } from "./sync/manager.ts";
 import { LiveObservationDetector, type DetectedEvent } from "./tracker/detector.ts";
 import {
   aggregateChallengeHistoryStats,
@@ -153,6 +153,18 @@ export interface LockinServiceOptions {
   readonly createBizHawkSession?: (options: BizHawkLaunchOptions) => BizHawkSessionLike;
 }
 
+interface PendingRoomRunSwitch {
+  readonly id: number;
+  readonly roomId: string;
+  readonly challengeId: string;
+  readonly sourceSession: BizHawkSessionLike | null;
+  readonly sourceAttemptId: string;
+  readonly mode: "auto" | "manual";
+  targetRunNumber: number;
+  targetAttemptId: string | null;
+  sourceClosed: boolean;
+}
+
 export class LockinService {
   readonly #dataDir: string;
   readonly #createBizHawkSession: (options: BizHawkLaunchOptions) => BizHawkSessionLike;
@@ -183,6 +195,12 @@ export class LockinService {
   #ramOpActiveCount = 0;
   #checkpointOpChain: Promise<void> = Promise.resolve();
   #checkpointOpActiveCount = 0;
+  #roomRunSwitchChain: Promise<void> = Promise.resolve();
+  #pendingRoomRunSwitch: PendingRoomRunSwitch | null = null;
+  #nextRoomRunSwitchId = 0;
+  #closingSwitchId: number | null = null;
+  #closeInFlight: Promise<void> | null = null;
+  #disposed = false;
   readonly #pendingCheckpointSaves = new Set<Promise<void>>();
   #liveRestoreBuffering = false;
   #liveTimelineDesynced = false;
@@ -301,6 +319,7 @@ export class LockinService {
         return { romLibrary, toolStatus };
       },
       provisionRoomRun: ({ room, runNumber }) => this.#provisionRoomRun(room, runNumber),
+      onRoomRunStateChanged: (event) => this.#handleRoomRunStateChanged(event),
       readPresetFileForSetup: (presetPath) => this.#readPresetFileForSetup(presetPath),
     });
   }
@@ -767,7 +786,10 @@ export class LockinService {
   }
 
   async dispose(): Promise<void> {
+    this.#disposed = true;
+    this.#pendingRoomRunSwitch = null;
     this.#stopAutoCheckpointTimer();
+    await this.#roomRunSwitchChain.catch(() => undefined);
     const session = this.#activeSession;
     const attemptId = this.#activeAttemptId;
     if (session) {
@@ -972,6 +994,20 @@ export class LockinService {
 
   retryRoomProvisioning(roomId: string): Promise<SoulLinkRoomSnapshot> {
     return this.#soulLink.retryProvisioning(roomId);
+  }
+
+  async switchToActiveRoomRun(roomId: string): Promise<LiveSessionStatus> {
+    if (this.#isDisposed()) {
+      throw new Error("Lockin is shutting down.");
+    }
+    const task = this.#roomRunSwitchChain
+      .catch(() => undefined)
+      .then(() => this.#runManualSwitchToActiveRoomRun(roomId));
+    this.#roomRunSwitchChain = task.then(
+      () => undefined,
+      () => undefined,
+    );
+    return task;
   }
 
   updateSyncRules(input: UpdateSyncRulesInput): Promise<SoulLinkRoomSnapshot> {
@@ -1472,6 +1508,287 @@ export class LockinService {
     return { challengeId, attemptId: attempt.id };
   }
 
+  #isDisposed(): boolean {
+    return this.#disposed;
+  }
+
+  #hasSessionBusy(): boolean {
+    return this.#activeSession !== null || this.#sessionReserved;
+  }
+
+  #isPendingRoomRunSwitchActive(id: number): boolean {
+    return this.#pendingRoomRunSwitch?.id === id;
+  }
+
+  #isSessionSaveReady(session: BizHawkSessionLike): boolean {
+    return (
+      session.status.state === "connected" &&
+      !session.status.restoreFailed &&
+      !this.#liveTimelineDesynced
+    );
+  }
+
+  #resolveLocalBindingForRun(
+    bindings: readonly {
+      readonly runNumber: number;
+      readonly memberId: string;
+      readonly attemptId: string;
+    }[],
+    localMemberId: string,
+    runNumber: number,
+  ): string | null {
+    return (
+      bindings.find((b) => b.runNumber === runNumber && b.memberId === localMemberId)?.attemptId ??
+      null
+    );
+  }
+
+  #handleRoomRunStateChanged(event: RoomRunStateChangeEvent): void {
+    if (this.#isDisposed()) return;
+
+    if (event.kind === "run_advanced") {
+      const existing = this.#pendingRoomRunSwitch;
+      if (existing && existing.roomId === event.roomId) {
+        if (event.runNumber >= existing.targetRunNumber) {
+          existing.targetRunNumber = event.runNumber;
+          existing.targetAttemptId = event.boundAttemptId;
+        }
+        this.#schedulePendingRoomRunSwitch();
+        return;
+      }
+
+      const session = this.#activeSession;
+      const attemptId = this.#activeAttemptId;
+      if (
+        session &&
+        attemptId &&
+        this.#activeChallengeId === event.challengeId &&
+        attemptId !== event.boundAttemptId
+      ) {
+        this.#pendingRoomRunSwitch = {
+          id: ++this.#nextRoomRunSwitchId,
+          roomId: event.roomId,
+          challengeId: event.challengeId,
+          sourceSession: session,
+          sourceAttemptId: attemptId,
+          mode: "auto",
+          targetRunNumber: event.runNumber,
+          targetAttemptId: event.boundAttemptId,
+          sourceClosed: false,
+        };
+        this.#schedulePendingRoomRunSwitch();
+      }
+      return;
+    }
+
+    const existing = this.#pendingRoomRunSwitch;
+    if (
+      existing &&
+      existing.roomId === event.roomId &&
+      event.runNumber >= existing.targetRunNumber
+    ) {
+      existing.targetRunNumber = event.runNumber;
+      existing.targetAttemptId = event.boundAttemptId;
+      this.#schedulePendingRoomRunSwitch();
+    }
+  }
+
+  #schedulePendingRoomRunSwitch(): void {
+    if (this.#isDisposed() || !this.#pendingRoomRunSwitch) return;
+    const task = this.#roomRunSwitchChain
+      .catch(() => undefined)
+      .then(() => this.#executePendingRoomRunSwitch(false));
+    this.#roomRunSwitchChain = task.then(
+      () => undefined,
+      () => undefined,
+    );
+  }
+
+  async #runManualSwitchToActiveRoomRun(roomId: string): Promise<LiveSessionStatus> {
+    if (this.#isDisposed()) {
+      throw new Error("Lockin is shutting down.");
+    }
+    const roomRow = await this.#runDb((db) => db.getSyncRoomById(roomId));
+    if (!roomRow || roomRow.phase !== "active" || !roomRow.challengeId) {
+      throw new Error("Soul Link room is not active.");
+    }
+    const bindings = await this.#runDb((db) => db.listSyncRoomBindings(roomId));
+    const targetAttemptId = this.#resolveLocalBindingForRun(
+      bindings,
+      roomRow.localMemberId,
+      roomRow.activeRunNumber,
+    );
+    if (!targetAttemptId) {
+      throw new Error(
+        `Run #${roomRow.activeRunNumber} is still provisioning. Wait until sync completes before switching.`,
+      );
+    }
+
+    const session = this.#activeSession;
+    const currentAttemptId = this.#activeAttemptId;
+    if (session && currentAttemptId === targetAttemptId) {
+      return this.getSessionStatus();
+    }
+    if (!session || !currentAttemptId || this.#activeChallengeId !== roomRow.challengeId) {
+      if (this.#hasSessionBusy()) {
+        throw new Error(
+          "An emulator session for another challenge is running. Close it before switching.",
+        );
+      }
+      return this.launchAttempt(targetAttemptId);
+    }
+    if (!this.#isSessionSaveReady(session)) {
+      throw new Error(
+        "Cannot save and switch while BizHawk is disconnected or out of sync. Reconnect or close without saving first.",
+      );
+    }
+
+    this.#pendingRoomRunSwitch = {
+      id: ++this.#nextRoomRunSwitchId,
+      roomId: roomRow.id,
+      challengeId: roomRow.challengeId,
+      sourceSession: session,
+      sourceAttemptId: currentAttemptId,
+      mode: "manual",
+      targetRunNumber: roomRow.activeRunNumber,
+      targetAttemptId,
+      sourceClosed: false,
+    };
+
+    await this.#executePendingRoomRunSwitch(true);
+    return this.getSessionStatus();
+  }
+
+  async #executePendingRoomRunSwitch(rethrowOnError: boolean): Promise<void> {
+    const pending = this.#pendingRoomRunSwitch;
+    if (!pending || this.#isDisposed()) return;
+
+    const refreshTargetFromDb = async (): Promise<{
+      readonly active: boolean;
+      readonly runNumber: number;
+      readonly boundAttemptId: string | null;
+    }> => {
+      const [roomRow, bindings] = await Promise.all([
+        this.#runDb((db) => db.getSyncRoomById(pending.roomId)),
+        this.#runDb((db) => db.listSyncRoomBindings(pending.roomId)),
+      ]);
+      if (!roomRow || roomRow.phase !== "active" || roomRow.challengeId !== pending.challengeId) {
+        return { active: false, runNumber: pending.targetRunNumber, boundAttemptId: null };
+      }
+      const boundAttemptId = this.#resolveLocalBindingForRun(
+        bindings,
+        roomRow.localMemberId,
+        roomRow.activeRunNumber,
+      );
+      if (roomRow.activeRunNumber >= pending.targetRunNumber) {
+        pending.targetRunNumber = roomRow.activeRunNumber;
+        pending.targetAttemptId = boundAttemptId;
+      }
+      return {
+        active: true,
+        runNumber: pending.targetRunNumber,
+        boundAttemptId: pending.targetAttemptId,
+      };
+    };
+
+    try {
+      const initialTarget = await refreshTargetFromDb();
+      if (this.#isDisposed() || !this.#isPendingRoomRunSwitchActive(pending.id)) return;
+      if (!initialTarget.active) {
+        this.#pendingRoomRunSwitch = null;
+        return;
+      }
+
+      if (!pending.sourceClosed) {
+        const session = this.#activeSession;
+        if (
+          !session ||
+          session !== pending.sourceSession ||
+          this.#activeAttemptId !== pending.sourceAttemptId
+        ) {
+          this.#pendingRoomRunSwitch = null;
+          return;
+        }
+
+        if (pending.mode === "auto") {
+          const currentAttempt = await this.#runDb((db) =>
+            db.getAttemptById(pending.sourceAttemptId),
+          );
+          if (this.#isDisposed() || !this.#isPendingRoomRunSwitchActive(pending.id)) return;
+          if (!currentAttempt || currentAttempt.attemptNumber >= pending.targetRunNumber) {
+            this.#pendingRoomRunSwitch = null;
+            return;
+          }
+        }
+
+        // Wait until the replacement run's binding is ready before closing the current emulator.
+        if (!pending.targetAttemptId) {
+          return;
+        }
+
+        if (pending.targetAttemptId === pending.sourceAttemptId) {
+          this.#pendingRoomRunSwitch = null;
+          return;
+        }
+
+        if (!this.#isSessionSaveReady(session)) {
+          if (pending.mode === "manual") {
+            this.#pendingRoomRunSwitch = null;
+            throw new Error("Cannot save and switch while BizHawk is disconnected or out of sync.");
+          }
+          // Defer auto-switch until BizHawk connects or checkpoint restore recovers.
+          return;
+        }
+
+        this.#closingSwitchId = pending.id;
+        try {
+          await this.#closeSessionInternal(true);
+        } finally {
+          if (this.#closingSwitchId === pending.id) {
+            this.#closingSwitchId = null;
+          }
+        }
+
+        if (this.#isDisposed() || !this.#isPendingRoomRunSwitchActive(pending.id)) {
+          return;
+        }
+        pending.sourceClosed = true;
+      }
+
+      const finalTarget = await refreshTargetFromDb();
+      if (this.#isDisposed() || !this.#isPendingRoomRunSwitchActive(pending.id)) return;
+      if (!finalTarget.active) {
+        this.#pendingRoomRunSwitch = null;
+        return;
+      }
+      if (!finalTarget.boundAttemptId) {
+        // Room advanced again while closing and the newest run is still provisioning; wait for binding_ready.
+        return;
+      }
+      if (this.#hasSessionBusy()) {
+        this.#pendingRoomRunSwitch = null;
+        return;
+      }
+
+      const attemptToLaunch = finalTarget.boundAttemptId;
+      this.#pendingRoomRunSwitch = null;
+      await this.launchAttempt(attemptToLaunch);
+    } catch (err) {
+      if (this.#isPendingRoomRunSwitchActive(pending.id)) {
+        this.#pendingRoomRunSwitch = null;
+      }
+      if (this.#isDisposed()) return;
+      if (rethrowOnError) {
+        throw err;
+      }
+      const msg = err instanceof Error ? err.message : String(err);
+      this.#emitSessionStatus({
+        ...this.#lastStatus,
+        errorMessage: `Could not switch to Run #${pending.targetRunNumber}: ${msg}`,
+      });
+    }
+  }
+
   async checkToolStatus(): Promise<ToolStatus> {
     const settings = await this.getSettings();
     const bizhawkOk = settings.bizhawkPath
@@ -1777,6 +2094,9 @@ export class LockinService {
   }
 
   async launchAttempt(attemptId: string, headlessMute = false): Promise<LiveSessionStatus> {
+    if (this.#isDisposed()) {
+      throw new Error("Lockin is shutting down.");
+    }
     if (this.#sessionReserved || this.#activeSession) {
       throw new Error("An emulator session is already running. Close it before launching another.");
     }
@@ -1788,6 +2108,9 @@ export class LockinService {
       await this.#checkpointOpChain.catch(() => undefined);
       await this.#drainPendingCheckpointSaves();
       await this.#eventWriteChain.catch(() => undefined);
+      if (this.#isDisposed()) {
+        throw new Error("Lockin is shutting down.");
+      }
       const settings = await this.getSettings();
       this.#autoCheckpointPolicy = resolveAutoCheckpointPolicy(settings);
       if (!settings.bizhawkPath) {
@@ -1952,6 +2275,9 @@ export class LockinService {
             await this.#soulLink.recomputeAllSnapshots();
           }
 
+          if (this.#isDisposed()) {
+            throw new Error("Lockin is shutting down.");
+          }
           const createdSession = this.#createBizHawkSession({
             bizhawkExePath,
             dataDir: this.#dataDir,
@@ -1970,6 +2296,15 @@ export class LockinService {
               if (status.state === "idle" || status.state === "error") {
                 clearResyncTimer();
                 traceRecorder.recordLifecycle("session_closed", { detail: status.state });
+                const pending = this.#pendingRoomRunSwitch;
+                if (
+                  pending &&
+                  !pending.sourceClosed &&
+                  pending.sourceSession === createdSession &&
+                  this.#closingSwitchId !== pending.id
+                ) {
+                  this.#pendingRoomRunSwitch = null;
+                }
                 this.#resetActiveSessionState();
                 if (exitedAttemptId) {
                   this.#enqueueUnsavedExitReconcile(exitedAttemptId);
@@ -1981,6 +2316,15 @@ export class LockinService {
                 this.#soulLink.notifyLiveStateUpdated(true);
               }
               this.#emitSessionStatus(status);
+              if (
+                status.state === "connected" &&
+                !status.restoreFailed &&
+                this.#pendingRoomRunSwitch &&
+                !this.#pendingRoomRunSwitch.sourceClosed &&
+                this.#pendingRoomRunSwitch.sourceSession === createdSession
+              ) {
+                this.#schedulePendingRoomRunSwitch();
+              }
             },
             captureCheckpointEventSeq: () => {
               const barrier = this.#eventWriteChain
@@ -2111,7 +2455,14 @@ export class LockinService {
       );
       const activeSession = await installPromise;
       session = activeSession;
+      if (this.#isDisposed()) {
+        throw new Error("Lockin is shutting down.");
+      }
       await activeSession.start();
+      if (this.#isDisposed()) {
+        await activeSession.close(false).catch(() => undefined);
+        throw new Error("Lockin is shutting down.");
+      }
       this.#debugTrace = traceRecorder;
       this.#startAutoCheckpointTimer();
       return activeSession.status;
@@ -2328,6 +2679,13 @@ export class LockinService {
                     restoreFailed: false,
                     errorMessage: null,
                   });
+                }
+                if (
+                  this.#pendingRoomRunSwitch &&
+                  !this.#pendingRoomRunSwitch.sourceClosed &&
+                  this.#pendingRoomRunSwitch.sourceSession === session
+                ) {
+                  this.#schedulePendingRoomRunSwitch();
                 }
               }
             });
@@ -2826,6 +3184,15 @@ export class LockinService {
   }
 
   async closeSession(saveBeforeClose = false): Promise<void> {
+    // Any explicit close cancels pending automatic or manual Soul Link run switches.
+    this.#pendingRoomRunSwitch = null;
+    await this.#closeSessionInternal(saveBeforeClose);
+  }
+
+  async #closeSessionInternal(saveBeforeClose = false): Promise<void> {
+    if (this.#closeInFlight) {
+      await this.#closeInFlight.catch(() => undefined);
+    }
     const session = this.#activeSession;
     if (!session) return;
     if (saveBeforeClose && this.#liveTimelineDesynced) {
@@ -2835,31 +3202,41 @@ export class LockinService {
     }
     const attemptId = this.#activeAttemptId;
     this.#stopAutoCheckpointTimer();
+    const run = (async () => {
+      try {
+        if (saveBeforeClose) {
+          await this.#ramOpChain.catch(() => undefined);
+          await this.#checkpointOpChain.catch(() => undefined);
+          if (this.#liveTimelineDesynced) {
+            throw new Error(
+              "Tracker is out of sync after a failed checkpoint restore. Retry restoring a checkpoint or close BizHawk without saving.",
+            );
+          }
+        }
+        if (this.#activeSession !== session) return;
+        await session.close(saveBeforeClose);
+        if (this.#activeSession === session) {
+          this.#resetActiveSessionState();
+          if (attemptId) {
+            this.#enqueueUnsavedExitReconcile(attemptId);
+          }
+        }
+        await this.#drainPendingCheckpointSaves();
+        await this.#eventWriteChain.catch(() => undefined);
+      } catch (err) {
+        if (this.#activeSession === session) {
+          this.#startAutoCheckpointTimer();
+        }
+        throw err;
+      }
+    })();
+    this.#closeInFlight = run;
     try {
-      if (saveBeforeClose) {
-        await this.#ramOpChain.catch(() => undefined);
-        await this.#checkpointOpChain.catch(() => undefined);
-        if (this.#liveTimelineDesynced) {
-          throw new Error(
-            "Tracker is out of sync after a failed checkpoint restore. Retry restoring a checkpoint or close BizHawk without saving.",
-          );
-        }
+      await run;
+    } finally {
+      if (this.#closeInFlight === run) {
+        this.#closeInFlight = null;
       }
-      if (this.#activeSession !== session) return;
-      await session.close(saveBeforeClose);
-      if (this.#activeSession === session) {
-        this.#resetActiveSessionState();
-        if (attemptId) {
-          this.#enqueueUnsavedExitReconcile(attemptId);
-        }
-      }
-      await this.#drainPendingCheckpointSaves();
-      await this.#eventWriteChain.catch(() => undefined);
-    } catch (err) {
-      if (this.#activeSession === session) {
-        this.#startAutoCheckpointTimer();
-      }
-      throw err;
     }
   }
 }

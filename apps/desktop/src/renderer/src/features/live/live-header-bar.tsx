@@ -53,6 +53,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "../../components/ui/too
 import type { LiveSubTab, Workspace } from "../../hooks/use-lockin-app.ts";
 import { projectBadgeProgress } from "../../lib/badges.ts";
 import { resolveLiveGameId } from "../../lib/live-state-view.ts";
+import type { SoulLinkRunMismatchView } from "../../lib/soul-link-wipe.ts";
 import { LevelCapPopover } from "./level-cap-popover.tsx";
 
 export interface AttentionItem {
@@ -61,6 +62,8 @@ export interface AttentionItem {
   readonly title: string;
   readonly detail: string;
   readonly actionLabel?: string;
+  readonly actionDisabled?: boolean;
+  readonly actionTitle?: string;
   readonly onAction?: () => void;
 }
 
@@ -76,6 +79,7 @@ export function LiveHeaderBar({
   levelCap,
   onSetLevelCapOverride,
   activeSessionRoom,
+  roomRunMismatch,
   attentionItems,
   hasTrace,
   steadyRepelBusy,
@@ -116,6 +120,7 @@ export function LiveHeaderBar({
     | ((override: LevelCapOverride | null) => Promise<void>)
     | undefined;
   readonly activeSessionRoom: SoulLinkRoomSnapshot | null;
+  readonly roomRunMismatch?: SoulLinkRunMismatchView | null | undefined;
   readonly attentionItems: readonly AttentionItem[];
   readonly hasTrace: boolean;
   readonly steadyRepelBusy: boolean;
@@ -254,7 +259,13 @@ export function LiveHeaderBar({
                           <div className="mt-0.5 text-xs text-fg-muted">{item.detail}</div>
                         </div>
                         {item.actionLabel && item.onAction && (
-                          <Button size="xs" variant="secondary" onClick={item.onAction}>
+                          <Button
+                            size="xs"
+                            variant="secondary"
+                            disabled={busy || item.actionDisabled}
+                            title={item.actionTitle}
+                            onClick={item.onAction}
+                          >
                             {item.actionLabel}
                           </Button>
                         )}
@@ -407,19 +418,28 @@ export function LiveHeaderBar({
                     <GameCover gameId={resolvedGameId} size="sm" />
                     <div className="flex flex-col leading-tight">
                       <span className="font-mono text-[13px] font-semibold text-fg tabular-nums">
-                        {activeSessionRoom
-                          ? `Run #${activeSessionRoom.activeRunNumber}`
-                          : attemptNumber !== null
-                            ? `Run #${attemptNumber}`
-                            : "Live"}
+                        {attemptNumber !== null ? `Run #${attemptNumber}` : "Live"}
                       </span>
                       {activeSessionRoom && (
-                        <span className="text-[11px] text-fg-subtle">
-                          {
-                            activeSessionRoom.projected.members.filter((m) => m.leftAtMs === null)
-                              .length
-                          }
-                          P Soul Link
+                        <span
+                          className={cn(
+                            "text-[11px]",
+                            roomRunMismatch
+                              ? roomRunMismatch.isProvisioning
+                                ? "text-info-fg"
+                                : "text-warn-fg"
+                              : "text-fg-subtle",
+                          )}
+                        >
+                          {roomRunMismatch
+                            ? roomRunMismatch.isProvisioning
+                              ? `Provisioning #${roomRunMismatch.roomRunNumber}…`
+                              : `Not synced · Room on #${roomRunMismatch.roomRunNumber}`
+                            : `${
+                                activeSessionRoom.projected.members.filter(
+                                  (m) => m.leftAtMs === null,
+                                ).length
+                              }P Soul Link`}
                         </span>
                       )}
                     </div>

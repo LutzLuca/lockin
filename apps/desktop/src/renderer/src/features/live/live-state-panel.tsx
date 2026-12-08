@@ -9,16 +9,18 @@ import type {
   SoulLinkRoomSnapshot,
   SpriteStyle,
 } from "@lockin/domain";
-import { Award, Box, Swords, WifiOff } from "lucide-react";
+import { AlertTriangle, Award, Box, Play, RotateCw, Skull, Swords, WifiOff } from "lucide-react";
 import { memo, useMemo, useState } from "react";
 import { PokeBallGlyph } from "../../components/pokeball-glyph.tsx";
 import { PokemonSprite } from "../../components/pokemon-sprite.tsx";
+import { Button } from "../../components/ui/button.tsx";
 import { cn } from "../../components/ui/cn.ts";
 import { Popover, PopoverContent, PopoverTrigger } from "../../components/ui/popover.tsx";
 import { normalizeLocalActiveSlots } from "../../lib/battle-slots.ts";
 import { projectLinkedParty } from "../../lib/linked-party.ts";
 import { resolveLiveGameId } from "../../lib/live-state-view.ts";
 import { getRegionMapSpec } from "../../lib/maps/registry.ts";
+import { projectSoulLinkRunWipe, type SoulLinkRunMismatchView } from "../../lib/soul-link-wipe.ts";
 import { BattleStrip } from "./battle-strip.tsx";
 import { LinkedPartyGrid } from "./linked-party-grid.tsx";
 import { RegionMapCard } from "./region-map-card.tsx";
@@ -29,6 +31,8 @@ export const LiveStatePanel = memo(function LiveStatePanel({
   liveState,
   tracker,
   room,
+  sessionRoom,
+  roomRunMismatch,
   activeRules,
   encounterHint,
   levelCap,
@@ -38,12 +42,19 @@ export const LiveStatePanel = memo(function LiveStatePanel({
   hideUnseenTrainerPokemon = true,
   spriteStyle = "gen5-animated",
   gameId = null,
+  busy = false,
+  canSwitchRun = true,
+  onVoteNextRun,
+  onRetryProvisioning,
+  onSwitchToActiveRoomRun,
 }: {
   readonly sessionState: LiveSessionStatus["state"];
   readonly hasMemoryProfile: boolean;
   readonly liveState: LiveGameState | null;
   readonly tracker?: AttemptTrackerView | null | undefined;
   readonly room?: SoulLinkRoomSnapshot | null | undefined;
+  readonly sessionRoom?: SoulLinkRoomSnapshot | null | undefined;
+  readonly roomRunMismatch?: SoulLinkRunMismatchView | null | undefined;
   readonly activeRules?: RunRules | null | undefined;
   readonly encounterHint?: LiveEncounterHint | null | undefined;
   readonly levelCap?: LiveLevelCapView | null | undefined;
@@ -55,6 +66,13 @@ export const LiveStatePanel = memo(function LiveStatePanel({
   readonly hideUnseenTrainerPokemon?: boolean | undefined;
   readonly spriteStyle?: SpriteStyle | undefined;
   readonly gameId?: GameId | null | undefined;
+  readonly busy?: boolean | undefined;
+  readonly canSwitchRun?: boolean | undefined;
+  readonly onVoteNextRun?:
+    | ((expectedActiveRunNumber: number, ready: boolean) => Promise<boolean>)
+    | undefined;
+  readonly onRetryProvisioning?: (() => Promise<boolean>) | undefined;
+  readonly onSwitchToActiveRoomRun?: (() => Promise<boolean>) | undefined;
 }) {
   const resolvedGameId = resolveLiveGameId(gameId, liveState?.profile ?? null);
   const [showMapContext, setShowMapContext] = useState(false);
@@ -89,26 +107,162 @@ export const LiveStatePanel = memo(function LiveStatePanel({
     ],
   );
 
+  const wipeBanner = useMemo(() => projectSoulLinkRunWipe(room, tracker), [room, tracker]);
+  const statusRoom = sessionRoom ?? room;
+  const isDisconnected = sessionState === "disconnected";
+
+  const roomBanners = (
+    <>
+      {statusRoom?.phase === "active" && statusRoom.localProvisioning && (
+        <div
+          role="status"
+          className="rounded-lg border border-info-border bg-info-surface px-3.5 py-2 text-xs text-info-fg"
+        >
+          Provisioning Run #{statusRoom.activeRunNumber}
+          {statusRoom.setup.preset ? " (generating fresh randomized seed)" : ""}. Switching emulator
+          once ready…
+        </div>
+      )}
+
+      {statusRoom?.phase === "active" && statusRoom.localProvisioningError && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-danger-border bg-danger-surface py-1.5 pr-1.5 pl-3.5 text-xs text-danger-fg">
+          <span className="min-w-0 break-words">
+            Provisioning Run #{statusRoom.activeRunNumber} failed:{" "}
+            {statusRoom.localProvisioningError}
+          </span>
+          {onRetryProvisioning && (
+            <Button
+              size="sm"
+              variant="destructive"
+              className="ml-auto"
+              disabled={busy}
+              onClick={() => void onRetryProvisioning()}
+            >
+              Retry
+            </Button>
+          )}
+        </div>
+      )}
+
+      {roomRunMismatch && !roomRunMismatch.isProvisioning && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warn-border bg-warn-surface py-1.5 pr-1.5 pl-3.5 text-[13px]"
+        >
+          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+            <AlertTriangle className="h-4 w-4 shrink-0 text-warn" />
+            <span className="font-semibold text-warn-fg">Not synced with Soul Link</span>
+            <span className="inline-flex min-w-0 items-center gap-2 text-xs text-fg-muted">
+              <span className="text-warn-fg/40" aria-hidden="true">
+                ·
+              </span>
+              <span className="break-words">
+                {roomRunMismatch.playingRunNumber !== null
+                  ? `Playing Run #${roomRunMismatch.playingRunNumber}. Live sync is only active on Run #${roomRunMismatch.roomRunNumber}.`
+                  : `This attempt is not bound to the room's active Run #${roomRunMismatch.roomRunNumber}.`}
+              </span>
+            </span>
+          </div>
+
+          {roomRunMismatch.targetAttemptId && onSwitchToActiveRoomRun && (
+            <Button
+              size="sm"
+              variant="warn"
+              className="ml-auto"
+              disabled={busy || !canSwitchRun}
+              title={
+                canSwitchRun
+                  ? `Save this run and launch Run #${roomRunMismatch.roomRunNumber}`
+                  : "Reconnect BizHawk or resolve checkpoint restore before saving and switching."
+              }
+              onClick={() => void onSwitchToActiveRoomRun()}
+            >
+              <Play className="h-3.5 w-3.5" />
+              <span>Switch to Run #{roomRunMismatch.roomRunNumber}</span>
+            </Button>
+          )}
+        </div>
+      )}
+
+      {wipeBanner && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-danger-border bg-danger-surface py-1.5 pr-1.5 pl-3.5 text-[13px]"
+        >
+          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+            <Skull className="h-4 w-4 shrink-0 text-danger" />
+            <span className="min-w-0 break-words font-semibold text-danger-fg">
+              {wipeBanner.headline}
+            </span>
+            {wipeBanner.detail && (
+              <span className="inline-flex min-w-0 items-center gap-2 text-xs text-fg-muted">
+                <span className="text-danger-fg/40" aria-hidden="true">
+                  ·
+                </span>
+                <span className="break-words">{wipeBanner.detail}</span>
+              </span>
+            )}
+          </div>
+
+          {onVoteNextRun && (
+            <div className="ml-auto flex shrink-0 items-center gap-2">
+              {wipeBanner.vote.isOffline && (
+                <span className="inline-flex items-center gap-1 text-xs text-warn-fg">
+                  <WifiOff className="h-3.5 w-3.5" />
+                  Offline
+                </span>
+              )}
+              <Button
+                size="sm"
+                variant={wipeBanner.vote.localVoted ? "warn" : "default"}
+                aria-pressed={wipeBanner.vote.localVoted}
+                disabled={busy || wipeBanner.vote.isOffline || wipeBanner.vote.localProvisioning}
+                title={
+                  wipeBanner.vote.localVoted
+                    ? "Click to cancel your Next Run vote"
+                    : `Vote to advance to Run #${wipeBanner.vote.runNumber + 1}`
+                }
+                onClick={() =>
+                  void onVoteNextRun(wipeBanner.vote.runNumber, !wipeBanner.vote.localVoted)
+                }
+              >
+                <RotateCw className="h-3.5 w-3.5" />
+                <span>
+                  Next Run ({wipeBanner.vote.votedCount}/{wipeBanner.vote.activeMemberCount})
+                </span>
+              </Button>
+            </div>
+          )}
+        </div>
+      )}
+    </>
+  );
+
   if (!hasMemoryProfile) {
     return (
-      <div className="p-5 text-[13px] text-fg-muted">
-        Live RAM decoding supports German Platinum (CPUD rev 0) and German FireRed (BPRD rev 0).
-        Session heartbeat and checkpoints remain active for this ROM.
+      <div className="mx-auto flex w-full max-w-6xl flex-col gap-3 p-3.5">
+        {roomBanners}
+        <div className="px-1.5 py-2 text-[13px] text-fg-muted">
+          Live RAM decoding supports German Platinum (CPUD rev 0) and German FireRed (BPRD rev 0).
+          Session heartbeat and checkpoints remain active for this ROM.
+        </div>
       </div>
     );
   }
 
   if (!liveState) {
     return (
-      <div className="p-5 text-[13px] text-fg-muted">
-        {sessionState === "connected"
-          ? "Waiting for live game telemetry from BizHawk…"
-          : "Connecting to BizHawk memory bridge…"}
+      <div className="mx-auto flex w-full max-w-6xl flex-col gap-3 p-3.5">
+        {roomBanners}
+        <div className="px-1.5 py-2 text-[13px] text-fg-muted">
+          {sessionState === "connected"
+            ? "Waiting for live game telemetry from BizHawk…"
+            : "Connecting to BizHawk memory bridge…"}
+        </div>
       </div>
     );
   }
 
-  const isDisconnected = sessionState === "disconnected";
   const hasRegionMap = getRegionMapSpec(resolvedGameId) !== null;
   const partnerMembers =
     room?.projected.members.filter((m) => !m.isLocal && m.leftAtMs === null) ?? [];
@@ -128,6 +282,8 @@ export const LiveStatePanel = memo(function LiveStatePanel({
         isDisconnected && "opacity-75",
       )}
     >
+      {roomBanners}
+
       {liveState.battle ? (
         <BattleStrip
           battle={liveState.battle}

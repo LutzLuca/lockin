@@ -88,6 +88,22 @@ interface CachedRoomHistory {
   readonly prepared: PreparedSoulLinkHistory;
 }
 
+export type RoomRunStateChangeEvent =
+  | {
+      readonly kind: "run_advanced";
+      readonly roomId: string;
+      readonly challengeId: string;
+      readonly runNumber: number;
+      readonly boundAttemptId: string | null;
+    }
+  | {
+      readonly kind: "binding_ready";
+      readonly roomId: string;
+      readonly challengeId: string;
+      readonly runNumber: number;
+      readonly boundAttemptId: string;
+    };
+
 interface ManagedRoomRuntime {
   readonly roomId: string;
   readonly connection: SoulLinkRoomConnection;
@@ -104,6 +120,8 @@ interface ManagedRoomRuntime {
   localMatchedRomPath: string | null;
   localProvisioning: boolean;
   localProvisioningError: string | null;
+  lastObservedActiveRunNumber: number;
+  lastObservedBoundKey: string | null;
   connectionState: SyncConnectionState;
   lastError: string | null;
   lastSnapshot: SoulLinkRoomSnapshot | null;
@@ -320,6 +338,7 @@ export class SoulLinkManager {
     readonly room: SyncRoomRecord;
     readonly runNumber: number;
   }) => Promise<{ readonly challengeId: string; readonly attemptId: string }>;
+  readonly #onRoomRunStateChanged?: ((event: RoomRunStateChangeEvent) => void) | undefined;
   readonly #readPresetFileForSetup: (presetPath: string) => Promise<RoomPresetPayload>;
 
   readonly #runtimes = new Map<string, ManagedRoomRuntime>();
@@ -343,6 +362,7 @@ export class SoulLinkManager {
       readonly room: SyncRoomRecord;
       readonly runNumber: number;
     }) => Promise<{ readonly challengeId: string; readonly attemptId: string }>;
+    readonly onRoomRunStateChanged?: (event: RoomRunStateChangeEvent) => void;
     readonly readPresetFileForSetup: (presetPath: string) => Promise<RoomPresetPayload>;
   }) {
     this.#runDb = params.runDb;
@@ -350,6 +370,7 @@ export class SoulLinkManager {
     this.#onPartnerStateChanged = params.onPartnerStateChanged;
     this.#getLocalLobbyEnvironment = params.getLocalLobbyEnvironment;
     this.#provisionRoomRun = params.provisionRoomRun;
+    this.#onRoomRunStateChanged = params.onRoomRunStateChanged;
     this.#readPresetFileForSetup = params.readPresetFileForSetup;
   }
 
@@ -886,6 +907,8 @@ export class SoulLinkManager {
       localMatchedRomPath: initialLobby.matchedRomPath,
       localProvisioning: false,
       localProvisioningError: null,
+      lastObservedActiveRunNumber: room.activeRunNumber,
+      lastObservedBoundKey: null,
       connectionState: "disconnected",
       lastError: null,
       lastSnapshot: null,
@@ -1512,6 +1535,43 @@ export class SoulLinkManager {
       ...(stats ? { stats } : {}),
     };
     runtime.lastSnapshot = snapshot;
+
+    const prevRunNumber = runtime.lastObservedActiveRunNumber;
+    if (room.phase === "active" && room.activeRunNumber > prevRunNumber) {
+      runtime.lastObservedActiveRunNumber = room.activeRunNumber;
+      if (prevRunNumber >= 1 && room.challengeId) {
+        this.#onRoomRunStateChanged?.({
+          kind: "run_advanced",
+          roomId: room.id,
+          challengeId: room.challengeId,
+          runNumber: room.activeRunNumber,
+          boundAttemptId: localBindingAttemptId,
+        });
+      }
+    } else if (room.phase !== "active") {
+      runtime.lastObservedActiveRunNumber = room.activeRunNumber;
+    }
+
+    const boundKey =
+      room.phase === "active" && localBindingAttemptId
+        ? `${room.activeRunNumber}:${localBindingAttemptId}`
+        : null;
+    if (
+      boundKey !== null &&
+      boundKey !== runtime.lastObservedBoundKey &&
+      room.challengeId &&
+      localBindingAttemptId
+    ) {
+      runtime.lastObservedBoundKey = boundKey;
+      this.#onRoomRunStateChanged?.({
+        kind: "binding_ready",
+        roomId: room.id,
+        challengeId: room.challengeId,
+        runNumber: room.activeRunNumber,
+        boundAttemptId: localBindingAttemptId,
+      });
+    }
+
     return snapshot;
   }
 }

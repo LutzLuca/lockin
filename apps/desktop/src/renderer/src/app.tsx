@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Sheet,
   SheetContent,
@@ -20,6 +20,7 @@ import { PokemonEditorDrawer } from "./features/tools/pokemon-editor-drawer.tsx"
 import { computeChallengeKilledTotals } from "./features/tracker/tracker-helpers.ts";
 import { TrackerPanel } from "./features/tracker/tracker-panel.tsx";
 import { useLockinApp } from "./hooks/use-lockin-app.ts";
+import { projectSoulLinkRunMismatch, projectSoulLinkRunWipe } from "./lib/soul-link-wipe.ts";
 
 export function App() {
   const {
@@ -48,6 +49,7 @@ export function App() {
     setEditingChallengeRulesId,
     activeRunning,
     activeSessionRoom,
+    activeRoomBoundToAttempt,
     activeLocalLinkedStatus,
     partyMismatchesByInstance,
     deadInstanceKeys,
@@ -96,6 +98,7 @@ export function App() {
     handleCreateAttempt,
     handleSetAttemptStatus,
     handleLaunchAttempt,
+    handleSwitchToActiveRoomRun,
     handleUpdateChallengeRules,
     handleCreateSyncRoom,
     handleJoinSyncRoom,
@@ -126,7 +129,9 @@ export function App() {
   }, [error, setError]);
 
   const sessionWarnMsg =
-    !activeRunning && session?.errorMessage && session.errorMessage !== dismissedSessionError
+    session?.errorMessage &&
+    session.errorMessage !== dismissedSessionError &&
+    session.state !== "disconnected"
       ? session.errorMessage
       : null;
 
@@ -164,8 +169,8 @@ export function App() {
       : null;
 
   const activeLocalLinkedDeathDetails = useMemo(
-    () => activeSessionRoom?.projected.members.find((m) => m.isLocal)?.linkedDeathDetails,
-    [activeSessionRoom],
+    () => activeRoomBoundToAttempt?.projected.members.find((m) => m.isLocal)?.linkedDeathDetails,
+    [activeRoomBoundToAttempt],
   );
 
   const unresolvedCount = activeTracker
@@ -180,6 +185,37 @@ export function App() {
       return eff === "linked_dead" || eff === "link_broken";
     }).length;
   }, [activeLocalLinkedStatus, activeTracker]);
+
+  const activeRoomWipe = useMemo(
+    () => projectSoulLinkRunWipe(activeRoomBoundToAttempt, activeTracker),
+    [activeRoomBoundToAttempt, activeTracker],
+  );
+  const activeRoomMismatch = useMemo(
+    () =>
+      projectSoulLinkRunMismatch({
+        room: activeSessionRoom,
+        playingAttemptId: activeRunning ? (session?.attemptId ?? null) : null,
+        playingRunNumber: activeAttempt?.attemptNumber ?? null,
+      }),
+    [activeAttempt?.attemptNumber, activeRunning, activeSessionRoom, session?.attemptId],
+  );
+
+  const activeSessionRoomId = activeSessionRoom?.roomId ?? null;
+  const handleLiveVoteNextRun = useCallback(
+    (expectedActiveRunNumber: number, ready: boolean) => {
+      if (!activeSessionRoomId) return Promise.resolve(false);
+      return handleVoteNextRun(activeSessionRoomId, expectedActiveRunNumber, ready);
+    },
+    [activeSessionRoomId, handleVoteNextRun],
+  );
+  const handleLiveRetryProvisioning = useCallback(() => {
+    if (!activeSessionRoomId) return Promise.resolve(false);
+    return handleRetryRoomProvisioning(activeSessionRoomId);
+  }, [activeSessionRoomId, handleRetryRoomProvisioning]);
+  const handleLiveSwitchToActiveRoomRun = useCallback(() => {
+    if (!activeSessionRoomId) return Promise.resolve(false);
+    return handleSwitchToActiveRoomRun(activeSessionRoomId);
+  }, [activeSessionRoomId, handleSwitchToActiveRoomRun]);
 
   const attentionItems = useMemo((): readonly AttentionItem[] => {
     const items: AttentionItem[] = [];
@@ -212,6 +248,30 @@ export function App() {
           "Changes stay local and will sync once connection resumes.",
       });
     }
+    if (activeRoomMismatch && !activeRoomMismatch.isProvisioning) {
+      const hasSwitchTarget = Boolean(activeRoomMismatch.targetAttemptId);
+      items.push({
+        id: `room-run-mismatch-${activeRoomMismatch.roomRunNumber}`,
+        severity: "warn",
+        title: "Not synced with Soul Link",
+        detail:
+          activeRoomMismatch.playingRunNumber !== null
+            ? `Playing Run #${activeRoomMismatch.playingRunNumber}. Live sync is only active on Run #${activeRoomMismatch.roomRunNumber}.`
+            : `This attempt is not bound to the room's active Run #${activeRoomMismatch.roomRunNumber}.`,
+        ...(hasSwitchTarget
+          ? {
+              actionLabel: `Switch to #${activeRoomMismatch.roomRunNumber}`,
+              actionDisabled: !canSaveCheckpoint,
+              actionTitle: canSaveCheckpoint
+                ? `Save this run and launch Run #${activeRoomMismatch.roomRunNumber}`
+                : "Reconnect BizHawk or resolve checkpoint restore before saving and switching.",
+              onAction: () => {
+                void handleLiveSwitchToActiveRoomRun();
+              },
+            }
+          : {}),
+      });
+    }
     if (unresolvedCount > 0) {
       items.push({
         id: "unresolved-mons",
@@ -225,8 +285,28 @@ export function App() {
         },
       });
     }
+    const localWipeWarning = (activeTracker?.warnings ?? []).find((w) => w.code === "party_wipe");
+    if (localWipeWarning) {
+      items.push({
+        id: "tracker-party_wipe",
+        severity: "warn",
+        title: "Party wipe",
+        detail: localWipeWarning.message,
+      });
+    }
+    for (const wipe of activeRoomWipe?.wipedMembers ?? []) {
+      if (wipe.isLocal) continue;
+      items.push({
+        id: `room-wipe-${wipe.memberId}`,
+        severity: "warn",
+        title: "Party wipe",
+        detail: wipe.latestAreaName
+          ? `${wipe.displayName}'s party wiped at ${wipe.latestAreaName}.`
+          : `${wipe.displayName}'s party wiped.`,
+      });
+    }
     const nonPartyTrackerWarnings = (activeTracker?.warnings ?? []).filter(
-      (w) => w.code !== "unclassified_pokemon",
+      (w) => w.code !== "unclassified_pokemon" && w.code !== "party_wipe",
     );
     for (const w of nonPartyTrackerWarnings.slice(0, 3)) {
       items.push({
@@ -238,9 +318,13 @@ export function App() {
     }
     return items;
   }, [
+    activeRoomMismatch,
+    activeRoomWipe,
     activeRunning,
     activeSessionRoom,
     activeTracker?.warnings,
+    canSaveCheckpoint,
+    handleLiveSwitchToActiveRoomRun,
     selectWorkspace,
     session,
     setLiveTab,
@@ -287,6 +371,7 @@ export function App() {
           levelCap={activeTracker?.levelCap}
           onSetLevelCapOverride={session?.attemptId ? handleSetLevelCapOverride : undefined}
           activeSessionRoom={activeSessionRoom}
+          roomRunMismatch={activeRoomMismatch}
           attentionItems={attentionItems}
           hasTrace={hasTrace}
           steadyRepelBusy={steadyRepelBusy}
@@ -302,11 +387,13 @@ export function App() {
           showE4Counter={showE4Counter}
           onSetE4ItemsUsed={session?.attemptId ? handleSetE4ItemsUsed : undefined}
           onOpenRules={
-            activeSessionRoom
+            activeRoomBoundToAttempt
               ? () => setLiveRoomRulesModalOpen(true)
-              : activeChallenge
-                ? () => setEditingChallengeRulesId(activeChallenge.id)
-                : null
+              : activeSessionRoom
+                ? null
+                : activeChallenge
+                  ? () => setEditingChallengeRulesId(activeChallenge.id)
+                  : null
           }
           onToggleSteadyRepel={() => {
             if (session) void handleSetSteadyRepel(!session.steadyRepel.enabled);
@@ -339,7 +426,9 @@ export function App() {
                   hasMemoryProfile={Boolean(session.memoryProfile)}
                   liveState={liveState}
                   tracker={activeTracker}
-                  room={activeSessionRoom}
+                  room={activeRoomBoundToAttempt}
+                  sessionRoom={activeSessionRoom}
+                  roomRunMismatch={activeRoomMismatch}
                   activeRules={activeTracker?.activeRules}
                   encounterHint={activeTracker?.liveEncounterHint}
                   levelCap={activeTracker?.levelCap}
@@ -349,6 +438,13 @@ export function App() {
                   hideUnseenTrainerPokemon={settings.hideUnseenTrainerPokemon}
                   spriteStyle={settings.spriteStyle}
                   gameId={activeChallenge?.gameId ?? null}
+                  busy={Boolean(busy)}
+                  canSwitchRun={canSaveCheckpoint}
+                  onVoteNextRun={activeRoomBoundToAttempt ? handleLiveVoteNextRun : undefined}
+                  onRetryProvisioning={activeSessionRoom ? handleLiveRetryProvisioning : undefined}
+                  onSwitchToActiveRoomRun={
+                    activeRoomMismatch ? handleLiveSwitchToActiveRoomRun : undefined
+                  }
                 />
               )}
 

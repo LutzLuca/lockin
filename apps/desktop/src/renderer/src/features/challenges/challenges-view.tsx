@@ -366,14 +366,50 @@ export function ChallengesView({
                     const attKilled = att.summary
                       ? att.summary.directDeaths + att.summary.linkedLosses
                       : 0;
+                    const activeRoom = room?.phase === "active" ? room : null;
+                    const activeRoomBoundAttemptId =
+                      activeRoom?.projected.members.find((m) => m.isLocal)?.boundAttemptId ?? null;
+                    const isActiveRoomRun = Boolean(
+                      activeRoom &&
+                      activeRoomBoundAttemptId !== null &&
+                      att.id === activeRoomBoundAttemptId,
+                    );
+                    const isAwaitingBinding = Boolean(
+                      activeRoom &&
+                      activeRoomBoundAttemptId === null &&
+                      att.attemptNumber === activeRoom.activeRunNumber,
+                    );
+                    const isArchivedRoomRun = Boolean(
+                      activeRoom && !isActiveRoomRun && !isAwaitingBinding,
+                    );
 
                     return (
-                      <div key={att.id} className="rounded-md bg-bg/70 px-3 py-2 text-[13px]">
+                      <div
+                        key={att.id}
+                        className={cn(
+                          "rounded-md bg-bg/70 px-3 py-2 text-[13px]",
+                          isActiveRoomRun && "ring-1 ring-border-strong",
+                        )}
+                      >
                         <div className="flex flex-wrap items-center justify-between gap-3">
-                          <div className="flex flex-wrap items-center gap-3">
+                          <div className="flex flex-wrap items-center gap-2.5">
                             <span className="font-mono font-semibold text-fg tabular-nums">
                               Run #{att.attemptNumber}
                             </span>
+
+                            {isActiveRoomRun && (
+                              <span className="rounded border border-ok-border bg-ok-surface px-1.5 py-0.5 text-[11px] font-medium text-ok-fg">
+                                Active room run
+                              </span>
+                            )}
+                            {isAwaitingBinding && (
+                              <span className="rounded border border-info-border bg-info-surface px-1.5 py-0.5 text-[11px] font-medium text-info-fg">
+                                Awaiting sync
+                              </span>
+                            )}
+                            {isArchivedRoomRun && (
+                              <span className="text-xs text-fg-subtle">Past run · Not synced</span>
+                            )}
 
                             {att.summary && (
                               <div className="flex items-center gap-2.5 text-xs text-fg-muted">
@@ -447,8 +483,23 @@ export function ChallengesView({
                             </Button>
                             <Button
                               size="sm"
-                              variant={isThisRunning ? "secondary" : "default"}
-                              disabled={busy || activeRunning || !canLaunchBizhawk}
+                              variant={
+                                isThisRunning || isAwaitingBinding
+                                  ? "secondary"
+                                  : isArchivedRoomRun
+                                    ? "ghost"
+                                    : "default"
+                              }
+                              title={
+                                isAwaitingBinding
+                                  ? "Waiting for this run to finish binding with the Soul Link room."
+                                  : isArchivedRoomRun && activeRoom
+                                    ? `Past run. Live Soul Link sync is only active on Run #${activeRoom.activeRunNumber}.`
+                                    : undefined
+                              }
+                              disabled={
+                                busy || activeRunning || !canLaunchBizhawk || isAwaitingBinding
+                              }
                               onClick={() => void onLaunchAttempt(att.id)}
                             >
                               <Play className="h-3.5 w-3.5" />

@@ -2571,6 +2571,23 @@ function createPreviewApi(scenario: PreviewScenario): LockinDesktopApi {
       if (!found) throw new Error("Room not found");
       return found;
     },
+    switchToActiveRoomRun: async (roomId) => {
+      const found = syncRooms.find((r) => r.roomId === roomId);
+      const targetAttemptId = found?.projected.members.find((m) => m.isLocal)?.boundAttemptId;
+      if (!found || !targetAttemptId) {
+        throw new Error("Active Soul Link run is not ready to launch.");
+      }
+      sessionStatus = {
+        ...sessionStatus,
+        state: "connected",
+        challengeId: found.challengeId ?? sessionStatus.challengeId,
+        attemptId: targetAttemptId,
+      };
+      activeTracker = buildTrackerView(targetAttemptId, party);
+      emitSession();
+      emitTracker();
+      return sessionStatus;
+    },
     updateSyncRules: async (input) => {
       let updated: SoulLinkRoomSnapshot | undefined;
       syncRooms = syncRooms.map((room) => {

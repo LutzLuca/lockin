@@ -144,6 +144,8 @@ const api: LockinDesktopApi = {
   voteNextRun: (input: VoteNextRunInput) => ipcRenderer.invoke("lockin:voteNextRun", input),
   retryRoomProvisioning: (roomId: string) =>
     ipcRenderer.invoke("lockin:retryRoomProvisioning", { roomId }),
+  switchToActiveRoomRun: (roomId: string) =>
+    ipcRenderer.invoke("lockin:switchToActiveRoomRun", { roomId }),
   updateSyncRules: (input: UpdateSyncRulesInput) =>
     ipcRenderer.invoke("lockin:updateSyncRules", input),
   applySoulLinkOverride: (input: ApplySoulLinkOverrideInput) =>

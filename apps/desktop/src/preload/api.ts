@@ -110,6 +110,7 @@ export interface LockinDesktopApi {
   readonly kickSyncMember: (input: KickSyncMemberInput) => Promise<SoulLinkRoomSnapshot>;
   readonly voteNextRun: (input: VoteNextRunInput) => Promise<SoulLinkRoomSnapshot>;
   readonly retryRoomProvisioning: (roomId: string) => Promise<SoulLinkRoomSnapshot>;
+  readonly switchToActiveRoomRun: (roomId: string) => Promise<LiveSessionStatus>;
   readonly updateSyncRules: (input: UpdateSyncRulesInput) => Promise<SoulLinkRoomSnapshot>;
   readonly applySoulLinkOverride: (
     input: ApplySoulLinkOverrideInput,
