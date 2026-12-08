@@ -11,6 +11,7 @@ import {
   resolveAttemptTimelineAtSeq,
   resolveEffectiveAttemptEvents,
   resolveLiveLevelCapView,
+  validateRandomizerSettings,
   type ApplyBagEditsInput,
   type ApplySoulLinkOverrideInput,
   type AttemptCheckpointRecord,
@@ -1335,6 +1336,10 @@ export class LockinService {
     if (!trimmedName) {
       throw new Error("Profile name is required.");
     }
+    const validationErrors = validateRandomizerSettings(input.settings, null);
+    if (validationErrors.length > 0) {
+      throw new Error(validationErrors[0] ?? "Invalid randomizer settings.");
+    }
     const now = Date.now();
     const existingList = await this.listRandomizerPresets();
     const existing = input.id ? existingList.find((p) => p.id === input.id) : undefined;
@@ -1964,6 +1969,18 @@ export class LockinService {
         if (!settings.randomizerJarPath) {
           throw new Error("Cannot randomize attempt: PokeRandoZX.jar path is not configured.");
         }
+        let saveLog = true;
+        try {
+          const presetPayload = await this.#readPresetFileForSetup(params.presetPath);
+          const decoded = decodeRnqsBytes(
+            new Uint8Array(Buffer.from(presetPayload.bytesBase64, "base64")),
+          );
+          if (decoded.settings.raceMode) {
+            saveLog = false;
+          }
+        } catch {
+          // Legacy pre-v4.0 .rnqs files that PokeRandoZX upgrades internally still save logs by default.
+        }
         const result = await this.#runtime.runPromise(
           runRandomizer({
             javaPath: settings.javaPath,
@@ -1971,6 +1988,7 @@ export class LockinService {
             inputRomPath: params.baseRomPath,
             outputRomPath: attemptRomPath,
             presetPath: params.presetPath,
+            saveLog,
           }),
         );
         seed = result.seed;
@@ -2004,23 +2022,63 @@ export class LockinService {
     if (!trimmedName) {
       throw new Error("Challenge name is required.");
     }
+    if (
+      input.presetPath !== null &&
+      input.randomizerSettings !== undefined &&
+      input.randomizerSettings !== null
+    ) {
+      throw new Error(
+        "Provide either a .rnqs preset file or structured randomizer settings, not both.",
+      );
+    }
+    if (input.randomizeFirstAttempt && (input.randomizerSettings || input.presetPath !== null)) {
+      const settings = await this.getSettings();
+      if (!settings.randomizerJarPath) {
+        throw new Error("Cannot randomize attempt: PokeRandoZX.jar path is not configured.");
+      }
+    }
     const rom = await this.inspectRom(input.romPath);
+    if (input.randomizerSettings) {
+      const validationErrors = validateRandomizerSettings(input.randomizerSettings, rom.gameId);
+      if (validationErrors.length > 0) {
+        throw new Error(validationErrors[0] ?? "Randomizer settings are invalid for this ROM.");
+      }
+    }
+
+    let managedPresetBytes: Uint8Array | null = null;
+    if (input.randomizerSettings) {
+      managedPresetBytes = encodeRnqsBytes(input.randomizerSettings);
+    } else if (input.presetPath !== null) {
+      const payload = await this.#readPresetFileForSetup(input.presetPath);
+      const rawBytes = new Uint8Array(Buffer.from(payload.bytesBase64, "base64"));
+      let decodedSettings = null;
+      try {
+        decodedSettings = decodeRnqsBytes(rawBytes).settings;
+      } catch {
+        // Allow older pre-v4.0 .rnqs files through verbatim so PokeRandoZX can upgrade them itself.
+      }
+      if (decodedSettings) {
+        const validationErrors = validateRandomizerSettings(decodedSettings, rom.gameId);
+        if (validationErrors.length > 0) {
+          throw new Error(validationErrors[0] ?? "Randomizer preset is invalid for this ROM.");
+        }
+      }
+      managedPresetBytes = rawBytes;
+    }
+
     const now = Date.now();
     const challengeId = randomUUID();
     const attemptId = randomUUID();
-
-    let resolvedPresetPath = input.presetPath;
-    let generatedChallengeDir: string | null = null;
-    if (!resolvedPresetPath && input.randomizerSettings) {
-      const challengeDir = join(this.#dataDir, "challenges", challengeId);
-      await mkdir(challengeDir, { recursive: true });
-      const presetFilePath = join(challengeDir, "preset.rnqs");
-      await writeFile(presetFilePath, encodeRnqsBytes(input.randomizerSettings));
-      resolvedPresetPath = presetFilePath;
-      generatedChallengeDir = challengeDir;
-    }
+    const challengeDir = join(this.#dataDir, "challenges", challengeId);
 
     try {
+      let resolvedPresetPath: string | null = null;
+      if (managedPresetBytes) {
+        await mkdir(challengeDir, { recursive: true });
+        resolvedPresetPath = join(challengeDir, "preset.rnqs");
+        await writeFile(resolvedPresetPath, managedPresetBytes);
+      }
+
       const prepared = await this.#prepareAttemptFiles({
         challengeId,
         attemptId,
@@ -2030,53 +2088,44 @@ export class LockinService {
         randomize: input.randomizeFirstAttempt,
       });
 
-      try {
-        return await this.#runDb((db) =>
-          db.createChallengeWithFirstAttempt(
-            {
-              id: challengeId,
-              name: trimmedName,
-              mode: input.mode,
-              gameId: rom.gameId,
-              gameCode: rom.gameCode,
-              system: rom.system,
-              language: rom.language,
-              baseRomPath: input.romPath,
-              baseRomSha256: rom.sha256,
-              presetPath: resolvedPresetPath,
-              rules: input.rules,
-              createdAtMs: now,
-              updatedAtMs: now,
-            },
-            {
-              id: attemptId,
-              challengeId,
-              ...(options?.firstAttemptNumber !== undefined
-                ? { attemptNumber: options.firstAttemptNumber }
-                : {}),
-              status: "active",
-              attemptDir: prepared.attemptDir,
-              romPath: prepared.romPath,
-              romSha256: prepared.romSha256,
-              randomized: prepared.randomized,
-              randomizerSeed: prepared.randomizerSeed,
-              initialRules: input.rules,
-              createdAtMs: now,
-              updatedAtMs: now,
-            },
-            options?.linkSyncRoomId ? { linkSyncRoomId: options.linkSyncRoomId } : undefined,
-          ),
-        );
-      } catch (err) {
-        if (!generatedChallengeDir) {
-          await rm(prepared.attemptDir, { recursive: true, force: true }).catch(() => undefined);
-        }
-        throw err;
-      }
+      return await this.#runDb((db) =>
+        db.createChallengeWithFirstAttempt(
+          {
+            id: challengeId,
+            name: trimmedName,
+            mode: input.mode,
+            gameId: rom.gameId,
+            gameCode: rom.gameCode,
+            system: rom.system,
+            language: rom.language,
+            baseRomPath: input.romPath,
+            baseRomSha256: rom.sha256,
+            presetPath: resolvedPresetPath,
+            rules: input.rules,
+            createdAtMs: now,
+            updatedAtMs: now,
+          },
+          {
+            id: attemptId,
+            challengeId,
+            ...(options?.firstAttemptNumber !== undefined
+              ? { attemptNumber: options.firstAttemptNumber }
+              : {}),
+            status: "active",
+            attemptDir: prepared.attemptDir,
+            romPath: prepared.romPath,
+            romSha256: prepared.romSha256,
+            randomized: prepared.randomized,
+            randomizerSeed: prepared.randomizerSeed,
+            initialRules: input.rules,
+            createdAtMs: now,
+            updatedAtMs: now,
+          },
+          options?.linkSyncRoomId ? { linkSyncRoomId: options.linkSyncRoomId } : undefined,
+        ),
+      );
     } catch (err) {
-      if (generatedChallengeDir) {
-        await rm(generatedChallengeDir, { recursive: true, force: true }).catch(() => undefined);
-      }
+      await rm(challengeDir, { recursive: true, force: true }).catch(() => undefined);
       throw err;
     }
   }

@@ -2,9 +2,11 @@ import { createHash, randomUUID } from "node:crypto";
 import {
   DEFAULT_RUN_RULES,
   MAX_PRESET_DECODED_BYTES,
+  decodeRnqsFromBase64,
   encodeRnqsBytes,
   formatCanonicalAreaKey,
   normalizeRoomCode,
+  validateRandomizerSettings,
   type ApplySoulLinkOverrideInput,
   type AreaChoice,
   type AttemptEventRecord,
@@ -814,10 +816,20 @@ export class SoulLinkManager {
             ? input.preferredRomSha256
             : room.setup.preferredRomSha256;
 
+      if (input.presetPath !== undefined && input.randomizerSettings !== undefined) {
+        throw new Error(
+          "Provide either a .rnqs preset file or structured randomizer settings, not both.",
+        );
+      }
+
       let preset: RoomPresetPayload | null = room.setup.preset;
       if (input.randomizerSettings === null) {
         preset = null;
       } else if (input.randomizerSettings !== undefined) {
+        const validationErrors = validateRandomizerSettings(input.randomizerSettings, gameId);
+        if (validationErrors.length > 0) {
+          throw new Error(validationErrors[0] ?? "Randomizer settings are invalid for this room.");
+        }
         const bytes = encodeRnqsBytes(input.randomizerSettings);
         const sha256 = createHash("sha256").update(bytes).digest("hex");
         const rawName = (input.randomizerPresetName ?? "lockin-randomizer").trim();
@@ -850,6 +862,23 @@ export class SoulLinkManager {
 
   promoteRoom(input: PromoteSyncRoomInput): Promise<SoulLinkRoomSnapshot> {
     return this.#mutateRoom(input.roomId, async (rt, room) => {
+      if (room.setup.preset && room.setup.gameId) {
+        let decodedSettings = null;
+        try {
+          decodedSettings = decodeRnqsFromBase64(room.setup.preset.bytesBase64).settings;
+        } catch {
+          // Allow legacy pre-v4.0 .rnqs files through verbatim.
+        }
+        if (decodedSettings) {
+          const validationErrors = validateRandomizerSettings(decodedSettings, room.setup.gameId);
+          if (validationErrors.length > 0) {
+            throw new Error(
+              validationErrors[0] ??
+                "Attached randomizer preset is incompatible with the selected game.",
+            );
+          }
+        }
+      }
       await this.#refreshLobbyEnvironmentCache(true);
       const check = evaluateLocalLobbyState(room, this.#lobbyEnv);
       if (check.lobbyState?.readiness !== "ready") {

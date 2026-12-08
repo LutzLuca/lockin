@@ -231,9 +231,22 @@ function registerIpcHandlers(): void {
     getService().removeRomFromLibrary(decodeNonEmptyString(rawId)),
   );
   handleIpc("lockin:listChallenges", () => getService().listChallenges());
-  handleIpc("lockin:createChallenge", (_event, rawInput: unknown) =>
-    getService().createChallenge(decodeCreateChallenge(rawInput)),
-  );
+  handleIpc("lockin:createChallenge", (_event, rawInput: unknown) => {
+    const input = decodeCreateChallenge(rawInput);
+    if (
+      input.presetPath !== null &&
+      input.randomizerSettings !== undefined &&
+      input.randomizerSettings !== null
+    ) {
+      throw new Error(
+        "Provide either a .rnqs preset file or structured randomizer settings, not both.",
+      );
+    }
+    if (input.presetPath !== null && !approvedPresetPaths.has(resolve(input.presetPath))) {
+      throw new Error("Preset file must be selected via the native file picker.");
+    }
+    return getService().createChallenge(input);
+  });
   handleIpc("lockin:deleteChallenge", (_event, rawInput: unknown) =>
     getService().deleteChallenge(decodeDeleteChallenge(rawInput).challengeId),
   );
@@ -340,6 +353,11 @@ function registerIpcHandlers(): void {
   });
   handleIpc("lockin:updateRoomSetup", (_event, rawInput: unknown) => {
     const input = decodeUpdateRoomSetup(rawInput);
+    if (input.presetPath !== undefined && input.randomizerSettings !== undefined) {
+      throw new Error(
+        "Provide either a .rnqs preset file or structured randomizer settings, not both.",
+      );
+    }
     if (
       typeof input.presetPath === "string" &&
       !approvedPresetPaths.has(resolve(input.presetPath))

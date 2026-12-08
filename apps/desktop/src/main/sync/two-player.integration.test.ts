@@ -1,11 +1,15 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
+  DEFAULT_RANDOMIZER_SETTINGS,
   DEFAULT_RUN_RULES,
+  decodeRnqsFromBase64,
   type LiveSessionStatus,
+  type RandomizerSettings,
   type SoulLinkRoomSnapshot,
 } from "@lockin/domain";
 import { describe, expect, it } from "vitest";
@@ -1219,6 +1223,123 @@ describe("Two-player desktop LockinService Protocol v2 sync integration", () => 
       await bobSwitchPromise;
       await waitForSessionAttempt(bob, bobRun5Id);
       expect(bobRec.sessions.at(-1)?.attemptId).toBe(bobRun5Id);
+    } finally {
+      await Promise.all([alice.dispose(), bob.dispose()]);
+      await worker.stop();
+      await rm(rootDir, { recursive: true, force: true }).catch(() => undefined);
+    }
+  }, 45_000);
+
+  it("syncs structured randomizerSettings with verified SHA-256, rejects stale revisions, and clears cleanly", async () => {
+    const rootDir = await mkdtemp(join(tmpdir(), "lockin-2p-rando-"));
+    const worker = await startLocalSyncWorker(join(rootDir, "worker-persist"));
+    const aliceDir = join(rootDir, "alice");
+    const bobDir = join(rootDir, "bob");
+    const alice = new LockinService(aliceDir);
+    const bob = new LockinService(bobDir);
+
+    try {
+      await Promise.all([alice.init(), bob.init()]);
+      const bizhawkStub = join(rootDir, "EmuHawk.exe");
+      const jarStub = join(rootDir, "PokeRandoZX.jar");
+      await writeFile(bizhawkStub, "stub");
+      await writeFile(jarStub, "stub");
+
+      const applyTools = async (svc: LockinService) => {
+        const cur = await svc.getSettings();
+        await svc.saveSettings({
+          ...cur,
+          bizhawkPath: bizhawkStub,
+          randomizerJarPath: jarStub,
+          syncServerUrl: worker.baseUrl,
+        });
+      };
+      await Promise.all([applyTools(alice), applyTools(bob)]);
+
+      const platRomBytes = makeFakePlatinumRom();
+      const aliceRomPath = join(rootDir, "alice-plat.nds");
+      const bobRomPath = join(rootDir, "bob-plat.nds");
+      await writeFile(aliceRomPath, platRomBytes);
+      await writeFile(bobRomPath, platRomBytes);
+      const [aliceRom] = await Promise.all([
+        alice.addRomToLibrary(aliceRomPath),
+        bob.addRomToLibrary(bobRomPath),
+      ]);
+
+      const aliceRoom = await alice.createSyncRoom({
+        roomName: "Rando Lobby",
+        displayName: "Alice",
+        serverUrl: worker.baseUrl,
+      });
+      const bobRoom = await bob.joinSyncRoom({
+        roomCode: aliceRoom.roomCode,
+        displayName: "Bob",
+        serverUrl: worker.baseUrl,
+      });
+      await waitForRoomCondition(
+        bob,
+        bobRoom.roomId,
+        (s) => s.connectionState === "connected" && s.projected.members.length === 2,
+      );
+
+      // Select game (rev 0 -> 1).
+      await alice.updateRoomSetup({
+        roomId: aliceRoom.roomId,
+        expectedSetupRevision: 0,
+        gameId: aliceRom.gameId,
+        gameLabel: "Pokémon Platinum (DE)",
+        preferredRomSha256: aliceRom.sha256,
+      });
+
+      const structured: RandomizerSettings = {
+        ...DEFAULT_RANDOMIZER_SETTINGS,
+        wildPokemonMod: "area_mapping",
+        wildPokemonRestrictionMod: "similar_strength",
+        trainersMod: "type_themed_elite4_gyms",
+        trainersLevelModified: true,
+        trainersLevelModifier: 15,
+      };
+
+      // Apply structured randomizerSettings (rev 1 -> 2).
+      await alice.updateRoomSetup({
+        roomId: aliceRoom.roomId,
+        expectedSetupRevision: 1,
+        randomizerSettings: structured,
+        randomizerPresetName: "Platinum Hardcore!!",
+      });
+
+      const bobWithPreset = await waitForRoomCondition(
+        bob,
+        bobRoom.roomId,
+        (s) => s.setup.setupRevision === 2 && s.setup.preset !== null,
+      );
+      const receivedPreset = bobWithPreset.setup.preset;
+      expect(receivedPreset?.fileName).toBe("Platinum-Hardcore.rnqs");
+      const rawBytes = Buffer.from(receivedPreset?.bytesBase64 ?? "", "base64");
+      expect(createHash("sha256").update(rawBytes).digest("hex")).toBe(receivedPreset?.sha256);
+      expect(decodeRnqsFromBase64(receivedPreset?.bytesBase64 ?? "").settings).toEqual(structured);
+
+      // Stale expectedSetupRevision is rejected by the Durable Object.
+      await expect(
+        alice.updateRoomSetup({
+          roomId: aliceRoom.roomId,
+          expectedSetupRevision: 1,
+          randomizerSettings: null,
+        }),
+      ).rejects.toThrow();
+
+      // Clear preset with current revision (rev 2 -> 3).
+      await alice.updateRoomSetup({
+        roomId: aliceRoom.roomId,
+        expectedSetupRevision: 2,
+        randomizerSettings: null,
+      });
+
+      await waitForRoomCondition(
+        bob,
+        bobRoom.roomId,
+        (s) => s.setup.setupRevision === 3 && s.setup.preset === null,
+      );
     } finally {
       await Promise.all([alice.dispose(), bob.dispose()]);
       await worker.stop();

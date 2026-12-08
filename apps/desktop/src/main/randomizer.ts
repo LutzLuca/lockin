@@ -15,6 +15,7 @@ export interface RandomizeSpec {
   readonly inputRomPath: string;
   readonly outputRomPath: string;
   readonly presetPath: string;
+  readonly saveLog?: boolean;
   readonly timeoutMs?: number;
 }
 
@@ -98,7 +99,7 @@ export function runRandomizer(
         spec.inputRomPath,
         "-o",
         stagingRomPath,
-        "-l",
+        ...(spec.saveLog !== false ? ["-l"] : []),
       ];
 
       const { code, output } = await runCommand(spec.javaPath, args, spec.timeoutMs ?? 90_000);
