@@ -1,8 +1,8 @@
 import sinnohImg from "../../assets/maps/sinnoh.png";
 import type { MapAreaNode, MapViewBox, RegionMapSpec } from "./types.ts";
 
-// Crops out the 20px left/right DS borders and 22px bottom bar while preserving exact 256x192 cell coordinates.
-const SINNOH_VIEW_BOX: MapViewBox = { x: 20, y: 0, width: 216, height: 170 };
+// Crops out the 20px left/right DS borders and 24px bottom bar (including its 2px top border) while preserving exact 256x192 cell coordinates.
+const SINNOH_VIEW_BOX: MapViewBox = { x: 20, y: 0, width: 216, height: 168 };
 
 function computeAnchor(
   kind: MapAreaNode["kind"],

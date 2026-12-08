@@ -10,8 +10,11 @@ and tilemaps composed from the pinned `pret` matching decompilation projects:
   `src/data/region_map/region_map_layout_*.h`, `region_map_sections.json`.
 - [pokeplatinum `1dc13dce`](https://github.com/pret/pokeplatinum/tree/1dc13dcea40c04ab53f1f607de46023dc409ef20):
   `res/graphics/town_map/top_screen_map_tiles.png`, `top_screen_map.pal`,
-  `top_screen_region_bg_tilemap.NSCR`, `top_screen_region_map_tilemap.NSCR`;
-  `res/field/matrices/map_matrix_000.json`, `res/town_map/town_map_data.json`.
+  `top_screen_region_bg_tilemap.NSCR`, `top_screen_region_map_tilemap.NSCR`,
+  `fly_destination_blocks.png`; `src/applications/town_map/graphics.c` (BG2/BG3
+  hardware alpha blend `28, 4`) and `fly_locations.c` (`sFlyLocations` city/town
+  block layer); `res/field/matrices/map_matrix_000.json`,
+  `res/town_map/town_map_data.json`.
 
 Pokémon artwork belongs to its respective rights holders (Nintendo, Creatures,
 GAME FREAK); the `pret` projects do not grant ownership of that artwork. These

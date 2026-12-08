@@ -331,7 +331,7 @@ function buildLiveGameState(
       },
       location: {
         mapHeaderId: 358,
-        locationId: 51,
+        locationId: 20,
         name: "Route 205",
         settled: true,
       },
@@ -426,7 +426,7 @@ function buildLiveGameState(
       },
       location: {
         mapHeaderId: 360,
-        locationId: 53,
+        locationId: 22,
         name: "Route 207",
         settled: true,
       },
@@ -445,7 +445,7 @@ function buildLiveGameState(
         outcome: "in_progress",
         rawOutcomeCode: 0,
         mapHeaderId: 360,
-        locationId: 53,
+        locationId: 22,
         locationName: "Route 207",
         caughtBattlerIdx: -1,
         activeSlots: [0, 0, 1, 1],
@@ -497,7 +497,7 @@ function buildLiveGameState(
       },
       location: {
         mapHeaderId: 359,
-        locationId: 52,
+        locationId: 21,
         name: "Route 206",
         settled: true,
       },
@@ -516,7 +516,7 @@ function buildLiveGameState(
         outcome: "in_progress",
         rawOutcomeCode: 0,
         mapHeaderId: 359,
-        locationId: 52,
+        locationId: 21,
         locationName: "Route 206",
         caughtBattlerIdx: -1,
         activeSlots: [0, 0, 6, 6],
@@ -597,7 +597,7 @@ function buildLiveGameState(
     },
     location: {
       mapHeaderId: 134,
-      locationId: 10,
+      locationId: 9,
       name: "Eterna City Gym",
       settled: true,
     },
@@ -616,7 +616,7 @@ function buildLiveGameState(
       outcome: "in_progress",
       rawOutcomeCode: 0,
       mapHeaderId: 134,
-      locationId: 10,
+      locationId: 9,
       locationName: "Eterna City Gym",
       caughtBattlerIdx: -1,
       activeSlots: [0, 1, 6, 6],
@@ -643,7 +643,7 @@ function buildTrackedPokemon(party: readonly DecodedPartyPokemon[]): readonly Tr
     315: 406,
     436: 436,
   };
-  const areaKeys = ["loc:47", "loc:48", "loc:49", "loc:51", "loc:60", "loc:65"] as const;
+  const areaKeys = ["loc:16", "loc:17", "loc:18", "loc:20", "loc:48", "loc:65"] as const;
 
   const partyViews: TrackedPokemonView[] = party.map((mon, idx) => {
     const areaKey = areaKeys[idx] ?? `loc:${mon.metLocationId}`;
@@ -713,9 +713,9 @@ function buildTrackedPokemon(party: readonly DecodedPartyPokemon[]): readonly Tr
     isShiny: false,
     isEgg: false,
     originKind: "wild_capture",
-    areaKey: "loc:50",
+    areaKey: "loc:19",
     areaName: "Route 204",
-    metLocationId: 50,
+    metLocationId: 19,
     metLocationName: "Route 204",
     eggLocationId: 0,
     eggLocationName: null,
@@ -724,8 +724,8 @@ function buildTrackedPokemon(party: readonly DecodedPartyPokemon[]): readonly Tr
     status: "dead",
     unresolved: false,
     assignedSlot: {
-      slotKey: "loc:50:wild:0",
-      areaKey: "loc:50",
+      slotKey: "loc:19:wild:0",
+      areaKey: "loc:19",
       areaName: "Route 204",
       slotKind: "wild",
       isAlternative: false,
@@ -734,7 +734,7 @@ function buildTrackedPokemon(party: readonly DecodedPartyPokemon[]): readonly Tr
       eventId: "evt-death-1",
       atMs: NOW - 1_200_000,
       level: 16,
-      areaKey: "loc:53",
+      areaKey: "loc:47",
       areaName: "Valley Windworks",
       inBattle: true,
       battleKind: "trainer",
@@ -774,12 +774,12 @@ function buildTrackerView(
 
   const lead = party[0];
   const currentAreaKey = isOverworld
-    ? "loc:51"
+    ? "loc:20"
     : isDouble
-      ? "loc:53"
+      ? "loc:22"
       : isWarnings
-        ? "loc:52"
-        : "loc:10";
+        ? "loc:21"
+        : "loc:9";
   const currentAreaName = isOverworld
     ? "Route 205"
     : isDouble
@@ -809,8 +809,8 @@ function buildTrackerView(
       : pokemon,
     areaSlots: [
       {
-        slotKey: "loc:47:wild:0",
-        areaKey: "loc:47",
+        slotKey: "loc:16:wild:0",
+        areaKey: "loc:16",
         areaName: "Route 201",
         encounterKind: "wild",
         status: "caught",
@@ -825,8 +825,8 @@ function buildTrackerView(
         updatedAtMs: NOW - 5_400_000,
       },
       {
-        slotKey: "loc:48:wild:0",
-        areaKey: "loc:48",
+        slotKey: "loc:17:wild:0",
+        areaKey: "loc:17",
         areaName: "Route 202",
         encounterKind: "wild",
         status: "caught",
@@ -841,8 +841,8 @@ function buildTrackerView(
         updatedAtMs: NOW - 4_800_000,
       },
       {
-        slotKey: "loc:49:wild:0",
-        areaKey: "loc:49",
+        slotKey: "loc:18:wild:0",
+        areaKey: "loc:18",
         areaName: "Route 203",
         encounterKind: "wild",
         status: "caught",
@@ -857,8 +857,8 @@ function buildTrackerView(
         updatedAtMs: NOW - 4_200_000,
       },
       {
-        slotKey: "loc:51:wild:0",
-        areaKey: "loc:51",
+        slotKey: "loc:20:wild:0",
+        areaKey: "loc:20",
         areaName: "Route 205",
         encounterKind: "wild",
         status: isOverworld ? "open" : "caught",
@@ -873,8 +873,8 @@ function buildTrackerView(
         updatedAtMs: NOW - 3_600_000,
       },
       {
-        slotKey: "loc:52:wild:0",
-        areaKey: "loc:52",
+        slotKey: "loc:21:wild:0",
+        areaKey: "loc:21",
         areaName: "Route 206",
         encounterKind: "wild",
         status: isWarnings ? "open" : "failed",
@@ -901,13 +901,13 @@ function buildTrackerView(
       },
     ],
     availableAreas: [
-      { areaKey: "loc:47", areaName: "Route 201" },
-      { areaKey: "loc:48", areaName: "Route 202" },
-      { areaKey: "loc:49", areaName: "Route 203" },
-      { areaKey: "loc:50", areaName: "Route 204" },
-      { areaKey: "loc:51", areaName: "Route 205" },
-      { areaKey: "loc:52", areaName: "Route 206" },
-      { areaKey: "loc:60", areaName: "Eterna Forest" },
+      { areaKey: "loc:16", areaName: "Route 201" },
+      { areaKey: "loc:17", areaName: "Route 202" },
+      { areaKey: "loc:18", areaName: "Route 203" },
+      { areaKey: "loc:19", areaName: "Route 204" },
+      { areaKey: "loc:20", areaName: "Route 205" },
+      { areaKey: "loc:21", areaName: "Route 206" },
+      { areaKey: "loc:48", areaName: "Eterna Forest" },
       { areaKey: "loc:65", areaName: "Wayward Cave" },
     ],
     excludedFamilyRootIds: [390, 396, 403, 418, 406, 436, 399, 443],
@@ -930,7 +930,7 @@ function buildTrackerView(
       : [],
     liveEncounterHint: isWarnings
       ? {
-          areaKey: "loc:52",
+          areaKey: "loc:21",
           areaName: "Route 206",
           encounterKind: "wild",
           slotStatus: "open",
@@ -1150,7 +1150,7 @@ function buildActiveRoomSnapshot(
                   sourceMemberId: "member-rando",
                   sourceMemberName: "Rando",
                   sourcePokemonName: "Phantom",
-                  groupId: "loc:49:wild:0",
+                  groupId: "loc:18:wild:0",
                   inBattleGrace: false,
                 },
               }
@@ -1175,7 +1175,7 @@ function buildActiveRoomSnapshot(
             runNumber: 3,
             attemptId: "att-rando-3",
             scene: "overworld",
-            areaKey: "loc:60",
+            areaKey: "loc:48",
             areaName: "Eterna Forest",
             badgeCount: 1,
             battle: null,
@@ -1298,10 +1298,10 @@ function buildActiveRoomSnapshot(
       ],
       groups: [
         {
-          groupId: "loc:47:starter:0",
+          groupId: "loc:16:starter:0",
           label: "Route 201 (Starter)",
-          slotKey: "loc:47:starter:0",
-          areaKey: "loc:47",
+          slotKey: "loc:16:starter:0",
+          areaKey: "loc:16",
           status: "linked",
           partyStatus: "matched",
           statusOverride: null,
@@ -1349,10 +1349,10 @@ function buildActiveRoomSnapshot(
           ],
         },
         {
-          groupId: "loc:48:wild:0",
+          groupId: "loc:17:wild:0",
           label: "Route 202",
-          slotKey: "loc:48:wild:0",
-          areaKey: "loc:48",
+          slotKey: "loc:17:wild:0",
+          areaKey: "loc:17",
           status: "linked",
           partyStatus: "matched",
           statusOverride: null,
@@ -1400,10 +1400,10 @@ function buildActiveRoomSnapshot(
           ],
         },
         {
-          groupId: "loc:50:wild:0",
+          groupId: "loc:19:wild:0",
           label: "Route 204",
-          slotKey: "loc:50:wild:0",
-          areaKey: "loc:50",
+          slotKey: "loc:19:wild:0",
+          areaKey: "loc:19",
           status: "linked_dead",
           partyStatus: "none",
           statusOverride: null,
@@ -1460,14 +1460,14 @@ function buildActiveRoomSnapshot(
               code: "linked_dead_in_party",
               message: "Volt (Luxio) is linked-dead because Rando lost Phantom (Haunter).",
               pokemonId: "mon-3",
-              groupId: "loc:49:wild:0",
+              groupId: "loc:18:wild:0",
             },
             {
               code: "party_link_mismatch",
               message:
                 "Riptide (Buizel) is in Luca's party while linked partner Lyra (Kirlia) is boxed.",
               pokemonId: "mon-4",
-              groupId: "loc:51:wild:0",
+              groupId: "loc:20:wild:0",
             },
             {
               code: "primary_type_conflict",
