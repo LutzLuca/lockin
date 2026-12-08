@@ -1,4 +1,5 @@
 import { Schema } from "effect";
+import { RandomizerSettingsSchema } from "./randomizer.ts";
 import {
   AttemptEventPayloadSchema,
   AttemptEventSourceSchema,
@@ -693,6 +694,8 @@ export const UpdateRoomSetupInputSchema = Schema.Struct({
   gameLabel: Schema.optionalKey(Schema.NullOr(BoundedNameSchema)),
   preferredRomSha256: Schema.optionalKey(Schema.NullOr(BoundedShortStringSchema)),
   presetPath: Schema.optionalKey(Schema.NullOr(NonEmptyStringSchema)),
+  randomizerSettings: Schema.optionalKey(Schema.NullOr(RandomizerSettingsSchema)),
+  randomizerPresetName: Schema.optionalKey(Schema.NullOr(BoundedNameSchema)),
   rules: Schema.optionalKey(RunRulesSchema),
 });
 export type UpdateRoomSetupInput = Schema.Schema.Type<typeof UpdateRoomSetupInputSchema>;

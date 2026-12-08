@@ -1,4 +1,5 @@
 import { Schema } from "effect";
+import { RandomizerSettingsSchema } from "./randomizer.ts";
 import {
   NonEmptyStringSchema,
   RuleApplyModeSchema,
@@ -147,6 +148,7 @@ export const CreateChallengeInputSchema = Schema.Struct({
   mode: ChallengeModeSchema,
   romPath: Schema.String,
   presetPath: Schema.NullOr(Schema.String),
+  randomizerSettings: Schema.optionalKey(Schema.NullOr(RandomizerSettingsSchema)),
   randomizeFirstAttempt: Schema.Boolean,
   rules: RunRulesSchema,
 });
