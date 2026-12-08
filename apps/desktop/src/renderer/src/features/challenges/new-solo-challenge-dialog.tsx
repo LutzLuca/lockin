@@ -40,6 +40,7 @@ export function NewSoloChallengeDialog({
   randomizerReady = true,
   initialSelectedRomId = "",
   initialRandomizerModalOpen = false,
+  initialRandomizerPresetId = "",
   busy,
   onAddRomToLibrary,
   onSaveRulePreset,
@@ -57,6 +58,7 @@ export function NewSoloChallengeDialog({
   readonly randomizerReady?: boolean;
   readonly initialSelectedRomId?: string;
   readonly initialRandomizerModalOpen?: boolean;
+  readonly initialRandomizerPresetId?: string;
   readonly busy: boolean;
   readonly onAddRomToLibrary: () => Promise<RomLibraryEntry | null>;
   readonly onSaveRulePreset: (input: SaveRulePresetInput) => Promise<RulePresetRecord | null>;
@@ -68,11 +70,20 @@ export function NewSoloChallengeDialog({
   readonly onImportRnqsPreset: () => Promise<ImportedRnqsPreset | null>;
   readonly onCreateChallenge: (input: CreateChallengeInput) => Promise<boolean>;
 }) {
-  const [name, setName] = useState("");
+  const initialPreset = initialRandomizerPresetId
+    ? (randomizerPresets.find((p) => p.id === initialRandomizerPresetId) ?? null)
+    : null;
+  const [name, setName] = useState(() => (initialSelectedRomId ? "Platinum Hardcore Rando" : ""));
   const [selectedRomId, setSelectedRomId] = useState(initialSelectedRomId);
-  const [randomizerSettings, setRandomizerSettings] = useState<RandomizerSettings | null>(null);
-  const [selectedRandomizerProfileId, setSelectedRandomizerProfileId] = useState<string>("");
-  const [randomizerLabel, setRandomizerLabel] = useState<string | null>(null);
+  const [randomizerSettings, setRandomizerSettings] = useState<RandomizerSettings | null>(
+    () => initialPreset?.settings ?? null,
+  );
+  const [selectedRandomizerProfileId, setSelectedRandomizerProfileId] = useState<string>(
+    () => initialPreset?.id ?? "",
+  );
+  const [randomizerLabel, setRandomizerLabel] = useState<string | null>(
+    () => initialPreset?.name ?? null,
+  );
   const [rules, setRules] = useState<RunRules>(() => ({ ...DEFAULT_RUN_RULES }));
   const [randomizeFirst, setRandomizeFirst] = useState(true);
   const [rulesModalOpen, setRulesModalOpen] = useState(false);

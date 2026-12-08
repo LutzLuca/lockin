@@ -118,6 +118,14 @@ export function App() {
 
   const [liveRoomRulesModalOpen, setLiveRoomRulesModalOpen] = useState(false);
   const [dismissedSessionError, setDismissedSessionError] = useState<string | null>(null);
+  const isRandomizerPreviewScenario = useMemo(
+    () =>
+      import.meta.env.DEV &&
+      window.lockin?.platform === "browser-preview" &&
+      new URLSearchParams(window.location.search).get("scenario") === "randomizer",
+    [],
+  );
+  const previewReadyForRandomizer = isRandomizerPreviewScenario && romLibrary.length > 0;
 
   useEffect(() => {
     if (!notice) return undefined;
@@ -587,6 +595,7 @@ export function App() {
 
           {currentWorkspace === "challenges" && (
             <ChallengesView
+              key={previewReadyForRandomizer ? "preview-randomizer-ready" : "challenges-default"}
               challenges={challenges}
               unlinkedRooms={unlinkedRooms}
               syncRoomByChallengeId={syncRoomByChallengeId}
@@ -597,6 +606,12 @@ export function App() {
               activeRunning={activeRunning}
               canLaunchBizhawk={Boolean(toolStatus?.bizhawkOk)}
               randomizerReady={Boolean(toolStatus?.randomizerOk && toolStatus.javaOk)}
+              initialSoloDialogOpen={previewReadyForRandomizer}
+              initialSoloRomId={previewReadyForRandomizer ? (romLibrary[0]?.id ?? "") : ""}
+              initialRandomizerModalOpen={previewReadyForRandomizer}
+              initialRandomizerPresetId={
+                previewReadyForRandomizer ? (randomizerPresets[0]?.id ?? "") : ""
+              }
               settings={settings}
               busy={Boolean(busy)}
               onAddRomToLibrary={handleAddRomToLibrary}

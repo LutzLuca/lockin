@@ -68,6 +68,7 @@ export function ChallengesView({
   initialSoloDialogOpen = false,
   initialSoloRomId = "",
   initialRandomizerModalOpen = false,
+  initialRandomizerPresetId = "",
   settings,
   busy,
   onAddRomToLibrary,
@@ -104,6 +105,7 @@ export function ChallengesView({
   readonly initialSoloDialogOpen?: boolean;
   readonly initialSoloRomId?: string;
   readonly initialRandomizerModalOpen?: boolean;
+  readonly initialRandomizerPresetId?: string;
   readonly settings: ToolSettings;
   readonly busy: boolean;
   readonly onAddRomToLibrary: () => Promise<RomLibraryEntry | null>;
@@ -638,6 +640,7 @@ export function ChallengesView({
         randomizerReady={randomizerReady}
         initialSelectedRomId={initialSoloRomId}
         initialRandomizerModalOpen={initialRandomizerModalOpen}
+        initialRandomizerPresetId={initialRandomizerPresetId}
         busy={busy}
         onAddRomToLibrary={onAddRomToLibrary}
         onSaveRulePreset={onSaveRulePreset}

@@ -36,17 +36,71 @@ export type PreviewScenario =
   | "live-warnings"
   | "lobby"
   | "challenges"
+  | "randomizer"
   | "empty";
 
 const NOW = 1_743_000_000_000;
 const PLATINUM_SHA = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 const FIRERED_SHA = "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae";
 
+const SAMPLE_PLATINUM_RANDOMIZER_SETTINGS = {
+  ...DEFAULT_RANDOMIZER_SETTINGS,
+  startersMod: "random_with_two_evolutions" as const,
+  wildPokemonMod: "area_mapping" as const,
+  wildPokemonRestrictionMod: "similar_strength" as const,
+  useMinimumCatchRate: true,
+  minimumCatchRateLevel: 3,
+  trainersMod: "type_themed_elite4_gyms" as const,
+  trainersUsePokemonOfSimilarStrength: true,
+  trainersForceFullyEvolved: true,
+  trainersForceFullyEvolvedLevel: 36,
+  trainersLevelModified: true,
+  trainersLevelModifier: 15,
+  betterTrainerMovesets: true,
+  changeImpossibleEvolutions: true,
+  makeEvolutionsEasier: true,
+  tmsMod: "random" as const,
+  tmsForceGoodDamaging: true,
+  tmsGoodDamagingPercent: 50,
+  fieldItemsMod: "random_even" as const,
+  banBadRandomFieldItems: true,
+  miscTweaksMask:
+    MISC_TWEAK_BITS.fastestText |
+    MISC_TWEAK_BITS.lowerCasePokemonNames |
+    MISC_TWEAK_BITS.runWithoutRunningShoes |
+    MISC_TWEAK_BITS.fasterHpAndExpBars |
+    MISC_TWEAK_BITS.fastDistortionWorld,
+};
+
+const SAMPLE_FIRERED_RANDOMIZER_SETTINGS = {
+  ...DEFAULT_RANDOMIZER_SETTINGS,
+  startersMod: "completely_random" as const,
+  abilitiesMod: "randomize" as const,
+  banTrappingAbilities: true,
+  banNegativeAbilities: true,
+  typesMod: "random_follow_evolutions" as const,
+  wildPokemonMod: "random" as const,
+  wildPokemonRestrictionMod: "catch_em_all" as const,
+  trainersMod: "random" as const,
+  rivalCarriesStarterThroughout: true,
+  movesetsMod: "random_prefer_same_type" as const,
+  startWithGuaranteedMoves: true,
+  guaranteedMoveCount: 4,
+  reorderDamagingMoves: true,
+  changeImpossibleEvolutions: true,
+  miscTweaksMask:
+    MISC_TWEAK_BITS.fastestText |
+    MISC_TWEAK_BITS.nationalDexAtStart |
+    MISC_TWEAK_BITS.runningShoesIndoors |
+    MISC_TWEAK_BITS.lowerCasePokemonNames,
+};
+
 function parseScenario(): PreviewScenario {
   const raw = new URLSearchParams(window.location.search).get("scenario");
   if (
     raw === "lobby" ||
     raw === "challenges" ||
+    raw === "randomizer" ||
     raw === "empty" ||
     raw === "live-battle" ||
     raw === "live-overworld" ||
@@ -1635,9 +1689,9 @@ function buildLobbyRoomSnapshot(): SoulLinkRoomSnapshot {
       gameLabel: "Pokemon Platinum (EN)",
       preferredRomSha256: PLATINUM_SHA,
       preset: {
-        fileName: "platinum_soul_link_v4.rnqs",
+        fileName: "Platinum-Balanced-Hardcore.rnqs",
         sha256: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
-        bytesBase64: "TE9DS0lO",
+        bytesBase64: encodeBase64Bytes(encodeRnqsBytes(SAMPLE_PLATINUM_RANDOMIZER_SETTINGS)),
       },
     },
     activeRunNumber: 0,
@@ -2103,77 +2157,31 @@ function createPreviewApi(scenario: PreviewScenario): LockinDesktopApi {
       ? [buildActiveRoomSnapshot(party, activeTracker, scenario)]
       : scenario === "lobby"
         ? [buildLobbyRoomSnapshot()]
-        : scenario === "challenges"
+        : scenario === "challenges" || scenario === "randomizer"
           ? [
               buildActiveRoomSnapshot(party, buildTrackerView("att-plat-3", party)),
               buildLobbyRoomSnapshot(),
             ]
           : [];
 
-  let randomizerPresets: RandomizerPresetRecord[] = [
-    {
-      id: "rando-preset-plat",
-      name: "Platinum Balanced Hardcore",
-      settings: {
-        ...DEFAULT_RANDOMIZER_SETTINGS,
-        startersMod: "random_with_two_evolutions",
-        wildPokemonMod: "area_mapping",
-        wildPokemonRestrictionMod: "similar_strength",
-        useMinimumCatchRate: true,
-        minimumCatchRateLevel: 3,
-        trainersMod: "type_themed_elite4_gyms",
-        trainersUsePokemonOfSimilarStrength: true,
-        trainersForceFullyEvolved: true,
-        trainersForceFullyEvolvedLevel: 36,
-        trainersLevelModified: true,
-        trainersLevelModifier: 15,
-        betterTrainerMovesets: true,
-        changeImpossibleEvolutions: true,
-        makeEvolutionsEasier: true,
-        tmsMod: "random",
-        tmsForceGoodDamaging: true,
-        tmsGoodDamagingPercent: 50,
-        fieldItemsMod: "random_even",
-        banBadRandomFieldItems: true,
-        miscTweaksMask:
-          MISC_TWEAK_BITS.fastestText |
-          MISC_TWEAK_BITS.lowerCasePokemonNames |
-          MISC_TWEAK_BITS.runWithoutRunningShoes |
-          MISC_TWEAK_BITS.fasterHpAndExpBars |
-          MISC_TWEAK_BITS.fastDistortionWorld,
-      },
-      createdAtMs: NOW - 86_400_000,
-      updatedAtMs: NOW - 86_400_000,
-    },
-    {
-      id: "rando-preset-fr",
-      name: "FireRed Full Chaos",
-      settings: {
-        ...DEFAULT_RANDOMIZER_SETTINGS,
-        startersMod: "completely_random",
-        abilitiesMod: "randomize",
-        banTrappingAbilities: true,
-        banNegativeAbilities: true,
-        typesMod: "random_follow_evolutions",
-        wildPokemonMod: "random",
-        wildPokemonRestrictionMod: "catch_em_all",
-        trainersMod: "random",
-        rivalCarriesStarterThroughout: true,
-        movesetsMod: "random_prefer_same_type",
-        startWithGuaranteedMoves: true,
-        guaranteedMoveCount: 4,
-        reorderDamagingMoves: true,
-        changeImpossibleEvolutions: true,
-        miscTweaksMask:
-          MISC_TWEAK_BITS.fastestText |
-          MISC_TWEAK_BITS.nationalDexAtStart |
-          MISC_TWEAK_BITS.runningShoesIndoors |
-          MISC_TWEAK_BITS.lowerCasePokemonNames,
-      },
-      createdAtMs: NOW - 172_800_000,
-      updatedAtMs: NOW - 172_800_000,
-    },
-  ];
+  let randomizerPresets: RandomizerPresetRecord[] = isEmpty
+    ? []
+    : [
+        {
+          id: "rando-preset-plat",
+          name: "Platinum Balanced Hardcore",
+          settings: SAMPLE_PLATINUM_RANDOMIZER_SETTINGS,
+          createdAtMs: NOW - 86_400_000,
+          updatedAtMs: NOW - 86_400_000,
+        },
+        {
+          id: "rando-preset-fr",
+          name: "FireRed Full Chaos",
+          settings: SAMPLE_FIRERED_RANDOMIZER_SETTINGS,
+          createdAtMs: NOW - 172_800_000,
+          updatedAtMs: NOW - 172_800_000,
+        },
+      ];
 
   let bagState = buildLiveBagState();
   const editorState = buildPokemonEditorState(party);
@@ -2198,7 +2206,7 @@ function createPreviewApi(scenario: PreviewScenario): LockinDesktopApi {
 
   return {
     platform: "browser-preview",
-    pickFile: async () => null,
+    pickFile: async (kind) => (kind === "preset" ? "C:\\Presets\\platinum-duo.rnqs" : null),
     getSettings: async () => settings,
     saveSettings: async (next) => {
       settings = { ...next };
@@ -2269,7 +2277,9 @@ function createPreviewApi(scenario: PreviewScenario): LockinDesktopApi {
         language: "en",
         baseRomPath: input.romPath,
         baseRomSha256: PLATINUM_SHA,
-        presetPath: input.presetPath,
+        presetPath:
+          input.presetPath ??
+          (input.randomizerSettings ? `C:\\Lockin\\challenges\\${id}\\preset.rnqs` : null),
         rules: input.rules,
         createdAtMs: Date.now(),
         updatedAtMs: Date.now(),
