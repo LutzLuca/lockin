@@ -2,7 +2,7 @@ import {
   DEFAULT_RANDOMIZER_SETTINGS,
   DEFAULT_RUN_RULES,
   formatGameDisplayName,
-  formatRandomizerSummaryParts,
+  randomizerSettingsEqual,
   formatRunRulesSummaryParts,
   isRandomizerSettingsModified,
   validateRandomizerSettings,
@@ -16,7 +16,7 @@ import {
   type SaveRandomizerPresetInput,
   type SaveRulePresetInput,
 } from "@lockin/domain";
-import { AlertTriangle, FileUp, FolderPlus, ScrollText, Shuffle, X } from "lucide-react";
+import { AlertTriangle, FileUp, FolderPlus, ScrollText, Shuffle } from "lucide-react";
 import { useMemo, useState } from "react";
 import { GameCover } from "../../components/game-cover.tsx";
 import { Button } from "../../components/ui/button.tsx";
@@ -100,7 +100,12 @@ export function NewSoloChallengeDialog({
     null;
 
   const linkedProfile = selectedRandomizerProfileId
-    ? (randomizerPresets.find((p) => p.id === selectedRandomizerProfileId) ?? null)
+    ? (randomizerPresets.find(
+        (p) =>
+          p.id === selectedRandomizerProfileId &&
+          randomizerSettings &&
+          randomizerSettingsEqual(p.settings, randomizerSettings),
+      ) ?? null)
     : null;
   const effectiveProfileId = linkedProfile?.id ?? "";
   const effectiveRandomizerLabel = externalPresetPath
@@ -122,9 +127,6 @@ export function NewSoloChallengeDialog({
   const isRandomizedActive = hasExternalPreset || hasBuiltInRandomizer;
   const selectedGameId = selectedRom?.gameId ?? null;
 
-  const randoSummaryParts = activeBuiltInSettings
-    ? formatRandomizerSummaryParts(activeBuiltInSettings)
-    : [];
   const randomizerValidationError = activeBuiltInSettings
     ? (validateRandomizerSettings(activeBuiltInSettings, selectedGameId)[0] ?? null)
     : null;
@@ -281,16 +283,10 @@ export function NewSoloChallengeDialog({
             </div>
 
             <div className="space-y-2.5 rounded-md border border-border bg-bg/60 p-3">
-              <div className="flex items-center justify-between gap-2">
-                <div className="text-xs font-medium text-fg-muted">Randomizer (PokeRandoZX)</div>
-                <span className="truncate font-mono text-[11px] text-fg-subtle">
-                  {isRandomizedActive ? (effectiveRandomizerLabel ?? "Custom Profile") : "Vanilla"}
-                </span>
-              </div>
-
+              <div className="text-xs font-medium text-fg-muted">Randomizer</div>
               <div className="flex flex-wrap items-center gap-2">
                 <Select
-                  aria-label="Select randomizer profile"
+                  aria-label="Select randomizer preset"
                   value={selectValue}
                   onChange={(e) => {
                     if (e.target.value === "__custom__" || e.target.value === "__external__")
@@ -299,7 +295,7 @@ export function NewSoloChallengeDialog({
                   }}
                   className="min-w-0 flex-1 text-xs"
                 >
-                  <option value="">Vanilla (No Randomizer)</option>
+                  <option value="">Vanilla</option>
                   {selectValue === "__custom__" && (
                     <option value="__custom__">
                       {effectiveRandomizerLabel ?? "Custom Settings"}
@@ -333,47 +329,16 @@ export function NewSoloChallengeDialog({
                   onClick={() => void handlePickExternalPreset()}
                 >
                   <FileUp className="h-3.5 w-3.5" />
-                  .rnqs File
+                  Attach .rnqs
                 </Button>
               </div>
 
               {isRandomizedActive && (
                 <div className="space-y-2 pt-0.5">
-                  {hasExternalPreset && externalPresetPath && (
-                    <div className="flex items-center justify-between gap-2 rounded border border-border bg-surface px-2.5 py-1.5 text-xs">
-                      <div className="min-w-0">
-                        <div className="truncate font-mono text-fg">{effectiveRandomizerLabel}</div>
-                        <div className="text-[11px] text-fg-subtle">
-                          External .rnqs file (copied and used verbatim for each run)
-                        </div>
-                      </div>
-                      <Button
-                        size="icon-xs"
-                        variant="ghost"
-                        aria-label="Remove external .rnqs file"
-                        onClick={() => setExternalPresetPath(null)}
-                      >
-                        <X className="h-3.5 w-3.5" />
-                      </Button>
-                    </div>
-                  )}
-
-                  {randoSummaryParts.length > 0 && (
-                    <div className="flex flex-wrap gap-1">
-                      {randoSummaryParts.slice(0, 6).map((part) => (
-                        <span
-                          key={part}
-                          className="rounded border border-border bg-surface px-1.5 py-0.5 text-[11px] text-fg-muted"
-                        >
-                          {part}
-                        </span>
-                      ))}
-                      {randoSummaryParts.length > 6 && (
-                        <span className="px-1 py-0.5 text-[11px] text-fg-subtle">
-                          +{randoSummaryParts.length - 6} more
-                        </span>
-                      )}
-                    </div>
+                  {hasExternalPreset && (
+                    <p className="text-xs text-fg-muted">
+                      This file will be used as supplied. Select Vanilla to remove it.
+                    </p>
                   )}
 
                   {randomizerValidationError && (
@@ -388,7 +353,7 @@ export function NewSoloChallengeDialog({
                       checked={randomizeFirst}
                       onCheckedChange={(checked) => setRandomizeFirst(checked === true)}
                     />
-                    Generate randomized Run #1 (reuses profile with a new seed each run)
+                    Randomize the first run
                   </label>
 
                   {randomizeFirst && !randomizerReady && (
@@ -466,7 +431,7 @@ export function NewSoloChallengeDialog({
 
       {randomizerModalOpen && (
         <RandomizerModal
-          title="Challenge Randomizer Settings"
+          title="Randomizer"
           gameId={selectedRom?.gameId ?? null}
           initialSettings={randomizerSettings ?? DEFAULT_RANDOMIZER_SETTINGS}
           initialProfileId={effectiveProfileId}

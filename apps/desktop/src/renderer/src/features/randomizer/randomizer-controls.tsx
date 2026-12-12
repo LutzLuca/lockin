@@ -1,153 +1,110 @@
-import { useRef, type KeyboardEvent, type ReactNode } from "react";
+import { Check, ChevronDown } from "lucide-react";
+import { Select } from "radix-ui";
+import { useId, type ReactNode } from "react";
 import { cn } from "../../components/ui/cn.ts";
 import { Switch } from "../../components/ui/switch.tsx";
 
 export function SettingSection({
   title,
-  subtitle,
-  badge,
   children,
 }: {
   readonly title: string;
-  readonly subtitle?: string;
-  readonly badge?: string;
   readonly children: ReactNode;
 }) {
   return (
-    <section className="space-y-3.5 rounded-lg border border-border bg-bg p-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="min-w-0">
-          <h3 className="text-[11px] font-semibold uppercase tracking-wider text-fg-subtle">
-            {title}
-          </h3>
-          {subtitle && <p className="mt-0.5 text-xs text-fg-muted">{subtitle}</p>}
-        </div>
-        {badge && (
-          <span className="rounded border border-border bg-surface-2 px-1.5 py-0.5 font-mono text-[10px] text-fg-muted">
-            {badge}
-          </span>
-        )}
-      </div>
+    <section className="space-y-4 border-t border-border pt-5 first:border-0 first:pt-0">
+      <h2 className="text-sm font-semibold tracking-tight text-fg">{title}</h2>
       {children}
     </section>
   );
 }
 
-export interface ModeOption<T extends string> {
-  readonly value: T;
-  readonly label: string;
-  readonly description: string;
-  readonly badge?: string | undefined;
-  readonly disabled?: boolean | undefined;
-}
+export type ModeOption<T> = readonly [
+  value: T,
+  label: string,
+  description: string,
+  unavailable?: string | undefined,
+];
 
-export function ModeRadioList<T extends string>({
+export function ModeSelect<T extends string>({
   name,
   value,
   options,
-  readOnly = false,
+  readOnly,
   onChange,
-  columns = 1,
 }: {
   readonly name: string;
   readonly value: T;
   readonly options: readonly ModeOption<T>[];
-  readonly readOnly?: boolean;
+  readonly readOnly: boolean;
   readonly onChange: (next: T) => void;
-  readonly columns?: 1 | 2;
 }) {
-  const buttonRefs = useRef<(HTMLButtonElement | null)[]>([]);
-  const enabledIndices = options
-    .map((opt, idx) => (readOnly || opt.disabled ? -1 : idx))
-    .filter((idx) => idx >= 0);
-  const selectedIndex = options.findIndex((opt) => opt.value === value);
-  const tabbableIndex =
-    selectedIndex >= 0 && enabledIndices.includes(selectedIndex)
-      ? selectedIndex
-      : (enabledIndices[0] ?? -1);
-
-  const handleKeyDown = (event: KeyboardEvent<HTMLButtonElement>, currentIdx: number) => {
-    if (readOnly || enabledIndices.length === 0) return;
-    const pos = enabledIndices.indexOf(currentIdx);
-    if (pos < 0) return;
-
-    let nextIdx: number | null = null;
-    if (event.key === "ArrowDown" || event.key === "ArrowRight") {
-      nextIdx = enabledIndices[(pos + 1) % enabledIndices.length] ?? null;
-    } else if (event.key === "ArrowUp" || event.key === "ArrowLeft") {
-      nextIdx = enabledIndices[(pos - 1 + enabledIndices.length) % enabledIndices.length] ?? null;
-    } else if (event.key === "Home") {
-      nextIdx = enabledIndices[0] ?? null;
-    } else if (event.key === "End") {
-      nextIdx = enabledIndices[enabledIndices.length - 1] ?? null;
-    }
-    if (nextIdx === null) return;
-
-    event.preventDefault();
-    const targetOption = options[nextIdx];
-    if (targetOption) {
-      onChange(targetOption.value);
-      buttonRefs.current[nextIdx]?.focus();
-    }
-  };
-
+  const id = useId();
+  const selected = options.find(([key]) => key === value);
   return (
-    <div
-      role="radiogroup"
-      aria-label={name}
-      className={cn("grid gap-2", columns === 2 ? "grid-cols-1 sm:grid-cols-2" : "grid-cols-1")}
-    >
-      {options.map((opt, idx) => {
-        const selected = value === opt.value;
-        const disabled = readOnly || Boolean(opt.disabled);
-        return (
-          <button
-            key={opt.value}
-            ref={(el) => {
-              buttonRefs.current[idx] = el;
-            }}
-            type="button"
-            role="radio"
-            aria-checked={selected}
-            tabIndex={disabled ? -1 : idx === tabbableIndex ? 0 : -1}
-            disabled={disabled}
-            onClick={() => onChange(opt.value)}
-            onKeyDown={(e) => handleKeyDown(e, idx)}
-            className={cn(
-              "flex items-start gap-2.5 rounded-md border px-3 py-2.5 text-left transition-colors focus-visible:ring-1 focus-visible:ring-fg-muted focus-visible:outline-none",
-              disabled ? "cursor-default opacity-60" : "cursor-pointer",
-              selected
-                ? "border-ok-border bg-ok-surface/45 text-fg"
-                : "border-border bg-surface/60 text-fg-muted hover:border-border-strong hover:text-fg",
-            )}
+    <div className="flex items-center justify-between gap-5">
+      <div className="min-w-0">
+        <label htmlFor={id} className="block text-[13px] font-medium">
+          {name}
+        </label>
+        <p id={id + "-help"} className="mt-0.5 text-xs leading-5 text-fg-muted">
+          {selected?.[3] ?? selected?.[2]}
+        </p>
+      </div>
+      <Select.Root
+        value={value}
+        disabled={readOnly}
+        onValueChange={(next) => {
+          const option = options.find(([key]) => key === next);
+          if (option && !option[3]) onChange(option[0]);
+        }}
+      >
+        <Select.Trigger
+          id={id}
+          aria-describedby={id + "-help"}
+          className="inline-flex h-8 w-52 max-w-[48%] shrink-0 cursor-pointer items-center justify-between gap-2 rounded-md border border-border bg-bg px-2.5 text-xs hover:border-border-strong focus-visible:ring-1 focus-visible:ring-fg-muted focus-visible:outline-none disabled:cursor-default"
+        >
+          <span className="truncate">
+            <Select.Value>{selected?.[1]}</Select.Value>
+          </span>
+          {!readOnly && (
+            <Select.Icon asChild>
+              <ChevronDown className="size-3.5 shrink-0 text-fg-muted" />
+            </Select.Icon>
+          )}
+        </Select.Trigger>
+        <Select.Portal>
+          <Select.Content
+            position="popper"
+            sideOffset={4}
+            align="end"
+            collisionPadding={12}
+            className="z-50 max-h-[var(--radix-select-content-available-height)] w-96 max-w-[var(--radix-select-content-available-width)] overflow-hidden rounded-md border border-border-strong bg-surface text-fg shadow-xl"
           >
-            <span
-              aria-hidden="true"
-              className={cn(
-                "mt-0.5 flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-full border",
-                selected ? "border-ok bg-ok/20" : "border-border-strong bg-bg",
-              )}
-            >
-              {selected && <span className="h-1.5 w-1.5 rounded-full bg-ok" />}
-            </span>
-            <span className="min-w-0 flex-1">
-              <span className="flex flex-wrap items-center gap-1.5">
-                <span className={cn("text-[13px] font-medium", selected ? "text-fg" : "text-fg")}>
-                  {opt.label}
-                </span>
-                {opt.badge && (
-                  <span className="rounded bg-surface-3 px-1.5 py-0.5 font-mono text-[10px] text-fg-muted">
-                    {opt.badge}
+            <Select.Viewport className="p-1">
+              {options.map(([key, label, description, unavailable]) => (
+                <Select.Item
+                  key={key}
+                  value={key}
+                  disabled={Boolean(unavailable)}
+                  textValue={label}
+                  className="relative cursor-pointer rounded py-2 pr-3 pl-8 text-xs outline-none select-none data-[disabled]:cursor-default data-[disabled]:opacity-60 data-[highlighted]:bg-surface-3"
+                >
+                  <Select.ItemIndicator className="absolute top-2 left-2 text-ok">
+                    <Check className="size-4" />
+                  </Select.ItemIndicator>
+                  <Select.ItemText>
+                    <span className="font-medium">{label}</span>
+                  </Select.ItemText>
+                  <span className="mt-0.5 block leading-5 text-fg-muted">
+                    {unavailable ?? description}
                   </span>
-                )}
-              </span>
-              <span className="mt-0.5 block text-xs leading-relaxed text-fg-subtle">
-                {opt.description}
-              </span>
-            </span>
-          </button>
-        );
-      })}
+                </Select.Item>
+              ))}
+            </Select.Viewport>
+          </Select.Content>
+        </Select.Portal>
+      </Select.Root>
     </div>
   );
 }
@@ -174,12 +131,7 @@ export function ToggleRow({
   readonly onCheckedChange: (checked: boolean) => void;
 }) {
   return (
-    <div
-      className={cn(
-        "flex items-start justify-between gap-4 rounded-md border border-transparent px-1 py-0.5",
-        disabled && "opacity-50",
-      )}
-    >
+    <div className="flex items-center justify-between gap-5">
       <label
         htmlFor={id}
         className={cn("min-w-0 flex-1", disabled ? "cursor-default" : "cursor-pointer")}
@@ -201,14 +153,14 @@ export function ToggleRow({
             </span>
           )}
         </span>
-        <span className="mt-0.5 block text-xs leading-relaxed text-fg-subtle">{description}</span>
+        <span className="mt-0.5 block text-xs leading-5 text-fg-muted">{description}</span>
         {note && (
           <span className="mt-1 block rounded border border-warn-border/60 bg-warn-surface/40 px-2 py-1 text-[11px] leading-snug text-warn-fg">
             {note}
           </span>
         )}
       </label>
-      <div className="pt-0.5">
+      <div className="shrink-0">
         <Switch id={id} checked={checked} disabled={disabled} onCheckedChange={onCheckedChange} />
       </div>
     </div>
@@ -223,7 +175,6 @@ export function ToggleSliderRow({
   value,
   min,
   max,
-  step = 1,
   formatValue,
   valueHint,
   disabled = false,
@@ -237,7 +188,6 @@ export function ToggleSliderRow({
   readonly value: number;
   readonly min: number;
   readonly max: number;
-  readonly step?: number;
   readonly formatValue: (v: number) => string;
   readonly valueHint?: string | undefined;
   readonly disabled?: boolean;
@@ -245,7 +195,7 @@ export function ToggleSliderRow({
   readonly onValueChange: (value: number) => void;
 }) {
   return (
-    <div className={cn("space-y-2.5", disabled && "opacity-50")}>
+    <div className="space-y-2.5">
       <ToggleRow
         id={id}
         label={label}
@@ -255,14 +205,14 @@ export function ToggleSliderRow({
         onCheckedChange={onCheckedChange}
       />
       {checked && (
-        <div className="ml-1 space-y-1.5 rounded-md border border-border bg-surface/80 px-3 py-2.5">
+        <div className="space-y-1.5">
           <div className="flex items-center justify-between gap-3">
             <input
               type="range"
               aria-label={label}
               min={min}
               max={max}
-              step={step}
+              aria-valuetext={formatValue(value)}
               value={value}
               disabled={disabled}
               onChange={(e) => onValueChange(Number(e.target.value))}
@@ -302,18 +252,13 @@ export function ToggleStepperRow({
 }) {
   const active = value > 0;
   return (
-    <div
-      className={cn(
-        "flex flex-wrap items-start justify-between gap-3 px-1 py-0.5",
-        disabled && "opacity-50",
-      )}
-    >
+    <div className="flex flex-wrap items-center justify-between gap-5">
       <label
         htmlFor={id}
         className={cn("min-w-0 flex-1", disabled ? "cursor-default" : "cursor-pointer")}
       >
         <span className="block text-[13px] font-medium text-fg">{label}</span>
-        <span className="mt-0.5 block text-xs leading-relaxed text-fg-subtle">{description}</span>
+        <span className="mt-0.5 block text-xs leading-5 text-fg-muted">{description}</span>
       </label>
       <div className="flex items-center gap-2 pt-0.5">
         {active && (

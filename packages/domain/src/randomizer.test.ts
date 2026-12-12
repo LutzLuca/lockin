@@ -2,16 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   DEFAULT_RANDOMIZER_SETTINGS,
   MISC_TWEAK_BITS,
-  RNQS_ENCODE_VERSION,
-  countCategoryChanges,
-  decodeBase64Bytes,
-  decodeRnqsBytes,
-  decodeRnqsFromBase64,
-  decodeRnqsString,
-  encodeBase64Bytes,
-  encodeRnqsBytes,
-  encodeRnqsString,
-  formatRandomizerSummaryParts,
+  activeRandomizerCategories,
   getRomRandomizerCapabilities,
   isRandomizerSettingsModified,
   randomizerSettingsEqual,
@@ -19,6 +10,17 @@ import {
   validateRandomizerSettings,
   type RandomizerSettings,
 } from "./randomizer.ts";
+
+import {
+  RNQS_ENCODE_VERSION,
+  decodeBase64Bytes,
+  decodeRnqsBytes,
+  decodeRnqsFromBase64,
+  decodeRnqsString,
+  encodeBase64Bytes,
+  encodeRnqsBytes,
+  encodeRnqsString,
+} from "./rnqs.ts";
 
 function crc32(bytes: Uint8Array, length: number): number {
   let crc = 0xffffffff;
@@ -73,7 +75,6 @@ describe("PokeRandoZX .rnqs codec", () => {
     expect(decoded.version).toBe(RNQS_ENCODE_VERSION);
     expect(decoded.settings).toEqual(DEFAULT_RANDOMIZER_SETTINGS);
     expect(isRandomizerSettingsModified(decoded.settings)).toBe(false);
-    expect(formatRandomizerSummaryParts(decoded.settings)).toEqual([]);
     expect(randomizerSettingsEqual(decoded.settings, DEFAULT_RANDOMIZER_SETTINGS)).toBe(true);
   });
 
@@ -266,48 +267,69 @@ describe("PokeRandoZX .rnqs codec", () => {
     expect(isRandomizerSettingsModified(decoded.settings)).toBe(true);
 
     const b64 = encodeBase64Bytes(bytes);
+    // Pin the v321 file layout independently of the shared encoder/decoder tables.
+    expect(b64).toBe(
+      "AAABQQAAAGhmL1BwL25FQUFBUUFoZ0d5d1NDbWdwMzRhZ2ZMNktnOUdEOSs1d0FBQUkwQVBBQ0l5dm1BK3BYajFPUUhDQU9tZncwaUVGQnZhMlZ0YjI0Z1VHeGhkR2x1ZFcyZjZyMXZBQUFBQUE9PQ==",
+    );
     expect(decodeRnqsFromBase64(b64).settings).toEqual(custom);
     expect(decodeRnqsString(encodeRnqsString(custom))).toEqual(custom);
 
-    const counts = countCategoryChanges(custom);
-    expect(counts.general).toBe(3);
-    expect(counts.traits).toBe(5);
-    expect(counts.evolutions).toBe(4);
-    expect(counts.wild).toBe(4);
-    expect(counts.items_tweaks).toBe(4);
-
-    const summary = formatRandomizerSummaryParts(custom);
-    expect(summary).toContain("Wild: Area 1:1 (Similar BST)");
-    expect(summary).toContain("Trainers: Gym/E4 Types");
-    expect(summary).toContain("Trainer Lv +24%");
-    expect(summary).toContain("Guaranteed Catch");
-    expect(summary).toContain("6 ROM Tweaks");
+    expect(Object.values(activeRandomizerCategories(custom)).every(Boolean)).toBe(true);
   });
 
-  it("treats every standalone ZX option as active with a non-empty summary", () => {
-    const standaloneCases: readonly [string, Partial<RandomizerSettings>, string][] = [
-      ["TM level-up sanity", { tmLevelUpMoveSanity: true }, "TM Level-Up Sanity"],
-      ["Tutor level-up sanity", { tutorLevelUpMoveSanity: true }, "Tutor Level-Up Sanity"],
-      ["Reorder damaging moves", { reorderDamagingMoves: true }, "Sorted Damaging Moves"],
-      [
-        "Trainers force fully evolved",
-        { trainersForceFullyEvolved: true, trainersForceFullyEvolvedLevel: 35 },
-        "Fully Evolved Lv 35+",
-      ],
-      ["Wild held items", { randomizeWildPokemonHeldItems: true }, "Wild Held Items"],
-      ["Wild level scaling", { wildLevelsModified: true, wildLevelModifier: 10 }, "Wild Lv +10%"],
-      ["Shuffled field items", { fieldItemsMod: "shuffle" }, "Shuffled Field Items"],
-      ["Shuffled shops", { shopItemsMod: "shuffle" }, "Shuffled Shops"],
+  it("recognizes standalone options even when the main mode is unchanged", () => {
+    const cases: readonly [
+      keyof ReturnType<typeof activeRandomizerCategories>,
+      Partial<RandomizerSettings>,
+    ][] = [
+      ["moves_tms", { tmLevelUpMoveSanity: true }],
+      ["moves_tms", { tutorLevelUpMoveSanity: true }],
+      ["moves_tms", { reorderDamagingMoves: true }],
+      ["trainers", { trainersForceFullyEvolved: true, trainersForceFullyEvolvedLevel: 35 }],
+      ["wild", { randomizeWildPokemonHeldItems: true }],
+      ["wild", { wildLevelsModified: true, wildLevelModifier: 10 }],
+      ["items_tweaks", { fieldItemsMod: "shuffle" }],
+      ["items_tweaks", { shopItemsMod: "shuffle" }],
+      ["items_tweaks", { miscTweaksMask: MISC_TWEAK_BITS.fastestText }],
     ];
 
-    for (const [, patch, expectedLabel] of standaloneCases) {
-      const s: RandomizerSettings = { ...DEFAULT_RANDOMIZER_SETTINGS, ...patch };
-      expect(isRandomizerSettingsModified(s)).toBe(true);
-      const summary = formatRandomizerSummaryParts(s);
-      expect(summary).toContain(expectedLabel);
-      const totalCategoryCount = Object.values(countCategoryChanges(s)).reduce((a, b) => a + b, 0);
-      expect(totalCategoryCount).toBe(summary.length);
+    for (const [category, patch] of cases) {
+      const settings = { ...DEFAULT_RANDOMIZER_SETTINGS, ...patch };
+      expect(isRandomizerSettingsModified(settings)).toBe(true);
+      const active = activeRandomizerCategories(settings);
+      expect(active[category]).toBe(true);
+      expect(Object.values(active).filter(Boolean)).toHaveLength(1);
     }
+  });
+
+  it("compares generation choices only when the pool is restricted", () => {
+    const original = DEFAULT_RANDOMIZER_SETTINGS;
+    const updated = {
+      ...original,
+      genRestrictions: {
+        ...original.genRestrictions,
+        allowGen1: !original.genRestrictions.allowGen1,
+      },
+    };
+    expect(randomizerSettingsEqual(original, updated)).toBe(true);
+    expect(
+      randomizerSettingsEqual(
+        { ...original, limitPokemon: true },
+        { ...updated, limitPokemon: true },
+      ),
+    ).toBe(false);
+  });
+
+  it("ignores hidden options when their parent mode is off", () => {
+    expect(
+      isRandomizerSettingsModified({
+        ...DEFAULT_RANDOMIZER_SETTINGS,
+        wildPokemonRestrictionMod: "similar_strength",
+        wildLevelModifier: 20,
+        blockWildLegendaries: true,
+        banBadRandomStarterHeldItems: true,
+      }),
+    ).toBe(false);
   });
 
   it("validates target-game pool, race mode, wild rules, and custom starter caps", () => {
@@ -402,6 +424,13 @@ describe("PokeRandoZX .rnqs codec", () => {
     conflictingBytes[1] = (conflictingBytes[1] ?? 0) | 0x06;
     const conflictingFile = buildVersionedRnqsFixture(321, conflictingBytes);
     expect(() => decodeRnqsBytes(conflictingFile)).toThrow(/Conflicting enum bits/);
+
+    // Wild encounter restrictions span bytes 15 and 16.
+    const wild = decodeBase64Bytes(encodeRnqsString(DEFAULT_RANDOMIZER_SETTINGS)).slice(0, 51);
+    wild[16] = (wild[16] ?? 0) | 4;
+    expect(() => decodeRnqsBytes(buildVersionedRnqsFixture(321, wild))).toThrow(
+      /wildPokemonRestrictionMod/,
+    );
 
     const futureVersion = new Uint8Array(bytes);
     futureVersion[0] = 0;

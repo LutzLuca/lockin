@@ -1,7 +1,6 @@
 import {
   DEFAULT_RANDOMIZER_SETTINGS,
   decodeRnqsFromBase64,
-  formatRandomizerSummaryParts,
   isRandomizerSettingsModified,
   validateRandomizerSettings,
   type ImportedRnqsPreset,
@@ -207,11 +206,6 @@ export function SoulLinkLobby({
   }, [snapshot.setup.preset?.bytesBase64]);
 
   const decodedSettings = decodedRoomPreset.kind === "decoded" ? decodedRoomPreset.settings : null;
-
-  const roomRandoSummaryParts = useMemo(
-    () => (decodedSettings ? formatRandomizerSummaryParts(decodedSettings) : []),
-    [decodedSettings],
-  );
 
   const presetCompatibilityError = useMemo(
     () =>
@@ -601,7 +595,7 @@ export function SoulLinkLobby({
 
                 {isHost && randomizerPresets.length > 0 && (
                   <Select
-                    aria-label="Quick apply saved randomizer profile"
+                    aria-label="Apply saved randomizer preset"
                     value=""
                     disabled={busy || isOffline}
                     onChange={(e) => {
@@ -609,7 +603,7 @@ export function SoulLinkLobby({
                     }}
                     className="w-full text-xs"
                   >
-                    <option value="">Quick apply saved profile...</option>
+                    <option value="">Apply saved preset…</option>
                     {randomizerPresets.map((p) => (
                       <option key={p.id} value={p.id}>
                         {p.name}
@@ -620,8 +614,7 @@ export function SoulLinkLobby({
 
                 {decodedRoomPreset.kind === "undecodable" && (
                   <div className="rounded border border-border bg-bg/80 px-2.5 py-1.5 text-xs text-fg-muted">
-                    External or legacy .rnqs preset. Cannot be edited inline; Lockin will distribute
-                    and apply it verbatim for every player.
+                    Lockin can’t edit this .rnqs file. All players will use it as supplied.
                   </div>
                 )}
 
@@ -629,24 +622,6 @@ export function SoulLinkLobby({
                   <div className="flex items-center gap-1.5 rounded border border-warn-border bg-warn-surface/60 px-2.5 py-1.5 text-xs text-warn-fg">
                     <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
                     {presetCompatibilityError}
-                  </div>
-                )}
-
-                {roomRandoSummaryParts.length > 0 && (
-                  <div className="flex flex-wrap gap-1">
-                    {roomRandoSummaryParts.slice(0, 6).map((part) => (
-                      <span
-                        key={part}
-                        className="rounded border border-border bg-bg/80 px-1.5 py-0.5 text-[11px] text-fg-muted"
-                      >
-                        {part}
-                      </span>
-                    ))}
-                    {roomRandoSummaryParts.length > 6 && (
-                      <span className="px-1 py-0.5 text-[11px] text-fg-subtle">
-                        +{roomRandoSummaryParts.length - 6} more
-                      </span>
-                    )}
                   </div>
                 )}
               </div>

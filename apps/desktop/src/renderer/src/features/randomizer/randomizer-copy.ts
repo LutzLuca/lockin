@@ -8,24 +8,68 @@ import {
 export interface RandomizerCategoryMeta {
   readonly id: RandomizerCategoryId;
   readonly label: string;
-  readonly shortLabel: string;
-  readonly description: string;
   readonly searchKeywords: readonly string[];
 }
 
 export const RANDOMIZER_CATEGORIES: readonly RandomizerCategoryMeta[] = [
   {
-    id: "general",
-    label: "General & Pool",
-    shortLabel: "General",
-    description: "Control which generations of Pokemon can appear and global safety options.",
-    searchKeywords: ["limit", "generation", "gen", "pool", "race", "alt formes", "irregular"],
+    id: "wild",
+    label: "Wild Pokémon",
+    searchKeywords: [
+      "wild",
+      "encounter",
+      "route",
+      "area",
+      "global",
+      "1-to-1",
+      "similar strength",
+      "catch em all",
+      "catch rate",
+      "guaranteed catch",
+      "legendary",
+      "held item",
+      "time",
+      "shaking grass",
+    ],
+  },
+  {
+    id: "trainers",
+    label: "Trainers",
+    searchKeywords: [
+      "trainer",
+      "gym",
+      "elite four",
+      "rival",
+      "boss",
+      "level",
+      "double battle",
+      "fully evolved",
+      "wonder guard",
+      "held item",
+      "moveset",
+      "names",
+    ],
+  },
+  {
+    id: "starters_statics",
+    label: "Starters & statics",
+    searchKeywords: [
+      "starter",
+      "overworld",
+      "custom",
+      "static",
+      "gift",
+      "legendary",
+      "fossil",
+      "trade",
+      "npc",
+      "music",
+      "600",
+    ],
   },
   {
     id: "traits",
-    label: "Pokemon Traits",
-    shortLabel: "Traits",
-    description: "Modify base stats, leveling speed curves, types, and abilities.",
+    label: "Pokémon traits",
     searchKeywords: [
       "stats",
       "bst",
@@ -44,9 +88,6 @@ export const RANDOMIZER_CATEGORIES: readonly RandomizerCategoryMeta[] = [
   {
     id: "evolutions",
     label: "Evolutions",
-    shortLabel: "Evolutions",
-    description:
-      "Fix trade and time-locked evolutions for solo play, or randomize what Pokemon evolve into.",
     searchKeywords: [
       "evolution",
       "trade",
@@ -60,73 +101,8 @@ export const RANDOMIZER_CATEGORIES: readonly RandomizerCategoryMeta[] = [
     ],
   },
   {
-    id: "starters_statics",
-    label: "Starters, Statics & Trades",
-    shortLabel: "Starters & Statics",
-    description: "Customize starter choices, gift and overworld encounters, and NPC trades.",
-    searchKeywords: [
-      "starter",
-      "custom",
-      "static",
-      "gift",
-      "legendary",
-      "fossil",
-      "trade",
-      "npc",
-      "music",
-      "600",
-    ],
-  },
-  {
-    id: "wild",
-    label: "Wild Pokemon",
-    shortLabel: "Wild",
-    description:
-      "Configure route encounters, strength matching, catch rate boosts, and wild levels.",
-    searchKeywords: [
-      "wild",
-      "route",
-      "area",
-      "global",
-      "1-to-1",
-      "similar strength",
-      "catch em all",
-      "catch rate",
-      "guaranteed catch",
-      "legendary",
-      "held item",
-      "time",
-      "shaking grass",
-    ],
-  },
-  {
-    id: "trainers",
-    label: "Trainers",
-    shortLabel: "Trainers",
-    description:
-      "Randomize enemy teams, scale trainer levels, add extra party slots, or enable Double Battles.",
-    searchKeywords: [
-      "trainer",
-      "gym",
-      "elite four",
-      "rival",
-      "boss",
-      "level",
-      "double battle",
-      "fully evolved",
-      "wonder guard",
-      "held item",
-      "moveset",
-      "shiny",
-      "names",
-    ],
-  },
-  {
     id: "moves_tms",
-    label: "Moves, TMs & Tutors",
-    shortLabel: "Moves & TMs",
-    description:
-      "Update or randomize move stats, level-up learnsets, TM/HM moves, and Move Tutors.",
+    label: "Moves & TMs",
     searchKeywords: [
       "move",
       "power",
@@ -149,10 +125,7 @@ export const RANDOMIZER_CATEGORIES: readonly RandomizerCategoryMeta[] = [
   },
   {
     id: "items_tweaks",
-    label: "Items & ROM Tweaks",
-    shortLabel: "Items & Tweaks",
-    description:
-      "Randomize ground items, shops, and Pickup tables, plus apply quality-of-life ROM patches.",
+    label: "Items & tweaks",
     searchKeywords: [
       "item",
       "field",
@@ -172,6 +145,11 @@ export const RANDOMIZER_CATEGORIES: readonly RandomizerCategoryMeta[] = [
       "music",
     ],
   },
+  {
+    id: "general",
+    label: "General",
+    searchKeywords: ["limit", "generation", "gen", "pool", "race", "alt formes", "irregular"],
+  },
 ];
 
 export interface ExpCurveOption {
@@ -183,33 +161,36 @@ export interface ExpCurveOption {
 export const EXP_CURVE_OPTIONS: readonly ExpCurveOption[] = [
   {
     value: "medium_fast",
-    label: "Medium Fast (1,000,000 EXP to Lv 100)",
-    detail: "Standard curve used by many balanced Pokemon (e.g. Pikachu, Gengar).",
+    label: "Medium Fast",
+    detail:
+      "1,000,000 EXP to level 100. Standard curve used by many balanced Pokémon (e.g. Pikachu, Gengar).",
   },
   {
     value: "medium_slow",
-    label: "Medium Slow (1,059,860 EXP to Lv 100)",
-    detail: "Used by all starter Pokemon. Levels slightly faster early on.",
+    label: "Medium Slow",
+    detail:
+      "1,059,860 EXP to level 100. Used by all starter Pokémon. Levels slightly faster early on.",
   },
   {
     value: "fast",
-    label: "Fast (800,000 EXP to Lv 100)",
-    detail: "Quickest overall leveling curve (e.g. Clefable, Togekiss).",
+    label: "Fast",
+    detail: "800,000 EXP to level 100. Used by Clefable and Togekiss.",
   },
   {
     value: "slow",
-    label: "Slow (1,250,000 EXP to Lv 100)",
-    detail: "Slowest steady curve, normally used by Legendaries and pseudo-legendaries.",
+    label: "Slow",
+    detail:
+      "1,250,000 EXP to level 100. Slowest steady curve, normally used by Legendaries and pseudo-legendaries.",
   },
   {
     value: "erratic",
-    label: "Erratic (600,000 EXP to Lv 100)",
-    detail: "Slow early on, then very fast at higher levels.",
+    label: "Erratic",
+    detail: "600,000 EXP to level 100. Slow early on, then very fast at higher levels.",
   },
   {
     value: "fluctuating",
-    label: "Fluctuating (1,640,000 EXP to Lv 100)",
-    detail: "Fast at low levels, then very slow past mid-game.",
+    label: "Fluctuating",
+    detail: "1,640,000 EXP to level 100. Fast at low levels, then very slow past mid-game.",
   },
 ];
 
@@ -222,30 +203,30 @@ export const MIN_CATCH_RATE_TIERS: readonly {
     level: 1,
     name: "Normal",
     summary:
-      "Full-HP, no-status Poke Ball floor: ~10% (Gen 3-4) or ~18% (Gen 5) for normal Pokemon; ~5% (Gen 3-4) or ~10% (Gen 5) for Legendaries.",
+      "At full HP with no status, a Poké Ball has at least about a 10% chance (5% for Legendaries). In Gen 5, that rises to 18% and 10%.",
   },
   {
     level: 2,
     name: "Buffed",
     summary:
-      "Full-HP, no-status Poke Ball floor: ~17% (Gen 3-4) or ~26% (Gen 5) for normal Pokemon; ~9% (Gen 3-4) or ~16% (Gen 5) for Legendaries.",
+      "At full HP with no status, a Poké Ball has at least about a 17% chance (9% for Legendaries). In Gen 5, that rises to 26% and 16%.",
   },
   {
     level: 3,
     name: "Super",
     summary:
-      "Full-HP, no-status Poke Ball floor: ~27% (Gen 3-4) or ~37% (Gen 5) for normal Pokemon; ~14% (Gen 3-4) or ~22% (Gen 5) for Legendaries.",
+      "At full HP with no status, a Poké Ball has at least about a 27% chance (14% for Legendaries). In Gen 5, that rises to 37% and 22%.",
   },
   {
     level: 4,
     name: "Ultra",
     summary:
-      "Full-HP, no-status Poke Ball floor: ~34% (Gen 3-4) or ~44% (Gen 5) for all Pokemon, including Legendaries.",
+      "At full HP with no status, a Poké Ball has at least about a 34% chance, or 44% in Gen 5. This includes Legendaries.",
   },
   {
     level: 5,
     name: "Guaranteed",
-    summary: "Every catchable Pokemon is guaranteed to stay in any Poke Ball on the first throw.",
+    summary: "Every catchable Pokémon is guaranteed to stay in any Poké Ball on the first throw.",
   },
 ];
 
@@ -264,7 +245,7 @@ export const MISC_TWEAK_LIST: readonly MiscTweakMeta[] = [
   {
     key: "fastestText",
     bit: MISC_TWEAK_BITS.fastestText,
-    label: "Instant Text Speed",
+    label: "Instant text",
     description:
       "Prints dialogue boxes at maximum speed with minimal delay, overriding the in-game Options speed setting.",
     gameTag: "Gen 3-5",
@@ -273,7 +254,7 @@ export const MISC_TWEAK_LIST: readonly MiscTweakMeta[] = [
   {
     key: "lowerCasePokemonNames",
     bit: MISC_TWEAK_BITS.lowerCasePokemonNames,
-    label: "Proper-Case Pokemon Names",
+    label: "Use mixed-case Pokémon names",
     description:
       "Changes ALL-CAPS species names into normal capitalization (for example, VENUSAUR becomes Venusaur).",
     gameTag: "Gen 3-4",
@@ -282,17 +263,17 @@ export const MISC_TWEAK_LIST: readonly MiscTweakMeta[] = [
   {
     key: "nationalDexAtStart",
     bit: MISC_TWEAK_BITS.nationalDexAtStart,
-    label: "Unlock National Dex Early",
+    label: "Unlock the National Dex early",
     description:
-      "Grants the National Pokedex right away alongside the regional Pokedex (in Platinum/DP, talk to Prof. Rowan once after receiving the Pokedex).",
+      "Grants the National Pokédex right away alongside the regional Pokédex (in Platinum/DP, talk to Prof. Rowan once after receiving the Pokédex).",
     gameTag: "Gen 3-5",
     supportedGens: [3, 4, 5],
-    note: "Essential for FireRed/LeafGreen: without this, Kanto Pokemon like Golbat or Onix cannot evolve into later-gen forms.",
+    note: "In FireRed and LeafGreen, this lets Pokémon like Golbat evolve into later generations before the postgame.",
   },
   {
     key: "runWithoutRunningShoes",
     bit: MISC_TWEAK_BITS.runWithoutRunningShoes,
-    label: "Run Before Getting Running Shoes",
+    label: "Run from the start",
     description: "Lets you hold B to sprint from the very first step of the game.",
     gameTag: "Gen 3-5",
     supportedGens: [3, 4, 5],
@@ -300,24 +281,23 @@ export const MISC_TWEAK_LIST: readonly MiscTweakMeta[] = [
   {
     key: "runningShoesIndoors",
     bit: MISC_TWEAK_BITS.runningShoesIndoors,
-    label: "Allow Running Indoors",
-    description: "Lets you use the Running Shoes inside buildings, Pokemon Centers, and caves.",
+    label: "Run indoors",
+    description: "Lets you use the Running Shoes inside buildings, Pokémon Centers, and caves.",
     gameTag: "Gen 3",
     supportedGens: [3],
   },
   {
     key: "fasterHpAndExpBars",
     bit: MISC_TWEAK_BITS.fasterHpAndExpBars,
-    label: "Faster Battle HP & EXP Bars",
-    description:
-      "Doubles the speed of HP drain and EXP gain animations in Gen 4 battles so they feel as snappy as Gen 3.",
+    label: "Speed up HP and EXP bars",
+    description: "HP and EXP bars move twice as fast during battles.",
     gameTag: "Gen 4",
     supportedGens: [4],
   },
   {
     key: "fastDistortionWorld",
     bit: MISC_TWEAK_BITS.fastDistortionWorld,
-    label: "Fast Distortion World",
+    label: "Skip the Distortion World puzzle",
     description:
       "Skips the lengthy Distortion World platform puzzle in Platinum and warps you straight to the Cyrus fight.",
     gameTag: "Platinum",
@@ -327,7 +307,7 @@ export const MISC_TWEAK_LIST: readonly MiscTweakMeta[] = [
   {
     key: "updateRotomFormeTyping",
     bit: MISC_TWEAK_BITS.updateRotomFormeTyping,
-    label: "Modern Rotom Appliance Types",
+    label: "Update Rotom’s appliance types",
     description:
       "Updates Rotom's appliance forms to their Gen 5+ dual types (e.g. Wash Rotom becomes Electric/Water instead of Electric/Ghost).",
     gameTag: "Platinum / HGSS",
@@ -337,24 +317,24 @@ export const MISC_TWEAK_LIST: readonly MiscTweakMeta[] = [
   {
     key: "updateTypeEffectiveness",
     bit: MISC_TWEAK_BITS.updateTypeEffectiveness,
-    label: "Modern Type Chart (Steel Nerf)",
+    label: "Update Steel resistances",
     description:
-      "Updates type matchups to Gen 6+ rules without adding Fairy: Ghost and Dark deal neutral damage to Steel instead of being resisted.",
+      "Ghost and Dark attacks deal neutral damage to Steel. This leaves Fairy out of the type chart.",
     gameTag: "Gen 3-5",
     supportedGens: [3, 4, 5],
   },
   {
     key: "randomizeCatchingTutorial",
     bit: MISC_TWEAK_BITS.randomizeCatchingTutorial,
-    label: "Randomize Catching Tutorial",
-    description: "Swaps the Pokemon shown during the early-game catching demonstration.",
+    label: "Randomize the catching tutorial",
+    description: "Swaps the Pokémon shown during the early-game catching demonstration.",
     gameTag: "Gen 3-4",
     supportedGens: [3, 4],
   },
   {
     key: "randomizePcPotion",
     bit: MISC_TWEAK_BITS.randomizePcPotion,
-    label: "Randomize Starting PC Potion",
+    label: "Replace the starting PC Potion",
     description:
       "Replaces the free Potion stored in your bedroom PC at the start of the game with another useful item.",
     gameTag: "Gen 3",
@@ -363,9 +343,9 @@ export const MISC_TWEAK_LIST: readonly MiscTweakMeta[] = [
   {
     key: "balanceStaticLevels",
     bit: MISC_TWEAK_BITS.balanceStaticLevels,
-    label: "Raise Revived Fossil Levels",
+    label: "Raise revived fossil levels",
     description:
-      "Sets revived fossil Pokemon to a more usable mid-game level (Level 30 in FireRed/LeafGreen, balanced levels in Black/White).",
+      "Sets revived fossil Pokémon to a more usable mid-game level (Level 30 in FireRed/LeafGreen, balanced levels in Black/White).",
     gameTag: "FRLG / BW",
     supportedGens: [3, 5],
     supportedGames: ["firered", "leafgreen", "black", "white"],
@@ -373,7 +353,7 @@ export const MISC_TWEAK_LIST: readonly MiscTweakMeta[] = [
   {
     key: "banLuckyEgg",
     bit: MISC_TWEAK_BITS.banLuckyEgg,
-    label: "Ban Lucky Egg From Random Items",
+    label: "Exclude Lucky Eggs from random items",
     description:
       "Prevents Lucky Egg from appearing in randomized ground, shop, or held-item pools (does not remove fixed story Lucky Eggs).",
     gameTag: "Gen 3-5",
@@ -382,7 +362,7 @@ export const MISC_TWEAK_LIST: readonly MiscTweakMeta[] = [
   {
     key: "noFreeLuckyEgg",
     bit: MISC_TWEAK_BITS.noFreeLuckyEgg,
-    label: "Remove Free Story Lucky Egg",
+    label: "Remove the free Lucky Egg",
     description:
       "Stops Prof. Juniper from handing you a free Lucky Egg in Chargestone Cave (BW) or Celestial Tower (BW2).",
     gameTag: "Gen 5",
@@ -391,16 +371,16 @@ export const MISC_TWEAK_LIST: readonly MiscTweakMeta[] = [
   {
     key: "banBigManiacItems",
     bit: MISC_TWEAK_BITS.banBigManiacItems,
-    label: "Ban High-Value Sellable Treasures",
+    label: "Exclude high-value treasures",
     description:
-      "Excludes items worth over 10,000 Pokedollars (Relics, Comet Shards, Big Nuggets, rare berries) from randomized item pools.",
+      "Excludes items worth over 10,000 Pokédollars (Relics, Comet Shards, Big Nuggets, rare berries) from randomized item pools.",
     gameTag: "Gen 5",
     supportedGens: [5],
   },
   {
     key: "forceChallengeMode",
     bit: MISC_TWEAK_BITS.forceChallengeMode,
-    label: "Force Challenge Mode Always On",
+    label: "Always use Challenge Mode",
     description:
       "Permanently locks Black 2 / White 2 into Challenge Mode from the start, bypassing the Key System.",
     gameTag: "BW2",
@@ -410,7 +390,7 @@ export const MISC_TWEAK_LIST: readonly MiscTweakMeta[] = [
   {
     key: "disableLowHpMusic",
     bit: MISC_TWEAK_BITS.disableLowHpMusic,
-    label: "Disable Low-HP Warning Music",
+    label: "Disable low-HP music",
     description:
       "Keeps the normal battle soundtrack playing instead of switching to the urgent red-HP beep track in Gen 5.",
     gameTag: "Gen 5",
