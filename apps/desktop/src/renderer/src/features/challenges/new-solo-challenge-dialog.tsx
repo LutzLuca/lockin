@@ -2,6 +2,7 @@ import {
   DEFAULT_NEW_RANDOMIZER_SETTINGS,
   DEFAULT_RUN_RULES,
   formatGameDisplayName,
+  formatMemoryProfileList,
   randomizerSettingsEqual,
   isRandomizerSettingsModified,
   validateRandomizerSettings,
@@ -265,8 +266,7 @@ export function NewSoloChallengeDialog({
               </div>
               {availableRoms.length === 0 && (
                 <p className="text-xs text-fg-muted">
-                  Live tracking supports German FireRed (BPRD rev 0) and German Platinum (CPUD rev
-                  0).
+                  Live tracking supports {formatMemoryProfileList()}.
                 </p>
               )}
             </div>

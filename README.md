@@ -4,10 +4,13 @@ Local-first Windows desktop launcher and live companion for Pokémon **Nuzlocke*
 
 ## Supported Games
 
-Live memory tracking, Bag/Pokémon editing, level caps, and region maps currently support:
+Lockin supports live tracking, level caps and interactive region maps for these builds.
 
 - **Pokémon FireRed (German, `BPRD` rev 0)** via BizHawk (mGBA core)
 - **Pokémon Platinum (German, `CPUD` rev 0)** via BizHawk (melonDS core)
+- **Pokémon Black 2 (German, `IRED` rev 0, experimental)** via BizHawk (melonDS core). Includes the Einall map, Normal Mode gym and League caps, and attack-based TM compatibility for randomized runs.
+
+Black 2 tracks party, PC, encounters, battle HP and badges. Live RAM access is read-only. Set battle style manually. Bag and Pokémon editing, automatic items, Steady Repel and battle item counters are unavailable.
 
 ## Player Quickstart (Windows)
 

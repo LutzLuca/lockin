@@ -71,6 +71,8 @@ const MainlineVersionGroupSchema = Schema.Literals([
   "diamond-pearl",
   "platinum",
   "heartgold-soulsilver",
+  "black-white",
+  "black-2-white-2",
 ]);
 type MainlineVersionGroup = Schema.Schema.Type<typeof MainlineVersionGroupSchema>;
 
@@ -202,6 +204,44 @@ const GENERATIONS: readonly GenerationSpec[] = [
       targetPokemon: "shedinja",
       minLevel: 20,
     },
+  },
+  {
+    generation: 5,
+    exportName: "GEN5_VANILLA_LEARNSETS",
+    outputPath: "apps/desktop/src/main/gen5/vanilla-learnsets.ts",
+    versionGroups: ["black-white", "black-2-white-2"],
+    maxSpeciesId: 649,
+    maxMoveId: 559,
+    universalTmSpecies: ["mew"],
+    mergeFormsIntoBaseSpecies: [],
+    // Black 2 personal records 650..684 are reserved for non-roster entries.
+    altForms: [
+      { pokemonIdentifier: "deoxys-attack", personalIndex: 685 },
+      { pokemonIdentifier: "deoxys-defense", personalIndex: 686 },
+      { pokemonIdentifier: "deoxys-speed", personalIndex: 687 },
+      { pokemonIdentifier: "wormadam-sandy", personalIndex: 688 },
+      { pokemonIdentifier: "wormadam-trash", personalIndex: 689 },
+      { pokemonIdentifier: "shaymin-sky", personalIndex: 690 },
+      { pokemonIdentifier: "giratina-origin", personalIndex: 691 },
+      { pokemonIdentifier: "rotom-heat", personalIndex: 692 },
+      { pokemonIdentifier: "rotom-wash", personalIndex: 693 },
+      { pokemonIdentifier: "rotom-frost", personalIndex: 694 },
+      { pokemonIdentifier: "rotom-fan", personalIndex: 695 },
+      { pokemonIdentifier: "rotom-mow", personalIndex: 696 },
+      { pokemonIdentifier: "castform-sunny", personalIndex: 697 },
+      { pokemonIdentifier: "castform-rainy", personalIndex: 698 },
+      { pokemonIdentifier: "castform-snowy", personalIndex: 699 },
+      { pokemonIdentifier: "basculin-blue-striped", personalIndex: 700 },
+      { pokemonIdentifier: "darmanitan-zen", personalIndex: 701 },
+      { pokemonIdentifier: "meloetta-pirouette", personalIndex: 702 },
+      { pokemonIdentifier: "kyurem-white", personalIndex: 703 },
+      { pokemonIdentifier: "kyurem-black", personalIndex: 704 },
+      { pokemonIdentifier: "keldeo-resolute", personalIndex: 705 },
+      { pokemonIdentifier: "tornadus-therian", personalIndex: 706 },
+      { pokemonIdentifier: "thundurus-therian", personalIndex: 707 },
+      { pokemonIdentifier: "landorus-therian", personalIndex: 708 },
+    ],
+    shedinjaEvolutionRule: null,
   },
 ];
 

@@ -1,4 +1,5 @@
 import {
+  formatMemoryProfileList,
   formatRoomCode,
   normalizeRoomCode,
   type AppInfo,
@@ -309,9 +310,7 @@ export function ChallengesView({
                       <span>2. Add a supported ROM</span>
                     </div>
                     <p className="text-xs text-fg-muted">
-                      {hasCompatibleRom
-                        ? "Ready"
-                        : "Supports German FireRed (BPRD rev 0) and German Platinum (CPUD rev 0)."}
+                      {hasCompatibleRom ? "Ready" : `Supports ${formatMemoryProfileList()}.`}
                     </p>
                   </div>
                   {!hasCompatibleRom && onOpenLibrary && (

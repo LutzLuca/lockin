@@ -89,6 +89,25 @@ describe("game profile registration and policies", () => {
     expect(detectMemoryProfile(null)).toBeNull();
   });
 
+  it("supports Black 2 ROM patching without enabling live RAM writes", () => {
+    const header = {
+      ...MEMORY_PROFILE_META.ired_rev0,
+      headerTitle: "POKEMON B2",
+      makerCode: "01",
+      language: "de",
+      sizeBytes: 536870912,
+    } as const;
+    expect(detectMemoryProfile({ ...header, revision: 1 })).toBeNull();
+    expect(detectMemoryProfile({ ...header, gameCode: "IREO" })).toBeNull();
+    expect(getSessionCapabilities("ired_rev0")).toEqual(EMPTY_SESSION_CAPABILITIES);
+    expect(getRomPostPatchCapabilities("ired_rev0")).toEqual({ attackBasedTmCompat: true });
+    expect(formatSupportedGamesForCapability("bagEditor")).not.toContain("IRED");
+    expect(getAreaKeyNamespace("ired_rev0")).toBe("b2w2");
+    expect(getGameBossMilestones("ired_rev0")[0]?.aceLevel).toBe(13);
+    expect(isE4GauntletActive("ired_rev0", 8)).toBe(true);
+    expect(isE4GauntletActive("ired_rev0", 31)).toBe(false);
+  });
+
   it("derives trainer sprite allowlist directly from domain league definitions", () => {
     expect(ALL_LEAGUE_TRAINER_SPRITE_SLUGS.length).toBeGreaterThan(0);
     for (const spec of Object.values(LEAGUE_SPECS_BY_GAME)) {

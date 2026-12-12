@@ -3,6 +3,7 @@ import type {
   TmCompatPatchOptions,
   TmCompatPatchResult,
 } from "../game-contracts.ts";
+import { parseNitroFiles, parseNarcMembers } from "../nds.ts";
 import { computeTmHmBitmaskBytes, decodeVanillaLearnsetSets } from "../tm-compat-core.ts";
 import { PLATINUM_MAX_MOVE, PLATINUM_MAX_SPECIES } from "./decoder.ts";
 import {
@@ -12,8 +13,6 @@ import {
   PlatinumProfileError,
   assertPlatinumCpudRev0Rom,
   extractPlatinumTmHmMoves,
-  parseNarcMembers,
-  parseNitroFiles,
   readPlatinumArm9Binary,
 } from "./platinum-profile.ts";
 import { GEN4_VANILLA_LEARNSETS } from "./vanilla-learnsets.ts";

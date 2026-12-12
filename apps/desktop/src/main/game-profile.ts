@@ -97,6 +97,10 @@ import {
   encodePlatinumRepelStepsPatch,
 } from "./gen4/repel.ts";
 import { PLATINUM_ROM_PATCH_ADAPTER } from "./gen4/tm-compat-patcher.ts";
+import { loadBlack2RomProfile, type Black2RomProfile } from "./gen5/black2-profile.ts";
+import { Black2LiveAssembler } from "./gen5/decoder.ts";
+import { BLACK2_BOSS_MILESTONES } from "./gen5/progression.ts";
+import { BLACK2_ROM_PATCH_ADAPTER } from "./gen5/tm-compat-patcher.ts";
 import { inspectRomHeader, type RomHeaderInfo } from "./rom.ts";
 
 export {
@@ -130,6 +134,10 @@ export {
   resolveProfileAreaName,
   type ProfilePolicy,
 } from "./profile-policy.ts";
+
+function isBlack2Profile(profile: GameRomProfile | null): profile is Black2RomProfile {
+  return profile?.profileId === "ired_rev0";
+}
 
 function isPlatinumProfile(profile: GameRomProfile | null): profile is PlatinumRomProfile {
   return profile !== null && profile.profileId === "cpud_rev0";
@@ -300,6 +308,18 @@ export interface GameProfileEntry {
 export const PROFILE_REGISTRY: {
   readonly [Id in MemoryProfileId]: GameProfileEntry & { readonly id: Id };
 } = {
+  ired_rev0: {
+    id: "ired_rev0",
+    load: loadBlack2RomProfile,
+    create: (profile, observer) =>
+      new Black2LiveAssembler(isBlack2Profile(profile) ? profile : null, observer),
+    bag: null,
+    options: null,
+    repel: null,
+    pokemon: null,
+    romPatcher: BLACK2_ROM_PATCH_ADAPTER,
+    milestones: BLACK2_BOSS_MILESTONES,
+  },
   cpud_rev0: {
     id: "cpud_rev0",
     load: loadPlatinumRomProfile,

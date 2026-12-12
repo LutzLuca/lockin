@@ -167,7 +167,45 @@ export const BridgeBprdRamSnapshot = Schema.Struct({
 });
 export type BizHawkBprdRamSnapshot = Schema.Schema.Type<typeof BridgeBprdRamSnapshot>;
 
-export const BridgeRamSnapshot = Schema.Union([BridgeCpudRamSnapshot, BridgeBprdRamSnapshot]);
+const BridgeIredBattle = Schema.Struct({
+  setup: Schema.Int,
+  battleType: Schema.Int,
+  style: Schema.Int,
+  flags: Schema.Int,
+  zone: Schema.Int,
+  result: Schema.NullOr(Schema.Int),
+  caughtSlot: Schema.Int,
+  trainerId: Schema.NullOr(Schema.Int),
+  playerPartyB64: Schema.String,
+  enemyPartyB64: Schema.String,
+  activeSlots: Schema.NullOr(Schema.Array(Schema.Int)),
+  hp: Schema.Array(Schema.Int),
+});
+export const BridgeIredRamSnapshot = Schema.Struct({
+  type: Schema.Literal("ram_snapshot"),
+  profile: Schema.Literal("ired_rev0"),
+  epoch: Schema.Int,
+  seq: Schema.Int,
+  frame: Schema.Int,
+  reason: Schema.Literals(["init", "edge", "heartbeat", "restore"]),
+  saveValid: Schema.Boolean,
+  fieldActive: Schema.Boolean,
+  trainer: Schema.NullOr(BridgeTrainerSchema),
+  overlay: Schema.NullOr(Schema.Int),
+  callback: Schema.NullOr(Schema.Int),
+  event: Schema.NullOr(Schema.Int),
+  e4HealingItemCount: Schema.NullOr(Schema.Int),
+  zone: Schema.NullOr(Schema.Int),
+  hasPokeballs: Schema.NullOr(Schema.Boolean),
+  partyB64: Schema.NullOr(Schema.String),
+  battle: Schema.NullOr(BridgeIredBattle),
+});
+export type BizHawkIredRamSnapshot = Schema.Schema.Type<typeof BridgeIredRamSnapshot>;
+export const BridgeRamSnapshot = Schema.Union([
+  BridgeCpudRamSnapshot,
+  BridgeBprdRamSnapshot,
+  BridgeIredRamSnapshot,
+]);
 export type BizHawkRamSnapshot = Schema.Schema.Type<typeof BridgeRamSnapshot>;
 
 type AssertExact<A, B> = [A] extends [B] ? ([B] extends [A] ? true : never) : never;

@@ -140,6 +140,16 @@ const PLATINUM_LEAGUE: GameLeagueSpec = {
 export const GYM_BADGES_BY_GAME: Partial<Record<GameId, readonly GymBadgeDefinition[]>> = {
   firered: KANTO_BADGES,
   leafgreen: KANTO_BADGES,
+  black2: [
+    { badgeId: 34, bit: 0, badgeName: "Basic", leaderName: "Cheren", aceLevel: 13 },
+    { badgeId: 35, bit: 1, badgeName: "Toxic", leaderName: "Roxie", aceLevel: 18 },
+    { badgeId: 36, bit: 2, badgeName: "Insect", leaderName: "Burgh", aceLevel: 24 },
+    { badgeId: 37, bit: 3, badgeName: "Bolt", leaderName: "Elesa", aceLevel: 30 },
+    { badgeId: 38, bit: 4, badgeName: "Quake", leaderName: "Clay", aceLevel: 33 },
+    { badgeId: 39, bit: 5, badgeName: "Jet", leaderName: "Skyla", aceLevel: 39 },
+    { badgeId: 41, bit: 6, badgeName: "Legend", leaderName: "Drayden", aceLevel: 48 },
+    { badgeId: 42, bit: 7, badgeName: "Wave", leaderName: "Marlon", aceLevel: 51 },
+  ],
   platinum: [
     { badgeId: 25, bit: 0, badgeName: "Coal", leaderName: "Roark", aceLevel: 14 },
     { badgeId: 26, bit: 1, badgeName: "Forest", leaderName: "Gardenia", aceLevel: 22 },
@@ -156,6 +166,21 @@ export const LEAGUE_SPECS_BY_GAME: Partial<Record<GameId, GameLeagueSpec>> = {
   firered: KANTO_LEAGUE,
   leafgreen: KANTO_LEAGUE,
   platinum: PLATINUM_LEAGUE,
+  black2: {
+    order: "any_order",
+    trainers: ["Shauntal", "Grimsley", "Marshal", "Caitlin", "Iris"].map((name, bit) => {
+      const isChampion = bit === 4;
+      return {
+        id: "b2_" + name.toLowerCase(),
+        trainerSlug: name.toLowerCase(),
+        name,
+        bit,
+        isChampion,
+        roleLabel: isChampion ? "Champion" : "Elite Four",
+        aceLevel: isChampion ? 59 : 58,
+      };
+    }),
+  },
 };
 
 export const ALL_LEAGUE_TRAINER_SPRITE_SLUGS: readonly string[] = [

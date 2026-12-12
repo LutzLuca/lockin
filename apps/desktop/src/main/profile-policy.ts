@@ -11,6 +11,12 @@ const isDefaultTrackableLocationId = (locationId: number): boolean =>
   locationId > 0 && locationId < 2000;
 
 export const PROFILE_POLICIES: Readonly<Record<MemoryProfileId, ProfilePolicy>> = {
+  ired_rev0: {
+    areaKeyNamespace: "b2w2",
+    isTrackableLocationId: isDefaultTrackableLocationId,
+    isHealingBerryItem: (itemId) => itemId >= 149 && itemId <= 163,
+    isE4GauntletActive: (mask) => (mask & 15) !== 0 && (mask & 16) === 0,
+  },
   cpud_rev0: {
     areaKeyNamespace: null,
     isTrackableLocationId: isDefaultTrackableLocationId,

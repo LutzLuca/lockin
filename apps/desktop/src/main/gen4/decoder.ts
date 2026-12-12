@@ -26,8 +26,16 @@ import {
 } from "../live/diagnostics.ts";
 import { PcBoxCache, mergePcBoxesIntoLiveState } from "../live/pc-box-cache.ts";
 import { SnapshotStreamGuard } from "../live/stream-guard.ts";
+import {
+  DS_BLOCK_POSITIONS as GEN4_BLOCK_POSITIONS,
+  cryptDsPokemon as gen4Crypt,
+  dsPokemonChecksum as gen4Checksum,
+  isDsShiny as isGen4Shiny,
+} from "../nds-pokemon.ts";
 import type { PlatinumRomProfile } from "./platinum-profile.ts";
 import { gen4Characters, platinumMapLabels } from "./tables.ts";
+
+export { GEN4_BLOCK_POSITIONS, gen4Crypt, gen4Checksum, isGen4Shiny };
 
 export const GEN4_STORED_MON_SIZE = 136;
 export const GEN4_PARTY_MON_SIZE = 236;
@@ -43,59 +51,7 @@ export const PLATINUM_MAX_ABILITY = 123;
 const SHEDINJA_SPECIES_ID = 292;
 const PLATINUM_EXTENDED_LOCATION_SENTINEL = 3002;
 
-// Logical block (A, B, C, D) -> physical block index for selector = ((pid >>> 13) & 31) % 24.
-export const GEN4_BLOCK_POSITIONS: readonly (readonly [number, number, number, number])[] = [
-  [0, 1, 2, 3],
-  [0, 1, 3, 2],
-  [0, 2, 1, 3],
-  [0, 3, 1, 2],
-  [0, 2, 3, 1],
-  [0, 3, 2, 1],
-  [1, 0, 2, 3],
-  [1, 0, 3, 2],
-  [2, 0, 1, 3],
-  [3, 0, 1, 2],
-  [2, 0, 3, 1],
-  [3, 0, 2, 1],
-  [1, 2, 0, 3],
-  [1, 3, 0, 2],
-  [2, 1, 0, 3],
-  [3, 1, 0, 2],
-  [2, 3, 0, 1],
-  [3, 2, 0, 1],
-  [1, 2, 3, 0],
-  [1, 3, 2, 0],
-  [2, 1, 3, 0],
-  [3, 1, 2, 0],
-  [2, 3, 1, 0],
-  [3, 2, 1, 0],
-];
-
 const VALID_GEN4_LANGUAGES = new Set([1, 2, 3, 4, 5, 7]);
-
-export function gen4Crypt(data: Uint8Array, seed: number): Uint8Array {
-  if (data.length % 2 !== 0) {
-    throw new Error("Gen IV encrypted data must contain whole 16-bit words.");
-  }
-  const out = new Uint8Array(data.length);
-  const inView = new DataView(data.buffer, data.byteOffset, data.byteLength);
-  const outView = new DataView(out.buffer, out.byteOffset, out.byteLength);
-  let state = seed >>> 0;
-  for (let i = 0; i < data.length; i += 2) {
-    state = (Math.imul(state, 0x41c64e6d) + 0x6073) >>> 0;
-    outView.setUint16(i, inView.getUint16(i, true) ^ (state >>> 16), true);
-  }
-  return out;
-}
-
-export function gen4Checksum(plain: Uint8Array): number {
-  const view = new DataView(plain.buffer, plain.byteOffset, plain.byteLength);
-  let sum = 0;
-  for (let i = 0; i + 1 < plain.length; i += 2) {
-    sum = (sum + view.getUint16(i, true)) & 0xffff;
-  }
-  return sum;
-}
 
 export function decodeGen4String(bytes: Uint8Array): {
   readonly text: string;
@@ -158,14 +114,6 @@ export function resolveMapHeaderLocation(
     locationId,
     name: resolvePlatinumLocationName(locationId, profile),
   };
-}
-
-export function isGen4Shiny(pid: number, otId: number): boolean {
-  const tid = otId & 0xffff;
-  const sid = (otId >>> 16) & 0xffff;
-  const pidLo = pid & 0xffff;
-  const pidHi = (pid >>> 16) & 0xffff;
-  return (tid ^ sid ^ pidLo ^ pidHi) < 8;
 }
 
 export function decodeGen4StatusConditions(statusRaw: number): readonly PokemonStatusCondition[] {
