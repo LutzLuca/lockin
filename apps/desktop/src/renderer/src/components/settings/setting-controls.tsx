@@ -1,8 +1,8 @@
 import { Check, ChevronDown } from "lucide-react";
 import { Select } from "radix-ui";
-import { useId, type ReactNode } from "react";
-import { cn } from "../../components/ui/cn.ts";
-import { Switch } from "../../components/ui/switch.tsx";
+import { useId, useState, type ReactNode } from "react";
+import { cn } from "../ui/cn.ts";
+import { Switch } from "../ui/switch.tsx";
 
 export function SettingSection({
   title,
@@ -235,6 +235,7 @@ export function ToggleStepperRow({
   description,
   value,
   minActive = 1,
+  initialValue = minActive,
   maxActive,
   formatActive,
   disabled = false,
@@ -243,14 +244,15 @@ export function ToggleStepperRow({
   readonly id: string;
   readonly label: string;
   readonly description: string;
-  readonly value: number;
+  readonly value: number | null;
+  readonly initialValue?: number;
   readonly minActive?: number;
   readonly maxActive: number;
-  readonly formatActive: (v: number) => string;
+  readonly formatActive?: (v: number) => string;
   readonly disabled?: boolean;
-  readonly onChange: (next: number) => void;
+  readonly onChange: (next: number | null) => void;
 }) {
-  const active = value > 0;
+  const [empty, setEmpty] = useState(false);
   return (
     <div className="flex flex-wrap items-center justify-between gap-5">
       <label
@@ -261,7 +263,7 @@ export function ToggleStepperRow({
         <span className="mt-0.5 block text-xs leading-5 text-fg-muted">{description}</span>
       </label>
       <div className="flex items-center gap-2 pt-0.5">
-        {active && (
+        {value !== null ? (
           <div className="inline-flex items-center rounded-md border border-border bg-surface">
             <button
               type="button"
@@ -272,9 +274,28 @@ export function ToggleStepperRow({
             >
               -
             </button>
-            <span className="min-w-14 px-2 text-center font-mono text-xs font-medium text-fg tabular-nums">
-              {formatActive(value)}
-            </span>
+            {formatActive ? (
+              <span className="min-w-14 px-2 text-center font-mono text-xs font-medium text-fg tabular-nums">
+                {formatActive(value)}
+              </span>
+            ) : (
+              <input
+                type="number"
+                aria-label={label}
+                min={minActive}
+                max={maxActive}
+                disabled={disabled}
+                value={empty ? "" : value}
+                onFocus={(event) => event.currentTarget.select()}
+                onBlur={() => setEmpty(false)}
+                onChange={(event) => {
+                  const input = event.currentTarget;
+                  setEmpty(input.value === "");
+                  if (input.value !== "" && input.validity.valid) onChange(input.valueAsNumber);
+                }}
+                className="h-7 w-12 appearance-none border-x border-border bg-bg text-center font-mono text-xs tabular-nums focus-visible:outline-fg-muted [&::-webkit-inner-spin-button]:appearance-none"
+              />
+            )}
             <button
               type="button"
               disabled={disabled || value >= maxActive}
@@ -285,12 +306,14 @@ export function ToggleStepperRow({
               +
             </button>
           </div>
-        )}
+        ) : !formatActive ? (
+          <span className="text-xs text-fg-muted">Unlimited</span>
+        ) : null}
         <Switch
           id={id}
-          checked={active}
+          checked={value !== null}
           disabled={disabled}
-          onCheckedChange={(on) => onChange(on ? minActive : 0)}
+          onCheckedChange={(on) => onChange(on ? initialValue : null)}
         />
       </div>
     </div>

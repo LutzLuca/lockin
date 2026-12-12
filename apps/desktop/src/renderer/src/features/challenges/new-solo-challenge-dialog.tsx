@@ -3,7 +3,6 @@ import {
   DEFAULT_RUN_RULES,
   formatGameDisplayName,
   randomizerSettingsEqual,
-  formatRunRulesSummaryParts,
   isRandomizerSettingsModified,
   validateRandomizerSettings,
   type CreateChallengeInput,
@@ -17,8 +16,9 @@ import {
   type SaveRulePresetInput,
 } from "@lockin/domain";
 import { AlertTriangle, FileUp, FolderPlus, ScrollText, Shuffle } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import { GameCover } from "../../components/game-cover.tsx";
+import { PresetSelect } from "../../components/settings/preset-select.tsx";
 import { Button } from "../../components/ui/button.tsx";
 import { Checkbox } from "../../components/ui/checkbox.tsx";
 import {
@@ -30,6 +30,7 @@ import {
 } from "../../components/ui/dialog.tsx";
 import { Input, Select } from "../../components/ui/input.tsx";
 import { RandomizerModal } from "../randomizer/randomizer-modal.tsx";
+import { rulesEqual } from "./rule-sections.tsx";
 import { RulesModal } from "./rules-modal.tsx";
 
 export function NewSoloChallengeDialog({
@@ -88,7 +89,8 @@ export function NewSoloChallengeDialog({
     () => initialPreset?.name ?? null,
   );
   const [externalPresetPath, setExternalPresetPath] = useState<string | null>(null);
-  const [rules, setRules] = useState<RunRules>(() => ({ ...DEFAULT_RUN_RULES }));
+  const [rules, setRules] = useState<RunRules>(DEFAULT_RUN_RULES);
+  const [rulePresetId, setRulePresetId] = useState<string | null>(null);
   const [randomizeFirst, setRandomizeFirst] = useState(true);
   const [rulesModalOpen, setRulesModalOpen] = useState(false);
   const [randomizerModalOpen, setRandomizerModalOpen] = useState(initialRandomizerModalOpen);
@@ -130,9 +132,8 @@ export function NewSoloChallengeDialog({
   const randomizerValidationError = activeBuiltInSettings
     ? (validateRandomizerSettings(activeBuiltInSettings, selectedGameId)[0] ?? null)
     : null;
-  const ruleSummaryParts = useMemo(
-    () => formatRunRulesSummaryParts(rules, { includeSoulLink: false }),
-    [rules],
+  const selectedRules = rulePresets.find(
+    (p) => p.id === rulePresetId && rulesEqual(p.rules, rules),
   );
 
   const handleSelectRom = (id: string) => {
@@ -150,16 +151,14 @@ export function NewSoloChallengeDialog({
     setName((prev) => (prev.trim() ? prev : formatGameDisplayName(added.gameId, added.language)));
   };
 
-  const handleSelectRandomizerProfile = (value: string) => {
-    if (!value) {
+  const handleSelectRandomizerProfile = (found: RandomizerPresetRecord | null) => {
+    if (!found) {
       setSelectedRandomizerProfileId("");
       setRandomizerSettings(null);
       setRandomizerLabel(null);
       setExternalPresetPath(null);
       return;
     }
-    const found = randomizerPresets.find((p) => p.id === value);
-    if (!found) return;
     const wasRandomized = isRandomizedActive;
     setExternalPresetPath(null);
     setSelectedRandomizerProfileId(found.id);
@@ -201,19 +200,18 @@ export function NewSoloChallengeDialog({
       setSelectedRandomizerProfileId("");
       setRandomizerLabel(null);
       setExternalPresetPath(null);
-      setRules({ ...DEFAULT_RUN_RULES });
+      setRules(DEFAULT_RUN_RULES);
+      setRulePresetId(null);
       setRandomizeFirst(true);
       onOpenChange(false);
     }
   };
 
-  const selectValue = hasExternalPreset
-    ? "__external__"
-    : effectiveProfileId
-      ? effectiveProfileId
-      : hasBuiltInRandomizer
-        ? "__custom__"
-        : "";
+  const customRandomizerLabel = hasExternalPreset
+    ? "File: " + effectiveRandomizerLabel
+    : !linkedProfile && hasBuiltInRandomizer
+      ? effectiveRandomizerLabel || "Custom settings"
+      : undefined;
 
   return (
     <>
@@ -285,33 +283,15 @@ export function NewSoloChallengeDialog({
             <div className="space-y-2.5 rounded-md border border-border bg-bg/60 p-3">
               <div className="text-xs font-medium text-fg-muted">Randomizer</div>
               <div className="flex flex-wrap items-center gap-2">
-                <Select
-                  aria-label="Select randomizer preset"
-                  value={selectValue}
-                  onChange={(e) => {
-                    if (e.target.value === "__custom__" || e.target.value === "__external__")
-                      return;
-                    handleSelectRandomizerProfile(e.target.value);
-                  }}
-                  className="min-w-0 flex-1 text-xs"
-                >
-                  <option value="">Vanilla</option>
-                  {selectValue === "__custom__" && (
-                    <option value="__custom__">
-                      {effectiveRandomizerLabel ?? "Custom Settings"}
-                    </option>
-                  )}
-                  {selectValue === "__external__" && (
-                    <option value="__external__">
-                      File: {effectiveRandomizerLabel ?? "External .rnqs"}
-                    </option>
-                  )}
-                  {randomizerPresets.map((preset) => (
-                    <option key={preset.id} value={preset.id}>
-                      {preset.name}
-                    </option>
-                  ))}
-                </Select>
+                <PresetSelect
+                  label="Select randomizer preset"
+                  presets={randomizerPresets}
+                  value={effectiveProfileId}
+                  defaultLabel="Vanilla"
+                  customLabel={customRandomizerLabel}
+                  disabled={busy}
+                  onSelect={handleSelectRandomizerProfile}
+                />
                 <Button
                   size="sm"
                   variant="secondary"
@@ -366,28 +346,33 @@ export function NewSoloChallengeDialog({
               )}
             </div>
 
-            <div className="space-y-2 rounded-md border border-border bg-bg/60 p-3">
-              <div className="flex items-center justify-between gap-2">
-                <div className="text-xs font-medium text-fg-muted">Nuzlocke Rules</div>
+            <div className="space-y-2.5 rounded-md border border-border bg-bg/60 p-3">
+              <div className="text-xs font-medium text-fg-muted">Nuzlocke rules</div>
+              <div className="flex items-center gap-2">
+                <PresetSelect
+                  label="Select rule preset"
+                  presets={rulePresets}
+                  value={selectedRules?.id ?? ""}
+                  defaultLabel="Default rules"
+                  customLabel={
+                    !selectedRules && !rulesEqual(rules, DEFAULT_RUN_RULES)
+                      ? "Custom rules"
+                      : undefined
+                  }
+                  disabled={busy}
+                  onSelect={(preset) => {
+                    setRules(preset?.rules ?? DEFAULT_RUN_RULES);
+                    setRulePresetId(preset?.id ?? null);
+                  }}
+                />
                 <Button
                   size="sm"
-                  variant="outline"
+                  variant="secondary"
                   disabled={busy}
                   onClick={() => setRulesModalOpen(true)}
                 >
-                  <ScrollText className="h-3.5 w-3.5" />
-                  Configure Rules
+                  <ScrollText className="h-3.5 w-3.5" /> Configure
                 </Button>
-              </div>
-              <div className="flex flex-wrap gap-1">
-                {ruleSummaryParts.map((part) => (
-                  <span
-                    key={part}
-                    className="rounded border border-border bg-surface px-1.5 py-0.5 text-[11px] text-fg-muted"
-                  >
-                    {part}
-                  </span>
-                ))}
               </div>
             </div>
 
@@ -415,14 +400,16 @@ export function NewSoloChallengeDialog({
 
       {rulesModalOpen && (
         <RulesModal
-          title="New Solo Challenge Rules"
+          title="Nuzlocke rules"
+          initialPresetId={selectedRules?.id ?? ""}
           mode="solo"
           initialRules={rules}
           presets={rulePresets}
           onSavePreset={onSaveRulePreset}
           onDeletePreset={onDeleteRulePreset}
-          onApply={(nextRules) => {
+          onApply={(nextRules, _applyMode, presetId) => {
             setRules(nextRules);
+            setRulePresetId(presetId);
             setRulesModalOpen(false);
           }}
           onClose={() => setRulesModalOpen(false)}

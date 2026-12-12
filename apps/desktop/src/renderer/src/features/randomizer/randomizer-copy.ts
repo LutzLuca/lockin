@@ -5,15 +5,22 @@ import {
   type RandomizerCategoryId,
 } from "@lockin/domain";
 
-export interface RandomizerCategoryMeta {
-  readonly id: RandomizerCategoryId;
-  readonly label: string;
-  readonly searchKeywords: readonly string[];
-}
+import {
+  Backpack,
+  Dna,
+  Shield,
+  SlidersHorizontal,
+  Sparkles,
+  Swords,
+  Trees,
+  Wand2,
+} from "lucide-react";
+import type { SettingsCategory } from "../../components/settings/settings-categories.tsx";
 
-export const RANDOMIZER_CATEGORIES: readonly RandomizerCategoryMeta[] = [
+export const RANDOMIZER_CATEGORIES: readonly SettingsCategory<RandomizerCategoryId>[] = [
   {
     id: "wild",
+    icon: Trees,
     label: "Wild Pokémon",
     searchKeywords: [
       "wild",
@@ -34,6 +41,7 @@ export const RANDOMIZER_CATEGORIES: readonly RandomizerCategoryMeta[] = [
   },
   {
     id: "trainers",
+    icon: Swords,
     label: "Trainers",
     searchKeywords: [
       "trainer",
@@ -52,6 +60,7 @@ export const RANDOMIZER_CATEGORIES: readonly RandomizerCategoryMeta[] = [
   },
   {
     id: "starters_statics",
+    icon: Shield,
     label: "Starters & statics",
     searchKeywords: [
       "starter",
@@ -69,6 +78,7 @@ export const RANDOMIZER_CATEGORIES: readonly RandomizerCategoryMeta[] = [
   },
   {
     id: "traits",
+    icon: Dna,
     label: "Pokémon traits",
     searchKeywords: [
       "stats",
@@ -87,6 +97,7 @@ export const RANDOMIZER_CATEGORIES: readonly RandomizerCategoryMeta[] = [
   },
   {
     id: "evolutions",
+    icon: Sparkles,
     label: "Evolutions",
     searchKeywords: [
       "evolution",
@@ -102,6 +113,7 @@ export const RANDOMIZER_CATEGORIES: readonly RandomizerCategoryMeta[] = [
   },
   {
     id: "moves_tms",
+    icon: Wand2,
     label: "Moves & TMs",
     searchKeywords: [
       "move",
@@ -125,6 +137,7 @@ export const RANDOMIZER_CATEGORIES: readonly RandomizerCategoryMeta[] = [
   },
   {
     id: "items_tweaks",
+    icon: Backpack,
     label: "Items & tweaks",
     searchKeywords: [
       "item",
@@ -147,6 +160,7 @@ export const RANDOMIZER_CATEGORIES: readonly RandomizerCategoryMeta[] = [
   },
   {
     id: "general",
+    icon: SlidersHorizontal,
     label: "General",
     searchKeywords: ["limit", "generation", "gen", "pool", "race", "alt formes", "irregular"],
   },

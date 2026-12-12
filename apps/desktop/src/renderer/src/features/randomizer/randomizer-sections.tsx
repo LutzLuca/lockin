@@ -16,7 +16,7 @@ import {
   ToggleRow,
   ToggleSliderRow,
   ToggleStepperRow,
-} from "./randomizer-controls.tsx";
+} from "../../components/settings/setting-controls.tsx";
 import {
   EXP_CURVE_OPTIONS,
   MIN_CATCH_RATE_TIERS,
@@ -870,11 +870,11 @@ export function RandomizerSectionContent({
                 id="rando-trainer-e4-unique"
                 label="Unique Pokémon for the Elite Four and Champion"
                 description="Reserve one or two ace species per member for the first League battles. Other trainers can’t use them."
-                value={draft.eliteFourUniquePokemonNumber}
+                value={draft.eliteFourUniquePokemonNumber || null}
                 maxActive={2}
                 formatActive={(v) => `${v} unique`}
                 disabled={readOnly}
-                onChange={(v) => onUpdate("eliteFourUniquePokemonNumber", v)}
+                onChange={(v) => onUpdate("eliteFourUniquePokemonNumber", v ?? 0)}
               />
               {caps.supportsTrainerAltFormes &&
                 toggle(
@@ -943,31 +943,31 @@ export function RandomizerSectionContent({
             id="rando-extra-boss"
             label="Boss trainers"
             description="Gym Leaders, Evil Team Leaders, Elite Four, and Champion (capped at 6 total Pokémon)."
-            value={draft.additionalBossTrainerPokemon}
+            value={draft.additionalBossTrainerPokemon || null}
             maxActive={5}
             formatActive={(v) => `+${v} mon`}
             disabled={readOnly}
-            onChange={(v) => onUpdate("additionalBossTrainerPokemon", v)}
+            onChange={(v) => onUpdate("additionalBossTrainerPokemon", v ?? 0)}
           />
           <ToggleStepperRow
             id="rando-extra-important"
             label="Important trainers"
             description="Rivals, Team Admins/Commanders, and major story fights."
-            value={draft.additionalImportantTrainerPokemon}
+            value={draft.additionalImportantTrainerPokemon || null}
             maxActive={5}
             formatActive={(v) => `+${v} mon`}
             disabled={readOnly}
-            onChange={(v) => onUpdate("additionalImportantTrainerPokemon", v)}
+            onChange={(v) => onUpdate("additionalImportantTrainerPokemon", v ?? 0)}
           />
           <ToggleStepperRow
             id="rando-extra-regular"
             label="Regular route trainers"
             description="All standard trainers on routes, caves, and gyms."
-            value={draft.additionalRegularTrainerPokemon}
+            value={draft.additionalRegularTrainerPokemon || null}
             maxActive={5}
             formatActive={(v) => `+${v} mon`}
             disabled={readOnly}
-            onChange={(v) => onUpdate("additionalRegularTrainerPokemon", v)}
+            onChange={(v) => onUpdate("additionalRegularTrainerPokemon", v ?? 0)}
           />
         </SettingSection>
 

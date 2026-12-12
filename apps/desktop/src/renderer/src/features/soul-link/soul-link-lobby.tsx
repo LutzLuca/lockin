@@ -30,9 +30,9 @@ import {
 } from "lucide-react";
 import { useMemo, useState } from "react";
 import { GameCover } from "../../components/game-cover.tsx";
+import { PresetSelect } from "../../components/settings/preset-select.tsx";
 import { Button } from "../../components/ui/button.tsx";
 import { cn } from "../../components/ui/cn.ts";
-import { Select } from "../../components/ui/input.tsx";
 import { RulesModal } from "../challenges/rules-modal.tsx";
 import { RandomizerModal } from "../randomizer/randomizer-modal.tsx";
 
@@ -186,10 +186,9 @@ export function SoulLinkLobby({
 }) {
   const [copied, setCopied] = useState(false);
   const [confirmLeave, setConfirmLeave] = useState(false);
-  const [rulesModalOpen, setRulesModalOpen] = useState(false);
-  const [randomizerModalState, setRandomizerModalState] = useState<{
+  const [editor, setEditor] = useState<{
+    readonly kind: "rules" | "randomizer";
     readonly openedRevision: number;
-    readonly reloadCount: number;
   } | null>(null);
 
   const decodedRoomPreset = useMemo(() => {
@@ -311,17 +310,27 @@ export function SoulLinkLobby({
   const handleApplyRules = async (nextRules: RunRules) => {
     const ok = await onUpdateSetup({
       roomId: snapshot.roomId,
-      expectedSetupRevision: snapshot.setup.setupRevision,
+      expectedSetupRevision: editor?.openedRevision ?? snapshot.setup.setupRevision,
       rules: nextRules,
     });
-    if (ok) setRulesModalOpen(false);
+    if (ok) setEditor(null);
   };
 
-  const openRandomizerModal = () => {
-    setRandomizerModalState({
-      openedRevision: snapshot.setup.setupRevision,
-      reloadCount: 0,
-    });
+  function openEditor(kind: "rules" | "randomizer") {
+    setEditor({ kind, openedRevision: snapshot.setup.setupRevision });
+  }
+
+  const editorProps = {
+    readOnly: !isHost,
+    busy: busy || isOffline,
+    staleNotice:
+      editor && isHost && snapshot.setup.setupRevision !== editor.openedRevision
+        ? "Lobby setup changed. Reload the latest settings before applying."
+        : null,
+    onReloadFromRoom: () => {
+      if (editor) openEditor(editor.kind);
+    },
+    onClose: () => setEditor(null),
   };
 
   const handleApplyRandomizerSettings = async (
@@ -331,26 +340,11 @@ export function SoulLinkLobby({
     const hasChanges = isRandomizerSettingsModified(nextSettings);
     const ok = await onUpdateSetup({
       roomId: snapshot.roomId,
-      expectedSetupRevision: randomizerModalState?.openedRevision ?? snapshot.setup.setupRevision,
+      expectedSetupRevision: editor?.openedRevision ?? snapshot.setup.setupRevision,
       randomizerSettings: hasChanges ? nextSettings : null,
       ...(hasChanges && meta.profileName ? { randomizerPresetName: meta.profileName } : {}),
     });
-    if (ok) setRandomizerModalState(null);
-  };
-
-  const handleQuickSelectProfile = (presetId: string) => {
-    if (!presetId) {
-      handleRemovePreset();
-      return;
-    }
-    const found = randomizerPresets.find((p) => p.id === presetId);
-    if (!found) return;
-    void onUpdateSetup({
-      roomId: snapshot.roomId,
-      expectedSetupRevision: snapshot.setup.setupRevision,
-      randomizerSettings: found.settings,
-      randomizerPresetName: found.name,
-    });
+    if (ok) setEditor(null);
   };
 
   return (
@@ -546,9 +540,9 @@ export function SoulLinkLobby({
               <div className="space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="min-w-0">
-                    <div className="font-medium text-fg">Randomizer (PokeRandoZX)</div>
+                    <div className="font-medium text-fg">Randomizer</div>
                     <div className="truncate font-mono text-xs text-fg-subtle">
-                      {snapshot.setup.preset ? snapshot.setup.preset.fileName : "None (Vanilla)"}
+                      {snapshot.setup.preset ? snapshot.setup.preset.fileName : "Vanilla"}
                     </div>
                   </div>
                   {isHost ? (
@@ -557,7 +551,7 @@ export function SoulLinkLobby({
                         size="sm"
                         variant="secondary"
                         disabled={busy || isOffline}
-                        onClick={openRandomizerModal}
+                        onClick={() => openEditor("randomizer")}
                       >
                         <Shuffle className="h-3.5 w-3.5" />
                         {decodedRoomPreset.kind === "undecodable"
@@ -570,7 +564,7 @@ export function SoulLinkLobby({
                         disabled={busy || isOffline}
                         onClick={() => void onAttachPreset()}
                       >
-                        .rnqs File
+                        Attach .rnqs
                       </Button>
                       {snapshot.setup.preset && (
                         <Button
@@ -585,7 +579,11 @@ export function SoulLinkLobby({
                     </div>
                   ) : (
                     decodedSettings && (
-                      <Button size="sm" variant="secondary" onClick={openRandomizerModal}>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => openEditor("randomizer")}
+                      >
                         <Eye className="h-3.5 w-3.5" />
                         View Settings
                       </Button>
@@ -594,22 +592,18 @@ export function SoulLinkLobby({
                 </div>
 
                 {isHost && randomizerPresets.length > 0 && (
-                  <Select
-                    aria-label="Apply saved randomizer preset"
-                    value=""
+                  <PresetSelect
+                    label="Apply saved randomizer preset"
+                    presets={randomizerPresets}
                     disabled={busy || isOffline}
-                    onChange={(e) => {
-                      if (e.target.value) handleQuickSelectProfile(e.target.value);
+                    onSelect={(preset) => {
+                      if (preset)
+                        void handleApplyRandomizerSettings(preset.settings, {
+                          profileId: preset.id,
+                          profileName: preset.name,
+                        });
                     }}
-                    className="w-full text-xs"
-                  >
-                    <option value="">Apply saved preset…</option>
-                    {randomizerPresets.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name}
-                      </option>
-                    ))}
-                  </Select>
+                  />
                 )}
 
                 {decodedRoomPreset.kind === "undecodable" && (
@@ -626,22 +620,29 @@ export function SoulLinkLobby({
                 )}
               </div>
 
-              <div className="flex items-center justify-between gap-2">
-                <div>
-                  <div className="font-medium text-fg">Soul Link Rules</div>
-                  <div className="text-xs text-fg-subtle">
-                    Shared across all players in this room
-                  </div>
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="font-medium text-fg">Soul Link rules</div>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={isHost && (busy || isOffline)}
+                    onClick={() => openEditor("rules")}
+                  >
+                    {isHost ? <ScrollText className="size-3.5" /> : <Eye className="size-3.5" />}
+                    {isHost ? "Configure" : "View rules"}
+                  </Button>
                 </div>
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  disabled={!isHost || busy || isOffline}
-                  onClick={() => setRulesModalOpen(true)}
-                >
-                  <ScrollText className="h-3.5 w-3.5" />
-                  {isHost ? "Configure Rules" : "Host Managed"}
-                </Button>
+                {isHost && rulePresets.length > 0 && (
+                  <PresetSelect
+                    label="Apply saved rule preset"
+                    presets={rulePresets}
+                    disabled={busy || isOffline}
+                    onSelect={(preset) => {
+                      if (preset) void handleApplyRules(preset.rules);
+                    }}
+                  />
+                )}
               </div>
             </div>
           </div>
@@ -775,25 +776,24 @@ export function SoulLinkLobby({
         </div>
       )}
 
-      {rulesModalOpen && isHost && (
+      {editor?.kind === "rules" && (
         <RulesModal
+          key={snapshot.roomId + ":" + editor.openedRevision}
+          {...editorProps}
           title={`Lobby Rules · ${snapshot.roomName}`}
           mode="soul_link"
           initialRules={snapshot.projected.rules}
           presets={rulePresets}
-          busy={busy || isOffline}
           onSavePreset={onSaveRulePreset}
           onDeletePreset={onDeleteRulePreset}
-          onApply={(nextRules) => {
-            void handleApplyRules(nextRules);
-          }}
-          onClose={() => setRulesModalOpen(false)}
+          onApply={handleApplyRules}
         />
       )}
 
-      {randomizerModalState && (
+      {editor?.kind === "randomizer" && (
         <RandomizerModal
-          key={`${snapshot.roomId}:${randomizerModalState.reloadCount}`}
+          key={snapshot.roomId + ":" + editor.openedRevision}
+          {...editorProps}
           title={`Lobby Randomizer · ${snapshot.roomName}`}
           gameId={snapshot.setup.gameId}
           initialSettings={decodedSettings ?? DEFAULT_RANDOMIZER_SETTINGS}
@@ -801,28 +801,10 @@ export function SoulLinkLobby({
             decodedSettings ? (snapshot.setup.preset?.fileName.replace(/\.rnqs$/i, "") ?? "") : ""
           }
           presets={randomizerPresets}
-          readOnly={!isHost}
-          busy={busy || isOffline}
-          staleNotice={
-            isHost && snapshot.setup.setupRevision !== randomizerModalState.openedRevision
-              ? "Lobby setup changed while this editor was open. Reload latest room settings before applying."
-              : null
-          }
-          onReloadFromRoom={() =>
-            setRandomizerModalState((prev) =>
-              prev
-                ? {
-                    openedRevision: snapshot.setup.setupRevision,
-                    reloadCount: prev.reloadCount + 1,
-                  }
-                : null,
-            )
-          }
           onSavePreset={onSaveRandomizerPreset}
           onDeletePreset={onDeleteRandomizerPreset}
           onImportRnqs={onImportRnqsPreset}
           onApply={handleApplyRandomizerSettings}
-          onClose={() => setRandomizerModalState(null)}
         />
       )}
     </section>

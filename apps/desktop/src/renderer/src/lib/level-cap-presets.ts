@@ -9,18 +9,22 @@ import {
 export interface LevelCapPresetOption {
   readonly id: string;
   readonly label: string;
+  readonly description: string;
   readonly rule: LevelCapRule;
 }
 
 export const LEVEL_CAP_PRESETS: readonly LevelCapPresetOption[] = [
   {
     id: "adjusted_hardcore",
-    label: "Adjusted Hardcore (1 at cap, rest −2)",
+    label: "Adjusted Hardcore",
+    description:
+      "One Pokémon can reach the next opponent’s highest level. Keep the rest at least two levels below it.",
     rule: LEVEL_CAP_RULE_ADJUSTED_HARDCORE,
   },
   {
     id: "off",
     label: "Off",
+    description: "No level restrictions on your team.",
     rule: LEVEL_CAP_RULE_OFF,
   },
 ];
