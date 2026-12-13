@@ -12,7 +12,6 @@ import type {
 } from "@lockin/domain";
 import {
   DEFAULT_FALLBACK_BASE_STATS,
-  DEFAULT_FALLBACK_MOVE_PP,
   calculateMoveMaxPp,
   calculatePokemonStats,
   expForLevelGen3,
@@ -25,6 +24,21 @@ import {
   type ActiveTrainerIdentity,
   type BaseStatTuple,
 } from "../pokemon-math.ts";
+import {
+  DEFAULT_SPAWN_EVS,
+  DEFAULT_SPAWN_IVS,
+  adjustHpForMaxHpChange,
+  buildHeldItemCatalog,
+  buildMoveCatalog,
+  buildPcBoxSpawnPatch,
+  buildSpeciesCatalog,
+  findEmptyPcBoxSlot,
+  getProfileMoveBasePp,
+  normalizePokemonMoves,
+  packPackedIvs,
+  reconcilePartyMoves,
+  unpackPackedIvs,
+} from "../pokemon-codec-helpers.ts";
 import type { SafeRamBytePatch } from "../safe-ram.ts";
 import { decodeGen3String, encodeGen3String } from "./charmap.ts";
 import { resolveFireRedItemSpriteSlug } from "./items.ts";
@@ -58,8 +72,7 @@ const GEN3_DEFAULT_MOVE_ID = 33; // Tackle
 const GEN3_MEW_SPECIES_ID = 151;
 const GEN3_DEOXYS_SPECIES_ID = 386;
 
-const DEFAULT_IVS: PokemonIvSpread = { hp: 15, atk: 15, def: 15, spa: 15, spd: 15, spe: 15 };
-const DEFAULT_EVS: PokemonEvSpread = { hp: 0, atk: 0, def: 0, spa: 0, spd: 0, spe: 0 };
+const FIRERED_INVALID_ITEM_NAMES = new Set(["????????"]);
 
 export function decodeFireRedTrainerInfo(bytes: Uint8Array): ActiveTrainerIdentity {
   if (bytes.length < FIRERED_TRAINER_REGION_SIZE) {
@@ -78,12 +91,6 @@ export function decodeFireRedTrainerInfo(bytes: Uint8Array): ActiveTrainerIdenti
   };
 }
 
-function getMoveBasePp(moveId: number, profile: FireRedRomProfile | null): number {
-  if (moveId <= 0) return 0;
-  const romPp = profile?.movePps[moveId];
-  return romPp !== undefined && romPp > 0 ? romPp : DEFAULT_FALLBACK_MOVE_PP;
-}
-
 function getSpeciesBaseStats(speciesId: number, profile: FireRedRomProfile | null): BaseStatTuple {
   const stats = profile?.speciesBaseStats[speciesId];
   if (stats && stats[0] > 0) return stats;
@@ -94,55 +101,8 @@ function getSpeciesGrowthRate(speciesId: number, profile: FireRedRomProfile | nu
   return profile?.speciesGrowthRates[speciesId] ?? 0;
 }
 
-function unpackGen3Ivs(ivWord: number): PokemonIvSpread {
-  return {
-    hp: ivWord & 0x1f,
-    atk: (ivWord >>> 5) & 0x1f,
-    def: (ivWord >>> 10) & 0x1f,
-    spe: (ivWord >>> 15) & 0x1f,
-    spa: (ivWord >>> 20) & 0x1f,
-    spd: (ivWord >>> 25) & 0x1f,
-  };
-}
-
 function packGen3Ivs(ivs: PokemonIvSpread, isEgg: boolean, abilityBit: 0 | 1): number {
-  return (
-    ((ivs.hp & 0x1f) |
-      ((ivs.atk & 0x1f) << 5) |
-      ((ivs.def & 0x1f) << 10) |
-      ((ivs.spe & 0x1f) << 15) |
-      ((ivs.spa & 0x1f) << 20) |
-      ((ivs.spd & 0x1f) << 25) |
-      (isEgg ? 0x40000000 : 0) |
-      (abilityBit === 1 ? 0x80000000 : 0)) >>>
-    0
-  );
-}
-
-function normalizeMoves(
-  moves: readonly number[] | undefined,
-  maxMoveId: number,
-  fallbackDefault: boolean,
-): readonly [number, number, number, number] {
-  const list: number[] = [];
-  if (moves) {
-    for (const moveId of moves) {
-      if (!Number.isInteger(moveId) || moveId < 0 || moveId > maxMoveId) {
-        throw new Error(`Invalid FireRed move ID: ${moveId}`);
-      }
-      if (moveId > 0 && !list.includes(moveId)) {
-        list.push(moveId);
-      }
-      if (list.length === 4) break;
-    }
-  }
-  if (list.length === 0) {
-    if (!fallbackDefault) {
-      throw new Error("A Pokemon must have at least one valid move.");
-    }
-    list.push(GEN3_DEFAULT_MOVE_ID);
-  }
-  return [list[0] ?? 0, list[1] ?? 0, list[2] ?? 0, list[3] ?? 0];
+  return packPackedIvs(ivs, isEgg, abilityBit === 1);
 }
 
 export function encodeGen3BoxedPokemon(params: {
@@ -166,12 +126,18 @@ export function encodeGen3BoxedPokemon(params: {
     throw new Error(`Invalid FireRed held item ID: ${heldItemId}`);
   }
 
-  const ivs = input.ivs ?? DEFAULT_IVS;
-  const evs = input.evs ?? DEFAULT_EVS;
+  const ivs = input.ivs ?? DEFAULT_SPAWN_IVS;
+  const evs = input.evs ?? DEFAULT_SPAWN_EVS;
   validateIvSpread(ivs);
   validateEvSpread(evs);
 
-  const moves = normalizeMoves(input.moves, FIRERED_MAX_MOVE, true);
+  const moves = normalizePokemonMoves({
+    moves: input.moves,
+    maxMoveId: FIRERED_MAX_MOVE,
+    defaultMoveId: GEN3_DEFAULT_MOVE_ID,
+    fallbackDefault: true,
+    gameLabel: "FireRed",
+  });
   const natureId = input.natureId ?? 0;
   const abilityPair = profile?.speciesAbilities[input.speciesId];
   const abilitySlot: 0 | 1 =
@@ -217,7 +183,7 @@ export function encodeGen3BoxedPokemon(params: {
   for (let i = 0; i < 4; i++) {
     const moveId = moves[i] ?? 0;
     viewA.setUint16(i * 2, moveId, true);
-    blockA[8 + i] = moveId > 0 ? getMoveBasePp(moveId, profile) : 0;
+    blockA[8 + i] = moveId > 0 ? getProfileMoveBasePp(moveId, profile) : 0;
   }
 
   const blockE = new Uint8Array(12);
@@ -261,7 +227,7 @@ export function encodeGen3BoxedPokemon(params: {
   raw.set(gen3Crypt(plain, pid, otId), 0x20);
 
   const decoded = decodeGen3StoredMon(raw, profile);
-  if (!decoded || decoded === "empty") {
+  if (decoded === null || decoded === "empty") {
     throw new Error("Generated FireRed Pokemon failed round-trip verification.");
   }
   return { bytes: raw, decoded };
@@ -284,29 +250,15 @@ export function findGen3EmptyPcSlot(
   boxBytes: Uint8Array,
   preferredSlot?: number | null,
 ): number | null {
-  if (boxBytes.length !== GEN3_PC_BOX_BYTES) {
-    throw new Error(`Expected ${GEN3_PC_BOX_BYTES} FireRed PC box bytes.`);
-  }
-  if (preferredSlot !== undefined && preferredSlot !== null) {
-    if (
-      !Number.isInteger(preferredSlot) ||
-      preferredSlot < 0 ||
-      preferredSlot >= GEN3_PC_BOX_SLOTS
-    ) {
-      throw new Error(`Invalid PC slot index: ${preferredSlot}`);
-    }
-    const start = preferredSlot * GEN3_STORED_MON_SIZE;
-    return isGen3PcSlotEmpty(boxBytes.subarray(start, start + GEN3_STORED_MON_SIZE))
-      ? preferredSlot
-      : null;
-  }
-  for (let slot = 0; slot < GEN3_PC_BOX_SLOTS; slot++) {
-    const start = slot * GEN3_STORED_MON_SIZE;
-    if (isGen3PcSlotEmpty(boxBytes.subarray(start, start + GEN3_STORED_MON_SIZE))) {
-      return slot;
-    }
-  }
-  return null;
+  return findEmptyPcBoxSlot({
+    boxBytes,
+    expectedBoxBytes: GEN3_PC_BOX_BYTES,
+    slotSize: GEN3_STORED_MON_SIZE,
+    slotCount: GEN3_PC_BOX_SLOTS,
+    isSlotEmpty: isGen3PcSlotEmpty,
+    gameLabel: "FireRed",
+    ...(preferredSlot !== undefined ? { preferredSlot } : {}),
+  });
 }
 
 export function buildGen3PcSpawnPatch(
@@ -314,20 +266,16 @@ export function buildGen3PcSpawnPatch(
   slotIndex: number,
   monBytes: Uint8Array,
 ): readonly SafeRamBytePatch[] {
-  if (boxBytes.length !== GEN3_PC_BOX_BYTES) {
-    throw new Error(`Expected ${GEN3_PC_BOX_BYTES} FireRed PC box bytes.`);
-  }
-  if (!Number.isInteger(slotIndex) || slotIndex < 0 || slotIndex >= GEN3_PC_BOX_SLOTS) {
-    throw new Error(`Invalid PC box slot: ${slotIndex}`);
-  }
-  if (monBytes.length !== GEN3_STORED_MON_SIZE) {
-    throw new Error(`Expected ${GEN3_STORED_MON_SIZE}-byte FireRed boxed Pokemon.`);
-  }
-  const offset = slotIndex * GEN3_STORED_MON_SIZE;
-  if (!isGen3PcSlotEmpty(boxBytes.subarray(offset, offset + GEN3_STORED_MON_SIZE))) {
-    throw new Error(`PC Box slot ${slotIndex + 1} is already occupied.`);
-  }
-  return [{ offset, bytes: Uint8Array.from(monBytes) }];
+  return buildPcBoxSpawnPatch({
+    boxBytes,
+    expectedBoxBytes: GEN3_PC_BOX_BYTES,
+    slotSize: GEN3_STORED_MON_SIZE,
+    slotCount: GEN3_PC_BOX_SLOTS,
+    isSlotEmpty: isGen3PcSlotEmpty,
+    gameLabel: "FireRed",
+    slotIndex,
+    monBytes,
+  });
 }
 
 export function decodeGen3EditablePartyPokemon(
@@ -366,7 +314,7 @@ export function decodeGen3EditablePartyPokemon(
       const moveId = viewA.getUint16(i * 2, true);
       const pp = blockA[8 + i] ?? 0;
       const ppUps = (ppBonuses >>> (i * 2)) & 3;
-      const basePp = getMoveBasePp(moveId, profile);
+      const basePp = getProfileMoveBasePp(moveId, profile);
       moves.push({
         moveId,
         name: moveId > 0 ? profile?.moves[moveId] || `Move #${moveId}` : "-",
@@ -405,7 +353,7 @@ export function decodeGen3EditablePartyPokemon(
         spa: view.getUint16(0x60, true),
         spd: view.getUint16(0x62, true),
       },
-      ivs: unpackGen3Ivs(viewM.getUint32(0x04, true)),
+      ivs: unpackPackedIvs(viewM.getUint32(0x04, true)),
       evs: {
         hp: blockE[0x00] ?? 0,
         atk: blockE[0x01] ?? 0,
@@ -487,7 +435,7 @@ export function patchGen3PartySlot(params: {
 
   const curIvWord = viewM.getUint32(0x04, true);
   const abilityBit: 0 | 1 = (curIvWord & 0x80000000) !== 0 ? 1 : 0;
-  let ivs = unpackGen3Ivs(curIvWord);
+  let ivs = unpackPackedIvs(curIvWord);
   let evs: PokemonEvSpread = {
     hp: blockE[0x00] ?? 0,
     atk: blockE[0x01] ?? 0,
@@ -533,64 +481,33 @@ export function patchGen3PartySlot(params: {
     actions.push(`Lv.${level}`);
   }
 
-  let ppBonuses = blockG[0x08] ?? 0;
-  const prevMoves = [
-    viewA.getUint16(0, true),
-    viewA.getUint16(2, true),
-    viewA.getUint16(4, true),
-    viewA.getUint16(6, true),
-  ];
-  const normalizedMoves = edit.moves ? normalizeMoves(edit.moves, FIRERED_MAX_MOVE, false) : null;
-  const movesChanged =
-    normalizedMoves !== null && normalizedMoves.some((moveId, i) => moveId !== prevMoves[i]);
-
-  if (normalizedMoves && movesChanged) {
-    const prevPps = [blockA[8] ?? 0, blockA[9] ?? 0, blockA[10] ?? 0, blockA[11] ?? 0];
-    const prevUps = [
-      ppBonuses & 3,
-      (ppBonuses >>> 2) & 3,
-      (ppBonuses >>> 4) & 3,
-      (ppBonuses >>> 6) & 3,
-    ];
-    let nextPpBonuses = 0;
-    for (let i = 0; i < 4; i++) {
-      const moveId = normalizedMoves[i] ?? 0;
-      viewA.setUint16(i * 2, moveId, true);
-      if (moveId === 0) {
-        blockA[8 + i] = 0;
-        continue;
-      }
-      const prevIdx = prevMoves.indexOf(moveId);
-      const ppUps = prevIdx >= 0 ? (prevUps[prevIdx] ?? 0) : 0;
-      const maxPp = calculateMoveMaxPp(getMoveBasePp(moveId, profile), ppUps);
-      nextPpBonuses |= (ppUps & 3) << (i * 2);
-      if (prevIdx >= 0 && !edit.heal && !edit.restoreMovePp) {
-        blockA[8 + i] = Math.min(maxPp, prevPps[prevIdx] ?? maxPp);
-      } else {
-        blockA[8 + i] = maxPp;
-      }
-    }
-    ppBonuses = nextPpBonuses;
-    blockG[0x08] = ppBonuses;
-    actions.push("moves");
-  } else if (edit.heal || edit.restoreMovePp) {
-    let ppChanged = false;
-    for (let i = 0; i < 4; i++) {
-      const moveId = viewA.getUint16(i * 2, true);
-      if (moveId === 0) {
-        blockA[8 + i] = 0;
-        continue;
-      }
-      const ppUps = (ppBonuses >>> (i * 2)) & 3;
-      const maxPp = calculateMoveMaxPp(getMoveBasePp(moveId, profile), ppUps);
-      if ((blockA[8 + i] ?? 0) !== maxPp) {
-        blockA[8 + i] = maxPp;
-        ppChanged = true;
-      }
-    }
-    if (edit.restoreMovePp && !edit.heal && ppChanged) {
-      actions.push("PP");
-    }
+  const ppBonuses = blockG[0x08] ?? 0;
+  const moveUpdate = reconcilePartyMoves({
+    prevMoves: [
+      viewA.getUint16(0, true),
+      viewA.getUint16(2, true),
+      viewA.getUint16(4, true),
+      viewA.getUint16(6, true),
+    ],
+    prevPps: [blockA[8] ?? 0, blockA[9] ?? 0, blockA[10] ?? 0, blockA[11] ?? 0],
+    prevUps: [ppBonuses & 3, (ppBonuses >>> 2) & 3, (ppBonuses >>> 4) & 3, (ppBonuses >>> 6) & 3],
+    editMoves: edit.moves,
+    maxMoveId: FIRERED_MAX_MOVE,
+    defaultMoveId: GEN3_DEFAULT_MOVE_ID,
+    gameLabel: "FireRed",
+    heal: edit.heal === true,
+    restoreMovePp: edit.restoreMovePp === true,
+    getBasePp: (moveId) => getProfileMoveBasePp(moveId, profile),
+  });
+  let nextPpBonuses = 0;
+  for (let i = 0; i < 4; i += 1) {
+    viewA.setUint16(i * 2, moveUpdate.moves[i] ?? 0, true);
+    blockA[8 + i] = moveUpdate.pps[i] ?? 0;
+    nextPpBonuses |= ((moveUpdate.ppUps[i] ?? 0) & 3) << (i * 2);
+  }
+  blockG[0x08] = nextPpBonuses;
+  if (moveUpdate.action) {
+    actions.push(moveUpdate.action);
   }
 
   let newMaxHp = decoded.maxHp;
@@ -617,11 +534,7 @@ export function patchGen3PartySlot(params: {
     view.setUint16(0x56, newMaxHp, true);
     actions.push("healed");
   } else if (statsDirty) {
-    const nextHp =
-      decoded.hp === 0
-        ? 0
-        : Math.min(newMaxHp, Math.max(1, decoded.hp + Math.max(0, newMaxHp - decoded.maxHp)));
-    view.setUint16(0x56, nextHp, true);
+    view.setUint16(0x56, adjustHpForMaxHpChange(decoded.hp, decoded.maxHp, newMaxHp), true);
   }
 
   view.setUint16(0x1c, gen3Checksum(plain), true);
@@ -647,41 +560,19 @@ export function patchGen3PartySlot(params: {
 export function buildFireRedSpeciesCatalog(
   profile: FireRedRomProfile | null,
 ): readonly PokemonCatalogSpecies[] {
-  const entries: PokemonCatalogSpecies[] = [];
-  for (let speciesId = 1; speciesId <= FIRERED_MAX_NATIONAL_SPECIES; speciesId++) {
-    const name = profile?.speciesNames[speciesId]?.trim() || `Species #${speciesId}`;
-    const pair = profile?.speciesAbilities[speciesId];
-    const ab0 = pair && pair[0] > 0 ? (profile.abilities[pair[0]] ?? null) : null;
-    const ab1 =
-      pair && pair[1] > 0 && pair[1] !== pair[0] ? (profile.abilities[pair[1]] ?? null) : null;
-    entries.push({ speciesId, name, abilities: [ab0, ab1] });
-  }
-  return entries;
+  return buildSpeciesCatalog(FIRERED_MAX_NATIONAL_SPECIES, profile);
 }
 
 export function buildFireRedMoveCatalog(
   profile: FireRedRomProfile | null,
 ): readonly PokemonCatalogMove[] {
-  const entries: PokemonCatalogMove[] = [];
-  for (let moveId = 1; moveId <= FIRERED_MAX_MOVE; moveId++) {
-    const name = profile?.moves[moveId]?.trim() || `Move #${moveId}`;
-    entries.push({
-      moveId,
-      name,
-      basePp: getMoveBasePp(moveId, profile),
-    });
-  }
-  return entries;
+  return buildMoveCatalog(FIRERED_MAX_MOVE, profile);
 }
 
 export function buildFireRedHeldItemCatalog(
   profile: FireRedRomProfile | null,
 ): readonly PokemonCatalogItem[] {
-  const entries: PokemonCatalogItem[] = [];
-  for (let itemId = 1; itemId <= FIRERED_MAX_ITEM; itemId++) {
-    const name = profile?.items[itemId]?.trim();
-    if (!name || name === "????????") continue;
-    entries.push({ itemId, name, spriteSlug: resolveFireRedItemSpriteSlug(itemId, profile) });
-  }
-  return entries;
+  return buildHeldItemCatalog(FIRERED_MAX_ITEM, profile, FIRERED_INVALID_ITEM_NAMES, (itemId) =>
+    resolveFireRedItemSpriteSlug(itemId, profile),
+  );
 }

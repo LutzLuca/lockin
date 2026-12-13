@@ -60,7 +60,7 @@ export const BagEditorDrawer = memo(function BagEditorDrawer({
           value: String(entry.itemId),
           label,
           searchText: `${entry.name} ${entry.itemId}`,
-          secondary: owned ? `x${owned}` : undefined,
+          secondary: owned !== undefined && owned > 0 ? `x${owned}` : undefined,
           icon: (
             <ItemGlyph
               spriteSlug={entry.spriteSlug}

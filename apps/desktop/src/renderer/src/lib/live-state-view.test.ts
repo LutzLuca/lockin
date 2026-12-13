@@ -1,10 +1,18 @@
-import { DEFAULT_RUN_RULES, type DecodedPartyPokemon, type LiveBattleState } from "@lockin/domain";
+import {
+  DEFAULT_RUN_RULES,
+  EMPTY_SESSION_CAPABILITIES,
+  MEMORY_PROFILE_IDS,
+  MEMORY_PROFILE_META,
+  type DecodedPartyPokemon,
+  type LiveBattleState,
+} from "@lockin/domain";
 import { describe, expect, it } from "vitest";
 import {
   deriveBattleItemAllowance,
   findNextSkippableMilestone,
   projectBattleEnemies,
   resolveLiveGameId,
+  selectSessionUtilityMenu,
 } from "./live-state-view.ts";
 
 function makeMon(overrides: Partial<DecodedPartyPokemon> = {}): DecodedPartyPokemon {
@@ -68,10 +76,12 @@ function makeBattle(overrides: Partial<LiveBattleState> = {}): LiveBattleState {
 }
 
 describe("live-state-view", () => {
-  it("resolves gameId with profile fallback", () => {
+  it("resolves gameId with profile fallback for every registered memory profile", () => {
     expect(resolveLiveGameId("leafgreen", "bprd_rev0")).toBe("leafgreen");
-    expect(resolveLiveGameId(null, "cpud_rev0")).toBe("platinum");
-    expect(resolveLiveGameId(undefined, "bprd_rev0")).toBe("firered");
+    for (const id of MEMORY_PROFILE_IDS) {
+      expect(resolveLiveGameId(null, id)).toBe(MEMORY_PROFILE_META[id].gameId);
+      expect(resolveLiveGameId(undefined, id)).toBe(MEMORY_PROFILE_META[id].gameId);
+    }
     expect(resolveLiveGameId(null, null)).toBeNull();
   });
 
@@ -104,6 +114,105 @@ describe("live-state-view", () => {
         inBattleItems: "mirror_opponent",
       }),
     ).toMatchObject({ label: "Usable Items: -1", tone: "danger" });
+
+    expect(
+      deriveBattleItemAllowance(makeBattle({ trainerItemsUsed: 0, playerItemsUsed: 0 }), {
+        ...DEFAULT_RUN_RULES,
+        inBattleItems: "mirror_opponent",
+      }),
+    ).toMatchObject({ label: "Usable Items: 0", tone: "neutral" });
+  });
+
+  it("distinguishes unknown battle item counters from measured zeroes", () => {
+    const { trainerItemsUsed: _t, playerItemsUsed: _p, ...withoutCounts } = makeBattle();
+
+    expect(
+      deriveBattleItemAllowance(withoutCounts, {
+        ...DEFAULT_RUN_RULES,
+        inBattleItems: "mirror_opponent",
+      }),
+    ).toMatchObject({ label: "Track items manually", tone: "neutral" });
+
+    expect(
+      deriveBattleItemAllowance(
+        { ...withoutCounts, trainerItemsUsed: 1 },
+        { ...DEFAULT_RUN_RULES, inBattleItems: "mirror_opponent" },
+      ),
+    ).toMatchObject({ label: "Track items manually", tone: "neutral" });
+
+    expect(
+      deriveBattleItemAllowance(
+        { ...withoutCounts, playerItemsUsed: 0 },
+        { ...DEFAULT_RUN_RULES, inBattleItems: "mirror_opponent" },
+      ),
+    ).toMatchObject({ label: "Track items manually", tone: "neutral" });
+
+    const noneUnknown = deriveBattleItemAllowance(withoutCounts, {
+      ...DEFAULT_RUN_RULES,
+      inBattleItems: "none",
+    });
+    expect(noneUnknown).toMatchObject({ label: "Battle Items: None", tone: "neutral" });
+    expect(noneUnknown?.title).not.toContain("you used 0");
+
+    expect(
+      deriveBattleItemAllowance(
+        { ...withoutCounts, playerItemsUsed: 0 },
+        { ...DEFAULT_RUN_RULES, inBattleItems: "none" },
+      ),
+    ).toMatchObject({
+      label: "Battle Items: None",
+      title: "In-battle items banned, you used 0",
+      tone: "neutral",
+    });
+
+    expect(
+      deriveBattleItemAllowance(
+        { ...withoutCounts, playerItemsUsed: 2 },
+        { ...DEFAULT_RUN_RULES, inBattleItems: "none" },
+      ),
+    ).toMatchObject({ label: "Battle Items Used: 2 (Banned)", tone: "danger" });
+  });
+
+  it("gates utility menu entries per capability without grouping unrelated editors", () => {
+    expect(selectSessionUtilityMenu(null)).toEqual({
+      showUtilitiesSection: false,
+      showSteadyRepel: false,
+      showBagEditor: false,
+      showPokemonEditor: false,
+    });
+
+    expect(selectSessionUtilityMenu(EMPTY_SESSION_CAPABILITIES)).toEqual({
+      showUtilitiesSection: false,
+      showSteadyRepel: false,
+      showBagEditor: false,
+      showPokemonEditor: false,
+    });
+
+    expect(
+      selectSessionUtilityMenu({
+        ...EMPTY_SESSION_CAPABILITIES,
+        bagEditor: true,
+      }),
+    ).toEqual({
+      showUtilitiesSection: true,
+      showSteadyRepel: false,
+      showBagEditor: true,
+      showPokemonEditor: false,
+    });
+
+    expect(
+      selectSessionUtilityMenu({
+        bagEditor: true,
+        pokemonEditor: true,
+        steadyRepel: true,
+        autoBattleStyle: true,
+      }),
+    ).toEqual({
+      showUtilitiesSection: true,
+      showSteadyRepel: true,
+      showBagEditor: true,
+      showPokemonEditor: true,
+    });
   });
 
   it("masks unseen trainer enemies and assigns wild encounter badges", () => {

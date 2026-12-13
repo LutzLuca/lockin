@@ -212,10 +212,126 @@ local function enqueueEdgePayload(payload)
   return false
 end
 
+local function readBinU16(bin, offset0)
+  local b1, b2 = string.byte(bin, offset0 + 1, offset0 + 2)
+  return b1 + b2 * 256
+end
+
+local function readBinU32(bin, offset0)
+  local b1, b2, b3, b4 = string.byte(bin, offset0 + 1, offset0 + 4)
+  return b1 + b2 * 256 + b3 * 65536 + b4 * 16777216
+end
+
+local function createPcDeltaTracker(spec)
+  local lastCheckFrame = -100
+  local forceBaseline = true
+  local lastPcAddr = nil
+  local lastBoxHashes = {}
+  local lastBoxNamesHash = nil
+  local lastCurrentBox = nil
+  local boxesOffset = spec.boxesOffset or 4
+  local boxStride = spec.boxStride or spec.boxSize
+
+  local function resetState()
+    forceBaseline = true
+    lastPcAddr = nil
+    lastBoxHashes = {}
+    lastBoxNamesHash = nil
+    lastCurrentBox = nil
+  end
+
+  return {
+    needsBaseline = function()
+      return forceBaseline
+    end,
+    reset = resetState,
+    sendIfNeeded = function(pcAddr, frame, forceCheck)
+      if lastPcAddr ~= nil and pcAddr ~= lastPcAddr then
+        resetState()
+      end
+      if not forceCheck and not forceBaseline and (frame - lastCheckFrame) < 60 and frame >= lastCheckFrame then
+        return
+      end
+      lastCheckFrame = frame
+
+      local currentBox = spec.readCurrentBox(pcAddr) or 0
+      if currentBox < 0 or currentBox >= spec.boxCount then
+        return
+      end
+      local namesHash = spec.hashRegion(pcAddr + spec.boxNamesOffset, spec.boxNamesSize)
+      local newHashes = {}
+      local changedBoxes = {}
+
+      for box = 0, spec.boxCount - 1 do
+        local h = spec.hashRegion(pcAddr + boxesOffset + box * boxStride, spec.boxSize)
+        newHashes[box] = h
+        if forceBaseline or lastBoxHashes[box] ~= h then
+          changedBoxes[#changedBoxes + 1] = box
+        end
+      end
+
+      local namesChanged = forceBaseline or namesHash ~= lastBoxNamesHash
+      local curBoxChanged = forceBaseline or currentBox ~= lastCurrentBox
+      if not forceBaseline and #changedBoxes == 0 and not namesChanged and not curBoxChanged then
+        return
+      end
+
+      local boxItems = {}
+      for i = 1, #changedBoxes do
+        local box = changedBoxes[i]
+        local bin = spec.readBytes(pcAddr + boxesOffset + box * boxStride, spec.boxSize)
+        if not bin then
+          return
+        end
+        boxItems[#boxItems + 1] = '{"index":' .. tostring(box) .. ',"dataB64":"' .. base64Encode(bin) .. '"}'
+      end
+
+      local boxNamesJson = "null"
+      if namesChanged then
+        local namesBin = spec.readBytes(pcAddr + spec.boxNamesOffset, spec.boxNamesSize)
+        if not namesBin then
+          return
+        end
+        boxNamesJson = '"' .. base64Encode(namesBin) .. '"'
+      end
+
+      seq = seq + 1
+      local payload = '{"type":"pc_boxes_delta","profile":"'
+        .. spec.profileId
+        .. '","epoch":'
+        .. tostring(epoch)
+        .. ',"seq":'
+        .. tostring(seq)
+        .. ',"frame":'
+        .. tostring(frame)
+        .. ',"full":'
+        .. (forceBaseline and "true" or "false")
+        .. ',"currentBox":'
+        .. tostring(currentBox)
+        .. ',"boxNamesB64":'
+        .. boxNamesJson
+        .. ',"boxes":['
+        .. table.concat(boxItems, ",")
+        .. "]}"
+
+      if sendJson(payload) then
+        forceBaseline = false
+        lastPcAddr = pcAddr
+        lastBoxHashes = newHashes
+        lastBoxNamesHash = namesHash
+        lastCurrentBox = currentBox
+      end
+    end,
+  }
+end
+
 local host = {
   base64Encode = base64Encode,
   base64Decode = base64Decode,
   bxor16 = bxor16,
+  readBinU16 = readBinU16,
+  readBinU32 = readBinU32,
+  createPcDeltaTracker = createPcDeltaTracker,
   escapeJson = escapeJson,
   jsonStrOrNull = jsonStrOrNull,
   sendJson = sendJson,

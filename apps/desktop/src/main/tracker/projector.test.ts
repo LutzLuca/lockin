@@ -1,18 +1,17 @@
-import {
-  DEFAULT_RUN_RULES,
-  type AttemptEventPayload,
-  type AttemptEventRecord,
-  type DecodedPartyPokemon,
-  type LiveGameState,
-  type RunRules,
-} from "@lockin/domain";
-
-function makeRules(overrides: Partial<RunRules> = {}): RunRules {
-  return { ...DEFAULT_RUN_RULES, ...overrides };
-}
+import type { AttemptEventPayload, AttemptEventRecord } from "@lockin/domain";
 import { describe, expect, it } from "vitest";
-import { gen4FamilyRoots, getGen4FamilyRoot } from "../gen4/families.ts";
+import { getSpeciesFamilyRoot, speciesFamilyRoots } from "./families.ts";
 import { projectAttemptState } from "./projector.ts";
+import {
+  makeAttemptEventRecord,
+  makeChallengeStartedPayload,
+  makeEncounterResolvedPayload,
+  makePokemonFaintedPayload,
+  makePokemonObtainedPayload,
+  makeTestLiveState as makeLiveState,
+  makeTestPartyMon,
+  makeTestRules as makeRules,
+} from "./test-fixtures.ts";
 
 let nextSeq = 1;
 function makeEvent(
@@ -20,124 +19,63 @@ function makeEvent(
   overrides: Partial<AttemptEventRecord> = {},
 ): AttemptEventRecord {
   const seq = overrides.seq ?? nextSeq++;
-  return {
-    id: overrides.id ?? `ev-${seq}`,
-    attemptId: "attempt-1",
-    seq,
-    source: payload.type === "player_correction" ? "player" : "auto",
-    epoch: 1,
-    frame: seq * 60,
-    createdAtMs: 1_700_000_000_000 + seq * 1000,
-    observedServerSeq: 0,
-    observedRoomKey: null,
-    payload,
-    ...overrides,
-  };
+  return makeAttemptEventRecord(seq, payload, overrides);
 }
 
-function makePartyMon(overrides: Partial<DecodedPartyPokemon> = {}): DecodedPartyPokemon {
+function makePartyMon(overrides: Parameters<typeof makeTestPartyMon>[0] = {}) {
   const pid = overrides.pid ?? 0x11111111;
   const otId = overrides.otId ?? 12345;
-  return {
-    identityKey: `${pid.toString(16).padStart(8, "0")}:${otId.toString(16).padStart(8, "0")}`,
-    instanceKey: `${pid.toString(16).padStart(8, "0")}:${otId.toString(16).padStart(8, "0")}:0`,
-    pid,
-    otId,
-    speciesId: 166,
-    speciesName: "LEDIAN",
-    nickname: "LEDIAN",
-    displayName: "LEDIAN",
-    isNicknamed: false,
-    isEgg: false,
-    isShiny: false,
-    gender: "male",
-    form: 0,
-    abilityId: 1,
-    abilityName: null,
-    heldItemId: 0,
-    heldItemName: null,
-    metLocationId: 16,
-    metLocationName: "Route 201",
-    eggLocationId: 0,
-    eggLocationName: null,
-    metLevel: 5,
-    originGameId: 12,
-    slot: 0,
-    level: 5,
-    hp: 20,
-    maxHp: 20,
-    statusRaw: 0,
-    statusConditions: [],
+  const identityKey = `${pid.toString(16).padStart(8, "0")}:${otId.toString(16).padStart(8, "0")}`;
+  return makeTestPartyMon({
+    identityKey,
+    instanceKey: `${identityKey}:0`,
     ...overrides,
-  };
+  });
 }
 
-function makeLiveState(overrides: Partial<LiveGameState> = {}): LiveGameState {
-  return {
-    profile: "cpud_rev0",
-    epoch: 1,
-    seq: 1,
-    frame: 100,
-    updatedAtMs: 1_700_000_050_000,
-    scene: "overworld",
-    trainer: { tid: 12345, sid: 54321, badges: 0, badgeCount: 0, bossProgressMask: 0 },
-    location: { mapHeaderId: 356, locationId: 17, name: "Route 202", settled: true },
-    hasPokeballs: true,
-    e4HealingItemCount: null,
-    repelSteps: 0,
-    party: [],
-    boxedCount: 0,
-    currentBox: 0,
-    boxedPokemon: [],
-    battle: null,
-    warning: null,
-    ...overrides,
-  };
-}
-
-describe("gen4FamilyRoots", () => {
+describe("speciesFamilyRoots", () => {
   it("maps every entry directly to a canonical fixed-point root", () => {
-    for (const [speciesStr, root] of Object.entries(gen4FamilyRoots)) {
+    for (const [speciesStr, root] of Object.entries(speciesFamilyRoots)) {
       const speciesId = Number(speciesStr);
       expect(speciesId).toBeGreaterThanOrEqual(1);
       expect(speciesId).toBeLessThanOrEqual(493);
-      expect(gen4FamilyRoots[root]).toBeUndefined();
-      expect(getGen4FamilyRoot(speciesId)).toBe(root);
+      expect(speciesFamilyRoots[root]).toBeUndefined();
+      expect(getSpeciesFamilyRoot(speciesId)).toBe(root);
     }
   });
 
   it("unifies branched and baby evolution families across Gen I-IV", () => {
     // Eevee + 7 Gen IV evolutions
     for (const id of [133, 134, 135, 136, 196, 197, 470, 471]) {
-      expect(getGen4FamilyRoot(id)).toBe(133);
+      expect(getSpeciesFamilyRoot(id)).toBe(133);
     }
     // Ralts -> Kirlia -> Gardevoir / Gallade
     for (const id of [280, 281, 282, 475]) {
-      expect(getGen4FamilyRoot(id)).toBe(280);
+      expect(getSpeciesFamilyRoot(id)).toBe(280);
     }
     // Pichu / Pikachu / Raichu
     for (const id of [172, 25, 26]) {
-      expect(getGen4FamilyRoot(id)).toBe(25);
+      expect(getSpeciesFamilyRoot(id)).toBe(25);
     }
     // Nincada / Ninjask / Shedinja
     for (const id of [290, 291, 292]) {
-      expect(getGen4FamilyRoot(id)).toBe(290);
+      expect(getSpeciesFamilyRoot(id)).toBe(290);
     }
     // Wurmple branches
     for (const id of [265, 266, 267, 268, 269]) {
-      expect(getGen4FamilyRoot(id)).toBe(265);
+      expect(getSpeciesFamilyRoot(id)).toBe(265);
     }
     // Budew / Roselia / Roserade
     for (const id of [406, 315, 407]) {
-      expect(getGen4FamilyRoot(id)).toBe(315);
+      expect(getSpeciesFamilyRoot(id)).toBe(315);
     }
     // Snorunt / Glalie / Froslass
     for (const id of [361, 362, 478]) {
-      expect(getGen4FamilyRoot(id)).toBe(361);
+      expect(getSpeciesFamilyRoot(id)).toBe(361);
     }
     // Tyrogue / Hitmonlee / Hitmonchan / Hitmontop
     for (const id of [236, 106, 107, 237]) {
-      expect(getGen4FamilyRoot(id)).toBe(106);
+      expect(getSpeciesFamilyRoot(id)).toBe(106);
     }
   });
 });
@@ -146,43 +84,28 @@ describe("projectAttemptState", () => {
   it("enforces deaths and failed encounters only after challenge_started", () => {
     nextSeq = 1;
     const events: AttemptEventRecord[] = [
-      makeEvent({
-        type: "pokemon_obtained",
-        pokemonId: "mon-starter",
-        identityKey: "11111111:00003039",
-        instanceKey: "11111111:00003039:0",
-        speciesId: 393,
-        speciesName: "PLINFA",
-        nickname: "PLINFA",
-        displayName: "PLINFA",
-        isShiny: false,
-        isEgg: false,
-        metLocationId: 16,
-        metLocationName: "Route 201",
-        eggLocationId: 0,
-        eggLocationName: null,
-        originKind: "starter",
-        areaKey: "loc:16",
-        areaName: "Route 201",
-        sourcePokemonId: null,
-        sourceSpeciesId: null,
-        linkedEncounterEventId: null,
-      }),
+      makeEvent(
+        makePokemonObtainedPayload({
+          pokemonId: "mon-starter",
+          identityKey: "11111111:00003039",
+          speciesId: 393,
+          speciesName: "PLINFA",
+          originKind: "starter",
+        }),
+      ),
       // Opening rival faint + wipe before Poké Balls
-      makeEvent({
-        type: "pokemon_fainted",
-        pokemonId: "mon-starter",
-        speciesId: 393,
-        speciesName: "PLINFA",
-        displayName: "PLINFA",
-        level: 5,
-        areaKey: "loc:16",
-        areaName: "Route 201",
-        inBattle: true,
-        battleKind: "trainer",
-        opponentSpeciesId: 387,
-        opponentSpeciesName: "CHELAST",
-      }),
+      makeEvent(
+        makePokemonFaintedPayload({
+          pokemonId: "mon-starter",
+          speciesId: 393,
+          speciesName: "PLINFA",
+          areaKey: "loc:16",
+          areaName: "Route 201",
+          battleKind: "trainer",
+          opponentSpeciesId: 387,
+          opponentSpeciesName: "CHELAST",
+        }),
+      ),
       makeEvent({
         type: "party_wipe_detected",
         areaKey: "loc:16",
@@ -192,57 +115,44 @@ describe("projectAttemptState", () => {
         faintedPokemonIds: ["mon-starter"],
       }),
       // Pre-Poké-Ball wild KO on Route 201 should NOT consume Route 201 or exclude Starly
-      makeEvent({
-        type: "encounter_resolved",
-        areaKey: "loc:16",
-        areaName: "Route 201",
-        mapHeaderId: 355,
-        locationId: 16,
-        encounterKind: "wild",
-        speciesId: 396,
-        speciesName: "STARALILI",
-        level: 2,
-        isShiny: false,
-        outcome: "win",
-        caughtPokemonId: null,
-      }),
+      makeEvent(
+        makeEncounterResolvedPayload({
+          areaKey: "loc:16",
+          areaName: "Route 201",
+          mapHeaderId: 355,
+          locationId: 16,
+          speciesId: 396,
+          speciesName: "STARALILI",
+          level: 2,
+          outcome: "win",
+        }),
+      ),
       // Player receives Poké Balls -> rules now enforced
-      makeEvent({
-        type: "challenge_started",
-        trigger: "pokeballs_obtained",
-        areaKey: "loc:17",
-        areaName: "Route 202",
-      }),
+      makeEvent(makeChallengeStartedPayload("loc:17", "Route 202")),
       // Now knocking out Starly on Route 201 DOES fail the slot and excludes Starly family
-      makeEvent({
-        type: "encounter_resolved",
-        areaKey: "loc:16",
-        areaName: "Route 201",
-        mapHeaderId: 355,
-        locationId: 16,
-        encounterKind: "wild",
-        speciesId: 396,
-        speciesName: "STARALILI",
-        level: 3,
-        isShiny: false,
-        outcome: "win",
-        caughtPokemonId: null,
-      }),
+      makeEvent(
+        makeEncounterResolvedPayload({
+          areaKey: "loc:16",
+          areaName: "Route 201",
+          mapHeaderId: 355,
+          locationId: 16,
+          speciesId: 396,
+          speciesName: "STARALILI",
+          level: 3,
+          outcome: "win",
+        }),
+      ),
       // Fainting after Poké Balls kills the starter
-      makeEvent({
-        type: "pokemon_fainted",
-        pokemonId: "mon-starter",
-        speciesId: 393,
-        speciesName: "PLINFA",
-        displayName: "PLINFA",
-        level: 6,
-        areaKey: "loc:17",
-        areaName: "Route 202",
-        inBattle: true,
-        battleKind: "wild",
-        opponentSpeciesId: 403,
-        opponentSpeciesName: "SHEINUX",
-      }),
+      makeEvent(
+        makePokemonFaintedPayload({
+          pokemonId: "mon-starter",
+          speciesId: 393,
+          speciesName: "PLINFA",
+          level: 6,
+          opponentSpeciesId: 403,
+          opponentSpeciesName: "SHEINUX",
+        }),
+      ),
     ];
 
     const preView = projectAttemptState("attempt-1", events.slice(0, 4));
@@ -274,95 +184,65 @@ describe("projectAttemptState", () => {
   it("handles whole-family dupes rerolls, eligible failed exclusions, and grinding isolation", () => {
     nextSeq = 1;
     const events: AttemptEventRecord[] = [
-      makeEvent({
-        type: "challenge_started",
-        trigger: "pokeballs_obtained",
-        areaKey: "loc:17",
-        areaName: "Route 202",
-      }),
+      makeEvent(makeChallengeStartedPayload("loc:17", "Route 202")),
       // Eligible failed Raichu (26 -> root 25) on Route 202
-      makeEvent({
-        type: "encounter_resolved",
-        areaKey: "loc:17",
-        areaName: "Route 202",
-        mapHeaderId: 356,
-        locationId: 17,
-        encounterKind: "wild",
-        speciesId: 26,
-        speciesName: "RAICHU",
-        level: 4,
-        isShiny: false,
-        outcome: "win",
-        caughtPokemonId: null,
-      }),
-      // Grinding KO on already-failed Route 202 with Bidoof (399) must NOT exclude 399
-      makeEvent({
-        type: "encounter_resolved",
-        areaKey: "loc:17",
-        areaName: "Route 202",
-        mapHeaderId: 356,
-        locationId: 17,
-        encounterKind: "wild",
-        speciesId: 399,
-        speciesName: "BIDIZA",
-        level: 4,
-        isShiny: false,
-        outcome: "win",
-        caughtPokemonId: null,
-      }),
-      // Pichu (172 -> root 25) on Route 203 is a duplicate reroll: Route 203 stays open!
-      makeEvent({
-        type: "encounter_resolved",
-        areaKey: "loc:18",
-        areaName: "Route 203",
-        mapHeaderId: 357,
-        locationId: 18,
-        encounterKind: "wild",
-        speciesId: 172,
-        speciesName: "PICHU",
-        level: 5,
-        isShiny: false,
-        outcome: "fled",
-        caughtPokemonId: null,
-      }),
-      // Catching Bidoof (399) on Route 203 succeeds with zero dupe warnings!
-      makeEvent({
-        type: "pokemon_obtained",
-        pokemonId: "mon-bidoof",
-        identityKey: "22222222:00003039",
-        instanceKey: "22222222:00003039:0",
-        speciesId: 399,
-        speciesName: "BIDIZA",
-        nickname: "BIDIZA",
-        displayName: "BIDIZA",
-        isShiny: false,
-        isEgg: false,
-        metLocationId: 18,
-        metLocationName: "Route 203",
-        eggLocationId: 0,
-        eggLocationName: null,
-        originKind: "wild_capture",
-        areaKey: "loc:18",
-        areaName: "Route 203",
-        sourcePokemonId: null,
-        sourceSpeciesId: null,
-        linkedEncounterEventId: "enc-203",
-      }),
       makeEvent(
-        {
-          type: "encounter_resolved",
+        makeEncounterResolvedPayload({
+          areaKey: "loc:17",
+          areaName: "Route 202",
+          speciesId: 26,
+          speciesName: "RAICHU",
+          outcome: "win",
+        }),
+      ),
+      // Grinding KO on already-failed Route 202 with Bidoof (399) must NOT exclude 399
+      makeEvent(
+        makeEncounterResolvedPayload({
+          areaKey: "loc:17",
+          areaName: "Route 202",
+          speciesId: 399,
+          speciesName: "BIDIZA",
+          outcome: "win",
+        }),
+      ),
+      // Pichu (172 -> root 25) on Route 203 is a duplicate reroll: Route 203 stays open!
+      makeEvent(
+        makeEncounterResolvedPayload({
           areaKey: "loc:18",
           areaName: "Route 203",
           mapHeaderId: 357,
           locationId: 18,
-          encounterKind: "wild",
+          speciesId: 172,
+          speciesName: "PICHU",
+          level: 5,
+          outcome: "fled",
+        }),
+      ),
+      // Catching Bidoof (399) on Route 203 succeeds with zero dupe warnings!
+      makeEvent(
+        makePokemonObtainedPayload({
+          pokemonId: "mon-bidoof",
+          identityKey: "22222222:00003039",
+          speciesId: 399,
+          speciesName: "BIDIZA",
+          metLocationId: 18,
+          areaKey: "loc:18",
+          areaName: "Route 203",
+          linkedEncounterEventId: "enc-203",
+        }),
+      ),
+      makeEvent(
+        makeEncounterResolvedPayload({
+          areaKey: "loc:18",
+          areaName: "Route 203",
+          mapHeaderId: 357,
+          locationId: 18,
           speciesId: 399,
           speciesName: "BIDIZA",
           level: 5,
-          isShiny: false,
           outcome: "captured",
           caughtPokemonId: "mon-bidoof",
-        },
+        }),
         { id: "enc-203" },
       ),
     ];
@@ -386,90 +266,62 @@ describe("projectAttemptState", () => {
   it("handles 6/6 delayed PC captures, separate static slots, and shiny alternatives", () => {
     nextSeq = 1;
     const events: AttemptEventRecord[] = [
-      makeEvent({
-        type: "challenge_started",
-        trigger: "pokeballs_obtained",
-        areaKey: "loc:50",
-        areaName: "Alte Villa",
-      }),
+      makeEvent(makeChallengeStartedPayload("loc:50", "Alte Villa")),
       // Delayed PC capture: encounter_resolved arrives BEFORE pokemon_obtained
       makeEvent(
-        {
-          type: "encounter_resolved",
+        makeEncounterResolvedPayload({
           areaKey: "loc:50",
           areaName: "Alte Villa",
           mapHeaderId: 300,
           locationId: 50,
-          encounterKind: "wild",
           speciesId: 92,
           speciesName: "NEBULAK",
           level: 14,
-          isShiny: false,
           outcome: "captured",
-          caughtPokemonId: null,
-        },
+        }),
         { id: "enc-pc-1" },
       ),
-      makeEvent({
-        type: "pokemon_obtained",
-        pokemonId: "mon-gastly",
-        identityKey: "33333333:00003039",
-        instanceKey: "33333333:00003039:0",
-        speciesId: 92,
-        speciesName: "NEBULAK",
-        nickname: "NEBULAK",
-        displayName: "NEBULAK",
-        isShiny: false,
-        isEgg: false,
-        metLocationId: 50,
-        metLocationName: "Alte Villa",
-        eggLocationId: 0,
-        eggLocationName: null,
-        originKind: "wild_capture",
-        areaKey: "loc:50",
-        areaName: "Alte Villa",
-        sourcePokemonId: null,
-        sourceSpeciesId: null,
-        linkedEncounterEventId: "enc-pc-1",
-      }),
+      makeEvent(
+        makePokemonObtainedPayload({
+          pokemonId: "mon-gastly",
+          identityKey: "33333333:00003039",
+          speciesId: 92,
+          speciesName: "NEBULAK",
+          metLocationId: 50,
+          areaKey: "loc:50",
+          areaName: "Alte Villa",
+          linkedEncounterEventId: "enc-pc-1",
+        }),
+      ),
       // Static Rotom in the same location uses a separate static slot!
-      makeEvent({
-        type: "encounter_resolved",
-        areaKey: "loc:50",
-        areaName: "Alte Villa",
-        mapHeaderId: 300,
-        locationId: 50,
-        encounterKind: "static",
-        speciesId: 479,
-        speciesName: "ROTOM",
-        level: 20,
-        isShiny: false,
-        outcome: "win",
-        caughtPokemonId: null,
-      }),
+      makeEvent(
+        makeEncounterResolvedPayload({
+          areaKey: "loc:50",
+          areaName: "Alte Villa",
+          mapHeaderId: 300,
+          locationId: 50,
+          encounterKind: "static",
+          speciesId: 479,
+          speciesName: "ROTOM",
+          level: 20,
+          outcome: "win",
+        }),
+      ),
       // Shiny caught on the already-caught wild slot becomes an alternative with zero warnings
-      makeEvent({
-        type: "pokemon_obtained",
-        pokemonId: "mon-shiny-haunter",
-        identityKey: "44444444:00003039",
-        instanceKey: "44444444:00003039:0",
-        speciesId: 93,
-        speciesName: "ALPOLLO",
-        nickname: "GLITZER",
-        displayName: "GLITZER",
-        isShiny: true,
-        isEgg: false,
-        metLocationId: 50,
-        metLocationName: "Alte Villa",
-        eggLocationId: 0,
-        eggLocationName: null,
-        originKind: "wild_capture",
-        areaKey: "loc:50",
-        areaName: "Alte Villa",
-        sourcePokemonId: null,
-        sourceSpeciesId: null,
-        linkedEncounterEventId: "enc-shiny",
-      }),
+      makeEvent(
+        makePokemonObtainedPayload({
+          pokemonId: "mon-shiny-haunter",
+          identityKey: "44444444:00003039",
+          speciesId: 93,
+          speciesName: "ALPOLLO",
+          nickname: "GLITZER",
+          isShiny: true,
+          metLocationId: 50,
+          areaKey: "loc:50",
+          areaName: "Alte Villa",
+          linkedEncounterEventId: "enc-shiny",
+        }),
+      ),
     ];
 
     const view = projectAttemptState("attempt-1", events, {
@@ -489,28 +341,18 @@ describe("projectAttemptState", () => {
   it("tracks randomized evolutions and Shedinja split lineage", () => {
     nextSeq = 1;
     const events: AttemptEventRecord[] = [
-      makeEvent({
-        type: "pokemon_obtained",
-        pokemonId: "mon-nincada",
-        identityKey: "55555555:00003039",
-        instanceKey: "55555555:00003039:0",
-        speciesId: 290,
-        speciesName: "NINCADA",
-        nickname: "NINCADA",
-        displayName: "NINCADA",
-        isShiny: false,
-        isEgg: false,
-        metLocationId: 17,
-        metLocationName: "Route 202",
-        eggLocationId: 0,
-        eggLocationName: null,
-        originKind: "wild_capture",
-        areaKey: "loc:17",
-        areaName: "Route 202",
-        sourcePokemonId: null,
-        sourceSpeciesId: null,
-        linkedEncounterEventId: "enc-202",
-      }),
+      makeEvent(
+        makePokemonObtainedPayload({
+          pokemonId: "mon-nincada",
+          identityKey: "55555555:00003039",
+          speciesId: 290,
+          speciesName: "NINCADA",
+          metLocationId: 17,
+          areaKey: "loc:17",
+          areaName: "Route 202",
+          linkedEncounterEventId: "enc-202",
+        }),
+      ),
       // Randomized evolution: Nincada -> Hariyama (297, family root 296)
       makeEvent({
         type: "pokemon_updated",
@@ -528,28 +370,22 @@ describe("projectAttemptState", () => {
         areaName: "Route 203",
       }),
       // Shedinja split on Route 203 should link to Route 202 slot, NOT claim Route 203
-      makeEvent({
-        type: "pokemon_obtained",
-        pokemonId: "mon-shedinja",
-        identityKey: "55555555:00003039",
-        instanceKey: "55555555:00003039:1",
-        speciesId: 292,
-        speciesName: "NINJATOM",
-        nickname: "NINJATOM",
-        displayName: "NINJATOM",
-        isShiny: false,
-        isEgg: false,
-        metLocationId: 17,
-        metLocationName: "Route 202",
-        eggLocationId: 0,
-        eggLocationName: null,
-        originKind: "shedinja_split",
-        areaKey: "loc:18",
-        areaName: "Route 203",
-        sourcePokemonId: "mon-nincada",
-        sourceSpeciesId: 297,
-        linkedEncounterEventId: null,
-      }),
+      makeEvent(
+        makePokemonObtainedPayload({
+          pokemonId: "mon-shedinja",
+          identityKey: "55555555:00003039",
+          instanceKey: "55555555:00003039:1",
+          speciesId: 292,
+          speciesName: "NINJATOM",
+          metLocationId: 17,
+          metLocationName: "Route 202",
+          originKind: "shedinja_split",
+          areaKey: "loc:18",
+          areaName: "Route 203",
+          sourcePokemonId: "mon-nincada",
+          sourceSpeciesId: 297,
+        }),
+      ),
     ];
 
     const view = projectAttemptState("attempt-1", events);
@@ -572,48 +408,25 @@ describe("projectAttemptState", () => {
   it("applies player corrections and overlays live state and encounter hints", () => {
     nextSeq = 1;
     const events: AttemptEventRecord[] = [
-      makeEvent({
-        type: "challenge_started",
-        trigger: "pokeballs_obtained",
-        areaKey: "loc:17",
-        areaName: "Route 202",
-      }),
-      makeEvent({
-        type: "pokemon_obtained",
-        pokemonId: "mon-gift",
-        identityKey: "11111111:00003039",
-        instanceKey: "11111111:00003039:0",
-        speciesId: 166,
-        speciesName: "LEDIAN",
-        nickname: "LEDIAN",
-        displayName: "LEDIAN",
-        isShiny: false,
-        isEgg: false,
-        metLocationId: 16,
-        metLocationName: "Route 201",
-        eggLocationId: 0,
-        eggLocationName: null,
-        originKind: "unclassified",
-        areaKey: "loc:16",
-        areaName: "Route 201",
-        sourcePokemonId: null,
-        sourceSpeciesId: null,
-        linkedEncounterEventId: null,
-      }),
-      makeEvent({
-        type: "pokemon_fainted",
-        pokemonId: "mon-gift",
-        speciesId: 166,
-        speciesName: "LEDIAN",
-        displayName: "LEDIAN",
-        level: 5,
-        areaKey: "loc:17",
-        areaName: "Route 202",
-        inBattle: true,
-        battleKind: "wild",
-        opponentSpeciesId: 403,
-        opponentSpeciesName: "SHEINUX",
-      }),
+      makeEvent(makeChallengeStartedPayload("loc:17", "Route 202")),
+      makeEvent(
+        makePokemonObtainedPayload({
+          pokemonId: "mon-gift",
+          identityKey: "11111111:00003039",
+          speciesId: 166,
+          speciesName: "LEDIAN",
+          originKind: "unclassified",
+        }),
+      ),
+      makeEvent(
+        makePokemonFaintedPayload({
+          pokemonId: "mon-gift",
+          speciesId: 166,
+          speciesName: "LEDIAN",
+          opponentSpeciesId: 403,
+          opponentSpeciesName: "SHEINUX",
+        }),
+      ),
     ];
 
     const liveWithDeadInParty = makeLiveState({
@@ -709,26 +522,16 @@ describe("projectAttemptState", () => {
   it("reopens failed area slots via override_area_slot and clears failed family exclusions", () => {
     nextSeq = 1;
     const events: AttemptEventRecord[] = [
-      makeEvent({
-        type: "challenge_started",
-        trigger: "pokeballs_obtained",
-        areaKey: "loc:17",
-        areaName: "Route 202",
-      }),
-      makeEvent({
-        type: "encounter_resolved",
-        areaKey: "loc:17",
-        areaName: "Route 202",
-        mapHeaderId: 356,
-        locationId: 17,
-        encounterKind: "wild",
-        speciesId: 403,
-        speciesName: "SHEINUX",
-        level: 4,
-        isShiny: false,
-        outcome: "win",
-        caughtPokemonId: null,
-      }),
+      makeEvent(makeChallengeStartedPayload("loc:17", "Route 202")),
+      makeEvent(
+        makeEncounterResolvedPayload({
+          areaKey: "loc:17",
+          areaName: "Route 202",
+          speciesId: 403,
+          speciesName: "SHEINUX",
+          outcome: "win",
+        }),
+      ),
       makeEvent({
         type: "player_correction",
         action: "override_area_slot",
@@ -749,119 +552,70 @@ describe("projectAttemptState", () => {
   it("ignores unconfirmed outcomes, keeps routes open on duplicate catches, and preserves delayed shiny disposition", () => {
     nextSeq = 1;
     const events: AttemptEventRecord[] = [
-      makeEvent({
-        type: "challenge_started",
-        trigger: "pokeballs_obtained",
-        areaKey: "loc:17",
-        areaName: "Route 202",
-      }),
+      makeEvent(makeChallengeStartedPayload("loc:17", "Route 202")),
       // Unconfirmed battle outcomes must NOT close an open route or add family exclusions.
-      makeEvent({
-        type: "encounter_resolved",
-        areaKey: "loc:17",
-        areaName: "Route 202",
-        mapHeaderId: 356,
-        locationId: 17,
-        encounterKind: "wild",
-        speciesId: 403,
-        speciesName: "SHEINUX",
-        level: 4,
-        isShiny: false,
-        outcome: "in_progress",
-        caughtPokemonId: null,
-      }),
-      makeEvent({
-        type: "encounter_resolved",
-        areaKey: "loc:17",
-        areaName: "Route 202",
-        mapHeaderId: 356,
-        locationId: 17,
-        encounterKind: "wild",
-        speciesId: 403,
-        speciesName: "SHEINUX",
-        level: 4,
-        isShiny: false,
-        outcome: "unknown",
-        caughtPokemonId: null,
-      }),
+      makeEvent(
+        makeEncounterResolvedPayload({
+          areaKey: "loc:17",
+          areaName: "Route 202",
+          speciesId: 403,
+          speciesName: "SHEINUX",
+          outcome: "in_progress",
+        }),
+      ),
+      makeEvent(
+        makeEncounterResolvedPayload({
+          areaKey: "loc:17",
+          areaName: "Route 202",
+          speciesId: 403,
+          speciesName: "SHEINUX",
+          outcome: "unknown",
+        }),
+      ),
       // Own starter Pikachu (25), then catch a duplicate Pichu (172 -> root 25) on open Route 202:
       // route must STAY OPEN while warning about the duplicate catch!
-      makeEvent({
-        type: "pokemon_obtained",
-        pokemonId: "mon-pika",
-        identityKey: "10000001:00003039",
-        instanceKey: "10000001:00003039:0",
-        speciesId: 25,
-        speciesName: "PIKACHU",
-        nickname: "PIKACHU",
-        displayName: "PIKACHU",
-        isShiny: false,
-        isEgg: false,
-        metLocationId: 16,
-        metLocationName: "Route 201",
-        eggLocationId: 0,
-        eggLocationName: null,
-        originKind: "starter",
-        areaKey: "loc:16",
-        areaName: "Route 201",
-        sourcePokemonId: null,
-        sourceSpeciesId: null,
-        linkedEncounterEventId: null,
-      }),
-      makeEvent({
-        type: "pokemon_obtained",
-        pokemonId: "mon-dup-pichu",
-        identityKey: "10000002:00003039",
-        instanceKey: "10000002:00003039:0",
-        speciesId: 172,
-        speciesName: "PICHU",
-        nickname: "PICHU",
-        displayName: "PICHU",
-        isShiny: false,
-        isEgg: false,
-        metLocationId: 17,
-        metLocationName: "Route 202",
-        eggLocationId: 0,
-        eggLocationName: null,
-        originKind: "wild_capture",
-        areaKey: "loc:17",
-        areaName: "Route 202",
-        sourcePokemonId: null,
-        sourceSpeciesId: null,
-        linkedEncounterEventId: "enc-dup",
-      }),
+      makeEvent(
+        makePokemonObtainedPayload({
+          pokemonId: "mon-pika",
+          identityKey: "10000001:00003039",
+          speciesId: 25,
+          speciesName: "PIKACHU",
+          originKind: "starter",
+        }),
+      ),
+      makeEvent(
+        makePokemonObtainedPayload({
+          pokemonId: "mon-dup-pichu",
+          identityKey: "10000002:00003039",
+          speciesId: 172,
+          speciesName: "PICHU",
+          metLocationId: 17,
+          areaKey: "loc:17",
+          areaName: "Route 202",
+          linkedEncounterEventId: "enc-dup",
+        }),
+      ),
       // Now failing a non-dupe Starly (396) on Route 202 still works because the route stayed open!
-      makeEvent({
-        type: "encounter_resolved",
-        areaKey: "loc:17",
-        areaName: "Route 202",
-        mapHeaderId: 356,
-        locationId: 17,
-        encounterKind: "wild",
-        speciesId: 396,
-        speciesName: "STARALILI",
-        level: 4,
-        isShiny: false,
-        outcome: "win",
-        caughtPokemonId: null,
-      }),
+      makeEvent(
+        makeEncounterResolvedPayload({
+          areaKey: "loc:17",
+          areaName: "Route 202",
+          speciesId: 396,
+          speciesName: "STARALILI",
+          outcome: "win",
+        }),
+      ),
       // Delayed shiny catch on that failed Route 202, followed by reopening Route 202 BEFORE PC delivery:
       // the shiny keeps its snapshotted "alternative" role (matching immediate delivery)!
       makeEvent(
-        {
-          type: "encounter_resolved",
+        makeEncounterResolvedPayload({
           areaKey: "loc:17",
           areaName: "Route 202",
-          mapHeaderId: 356,
-          locationId: 17,
-          encounterKind: "wild",
           speciesId: 399,
           speciesName: "BIDIZA",
-          level: 4,
           isShiny: true,
           outcome: "captured",
-          caughtPokemonId: null,
-        },
+        }),
         { id: "enc-delayed-shiny" },
       ),
       makeEvent({
@@ -872,28 +626,20 @@ describe("projectAttemptState", () => {
         status: "open",
         reason: "reopen route",
       }),
-      makeEvent({
-        type: "pokemon_obtained",
-        pokemonId: "mon-delayed-shiny",
-        identityKey: "10000003:00003039",
-        instanceKey: "10000003:00003039:0",
-        speciesId: 399,
-        speciesName: "BIDIZA",
-        nickname: "GLANZ",
-        displayName: "GLANZ",
-        isShiny: true,
-        isEgg: false,
-        metLocationId: 17,
-        metLocationName: "Route 202",
-        eggLocationId: 0,
-        eggLocationName: null,
-        originKind: "wild_capture",
-        areaKey: "loc:17",
-        areaName: "Route 202",
-        sourcePokemonId: null,
-        sourceSpeciesId: null,
-        linkedEncounterEventId: "enc-delayed-shiny",
-      }),
+      makeEvent(
+        makePokemonObtainedPayload({
+          pokemonId: "mon-delayed-shiny",
+          identityKey: "10000003:00003039",
+          speciesId: 399,
+          speciesName: "BIDIZA",
+          nickname: "GLANZ",
+          isShiny: true,
+          metLocationId: 17,
+          areaKey: "loc:17",
+          areaName: "Route 202",
+          linkedEncounterEventId: "enc-delayed-shiny",
+        }),
+      ),
     ];
 
     const viewBeforeFail = projectAttemptState("attempt-1", events.slice(0, 5));
@@ -920,57 +666,32 @@ describe("projectAttemptState", () => {
         action: "set_challenge_started",
         started: false,
       }),
-      makeEvent({
-        type: "challenge_started",
-        trigger: "pokeballs_obtained",
-        areaKey: "loc:17",
-        areaName: "Route 202",
-      }),
+      makeEvent(makeChallengeStartedPayload("loc:17", "Route 202")),
       // Primary + extra on Route 202: reclassifying primary back into Route 202 keeps it primary.
-      makeEvent({
-        type: "pokemon_obtained",
-        pokemonId: "mon-primary",
-        identityKey: "20000001:00003039",
-        instanceKey: "20000001:00003039:0",
-        speciesId: 396,
-        speciesName: "STARALILI",
-        nickname: "STARALILI",
-        displayName: "STARALILI",
-        isShiny: false,
-        isEgg: false,
-        metLocationId: 17,
-        metLocationName: "Route 202",
-        eggLocationId: 0,
-        eggLocationName: null,
-        originKind: "wild_capture",
-        areaKey: "loc:17",
-        areaName: "Route 202",
-        sourcePokemonId: null,
-        sourceSpeciesId: null,
-        linkedEncounterEventId: "enc-1",
-      }),
-      makeEvent({
-        type: "pokemon_obtained",
-        pokemonId: "mon-extra",
-        identityKey: "20000002:00003039",
-        instanceKey: "20000002:00003039:0",
-        speciesId: 403,
-        speciesName: "SHEINUX",
-        nickname: "SHEINUX",
-        displayName: "SHEINUX",
-        isShiny: false,
-        isEgg: false,
-        metLocationId: 17,
-        metLocationName: "Route 202",
-        eggLocationId: 0,
-        eggLocationName: null,
-        originKind: "wild_capture",
-        areaKey: "loc:17",
-        areaName: "Route 202",
-        sourcePokemonId: null,
-        sourceSpeciesId: null,
-        linkedEncounterEventId: "enc-2",
-      }),
+      makeEvent(
+        makePokemonObtainedPayload({
+          pokemonId: "mon-primary",
+          identityKey: "20000001:00003039",
+          speciesId: 396,
+          speciesName: "STARALILI",
+          metLocationId: 17,
+          areaKey: "loc:17",
+          areaName: "Route 202",
+          linkedEncounterEventId: "enc-1",
+        }),
+      ),
+      makeEvent(
+        makePokemonObtainedPayload({
+          pokemonId: "mon-extra",
+          identityKey: "20000002:00003039",
+          speciesId: 403,
+          speciesName: "SHEINUX",
+          metLocationId: 17,
+          areaKey: "loc:17",
+          areaName: "Route 202",
+          linkedEncounterEventId: "enc-2",
+        }),
+      ),
       makeEvent({
         type: "player_correction",
         action: "classify_pokemon",
@@ -997,28 +718,23 @@ describe("projectAttemptState", () => {
         reason: "note death while ignored",
       }),
       // Traded egg hatches under newInstanceKey and gets marked dead
-      makeEvent({
-        type: "pokemon_obtained",
-        pokemonId: "mon-egg",
-        identityKey: "30000001:00001111",
-        instanceKey: "30000001:00001111:std",
-        speciesId: 175,
-        speciesName: "TOGEPI",
-        nickname: "EI",
-        displayName: "EI",
-        isShiny: false,
-        isEgg: true,
-        metLocationId: 10,
-        metLocationName: "Ewigenau",
-        eggLocationId: 10,
-        eggLocationName: "Ewigenau",
-        originKind: "unclassified",
-        areaKey: "loc:10",
-        areaName: "Ewigenau",
-        sourcePokemonId: null,
-        sourceSpeciesId: null,
-        linkedEncounterEventId: null,
-      }),
+      makeEvent(
+        makePokemonObtainedPayload({
+          pokemonId: "mon-egg",
+          identityKey: "30000001:00001111",
+          instanceKey: "30000001:00001111:std",
+          speciesId: 175,
+          speciesName: "TOGEPI",
+          nickname: "EI",
+          isEgg: true,
+          metLocationId: 10,
+          eggLocationId: 10,
+          eggLocationName: "Ewigenau",
+          originKind: "unclassified",
+          areaKey: "loc:10",
+          areaName: "Ewigenau",
+        }),
+      ),
       makeEvent({
         type: "pokemon_updated",
         pokemonId: "mon-egg",
@@ -1081,28 +797,20 @@ describe("projectAttemptState", () => {
   it("defaults unclassified Pokémon to PK4 met location, exposes availableAreas, and prunes empty moved slots", () => {
     nextSeq = 1;
     const baseEvents: AttemptEventRecord[] = [
-      makeEvent({
-        type: "pokemon_obtained",
-        pokemonId: "mon-gligar",
-        identityKey: "aa000001:00003039",
-        instanceKey: "aa000001:00003039:std",
-        speciesId: 207,
-        speciesName: "SKORGLA",
-        nickname: "SKORGLA",
-        displayName: "SKORGLA",
-        isShiny: false,
-        isEgg: false,
-        metLocationId: 17,
-        metLocationName: "Route 202",
-        eggLocationId: 0,
-        eggLocationName: null,
-        originKind: "unclassified",
-        areaKey: "loc:6",
-        areaName: "Jubelstadt",
-        sourcePokemonId: null,
-        sourceSpeciesId: null,
-        linkedEncounterEventId: null,
-      }),
+      makeEvent(
+        makePokemonObtainedPayload({
+          pokemonId: "mon-gligar",
+          identityKey: "aa000001:00003039",
+          instanceKey: "aa000001:00003039:std",
+          speciesId: 207,
+          speciesName: "SKORGLA",
+          metLocationId: 17,
+          metLocationName: "Route 202",
+          originKind: "unclassified",
+          areaKey: "loc:6",
+          areaName: "Jubelstadt",
+        }),
+      ),
     ];
 
     const beforeClassify = projectAttemptState("attempt-1", baseEvents, {
@@ -1153,28 +861,19 @@ describe("projectAttemptState", () => {
   it("preserves namespaced FireRed areaKey on unclassified acquisitions across Platinum/offline replay", () => {
     nextSeq = 1;
     const events: AttemptEventRecord[] = [
-      makeEvent({
-        type: "pokemon_obtained",
-        pokemonId: "mon-fr-gift",
-        identityKey: "bb000001:00001234",
-        instanceKey: "bb000001:00001234:std",
-        speciesId: 133,
-        speciesName: "EVOLI",
-        nickname: "EVOLI",
-        displayName: "EVOLI",
-        isShiny: false,
-        isEgg: false,
-        metLocationId: 88,
-        metLocationName: "ALABASTIA",
-        eggLocationId: 0,
-        eggLocationName: null,
-        originKind: "unclassified",
-        areaKey: "frlg:loc:88",
-        areaName: "ALABASTIA",
-        sourcePokemonId: null,
-        sourceSpeciesId: null,
-        linkedEncounterEventId: null,
-      }),
+      makeEvent(
+        makePokemonObtainedPayload({
+          pokemonId: "mon-fr-gift",
+          identityKey: "bb000001:00001234",
+          instanceKey: "bb000001:00001234:std",
+          speciesId: 133,
+          speciesName: "EVOLI",
+          metLocationId: 88,
+          originKind: "unclassified",
+          areaKey: "frlg:loc:88",
+          areaName: "ALABASTIA",
+        }),
+      ),
     ];
 
     const offlineView = projectAttemptState("attempt-fr", events);
@@ -1191,49 +890,26 @@ describe("projectAttemptState", () => {
   it("closes a route when maxEncounterAttempts is exhausted on dupes, and supports infinite rerolls", () => {
     nextSeq = 1;
     const events: AttemptEventRecord[] = [
-      makeEvent({
-        type: "challenge_started",
-        trigger: "pokeballs_obtained",
-        areaKey: "loc:16",
-        areaName: "Route 201",
-      }),
-      makeEvent({
-        type: "pokemon_obtained",
-        pokemonId: "mon-starly",
-        identityKey: "11:1",
-        instanceKey: "11:1:0",
-        speciesId: 396,
-        speciesName: "STARALILI",
-        nickname: "STARALILI",
-        displayName: "STARALILI",
-        isShiny: false,
-        isEgg: false,
-        metLocationId: 16,
-        metLocationName: "Route 201",
-        eggLocationId: 0,
-        eggLocationName: null,
-        originKind: "wild_capture",
-        areaKey: "loc:16",
-        areaName: "Route 201",
-        sourcePokemonId: null,
-        sourceSpeciesId: null,
-        linkedEncounterEventId: null,
-      }),
-      ...[1, 2, 3].map((n) =>
-        makeEvent({
-          type: "encounter_resolved",
-          areaKey: "loc:17",
-          areaName: "Route 202",
-          mapHeaderId: 356,
-          locationId: 17,
-          encounterKind: "wild",
+      makeEvent(makeChallengeStartedPayload("loc:16", "Route 201")),
+      makeEvent(
+        makePokemonObtainedPayload({
+          pokemonId: "mon-starly",
+          identityKey: "11:1",
           speciesId: 396,
           speciesName: "STARALILI",
-          level: 3 + n,
-          isShiny: false,
-          outcome: "fled",
-          caughtPokemonId: null,
         }),
+      ),
+      ...[1, 2, 3].map((n) =>
+        makeEvent(
+          makeEncounterResolvedPayload({
+            areaKey: "loc:17",
+            areaName: "Route 202",
+            speciesId: 396,
+            speciesName: "STARALILI",
+            level: 3 + n,
+            outcome: "fled",
+          }),
+        ),
       ),
     ];
 
@@ -1259,100 +935,54 @@ describe("projectAttemptState", () => {
   it("handles Shiny Joker without consuming open routes, Static dupes exemption, maxFossils, Legendaries, and E4 item cap", () => {
     nextSeq = 1;
     const events: AttemptEventRecord[] = [
-      makeEvent({
-        type: "challenge_started",
-        trigger: "pokeballs_obtained",
-        areaKey: "loc:16",
-        areaName: "Route 201",
-      }),
-      makeEvent({
-        type: "pokemon_obtained",
-        pokemonId: "mon-pika-1",
-        identityKey: "10:1",
-        instanceKey: "10:1:0",
-        speciesId: 25,
-        speciesName: "PIKACHU",
-        nickname: "PIKACHU",
-        displayName: "PIKACHU",
-        isShiny: false,
-        isEgg: false,
-        metLocationId: 16,
-        metLocationName: "Route 201",
-        eggLocationId: 0,
-        eggLocationName: null,
-        originKind: "wild_capture",
-        areaKey: "loc:16",
-        areaName: "Route 201",
-        sourcePokemonId: null,
-        sourceSpeciesId: null,
-        linkedEncounterEventId: null,
-      }),
-      makeEvent({
-        type: "pokemon_obtained",
-        pokemonId: "mon-shiny-joker",
-        identityKey: "20:1",
-        instanceKey: "20:1:0",
-        speciesId: 399,
-        speciesName: "BIDIZA",
-        nickname: "GOLD",
-        displayName: "GOLD",
-        isShiny: true,
-        isEgg: false,
-        metLocationId: 17,
-        metLocationName: "Route 202",
-        eggLocationId: 0,
-        eggLocationName: null,
-        originKind: "wild_capture",
-        areaKey: "loc:17",
-        areaName: "Route 202",
-        sourcePokemonId: null,
-        sourceSpeciesId: null,
-        linkedEncounterEventId: null,
-      }),
-      makeEvent({
-        type: "pokemon_obtained",
-        pokemonId: "mon-pika-static",
-        identityKey: "30:1",
-        instanceKey: "30:1:0",
-        speciesId: 25,
-        speciesName: "PIKACHU",
-        nickname: "STATIC",
-        displayName: "STATIC",
-        isShiny: false,
-        isEgg: false,
-        metLocationId: 18,
-        metLocationName: "Route 203",
-        eggLocationId: 0,
-        eggLocationName: null,
-        originKind: "static_capture",
-        areaKey: "loc:18",
-        areaName: "Route 203",
-        sourcePokemonId: null,
-        sourceSpeciesId: null,
-        linkedEncounterEventId: null,
-      }),
-      makeEvent({
-        type: "pokemon_obtained",
-        pokemonId: "mon-fossil-1",
-        identityKey: "40:1",
-        instanceKey: "40:1:0",
-        speciesId: 138,
-        speciesName: "AMONITAS",
-        nickname: "F1",
-        displayName: "F1",
-        isShiny: false,
-        isEgg: false,
-        metLocationId: 10,
-        metLocationName: "Erzelingen",
-        eggLocationId: 0,
-        eggLocationName: null,
-        originKind: "unclassified",
-        areaKey: "loc:10",
-        areaName: "Erzelingen",
-        sourcePokemonId: null,
-        sourceSpeciesId: null,
-        linkedEncounterEventId: null,
-      }),
+      makeEvent(makeChallengeStartedPayload("loc:16", "Route 201")),
+      makeEvent(
+        makePokemonObtainedPayload({
+          pokemonId: "mon-pika-1",
+          identityKey: "10:1",
+          speciesId: 25,
+          speciesName: "PIKACHU",
+        }),
+      ),
+      makeEvent(
+        makePokemonObtainedPayload({
+          pokemonId: "mon-shiny-joker",
+          identityKey: "20:1",
+          speciesId: 399,
+          speciesName: "BIDIZA",
+          nickname: "GOLD",
+          isShiny: true,
+          metLocationId: 17,
+          areaKey: "loc:17",
+          areaName: "Route 202",
+        }),
+      ),
+      makeEvent(
+        makePokemonObtainedPayload({
+          pokemonId: "mon-pika-static",
+          identityKey: "30:1",
+          speciesId: 25,
+          speciesName: "PIKACHU",
+          nickname: "STATIC",
+          metLocationId: 18,
+          originKind: "static_capture",
+          areaKey: "loc:18",
+          areaName: "Route 203",
+        }),
+      ),
+      makeEvent(
+        makePokemonObtainedPayload({
+          pokemonId: "mon-fossil-1",
+          identityKey: "40:1",
+          speciesId: 138,
+          speciesName: "AMONITAS",
+          nickname: "F1",
+          metLocationId: 10,
+          originKind: "unclassified",
+          areaKey: "loc:10",
+          areaName: "Erzelingen",
+        }),
+      ),
       makeEvent({
         type: "player_correction",
         action: "classify_pokemon",
@@ -1362,28 +992,19 @@ describe("projectAttemptState", () => {
         areaName: "Erzelingen",
         ignore: false,
       }),
-      makeEvent({
-        type: "pokemon_obtained",
-        pokemonId: "mon-fossil-2",
-        identityKey: "41:1",
-        instanceKey: "41:1:0",
-        speciesId: 140,
-        speciesName: "KABUTO",
-        nickname: "F2",
-        displayName: "F2",
-        isShiny: false,
-        isEgg: false,
-        metLocationId: 10,
-        metLocationName: "Erzelingen",
-        eggLocationId: 0,
-        eggLocationName: null,
-        originKind: "unclassified",
-        areaKey: "loc:10",
-        areaName: "Erzelingen",
-        sourcePokemonId: null,
-        sourceSpeciesId: null,
-        linkedEncounterEventId: null,
-      }),
+      makeEvent(
+        makePokemonObtainedPayload({
+          pokemonId: "mon-fossil-2",
+          identityKey: "41:1",
+          speciesId: 140,
+          speciesName: "KABUTO",
+          nickname: "F2",
+          metLocationId: 10,
+          originKind: "unclassified",
+          areaKey: "loc:10",
+          areaName: "Erzelingen",
+        }),
+      ),
       makeEvent({
         type: "player_correction",
         action: "classify_pokemon",
@@ -1577,125 +1198,68 @@ describe("projectAttemptState", () => {
   it("counts caught duplicates toward maxEncounterAttempts and flags duplicate gifts when exemptSpecialFromDupes is false", () => {
     nextSeq = 1;
     const events: AttemptEventRecord[] = [
-      makeEvent({
-        type: "challenge_started",
-        trigger: "pokeballs_obtained",
-        areaKey: "loc:16",
-        areaName: "Route 201",
-      }),
-      makeEvent({
-        type: "pokemon_obtained",
-        pokemonId: "mon-starly-1",
-        identityKey: "10:1",
-        instanceKey: "10:1:0",
-        speciesId: 396,
-        speciesName: "STARALILI",
-        nickname: "S1",
-        displayName: "S1",
-        isShiny: false,
-        isEgg: false,
-        metLocationId: 16,
-        metLocationName: "Route 201",
-        eggLocationId: 0,
-        eggLocationName: null,
-        originKind: "wild_capture",
-        areaKey: "loc:16",
-        areaName: "Route 201",
-        sourcePokemonId: null,
-        sourceSpeciesId: null,
-        linkedEncounterEventId: null,
-      }),
+      makeEvent(makeChallengeStartedPayload("loc:16", "Route 201")),
+      makeEvent(
+        makePokemonObtainedPayload({
+          pokemonId: "mon-starly-1",
+          identityKey: "10:1",
+          speciesId: 396,
+          speciesName: "STARALILI",
+          nickname: "S1",
+        }),
+      ),
       // Catch two dupe Starly on Route 202 with maxEncounterAttempts = 2 -> exhausts route!
-      makeEvent({
-        type: "pokemon_obtained",
-        pokemonId: "mon-dup-1",
-        identityKey: "11:1",
-        instanceKey: "11:1:0",
-        speciesId: 396,
-        speciesName: "STARALILI",
-        nickname: "D1",
-        displayName: "D1",
-        isShiny: false,
-        isEgg: false,
-        metLocationId: 17,
-        metLocationName: "Route 202",
-        eggLocationId: 0,
-        eggLocationName: null,
-        originKind: "wild_capture",
-        areaKey: "loc:17",
-        areaName: "Route 202",
-        sourcePokemonId: null,
-        sourceSpeciesId: null,
-        linkedEncounterEventId: null,
-      }),
-      makeEvent({
-        type: "pokemon_obtained",
-        pokemonId: "mon-dup-2",
-        identityKey: "12:1",
-        instanceKey: "12:1:0",
-        speciesId: 396,
-        speciesName: "STARALILI",
-        nickname: "D2",
-        displayName: "D2",
-        isShiny: false,
-        isEgg: false,
-        metLocationId: 17,
-        metLocationName: "Route 202",
-        eggLocationId: 0,
-        eggLocationName: null,
-        originKind: "wild_capture",
-        areaKey: "loc:17",
-        areaName: "Route 202",
-        sourcePokemonId: null,
-        sourceSpeciesId: null,
-        linkedEncounterEventId: null,
-      }),
+      makeEvent(
+        makePokemonObtainedPayload({
+          pokemonId: "mon-dup-1",
+          identityKey: "11:1",
+          speciesId: 396,
+          speciesName: "STARALILI",
+          nickname: "D1",
+          metLocationId: 17,
+          areaKey: "loc:17",
+          areaName: "Route 202",
+        }),
+      ),
+      makeEvent(
+        makePokemonObtainedPayload({
+          pokemonId: "mon-dup-2",
+          identityKey: "12:1",
+          speciesId: 396,
+          speciesName: "STARALILI",
+          nickname: "D2",
+          metLocationId: 17,
+          areaKey: "loc:17",
+          areaName: "Route 202",
+        }),
+      ),
       // Third catch (Bidoof) on Route 202 must be an extra capture because the route already closed!
-      makeEvent({
-        type: "pokemon_obtained",
-        pokemonId: "mon-bidoof",
-        identityKey: "13:1",
-        instanceKey: "13:1:0",
-        speciesId: 399,
-        speciesName: "BIDIZA",
-        nickname: "B1",
-        displayName: "B1",
-        isShiny: false,
-        isEgg: false,
-        metLocationId: 17,
-        metLocationName: "Route 202",
-        eggLocationId: 0,
-        eggLocationName: null,
-        originKind: "wild_capture",
-        areaKey: "loc:17",
-        areaName: "Route 202",
-        sourcePokemonId: null,
-        sourceSpeciesId: null,
-        linkedEncounterEventId: null,
-      }),
+      makeEvent(
+        makePokemonObtainedPayload({
+          pokemonId: "mon-bidoof",
+          identityKey: "13:1",
+          speciesId: 399,
+          speciesName: "BIDIZA",
+          nickname: "B1",
+          metLocationId: 17,
+          areaKey: "loc:17",
+          areaName: "Route 202",
+        }),
+      ),
       // Duplicate gift classified as Gift when exemptSpecialFromDupes is false -> duplicate warning!
-      makeEvent({
-        type: "pokemon_obtained",
-        pokemonId: "mon-gift-dup",
-        identityKey: "14:1",
-        instanceKey: "14:1:0",
-        speciesId: 396,
-        speciesName: "STARALILI",
-        nickname: "GIFT",
-        displayName: "GIFT",
-        isShiny: false,
-        isEgg: false,
-        metLocationId: 10,
-        metLocationName: "Jubelstadt",
-        eggLocationId: 0,
-        eggLocationName: null,
-        originKind: "unclassified",
-        areaKey: "loc:10",
-        areaName: "Jubelstadt",
-        sourcePokemonId: null,
-        sourceSpeciesId: null,
-        linkedEncounterEventId: null,
-      }),
+      makeEvent(
+        makePokemonObtainedPayload({
+          pokemonId: "mon-gift-dup",
+          identityKey: "14:1",
+          speciesId: 396,
+          speciesName: "STARALILI",
+          nickname: "GIFT",
+          metLocationId: 10,
+          originKind: "unclassified",
+          areaKey: "loc:10",
+          areaName: "Jubelstadt",
+        }),
+      ),
       makeEvent({
         type: "player_correction",
         action: "classify_pokemon",
@@ -1726,63 +1290,36 @@ describe("projectAttemptState", () => {
 
   it("clears prior dupe rerolls when an exhausted area slot is reopened via override_area_slot", () => {
     const events: AttemptEventRecord[] = [
-      makeEvent({
-        type: "challenge_started",
-        trigger: "pokeballs_obtained",
-        areaKey: "loc:16",
-        areaName: "Route 201",
-      }),
-      makeEvent({
-        type: "pokemon_obtained",
-        pokemonId: "mon-starly",
-        identityKey: "20:1",
-        instanceKey: "20:1:0",
-        speciesId: 396,
-        speciesName: "STARALILI",
-        nickname: "STAR",
-        displayName: "STAR",
-        isShiny: false,
-        isEgg: false,
-        metLocationId: 16,
-        metLocationName: "Route 201",
-        eggLocationId: 0,
-        eggLocationName: null,
-        originKind: "wild_capture",
-        areaKey: "loc:16",
-        areaName: "Route 201",
-        sourcePokemonId: null,
-        sourceSpeciesId: null,
-        linkedEncounterEventId: null,
-      }),
+      makeEvent(makeChallengeStartedPayload("loc:16", "Route 201")),
+      makeEvent(
+        makePokemonObtainedPayload({
+          pokemonId: "mon-starly",
+          identityKey: "20:1",
+          speciesId: 396,
+          speciesName: "STARALILI",
+          nickname: "STAR",
+        }),
+      ),
       // Exhaust Route 202 with 2 dupe encounters (maxEncounterAttempts = 2)
-      makeEvent({
-        type: "encounter_resolved",
-        areaKey: "loc:17",
-        areaName: "Route 202",
-        mapHeaderId: 356,
-        locationId: 17,
-        encounterKind: "wild",
-        speciesId: 396,
-        speciesName: "STARALILI",
-        level: 3,
-        isShiny: false,
-        outcome: "fled",
-        caughtPokemonId: null,
-      }),
-      makeEvent({
-        type: "encounter_resolved",
-        areaKey: "loc:17",
-        areaName: "Route 202",
-        mapHeaderId: 356,
-        locationId: 17,
-        encounterKind: "wild",
-        speciesId: 396,
-        speciesName: "STARALILI",
-        level: 4,
-        isShiny: false,
-        outcome: "fled",
-        caughtPokemonId: null,
-      }),
+      makeEvent(
+        makeEncounterResolvedPayload({
+          areaKey: "loc:17",
+          areaName: "Route 202",
+          speciesId: 396,
+          speciesName: "STARALILI",
+          level: 3,
+          outcome: "fled",
+        }),
+      ),
+      makeEvent(
+        makeEncounterResolvedPayload({
+          areaKey: "loc:17",
+          areaName: "Route 202",
+          speciesId: 396,
+          speciesName: "STARALILI",
+          outcome: "fled",
+        }),
+      ),
       // Player reopens Route 202
       makeEvent({
         type: "player_correction",
@@ -1793,20 +1330,16 @@ describe("projectAttemptState", () => {
         reason: "accidental reroll",
       }),
       // One more dupe on the reopened route should be Attempt 1/2 (still open, NOT immediately failed!)
-      makeEvent({
-        type: "encounter_resolved",
-        areaKey: "loc:17",
-        areaName: "Route 202",
-        mapHeaderId: 356,
-        locationId: 17,
-        encounterKind: "wild",
-        speciesId: 396,
-        speciesName: "STARALILI",
-        level: 5,
-        isShiny: false,
-        outcome: "fled",
-        caughtPokemonId: null,
-      }),
+      makeEvent(
+        makeEncounterResolvedPayload({
+          areaKey: "loc:17",
+          areaName: "Route 202",
+          speciesId: 396,
+          speciesName: "STARALILI",
+          level: 5,
+          outcome: "fled",
+        }),
+      ),
     ];
 
     const view = projectAttemptState("att-reopen", events, {
@@ -1819,48 +1352,28 @@ describe("projectAttemptState", () => {
 
   it("rewinds phantom challenge starts, failed encounters, catches, faints, wipes, badges, and rules cleanly", () => {
     nextSeq = 1;
-    const starter = makeEvent({
-      type: "pokemon_obtained",
-      pokemonId: "mon-starter",
-      identityKey: "aa:1",
-      instanceKey: "aa:1:0",
-      speciesId: 390,
-      speciesName: "PANFLAM",
-      nickname: "PANFLAM",
-      displayName: "PANFLAM",
-      isShiny: false,
-      isEgg: false,
-      metLocationId: 16,
-      metLocationName: "Route 201",
-      eggLocationId: 0,
-      eggLocationName: null,
-      originKind: "starter",
-      areaKey: "loc:16",
-      areaName: "Route 201",
-      sourcePokemonId: null,
-      sourceSpeciesId: null,
-      linkedEncounterEventId: null,
-    });
-    const started = makeEvent({
-      type: "challenge_started",
-      trigger: "pokeballs_obtained",
-      areaKey: "loc:16",
-      areaName: "Route 201",
-    });
-    const failedRoute1 = makeEvent({
-      type: "encounter_resolved",
-      areaKey: "loc:16",
-      areaName: "Route 201",
-      mapHeaderId: 355,
-      locationId: 16,
-      encounterKind: "wild",
-      speciesId: 396,
-      speciesName: "STARALILI",
-      level: 3,
-      isShiny: false,
-      outcome: "win",
-      caughtPokemonId: null,
-    });
+    const starter = makeEvent(
+      makePokemonObtainedPayload({
+        pokemonId: "mon-starter",
+        identityKey: "aa:1",
+        speciesId: 390,
+        speciesName: "PANFLAM",
+        originKind: "starter",
+      }),
+    );
+    const started = makeEvent(makeChallengeStartedPayload("loc:16", "Route 201"));
+    const failedRoute1 = makeEvent(
+      makeEncounterResolvedPayload({
+        areaKey: "loc:16",
+        areaName: "Route 201",
+        mapHeaderId: 355,
+        locationId: 16,
+        speciesId: 396,
+        speciesName: "STARALILI",
+        level: 3,
+        outcome: "win",
+      }),
+    );
     const badge1 = makeEvent({
       type: "badges_updated",
       badgeCount: 1,
@@ -1868,20 +1381,19 @@ describe("projectAttemptState", () => {
       areaKey: "loc:10",
       areaName: "Erzelingen",
     });
-    const fainted = makeEvent({
-      type: "pokemon_fainted",
-      pokemonId: "mon-starter",
-      speciesId: 390,
-      speciesName: "PANFLAM",
-      displayName: "PANFLAM",
-      level: 12,
-      areaKey: "loc:10",
-      areaName: "Erzelingen",
-      inBattle: true,
-      battleKind: "trainer",
-      opponentSpeciesId: 408,
-      opponentSpeciesName: "KOKNODON",
-    });
+    const fainted = makeEvent(
+      makePokemonFaintedPayload({
+        pokemonId: "mon-starter",
+        speciesId: 390,
+        speciesName: "PANFLAM",
+        level: 12,
+        areaKey: "loc:10",
+        areaName: "Erzelingen",
+        battleKind: "trainer",
+        opponentSpeciesId: 408,
+        opponentSpeciesName: "KOKNODON",
+      }),
+    );
     const wipe = makeEvent({
       type: "party_wipe_detected",
       areaKey: "loc:10",

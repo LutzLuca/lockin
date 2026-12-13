@@ -655,7 +655,7 @@ export function App() {
         </main>
 
         <Sheet
-          open={activeToolDrawer === "bag" && Boolean(session?.memoryProfile)}
+          open={activeToolDrawer === "bag" && Boolean(session?.capabilities.bagEditor)}
           onOpenChange={(open) => setActiveToolDrawer(open ? "bag" : null)}
         >
           <SheetContent className="max-w-xl">
@@ -664,9 +664,9 @@ export function App() {
               <SheetDescription>Safe overworld RAM bag editor</SheetDescription>
             </SheetHeader>
             <div className="@container flex-1 overflow-y-auto p-4">
-              {activeToolDrawer === "bag" && session?.memoryProfile && (
+              {activeToolDrawer === "bag" && session?.capabilities.bagEditor && (
                 <BagEditorDrawer
-                  key={liveState?.epoch ?? "init"}
+                  key={`${session.attemptId ?? "none"}:${liveState?.epoch ?? "init"}`}
                   scene={liveState?.scene ?? null}
                   challengeStarted={activeTracker?.challengeStarted ?? false}
                   disabled={Boolean(busy) || session.state !== "connected"}
@@ -679,7 +679,7 @@ export function App() {
         </Sheet>
 
         <Sheet
-          open={activeToolDrawer === "pokemon" && Boolean(session?.memoryProfile)}
+          open={activeToolDrawer === "pokemon" && Boolean(session?.capabilities.pokemonEditor)}
           onOpenChange={(open) => setActiveToolDrawer(open ? "pokemon" : null)}
         >
           <SheetContent className="max-w-xl">
@@ -688,9 +688,9 @@ export function App() {
               <SheetDescription>Safe overworld party editor and spawner</SheetDescription>
             </SheetHeader>
             <div className="@container flex-1 overflow-y-auto p-4">
-              {activeToolDrawer === "pokemon" && session?.memoryProfile && (
+              {activeToolDrawer === "pokemon" && session?.capabilities.pokemonEditor && (
                 <PokemonEditorDrawer
-                  key={liveState?.epoch ?? "init"}
+                  key={`${session.attemptId ?? "none"}:${liveState?.epoch ?? "init"}`}
                   scene={liveState?.scene ?? null}
                   disabled={Boolean(busy) || session.state !== "connected"}
                   onLoadEditor={handleLoadPokemonEditor}

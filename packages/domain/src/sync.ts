@@ -29,6 +29,41 @@ export const MAX_WS_PAYLOAD_BYTES = 1024 * 1024;
 export const MAX_HTTP_BODY_BYTES = 64 * 1024;
 export const MAX_PRESET_DECODED_BYTES = 32 * 1024;
 export const MAX_PRESET_BASE64_LENGTH = Math.ceil(MAX_PRESET_DECODED_BYTES / 3) * 4;
+export const MAX_RULES_JSON_BYTES = 16 * 1024;
+
+function utf8ByteLength(str: string): number {
+  let bytes = 0;
+  for (let i = 0; i < str.length; i += 1) {
+    const code = str.charCodeAt(i);
+    if (code < 0x80) {
+      bytes += 1;
+    } else if (code < 0x800) {
+      bytes += 2;
+    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < str.length) {
+      const next = str.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        i += 1;
+      } else {
+        bytes += 3;
+      }
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
+}
+
+// Forward-compatible wire rules schema: preserves unknown future rule keys through
+// older sync-worker deployments while bounding total serialized UTF-8 byte length.
+export const WireRunRulesSchema = Schema.StructWithRest(RunRulesSchema, [
+  Schema.Record(Schema.String, Schema.Unknown),
+]).check(
+  Schema.makeFilter((value) => utf8ByteLength(JSON.stringify(value)) <= MAX_RULES_JSON_BYTES, {
+    message: "Rules payload exceeds maximum allowed size",
+  }),
+);
+export type WireRunRules = Schema.Schema.Type<typeof WireRunRulesSchema>;
 
 const FiniteNumberSchema = Schema.Finite;
 const NonNegIntSchema = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
@@ -91,7 +126,7 @@ export const RoomSummarySchema = Schema.Struct({
   hostMemberId: BoundedIdSchema,
   phase: RoomPhaseSchema,
   setup: RoomSetupSchema,
-  rules: RunRulesSchema,
+  rules: WireRunRulesSchema,
   activeRunNumber: NonNegIntSchema,
   nextRunVotes: Schema.Array(BoundedIdSchema).check(Schema.isMaxLength(MAX_ROOM_MEMBERS)),
   createdAtMs: FiniteNumberSchema,
@@ -152,7 +187,7 @@ export const RoomLogPayloadSchema = Schema.Union([
   }),
   Schema.Struct({
     kind: Schema.Literal("room_rules_updated"),
-    rules: RunRulesSchema,
+    rules: WireRunRulesSchema,
     updatedByMemberId: BoundedIdSchema,
     applyMode: RuleApplyModeSchema,
   }),
@@ -280,7 +315,7 @@ export const CreateRoomRequestSchema = Schema.Struct({
   displayName: BoundedNameSchema,
   memberId: BoundedIdSchema,
   memberToken: BoundedTokenSchema,
-  rules: Schema.optionalKey(RunRulesSchema),
+  rules: Schema.optionalKey(WireRunRulesSchema),
 });
 export type CreateRoomRequest = Schema.Schema.Type<typeof CreateRoomRequestSchema>;
 
@@ -353,7 +388,7 @@ export const SyncClientMessageSchema = Schema.Union([
     gameLabel: Schema.NullOr(BoundedNameSchema),
     preferredRomSha256: Schema.NullOr(BoundedShortStringSchema),
     preset: Schema.NullOr(RoomPresetPayloadSchema),
-    rules: Schema.optionalKey(RunRulesSchema),
+    rules: Schema.optionalKey(WireRunRulesSchema),
   }),
   Schema.Struct({
     type: Schema.Literal("promote_room"),
@@ -374,7 +409,7 @@ export const SyncClientMessageSchema = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("update_rules"),
     entryId: BoundedIdSchema,
-    rules: RunRulesSchema,
+    rules: WireRunRulesSchema,
     applyMode: RuleApplyModeSchema,
   }),
   Schema.Struct({

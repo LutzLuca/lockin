@@ -12,7 +12,6 @@ import type {
 } from "@lockin/domain";
 import {
   DEFAULT_FALLBACK_BASE_STATS,
-  DEFAULT_FALLBACK_MOVE_PP,
   calculateMoveMaxPp,
   calculatePokemonStats,
   expForLevel,
@@ -25,6 +24,21 @@ import {
   type ActiveTrainerIdentity,
   type BaseStatTuple,
 } from "../pokemon-math.ts";
+import {
+  DEFAULT_SPAWN_EVS,
+  DEFAULT_SPAWN_IVS,
+  adjustHpForMaxHpChange,
+  buildHeldItemCatalog,
+  buildMoveCatalog,
+  buildPcBoxSpawnPatch,
+  buildSpeciesCatalog,
+  findEmptyPcBoxSlot,
+  getProfileMoveBasePp,
+  normalizePokemonMoves,
+  packPackedIvs,
+  reconcilePartyMoves,
+  unpackPackedIvs,
+} from "../pokemon-codec-helpers.ts";
 import type { SafeRamBytePatch } from "../safe-ram.ts";
 import {
   GEN4_BLOCK_POSITIONS,
@@ -44,7 +58,7 @@ import {
   gen4Crypt,
 } from "./decoder.ts";
 import { resolvePlatinumItemSpriteSlug } from "./items.ts";
-import type { PlatinumRomProfile } from "./platinum-profile.ts";
+import { resolvePlatinumFormPersonalIndex, type PlatinumRomProfile } from "./platinum-profile.ts";
 import { gen4Characters } from "./tables.ts";
 
 export const PLATINUM_TRAINER_REGION_SIZE = 28;
@@ -54,8 +68,7 @@ const GEN4_POKEBALL_ID = 4;
 const GEN4_FARAWAY_MET_LOCATION = 3002;
 const GEN4_DEFAULT_MOVE_ID = 33; // Tackle
 
-const DEFAULT_IVS: PokemonIvSpread = { hp: 15, atk: 15, def: 15, spa: 15, spd: 15, spe: 15 };
-const DEFAULT_EVS: PokemonEvSpread = { hp: 0, atk: 0, def: 0, spa: 0, spd: 0, spe: 0 };
+const PLATINUM_INVALID_ITEM_NAMES = new Set(["-", "???"]);
 
 // Reverse Gen IV charmap prioritizing Western Latin codes (289..489) over Japanese full-width glyphs.
 const GEN4_CHAR_TO_CODE = (() => {
@@ -113,22 +126,12 @@ export function decodePlatinumTrainerInfo(bytes: Uint8Array): ActiveTrainerIdent
   };
 }
 
-function getPlatinumPersonalIndex(speciesId: number, form: number): number {
-  if (form <= 0) return speciesId;
-  if (speciesId === 386 && form >= 1 && form <= 3) return 495 + form; // Deoxys Atk/Def/Spe (496..498)
-  if (speciesId === 413 && form >= 1 && form <= 2) return 498 + form; // Wormadam Sandy/Trash (499..500)
-  if (speciesId === 487 && form === 1) return 501; // Giratina Origin
-  if (speciesId === 492 && form === 1) return 502; // Shaymin Sky
-  if (speciesId === 479 && form >= 1 && form <= 5) return 502 + form; // Rotom forms (503..507)
-  return speciesId;
-}
-
 function getSpeciesBaseStats(
   speciesId: number,
   form: number,
   profile: PlatinumRomProfile | null,
 ): BaseStatTuple {
-  const personalIdx = getPlatinumPersonalIndex(speciesId, form);
+  const personalIdx = resolvePlatinumFormPersonalIndex(speciesId, form) ?? speciesId;
   const stats = profile?.speciesBaseStats[personalIdx] ?? profile?.speciesBaseStats[speciesId];
   if (stats && stats[0] > 0) return stats;
   return DEFAULT_FALLBACK_BASE_STATS;
@@ -138,35 +141,8 @@ function getSpeciesGrowthRate(speciesId: number, profile: PlatinumRomProfile | n
   return profile?.speciesGrowthRates[speciesId] ?? 0;
 }
 
-function getMoveBasePp(moveId: number, profile: PlatinumRomProfile | null): number {
-  if (moveId <= 0) return 0;
-  const romPp = profile?.movePps[moveId];
-  return romPp !== undefined && romPp > 0 ? romPp : DEFAULT_FALLBACK_MOVE_PP;
-}
-
-function unpackGen4Ivs(ivWord: number): PokemonIvSpread {
-  return {
-    hp: ivWord & 0x1f,
-    atk: (ivWord >>> 5) & 0x1f,
-    def: (ivWord >>> 10) & 0x1f,
-    spe: (ivWord >>> 15) & 0x1f,
-    spa: (ivWord >>> 20) & 0x1f,
-    spd: (ivWord >>> 25) & 0x1f,
-  };
-}
-
 function packGen4Ivs(ivs: PokemonIvSpread, isEgg: boolean, isNicknamed: boolean): number {
-  return (
-    ((ivs.hp & 0x1f) |
-      ((ivs.atk & 0x1f) << 5) |
-      ((ivs.def & 0x1f) << 10) |
-      ((ivs.spe & 0x1f) << 15) |
-      ((ivs.spa & 0x1f) << 20) |
-      ((ivs.spd & 0x1f) << 25) |
-      (isEgg ? 0x40000000 : 0) |
-      (isNicknamed ? 0x80000000 : 0)) >>>
-    0
-  );
+  return packPackedIvs(ivs, isEgg, isNicknamed);
 }
 
 function computeGen4GenderBits(
@@ -180,32 +156,6 @@ function computeGen4GenderBits(
   if (ratio === 0xfe) return 1; // always female
   if (ratio === 0xff) return 2; // genderless
   return (pid & 0xff) < ratio ? 1 : 0;
-}
-
-function normalizeMoves(
-  moves: readonly number[] | undefined,
-  maxMoveId: number,
-  fallbackDefault: boolean,
-): readonly [number, number, number, number] {
-  const list: number[] = [];
-  if (moves) {
-    for (const moveId of moves) {
-      if (!Number.isInteger(moveId) || moveId < 0 || moveId > maxMoveId) {
-        throw new Error(`Invalid Platinum move ID: ${moveId}`);
-      }
-      if (moveId > 0 && !list.includes(moveId)) {
-        list.push(moveId);
-      }
-      if (list.length === 4) break;
-    }
-  }
-  if (list.length === 0) {
-    if (!fallbackDefault) {
-      throw new Error("A Pokemon must have at least one valid move.");
-    }
-    list.push(GEN4_DEFAULT_MOVE_ID);
-  }
-  return [list[0] ?? 0, list[1] ?? 0, list[2] ?? 0, list[3] ?? 0];
 }
 
 export function encodeGen4BoxedPokemon(params: {
@@ -225,12 +175,18 @@ export function encodeGen4BoxedPokemon(params: {
     throw new Error(`Invalid Platinum held item ID: ${heldItemId}`);
   }
 
-  const ivs = input.ivs ?? DEFAULT_IVS;
-  const evs = input.evs ?? DEFAULT_EVS;
+  const ivs = input.ivs ?? DEFAULT_SPAWN_IVS;
+  const evs = input.evs ?? DEFAULT_SPAWN_EVS;
   validateIvSpread(ivs);
   validateEvSpread(evs);
 
-  const moves = normalizeMoves(input.moves, PLATINUM_MAX_MOVE, true);
+  const moves = normalizePokemonMoves({
+    moves: input.moves,
+    maxMoveId: PLATINUM_MAX_MOVE,
+    defaultMoveId: GEN4_DEFAULT_MOVE_ID,
+    fallbackDefault: true,
+    gameLabel: "Platinum",
+  });
   const natureId = input.natureId ?? 0;
   const abilityPair = profile?.speciesAbilities[input.speciesId];
   const requestedSlot: 0 | 1 = input.abilitySlot === 1 && abilityPair && abilityPair[1] > 0 ? 1 : 0;
@@ -282,7 +238,7 @@ export function encodeGen4BoxedPokemon(params: {
   for (let i = 0; i < 4; i++) {
     const moveId = moves[i] ?? 0;
     viewB.setUint16(i * 2, moveId, true);
-    blockB[0x08 + i] = moveId > 0 ? getMoveBasePp(moveId, profile) : 0;
+    blockB[0x08 + i] = moveId > 0 ? getProfileMoveBasePp(moveId, profile) : 0;
     blockB[0x0c + i] = 0; // ppUps
   }
   viewB.setUint32(0x10, packGen4Ivs(ivs, false, isNicknamed), true);
@@ -325,7 +281,7 @@ export function encodeGen4BoxedPokemon(params: {
   raw.set(gen4Crypt(plain, checksum), 0x08);
 
   const decoded = decodeGen4StoredMon(raw, profile);
-  if (!decoded || decoded === "empty") {
+  if (decoded === null || decoded === "empty") {
     throw new Error("Generated Platinum Pokemon failed round-trip verification.");
   }
   return { bytes: raw, decoded };
@@ -354,29 +310,15 @@ export function findGen4EmptyPcSlot(
   boxBytes: Uint8Array,
   preferredSlot?: number | null,
 ): number | null {
-  if (boxBytes.length !== GEN4_PC_BOX_BYTES) {
-    throw new Error(`Expected ${GEN4_PC_BOX_BYTES} Platinum PC box bytes.`);
-  }
-  if (preferredSlot !== undefined && preferredSlot !== null) {
-    if (
-      !Number.isInteger(preferredSlot) ||
-      preferredSlot < 0 ||
-      preferredSlot >= GEN4_PC_BOX_SLOTS
-    ) {
-      throw new Error(`Invalid PC slot index: ${preferredSlot}`);
-    }
-    const start = preferredSlot * GEN4_STORED_MON_SIZE;
-    return isGen4PcSlotEmpty(boxBytes.subarray(start, start + GEN4_STORED_MON_SIZE))
-      ? preferredSlot
-      : null;
-  }
-  for (let slot = 0; slot < GEN4_PC_BOX_SLOTS; slot++) {
-    const start = slot * GEN4_STORED_MON_SIZE;
-    if (isGen4PcSlotEmpty(boxBytes.subarray(start, start + GEN4_STORED_MON_SIZE))) {
-      return slot;
-    }
-  }
-  return null;
+  return findEmptyPcBoxSlot({
+    boxBytes,
+    expectedBoxBytes: GEN4_PC_BOX_BYTES,
+    slotSize: GEN4_STORED_MON_SIZE,
+    slotCount: GEN4_PC_BOX_SLOTS,
+    isSlotEmpty: isGen4PcSlotEmpty,
+    gameLabel: "Platinum",
+    ...(preferredSlot !== undefined ? { preferredSlot } : {}),
+  });
 }
 
 export function buildGen4PcSpawnPatch(
@@ -384,20 +326,16 @@ export function buildGen4PcSpawnPatch(
   slotIndex: number,
   monBytes: Uint8Array,
 ): readonly SafeRamBytePatch[] {
-  if (boxBytes.length !== GEN4_PC_BOX_BYTES) {
-    throw new Error(`Expected ${GEN4_PC_BOX_BYTES} Platinum PC box bytes.`);
-  }
-  if (!Number.isInteger(slotIndex) || slotIndex < 0 || slotIndex >= GEN4_PC_BOX_SLOTS) {
-    throw new Error(`Invalid PC box slot: ${slotIndex}`);
-  }
-  if (monBytes.length !== GEN4_STORED_MON_SIZE) {
-    throw new Error(`Expected ${GEN4_STORED_MON_SIZE}-byte Platinum boxed Pokemon.`);
-  }
-  const offset = slotIndex * GEN4_STORED_MON_SIZE;
-  if (!isGen4PcSlotEmpty(boxBytes.subarray(offset, offset + GEN4_STORED_MON_SIZE))) {
-    throw new Error(`PC Box slot ${slotIndex + 1} is already occupied.`);
-  }
-  return [{ offset, bytes: Uint8Array.from(monBytes) }];
+  return buildPcBoxSpawnPatch({
+    boxBytes,
+    expectedBoxBytes: GEN4_PC_BOX_BYTES,
+    slotSize: GEN4_STORED_MON_SIZE,
+    slotCount: GEN4_PC_BOX_SLOTS,
+    isSlotEmpty: isGen4PcSlotEmpty,
+    gameLabel: "Platinum",
+    slotIndex,
+    monBytes,
+  });
 }
 
 function decryptGen4PartySections(raw: Uint8Array): {
@@ -475,7 +413,7 @@ export function decodeGen4EditablePartyPokemon(
       const moveId = viewB.getUint16(i * 2, true);
       const pp = blockB[0x08 + i] ?? 0;
       const ppUps = blockB[0x0c + i] ?? 0;
-      const basePp = getMoveBasePp(moveId, profile);
+      const basePp = getProfileMoveBasePp(moveId, profile);
       moves.push({
         moveId,
         name: moveId > 0 ? profile?.moves[moveId] || `Move #${moveId}` : "-",
@@ -514,7 +452,7 @@ export function decodeGen4EditablePartyPokemon(
         spa: tailView.getUint16(0x10, true),
         spd: tailView.getUint16(0x12, true),
       },
-      ivs: unpackGen4Ivs(viewB.getUint32(0x10, true)),
+      ivs: unpackPackedIvs(viewB.getUint32(0x10, true)),
       evs: {
         hp: blockA[0x10] ?? 0,
         atk: blockA[0x11] ?? 0,
@@ -599,7 +537,7 @@ export function patchGen4PartySlot(params: {
 
   const curIvWord = viewB.getUint32(0x10, true);
   const isNicknamed = (curIvWord & 0x80000000) !== 0;
-  let ivs = unpackGen4Ivs(curIvWord);
+  let ivs = unpackPackedIvs(curIvWord);
   let evs: PokemonEvSpread = {
     hp: blockA[0x10] ?? 0,
     atk: blockA[0x11] ?? 0,
@@ -645,56 +583,30 @@ export function patchGen4PartySlot(params: {
     actions.push(`Lv.${level}`);
   }
 
-  const prevMoves = [
-    viewB.getUint16(0, true),
-    viewB.getUint16(2, true),
-    viewB.getUint16(4, true),
-    viewB.getUint16(6, true),
-  ];
-  const normalizedMoves = edit.moves ? normalizeMoves(edit.moves, PLATINUM_MAX_MOVE, false) : null;
-  const movesChanged =
-    normalizedMoves !== null && normalizedMoves.some((moveId, i) => moveId !== prevMoves[i]);
-
-  if (normalizedMoves && movesChanged) {
-    const prevPps = [blockB[8] ?? 0, blockB[9] ?? 0, blockB[10] ?? 0, blockB[11] ?? 0];
-    const prevUps = [blockB[12] ?? 0, blockB[13] ?? 0, blockB[14] ?? 0, blockB[15] ?? 0];
-    for (let i = 0; i < 4; i++) {
-      const moveId = normalizedMoves[i] ?? 0;
-      viewB.setUint16(i * 2, moveId, true);
-      if (moveId === 0) {
-        blockB[0x08 + i] = 0;
-        blockB[0x0c + i] = 0;
-        continue;
-      }
-      const prevIdx = prevMoves.indexOf(moveId);
-      const ppUps = prevIdx >= 0 ? (prevUps[prevIdx] ?? 0) : 0;
-      const maxPp = calculateMoveMaxPp(getMoveBasePp(moveId, profile), ppUps);
-      blockB[0x0c + i] = ppUps;
-      if (prevIdx >= 0 && !edit.heal && !edit.restoreMovePp) {
-        blockB[0x08 + i] = Math.min(maxPp, prevPps[prevIdx] ?? maxPp);
-      } else {
-        blockB[0x08 + i] = maxPp;
-      }
-    }
-    actions.push("moves");
-  } else if (edit.heal || edit.restoreMovePp) {
-    let ppChanged = false;
-    for (let i = 0; i < 4; i++) {
-      const moveId = viewB.getUint16(i * 2, true);
-      if (moveId === 0) {
-        blockB[0x08 + i] = 0;
-        continue;
-      }
-      const ppUps = blockB[0x0c + i] ?? 0;
-      const maxPp = calculateMoveMaxPp(getMoveBasePp(moveId, profile), ppUps);
-      if ((blockB[0x08 + i] ?? 0) !== maxPp) {
-        blockB[0x08 + i] = maxPp;
-        ppChanged = true;
-      }
-    }
-    if (edit.restoreMovePp && !edit.heal && ppChanged) {
-      actions.push("PP");
-    }
+  const moveUpdate = reconcilePartyMoves({
+    prevMoves: [
+      viewB.getUint16(0, true),
+      viewB.getUint16(2, true),
+      viewB.getUint16(4, true),
+      viewB.getUint16(6, true),
+    ],
+    prevPps: [blockB[8] ?? 0, blockB[9] ?? 0, blockB[10] ?? 0, blockB[11] ?? 0],
+    prevUps: [blockB[12] ?? 0, blockB[13] ?? 0, blockB[14] ?? 0, blockB[15] ?? 0],
+    editMoves: edit.moves,
+    maxMoveId: PLATINUM_MAX_MOVE,
+    defaultMoveId: GEN4_DEFAULT_MOVE_ID,
+    gameLabel: "Platinum",
+    heal: edit.heal === true,
+    restoreMovePp: edit.restoreMovePp === true,
+    getBasePp: (moveId) => getProfileMoveBasePp(moveId, profile),
+  });
+  for (let i = 0; i < 4; i += 1) {
+    viewB.setUint16(i * 2, moveUpdate.moves[i] ?? 0, true);
+    blockB[0x08 + i] = moveUpdate.pps[i] ?? 0;
+    blockB[0x0c + i] = moveUpdate.ppUps[i] ?? 0;
+  }
+  if (moveUpdate.action) {
+    actions.push(moveUpdate.action);
   }
 
   let newMaxHp = decoded.maxHp;
@@ -721,11 +633,7 @@ export function patchGen4PartySlot(params: {
     tailView.setUint16(0x06, newMaxHp, true);
     actions.push("healed");
   } else if (statsDirty) {
-    const nextHp =
-      decoded.hp === 0
-        ? 0
-        : Math.min(newMaxHp, Math.max(1, decoded.hp + Math.max(0, newMaxHp - decoded.maxHp)));
-    tailView.setUint16(0x06, nextHp, true);
+    tailView.setUint16(0x06, adjustHpForMaxHpChange(decoded.hp, decoded.maxHp, newMaxHp), true);
   }
 
   const checksum = gen4Checksum(plainBody);
@@ -757,41 +665,19 @@ export function patchGen4PartySlot(params: {
 export function buildPlatinumSpeciesCatalog(
   profile: PlatinumRomProfile | null,
 ): readonly PokemonCatalogSpecies[] {
-  const entries: PokemonCatalogSpecies[] = [];
-  for (let speciesId = 1; speciesId <= PLATINUM_MAX_SPECIES; speciesId++) {
-    const name = profile?.speciesNames[speciesId]?.trim() || `Species #${speciesId}`;
-    const pair = profile?.speciesAbilities[speciesId];
-    const ab0 = pair && pair[0] > 0 ? (profile.abilities[pair[0]] ?? null) : null;
-    const ab1 =
-      pair && pair[1] > 0 && pair[1] !== pair[0] ? (profile.abilities[pair[1]] ?? null) : null;
-    entries.push({ speciesId, name, abilities: [ab0, ab1] });
-  }
-  return entries;
+  return buildSpeciesCatalog(PLATINUM_MAX_SPECIES, profile);
 }
 
 export function buildPlatinumMoveCatalog(
   profile: PlatinumRomProfile | null,
 ): readonly PokemonCatalogMove[] {
-  const entries: PokemonCatalogMove[] = [];
-  for (let moveId = 1; moveId <= PLATINUM_MAX_MOVE; moveId++) {
-    const name = profile?.moves[moveId]?.trim() || `Move #${moveId}`;
-    entries.push({
-      moveId,
-      name,
-      basePp: getMoveBasePp(moveId, profile),
-    });
-  }
-  return entries;
+  return buildMoveCatalog(PLATINUM_MAX_MOVE, profile);
 }
 
 export function buildPlatinumHeldItemCatalog(
   profile: PlatinumRomProfile | null,
 ): readonly PokemonCatalogItem[] {
-  const entries: PokemonCatalogItem[] = [];
-  for (let itemId = 1; itemId <= PLATINUM_MAX_ITEM; itemId++) {
-    const name = profile?.items[itemId]?.trim();
-    if (!name || name === "-" || name === "???") continue;
-    entries.push({ itemId, name, spriteSlug: resolvePlatinumItemSpriteSlug(itemId, profile) });
-  }
-  return entries;
+  return buildHeldItemCatalog(PLATINUM_MAX_ITEM, profile, PLATINUM_INVALID_ITEM_NAMES, (itemId) =>
+    resolvePlatinumItemSpriteSlug(itemId, profile),
+  );
 }

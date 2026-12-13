@@ -4,21 +4,33 @@ import { createServer, type Server, type Socket } from "node:net";
 import { dirname, join } from "node:path";
 import { inflateRawSync } from "node:zlib";
 import {
-  MemoryProfileIdSchema,
+  EMPTY_SESSION_CAPABILITIES,
   type CheckpointKind,
   type CheckpointReason,
   type LiveSessionStatus,
   type MemoryProfileId,
+  type SessionCapabilities,
   type SteadyRepelStatus,
 } from "@lockin/domain";
-import { Data, Effect, Option, Schema } from "effect";
+import { Duration, Effect, Option, Schema } from "effect";
+import {
+  BizHawkBridgeMessage,
+  type BizHawkMemoryProfile,
+  type BizHawkPcBoxesDelta,
+  type BizHawkRamSnapshot,
+} from "./bridge-contracts.ts";
+import {
+  BizHawkError,
+  CapabilityUnsupportedError,
+  CheckpointError,
+  SessionNotConnectedError,
+  formatUnknownError,
+} from "./errors.ts";
 import bridgeCoreLua from "./lua/core.lua?raw";
 import bprdRev0ProfileLua from "./lua/profiles/bprd_rev0.lua?raw";
 import cpudRev0ProfileLua from "./lua/profiles/cpud_rev0.lua?raw";
 import {
   SafeRamError,
-  SafeRamErrorCodeSchema,
-  SafeRamRegionNameSchema,
   formatSafeRamRegionLabel,
   serializeRegionReadCommand,
   serializeRegionWriteCommand,
@@ -30,253 +42,63 @@ import {
 } from "./safe-ram.ts";
 import { closeMainWindowGracefully, hideOwnedWindowByTitle } from "./win32-window.ts";
 
-const PROFILE_LUA_BY_ID: Readonly<Record<MemoryProfileId, string>> = {
-  cpud_rev0: cpudRev0ProfileLua,
-  bprd_rev0: bprdRev0ProfileLua,
-};
+export {
+  BizHawkBridgeMessage,
+  BridgeBprdRamSnapshot,
+  BridgeCpudRamSnapshot,
+  BridgePcBoxesDelta,
+  BridgeRamSnapshot,
+  type BizHawkBprdRamSnapshot,
+  type BizHawkCpudRamSnapshot,
+  type BizHawkMemoryProfile,
+  type BizHawkPcBoxesDelta,
+  type BizHawkRamSnapshot,
+} from "./bridge-contracts.ts";
 
-export class BizHawkError extends Data.TaggedError("BizHawkError")<{
-  readonly message: string;
-  readonly cause?: unknown;
-}> {}
+export { BizHawkError } from "./errors.ts";
+
+function awaitTimedBridgeReply<A, E>(options: {
+  readonly timeoutMs: number;
+  readonly register: (resolve: (value: A) => void, reject: (error: E) => void) => () => void;
+  readonly send: () => void;
+  readonly onSendError: (err: unknown) => E;
+  readonly onTimeout: () => E;
+}): Effect.Effect<A, E> {
+  return Effect.callback<A, E>((resume) => {
+    let settled = false;
+    const unregister = options.register(
+      (value) => {
+        if (settled) return;
+        settled = true;
+        resume(Effect.succeed(value));
+      },
+      (error) => {
+        if (settled) return;
+        settled = true;
+        resume(Effect.fail(error));
+      },
+    );
+    try {
+      options.send();
+    } catch (err) {
+      unregister();
+      settled = true;
+      resume(Effect.fail(options.onSendError(err)));
+    }
+    return Effect.sync(() => {
+      settled = true;
+      unregister();
+    });
+  }).pipe(
+    Effect.timeoutOrElse({
+      duration: Duration.millis(options.timeoutMs),
+      orElse: () => Effect.fail(options.onTimeout()),
+    }),
+  );
+}
 
 const MAX_MESSAGE_BYTES = 192 * 1024;
 const MAX_SOCKET_BUFFER_BYTES = 256 * 1024;
-
-export type BizHawkMemoryProfile = MemoryProfileId;
-
-const BridgeHello = Schema.Struct({
-  type: Schema.Literal("hello"),
-  system: Schema.String,
-  game: Schema.String,
-  frame: Schema.Number,
-});
-
-const BridgeHeartbeat = Schema.Struct({
-  type: Schema.Literal("heartbeat"),
-  frame: Schema.Number,
-});
-
-const BridgeCheckpointSaved = Schema.Struct({
-  type: Schema.Literal("checkpoint_saved"),
-  path: Schema.String,
-  frame: Schema.Number,
-  reqId: Schema.String,
-});
-
-const BridgeCheckpointFailed = Schema.Struct({
-  type: Schema.Literal("checkpoint_failed"),
-  path: Schema.String,
-  message: Schema.String,
-  reqId: Schema.String,
-});
-
-const BridgeCheckpointLoaded = Schema.Struct({
-  type: Schema.Literal("checkpoint_loaded"),
-  path: Schema.String,
-  frame: Schema.Number,
-  reqId: Schema.NullOr(Schema.String),
-});
-
-const BridgeCheckpointRestoreFailed = Schema.Struct({
-  type: Schema.Literal("checkpoint_restore_failed"),
-  path: Schema.String,
-  message: Schema.String,
-  reqId: Schema.NullOr(Schema.String),
-});
-
-const BridgeFlushed = Schema.Struct({
-  type: Schema.Literal("flushed"),
-  frame: Schema.Number,
-});
-
-const BridgeClosing = Schema.Struct({
-  type: Schema.Literal("closing"),
-  frame: Schema.Number,
-});
-
-const BridgeErrorMsg = Schema.Struct({
-  type: Schema.Literal("error"),
-  message: Schema.String,
-});
-
-const BridgeTrainerSchema = Schema.Struct({
-  tid: Schema.Number,
-  sid: Schema.Number,
-  badges: Schema.Number,
-  bossProgressMask: Schema.Number,
-});
-
-const BridgeLocationSchema = Schema.Struct({
-  mapHeaderId: Schema.Number,
-  warpId: Schema.Number,
-  x: Schema.Number,
-  z: Schema.Number,
-  facing: Schema.Number,
-});
-
-const BridgeBattleSchema = Schema.Struct({
-  dtoAddr: Schema.Number,
-  taskFunc: Schema.Number,
-  isWildTask: Schema.Boolean,
-  isSafariTask: Schema.Boolean,
-  isScriptedTask: Schema.Boolean,
-  execState: Schema.Number,
-  procState: Schema.Number,
-  inLiveLoop: Schema.Boolean,
-  battleType: Schema.Number,
-  liveResult: Schema.NullOr(Schema.Number),
-  dtoResult: Schema.Number,
-  terrain: Schema.Number,
-  mapLabel: Schema.Number,
-  mapHeaderId: Schema.Number,
-  caughtBattlerIdx: Schema.Number,
-  battleStatusFlags: Schema.Number,
-  activeSlots: Schema.NullOr(Schema.Array(Schema.Number)),
-  trainerId: Schema.NullOr(Schema.Number),
-  trainerId2: Schema.NullOr(Schema.Number),
-  trainerItemsUsed: Schema.NullOr(Schema.Number),
-  playerBagConsumableCount: Schema.NullOr(Schema.Number),
-  playerPartyB64: Schema.NullOr(Schema.String),
-  enemyPartyB64: Schema.NullOr(Schema.String),
-  partnerPartyB64: Schema.NullOr(Schema.String),
-  enemy2PartyB64: Schema.NullOr(Schema.String),
-});
-
-export const BridgeCpudRamSnapshot = Schema.Struct({
-  type: Schema.Literal("ram_snapshot"),
-  profile: Schema.Literal("cpud_rev0"),
-  epoch: Schema.Number,
-  seq: Schema.Number,
-  frame: Schema.Number,
-  reason: Schema.Literals(["init", "edge", "heartbeat", "restore"]),
-  saveValid: Schema.Boolean,
-  fieldActive: Schema.Boolean,
-  runningFieldMap: Schema.Number,
-  trainer: Schema.NullOr(BridgeTrainerSchema),
-  location: Schema.NullOr(BridgeLocationSchema),
-  hasPokeballs: Schema.NullOr(Schema.Boolean),
-  e4HealingItemCount: Schema.NullOr(Schema.Number),
-  repelSteps: Schema.NullOr(Schema.Number),
-  partyB64: Schema.NullOr(Schema.String),
-  battle: Schema.NullOr(BridgeBattleSchema),
-});
-export type BizHawkCpudRamSnapshot = Schema.Schema.Type<typeof BridgeCpudRamSnapshot>;
-
-const BridgeBprdLocationSchema = Schema.Struct({
-  mapGroup: Schema.Number,
-  mapNum: Schema.Number,
-  x: Schema.Number,
-  y: Schema.Number,
-});
-
-const BridgeBprdBattleSchema = Schema.Struct({
-  battleInstanceId: Schema.Number,
-  inLiveLoop: Schema.Boolean,
-  battleType: Schema.Number,
-  outcome: Schema.Number,
-  mapGroup: Schema.Number,
-  mapNum: Schema.Number,
-  battlersCount: Schema.Number,
-  activeSlots: Schema.NullOr(Schema.Array(Schema.Number)),
-  caughtBattlerIdx: Schema.Number,
-  trainerId: Schema.NullOr(Schema.Number),
-  trainerItemsUsed: Schema.NullOr(Schema.Number),
-  playerBagConsumableCount: Schema.NullOr(Schema.Number),
-  enemyPartyCount: Schema.Number,
-  enemyPartyB64: Schema.NullOr(Schema.String),
-});
-
-export const BridgeBprdRamSnapshot = Schema.Struct({
-  type: Schema.Literal("ram_snapshot"),
-  profile: Schema.Literal("bprd_rev0"),
-  epoch: Schema.Number,
-  seq: Schema.Number,
-  frame: Schema.Number,
-  reason: Schema.Literals(["init", "edge", "heartbeat", "restore"]),
-  saveValid: Schema.Boolean,
-  fieldActive: Schema.Boolean,
-  inOverworld: Schema.Boolean,
-  trainer: Schema.NullOr(BridgeTrainerSchema),
-  location: Schema.NullOr(BridgeBprdLocationSchema),
-  hasPokeballs: Schema.NullOr(Schema.Boolean),
-  e4HealingItemCount: Schema.NullOr(Schema.Number),
-  repelSteps: Schema.NullOr(Schema.Number),
-  partyCount: Schema.Number,
-  partyB64: Schema.NullOr(Schema.String),
-  battle: Schema.NullOr(BridgeBprdBattleSchema),
-});
-export type BizHawkBprdRamSnapshot = Schema.Schema.Type<typeof BridgeBprdRamSnapshot>;
-
-export const BridgeRamSnapshot = Schema.Union([BridgeCpudRamSnapshot, BridgeBprdRamSnapshot]);
-export type BizHawkRamSnapshot = Schema.Schema.Type<typeof BridgeRamSnapshot>;
-
-const BridgePcBoxEntry = Schema.Struct({
-  index: Schema.Number,
-  dataB64: Schema.String,
-});
-
-export const BridgePcBoxesDelta = Schema.Struct({
-  type: Schema.Literal("pc_boxes_delta"),
-  profile: MemoryProfileIdSchema,
-  epoch: Schema.Number,
-  seq: Schema.Number,
-  frame: Schema.Number,
-  full: Schema.Boolean,
-  currentBox: Schema.Number,
-  boxNamesB64: Schema.NullOr(Schema.String),
-  boxes: Schema.Array(BridgePcBoxEntry),
-});
-export type BizHawkPcBoxesDelta = Schema.Schema.Type<typeof BridgePcBoxesDelta>;
-
-const BridgeRegionData = Schema.Struct({
-  type: Schema.Literal("region_data"),
-  reqId: Schema.String,
-  region: SafeRamRegionNameSchema,
-  epoch: Schema.Number,
-  regionHash: Schema.NullOr(Schema.String),
-  auxKey: Schema.NullOr(Schema.Number),
-  canEdit: Schema.Boolean,
-  reason: Schema.NullOr(Schema.String),
-  dataB64: Schema.NullOr(Schema.String),
-});
-
-const BridgeRegionError = Schema.Struct({
-  type: Schema.Literal("region_error"),
-  reqId: Schema.String,
-  region: Schema.String,
-  message: Schema.String,
-  code: SafeRamErrorCodeSchema,
-});
-
-const BridgeSteadyRepelState = Schema.Struct({
-  type: Schema.Literal("steady_repel_state"),
-  reqId: Schema.NullOr(Schema.String),
-  enabled: Schema.Boolean,
-  applied: Schema.Boolean,
-  pending: Schema.Boolean,
-  repelSteps: Schema.NullOr(Schema.Number),
-  reason: Schema.NullOr(Schema.String),
-});
-
-export const BizHawkBridgeMessage = Schema.Union([
-  BridgeHello,
-  BridgeHeartbeat,
-  BridgeCheckpointSaved,
-  BridgeCheckpointFailed,
-  BridgeCheckpointLoaded,
-  BridgeCheckpointRestoreFailed,
-  BridgeFlushed,
-  BridgeClosing,
-  BridgeErrorMsg,
-  BridgeRamSnapshot,
-  BridgePcBoxesDelta,
-  BridgeRegionData,
-  BridgeRegionError,
-  BridgeSteadyRepelState,
-]);
-
-export type BizHawkBridgeMessage = Schema.Schema.Type<typeof BizHawkBridgeMessage>;
 
 const decodeBridgeMessage = Schema.decodeUnknownOption(Schema.fromJsonString(BizHawkBridgeMessage));
 
@@ -315,9 +137,62 @@ function sanitizeSystemId(system: string): string {
   return KNOWN_SYSTEM_IDS.has(system) ? system : "unknown";
 }
 
-function classifyLuaErrorCode(message: string): string {
-  if (message.startsWith("CPUD RAM probe error")) return "cpud_ram_probe_error";
-  if (message.startsWith("BPRD RAM probe error")) return "bprd_ram_probe_error";
+export interface BizHawkBridgeProfileEntry<TSnap extends BizHawkRamSnapshot = BizHawkRamSnapshot> {
+  readonly luaSource: string;
+  readonly errorPrefix: string;
+  readonly errorCode: string;
+  readonly estimateBattleBytes: (snapshot: TSnap) => number;
+}
+
+export const BIZHAWK_BRIDGE_PROFILES: {
+  readonly [Id in MemoryProfileId]: BizHawkBridgeProfileEntry<
+    Extract<BizHawkRamSnapshot, { readonly profile: Id }>
+  >;
+} = {
+  cpud_rev0: {
+    luaSource: cpudRev0ProfileLua,
+    errorPrefix: "CPUD RAM probe error",
+    errorCode: "cpud_ram_probe_error",
+    estimateBattleBytes: (snap) =>
+      snap.battle
+        ? (snap.battle.activeSlots?.length ?? 0) * 4 +
+          (snap.battle.enemyPartyB64?.length ?? 0) +
+          (snap.battle.playerPartyB64?.length ?? 0) +
+          (snap.battle.partnerPartyB64?.length ?? 0) +
+          (snap.battle.enemy2PartyB64?.length ?? 0)
+        : 0,
+  },
+  bprd_rev0: {
+    luaSource: bprdRev0ProfileLua,
+    errorPrefix: "BPRD RAM probe error",
+    errorCode: "bprd_ram_probe_error",
+    estimateBattleBytes: (snap) =>
+      snap.battle
+        ? (snap.battle.activeSlots?.length ?? 0) * 4 + (snap.battle.enemyPartyB64?.length ?? 0)
+        : 0,
+  },
+};
+
+export function estimateRamSnapshotBytes(snap: BizHawkRamSnapshot): number {
+  const base = 512 + (snap.partyB64?.length ?? 0);
+  switch (snap.profile) {
+    case "cpud_rev0":
+      return base + BIZHAWK_BRIDGE_PROFILES.cpud_rev0.estimateBattleBytes(snap);
+    case "bprd_rev0":
+      return base + BIZHAWK_BRIDGE_PROFILES.bprd_rev0.estimateBattleBytes(snap);
+    default: {
+      const exhaustive: never = snap;
+      return exhaustive;
+    }
+  }
+}
+
+export function classifyLuaErrorCode(message: string): string {
+  for (const entry of Object.values(BIZHAWK_BRIDGE_PROFILES)) {
+    if (message.startsWith(entry.errorPrefix)) {
+      return entry.errorCode;
+    }
+  }
   return "bridge_error";
 }
 
@@ -491,12 +366,7 @@ export interface BizHawkPrefSnapshot {
 }
 
 function isEnoent(error: unknown): boolean {
-  return (
-    typeof error === "object" &&
-    error !== null &&
-    "code" in error &&
-    (error as { code?: unknown }).code === "ENOENT"
-  );
+  return typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT";
 }
 
 function readJsonObjectFile(
@@ -926,6 +796,7 @@ export interface BizHawkLaunchOptions {
   readonly romPath: string;
   readonly restoreCheckpointPath: string | null;
   readonly memoryProfile?: BizHawkMemoryProfile | null;
+  readonly capabilities?: SessionCapabilities;
   readonly initialSteadyRepelMode?: PersistedSteadyRepelMode;
   readonly headlessMute?: boolean;
   readonly onStatusChange: (status: LiveSessionStatus) => void;
@@ -944,6 +815,7 @@ export function createIdleSessionStatus(): LiveSessionStatus {
     attemptId: null,
     backend: null,
     memoryProfile: null,
+    capabilities: EMPTY_SESSION_CAPABILITIES,
     frameCount: 0,
     emulatorGameName: null,
     connectedAtMs: null,
@@ -972,7 +844,7 @@ export class BizHawkSession implements SafeRamRegionClient {
   #frameParser = new BizHawkFrameParser();
   #luaConsoleHidden = false;
   #hideConsoleTimer: NodeJS.Timeout | null = null;
-  #prefsSyncPromise: Promise<void> | null = null;
+  #prefsSyncPromise: Promise<string | null> | null = null;
   #exitedPromise: Promise<void> = Promise.resolve();
   #resolveExited: (() => void) | null = null;
   #isClosing = false;
@@ -990,16 +862,14 @@ export class BizHawkSession implements SafeRamRegionClient {
       readonly region: SafeRamRegionName;
       readonly kind: "read" | "write";
       readonly resolve: (result: SafeRamRegionReadResult) => void;
-      readonly reject: (err: Error) => void;
-      readonly timer: NodeJS.Timeout;
+      readonly reject: (err: SafeRamError) => void;
     }
   >();
   readonly #pendingSteadyRepelReqs = new Map<
     string,
     {
       readonly resolve: (status: SteadyRepelStatus) => void;
-      readonly reject: (err: Error) => void;
-      readonly timer: NodeJS.Timeout;
+      readonly reject: (err: BizHawkError) => void;
     }
   >();
   #pendingCheckpoint: {
@@ -1008,9 +878,8 @@ export class BizHawkSession implements SafeRamRegionClient {
     readonly kind: CheckpointKind;
     readonly reason: CheckpointReason;
     readonly label: string | null;
-    readonly resolve: (path: string) => void;
-    readonly reject: (err: Error) => void;
-    readonly timer: NodeJS.Timeout;
+    readonly resolve: (finalizePromise: Promise<string>) => void;
+    readonly reject: (err: CheckpointError | BizHawkError) => void;
   } | null = null;
   #pendingLoad: {
     readonly reqId: string;
@@ -1020,13 +889,13 @@ export class BizHawkSession implements SafeRamRegionClient {
     readonly createdAtMs: number | null;
     readonly onLoadedSync?: () => void;
     readonly resolve: (result: { readonly frame: number; readonly atMs: number }) => void;
-    readonly reject: (err: Error) => void;
-    readonly timer: NodeJS.Timeout;
+    readonly reject: (err: CheckpointError | BizHawkError) => void;
   } | null = null;
 
   constructor(options: BizHawkLaunchOptions) {
     this.#options = options;
-    const initialMode: PersistedSteadyRepelMode = options.memoryProfile
+    const capabilities = options.capabilities ?? EMPTY_SESSION_CAPABILITIES;
+    const initialMode: PersistedSteadyRepelMode = capabilities.steadyRepel
       ? (options.initialSteadyRepelMode ?? "off")
       : "off";
     this.#steadyRepelSyncMode = initialMode;
@@ -1037,6 +906,7 @@ export class BizHawkSession implements SafeRamRegionClient {
       attemptId: options.attemptId,
       backend: "bizhawk",
       memoryProfile: options.memoryProfile ?? null,
+      capabilities,
       lastCheckpointPath: options.restoreCheckpointPath,
       steadyRepel: {
         enabled: initialMode === "on",
@@ -1071,32 +941,29 @@ export class BizHawkSession implements SafeRamRegionClient {
     }
     const reqId = `reg_${++this.#regionReqSeq}`;
     const label = formatSafeRamRegionLabel(region);
-    return new Promise<SafeRamRegionReadResult>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        if (this.#pendingRegionReqs.delete(reqId)) {
-          reject(
-            new SafeRamError(
-              kind === "write" ? "uncertain_write" : "pre_write_rejected",
-              kind === "write"
-                ? `${label} write timed out (emulator may be paused); outcome unknown, unpause and refresh before retrying.`
-                : `${label} read timed out waiting for BizHawk (make sure emulation is not paused).`,
-            ),
-          );
-        }
-      }, 6_000);
-      this.#pendingRegionReqs.set(reqId, { region, kind, resolve, reject, timer });
-      try {
-        this.#sendCommand(buildCommand(reqId));
-      } catch (err) {
-        clearTimeout(timer);
-        this.#pendingRegionReqs.delete(reqId);
-        reject(
-          new SafeRamError("pre_write_rejected", err instanceof Error ? err.message : String(err), {
-            cause: err,
-          }),
-        );
-      }
-    });
+    return Effect.runPromise(
+      awaitTimedBridgeReply<SafeRamRegionReadResult, SafeRamError>({
+        timeoutMs: 6_000,
+        register: (resolve, reject) => {
+          this.#pendingRegionReqs.set(reqId, { region, kind, resolve, reject });
+          return () => {
+            this.#pendingRegionReqs.delete(reqId);
+          };
+        },
+        send: () => {
+          this.#sendCommand(buildCommand(reqId));
+        },
+        onSendError: (err) =>
+          new SafeRamError("pre_write_rejected", formatUnknownError(err), { cause: err }),
+        onTimeout: () =>
+          new SafeRamError(
+            kind === "write" ? "uncertain_write" : "pre_write_rejected",
+            kind === "write"
+              ? `${label} write timed out (emulator may be paused); outcome unknown, unpause and refresh before retrying.`
+              : `${label} read timed out waiting for BizHawk (make sure emulation is not paused).`,
+          ),
+      }),
+    );
   }
 
   readRegion(region: SafeRamRegionName): Promise<SafeRamRegionReadResult> {
@@ -1112,31 +979,46 @@ export class BizHawkSession implements SafeRamRegionClient {
   }
 
   setSteadyRepel(enabled: boolean): Promise<SteadyRepelStatus> {
+    if (!this.#status.capabilities.steadyRepel) {
+      return Promise.reject(
+        new CapabilityUnsupportedError({
+          capability: "steadyRepel",
+          message: "Steady Repel is unavailable for this ROM.",
+        }),
+      );
+    }
     const socket = this.#socket;
     if (!socket || socket.destroyed || this.#status.state !== "connected") {
-      return Promise.reject(new Error("BizHawk bridge is not connected."));
+      return Promise.reject(new SessionNotConnectedError("BizHawk bridge is not connected."));
     }
     this.#steadyRepelSyncMode = enabled ? "on" : "pending_clear";
     const reqId = `repel_${++this.#steadyRepelReqSeq}`;
-    return new Promise<SteadyRepelStatus>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        if (this.#pendingSteadyRepelReqs.delete(reqId)) {
-          reject(
-            new Error(
+    return Effect.runPromise(
+      awaitTimedBridgeReply<SteadyRepelStatus, BizHawkError>({
+        timeoutMs: 6_000,
+        register: (resolve, reject) => {
+          this.#pendingSteadyRepelReqs.set(reqId, { resolve, reject });
+          return () => {
+            this.#pendingSteadyRepelReqs.delete(reqId);
+          };
+        },
+        send: () => {
+          this.#sendCommand(serializeSetSteadyRepelCommand(reqId, enabled));
+        },
+        onSendError: (err) =>
+          new BizHawkError({
+            code: "bridge_error",
+            message: formatUnknownError(err),
+            cause: err,
+          }),
+        onTimeout: () =>
+          new BizHawkError({
+            code: "timeout",
+            message:
               "Timed out waiting for BizHawk to update Steady Repel (make sure emulation is not paused).",
-            ),
-          );
-        }
-      }, 6_000);
-      this.#pendingSteadyRepelReqs.set(reqId, { resolve, reject, timer });
-      try {
-        this.#sendCommand(serializeSetSteadyRepelCommand(reqId, enabled));
-      } catch (err) {
-        clearTimeout(timer);
-        this.#pendingSteadyRepelReqs.delete(reqId);
-        reject(err instanceof Error ? err : new Error(String(err)));
-      }
-    });
+          }),
+      }),
+    );
   }
 
   #emit(patch: Partial<LiveSessionStatus>): void {
@@ -1163,7 +1045,10 @@ export class BizHawkSession implements SafeRamRegionClient {
   async start(): Promise<void> {
     const exeInfo = await stat(this.#options.bizhawkExePath).catch(() => null);
     if (!exeInfo?.isFile()) {
-      throw new Error(`BizHawk executable not found at: ${this.#options.bizhawkExePath}`);
+      throw new BizHawkError({
+        code: "exe_not_found",
+        message: `BizHawk executable not found at: ${this.#options.bizhawkExePath}`,
+      });
     }
 
     const prefSnapshot = await Effect.runPromise(
@@ -1181,7 +1066,7 @@ export class BizHawkSession implements SafeRamRegionClient {
     const bridgeLuaPath = join(this.#options.attemptDir, "lockin-bridge.lua");
     const profileLuaPath = join(this.#options.attemptDir, "bridge-profile.lua");
     const activeProfileId = this.#options.memoryProfile ?? null;
-    const profileLua = activeProfileId ? PROFILE_LUA_BY_ID[activeProfileId] : null;
+    const profileLua = activeProfileId ? BIZHAWK_BRIDGE_PROFILES[activeProfileId].luaSource : null;
     const profileFileName = profileLua ? "bridge-profile.lua" : null;
     await writeFile(
       configLuaPath,
@@ -1218,7 +1103,13 @@ export class BizHawkSession implements SafeRamRegionClient {
 
     child.once("error", (error) => {
       this.#child = null;
-      this.#rejectPending(new Error(`BizHawk process error: ${error.message}`));
+      this.#rejectPending(
+        new BizHawkError({
+          code: "process_error",
+          message: `BizHawk process error: ${error.message}`,
+          cause: error,
+        }),
+      );
       this.#cleanupNetworkAndTimers();
       this.#markExited();
       this.#emit({
@@ -1233,7 +1124,12 @@ export class BizHawkSession implements SafeRamRegionClient {
       const prevRestoreFailed = this.#status.restoreFailed;
       const prevErrorMessage = this.#status.errorMessage;
       this.#child = null;
-      this.#rejectPending(new Error("BizHawk exited before checkpoint completed."));
+      this.#rejectPending(
+        new BizHawkError({
+          code: "exited",
+          message: "BizHawk exited before checkpoint completed.",
+        }),
+      );
       this.#cleanupNetworkAndTimers();
       this.#markExited();
 
@@ -1279,15 +1175,20 @@ export class BizHawkSession implements SafeRamRegionClient {
 
   #assertReadyForCheckpoint(requireRestoreOk: boolean, disconnectedMessage: string): void {
     if (!this.#socket || this.#socket.destroyed || this.#status.state !== "connected") {
-      throw new Error(disconnectedMessage);
+      throw new SessionNotConnectedError(disconnectedMessage);
     }
     if (requireRestoreOk && this.#status.restoreFailed) {
-      throw new Error(
-        "Checkpoint restore failed on startup. Refusing to overwrite progress; close without saving first.",
-      );
+      throw new CheckpointError({
+        code: "restore_failed",
+        message:
+          "Checkpoint restore failed on startup. Refusing to overwrite progress; close without saving first.",
+      });
     }
     if (this.#pendingCheckpoint || this.#pendingLoad) {
-      throw new Error("A checkpoint operation is already in progress.");
+      throw new CheckpointError({
+        code: "busy",
+        message: "A checkpoint operation is already in progress.",
+      });
     }
   }
 
@@ -1312,37 +1213,43 @@ export class BizHawkSession implements SafeRamRegionClient {
     // Use a 9s Lua deadline strictly under the 10s Node timeout so paused queued commands expire safely.
     const deadlineSec = Math.floor(Date.now() / 1000) + 9;
 
-    return new Promise<string>((resolvePending, rejectPending) => {
-      const timer = setTimeout(() => {
-        if (this.#pendingCheckpoint?.reqId === reqId) {
-          this.#pendingCheckpoint = null;
-          rejectPending(
-            new Error(
+    const finalizePromise = await Effect.runPromise(
+      awaitTimedBridgeReply<Promise<string>, CheckpointError | BizHawkError>({
+        timeoutMs: 10_000,
+        register: (resolve, reject) => {
+          this.#pendingCheckpoint = {
+            reqId,
+            path: targetPath,
+            kind,
+            reason,
+            label,
+            resolve,
+            reject,
+          };
+          return () => {
+            if (this.#pendingCheckpoint?.reqId === reqId) {
+              this.#pendingCheckpoint = null;
+            }
+          };
+        },
+        send: () => {
+          this.#sendCommand(`SAVE:${reqId}|${deadlineSec}|${targetPath}`);
+        },
+        onSendError: (err) =>
+          new CheckpointError({
+            code: "save_failed",
+            message: formatUnknownError(err),
+            cause: err,
+          }),
+        onTimeout: () =>
+          new CheckpointError({
+            code: "save_failed",
+            message:
               "Checkpoint save timed out waiting for BizHawk (make sure emulation is not paused).",
-            ),
-          );
-        }
-      }, 10_000);
-
-      this.#pendingCheckpoint = {
-        reqId,
-        path: targetPath,
-        kind,
-        reason,
-        label,
-        resolve: resolvePending,
-        reject: rejectPending,
-        timer,
-      };
-
-      try {
-        this.#sendCommand(`SAVE:${reqId}|${deadlineSec}|${targetPath}`);
-      } catch (err) {
-        clearTimeout(timer);
-        this.#pendingCheckpoint = null;
-        rejectPending(err instanceof Error ? err : new Error(String(err)));
-      }
-    });
+          }),
+      }),
+    );
+    return finalizePromise;
   }
 
   async loadCheckpoint(
@@ -1357,7 +1264,10 @@ export class BizHawkSession implements SafeRamRegionClient {
     this.#assertReadyForCheckpoint(false, "BizHawk bridge is not connected.");
     const info = await stat(checkpointPath).catch(() => null);
     if (!info?.isFile() || info.size === 0) {
-      throw new Error("Checkpoint file is missing or empty.");
+      throw new CheckpointError({
+        code: "missing_file",
+        message: "Checkpoint file is missing or empty.",
+      });
     }
     this.#assertReadyForCheckpoint(false, "BizHawk disconnected before load command was sent.");
 
@@ -1365,41 +1275,51 @@ export class BizHawkSession implements SafeRamRegionClient {
     const normalizedPath = checkpointPath.replaceAll("\\", "/");
     const deadlineSec = Math.floor(Date.now() / 1000) + 9;
 
-    return new Promise<{ readonly frame: number; readonly atMs: number }>(
-      (resolvePending, rejectPending) => {
-        const timer = setTimeout(() => {
-          if (this.#pendingLoad?.reqId === reqId) {
-            this.#pendingLoad = null;
-            const timeoutMessage =
-              "Checkpoint load timed out waiting for BizHawk (make sure emulation is not paused).";
-            this.#emit({
-              restoreFailed: true,
-              errorMessage: timeoutMessage,
-            });
-            rejectPending(new Error(timeoutMessage));
-          }
-        }, 10_000);
-
-        this.#pendingLoad = {
-          reqId,
-          path: normalizedPath,
-          kind: metadata?.kind ?? null,
-          label: metadata?.label ?? null,
-          createdAtMs: metadata?.createdAtMs ?? null,
-          ...(metadata?.onLoadedSync ? { onLoadedSync: metadata.onLoadedSync } : {}),
-          resolve: resolvePending,
-          reject: rejectPending,
-          timer,
-        };
-
-        try {
+    return Effect.runPromise(
+      awaitTimedBridgeReply<
+        { readonly frame: number; readonly atMs: number },
+        CheckpointError | BizHawkError
+      >({
+        timeoutMs: 10_000,
+        register: (resolve, reject) => {
+          this.#pendingLoad = {
+            reqId,
+            path: normalizedPath,
+            kind: metadata?.kind ?? null,
+            label: metadata?.label ?? null,
+            createdAtMs: metadata?.createdAtMs ?? null,
+            ...(metadata?.onLoadedSync ? { onLoadedSync: metadata.onLoadedSync } : {}),
+            resolve,
+            reject,
+          };
+          return () => {
+            if (this.#pendingLoad?.reqId === reqId) {
+              this.#pendingLoad = null;
+            }
+          };
+        },
+        send: () => {
           this.#sendCommand(`LOAD:${reqId}|${deadlineSec}|${normalizedPath}`);
-        } catch (err) {
-          clearTimeout(timer);
-          this.#pendingLoad = null;
-          rejectPending(err instanceof Error ? err : new Error(String(err)));
-        }
-      },
+        },
+        onSendError: (err) =>
+          new CheckpointError({
+            code: "restore_failed",
+            message: formatUnknownError(err),
+            cause: err,
+          }),
+        onTimeout: () => {
+          const timeoutMessage =
+            "Checkpoint load timed out waiting for BizHawk (make sure emulation is not paused).";
+          this.#emit({
+            restoreFailed: true,
+            errorMessage: timeoutMessage,
+          });
+          return new CheckpointError({
+            code: "restore_failed",
+            message: timeoutMessage,
+          });
+        },
+      }),
     );
   }
 
@@ -1425,7 +1345,10 @@ export class BizHawkSession implements SafeRamRegionClient {
     }
 
     const pid = child.pid;
-    const sentWmClose = pid ? await Effect.runPromise(closeMainWindowGracefully(pid)) : false;
+    const sentWmClose =
+      pid !== undefined && pid > 0
+        ? await Effect.runPromise(closeMainWindowGracefully(pid))
+        : false;
     const closeCmd = saveBeforeClose ? "CLOSE" : "CLOSE_NO_SAVE";
 
     if (!sentWmClose && this.#socket && !this.#socket.destroyed) {
@@ -1450,7 +1373,10 @@ export class BizHawkSession implements SafeRamRegionClient {
     this.#cleanupNetworkAndTimers();
     const syncErr = await this.#persistUserPreferences();
     if (syncErr) {
-      throw new Error(`BizHawk closed, but saving preferences failed: ${syncErr}`);
+      throw new BizHawkError({
+        code: "preferences_sync_failed",
+        message: `BizHawk closed, but saving preferences failed: ${syncErr}`,
+      });
     }
   }
 
@@ -1464,25 +1390,22 @@ export class BizHawkSession implements SafeRamRegionClient {
 
   #persistUserPreferences(): Promise<string | null> {
     if (this.#prefsSyncPromise) {
-      return this.#prefsSyncPromise.then(() => null);
+      return this.#prefsSyncPromise;
     }
     if (!this.#prefSnapshot) return Promise.resolve(null);
     const snapshot = this.#prefSnapshot;
-    let errorMessage: string | null = null;
     this.#prefsSyncPromise = Effect.runPromise(
       syncBackBizHawkPreferences(snapshot).pipe(
-        Effect.catch((err) => {
-          errorMessage = err.message;
-          return Effect.void;
-        }),
+        Effect.as<string | null>(null),
+        Effect.catch((err) => Effect.succeed<string | null>(err.message)),
       ),
     );
-    return this.#prefsSyncPromise.then(() => errorMessage);
+    return this.#prefsSyncPromise;
   }
 
   #hideLuaConsole(): void {
     const pid = this.#child?.pid;
-    if (!pid || this.#luaConsoleHidden) return;
+    if (pid === undefined || pid <= 0 || this.#luaConsoleHidden) return;
     this.#luaConsoleHidden = true;
     void Effect.runPromise(hideOwnedWindowByTitle(pid, "Lua Console")).then((hidden) => {
       if (!hidden && this.#child?.pid === pid) {
@@ -1520,7 +1443,12 @@ export class BizHawkSession implements SafeRamRegionClient {
         const handleDrop = () => {
           if (this.#socket !== socket) return;
           this.#socket = null;
-          this.#rejectPending(new Error("BizHawk bridge socket disconnected."));
+          this.#rejectPending(
+            new BizHawkError({
+              code: "bridge_error",
+              message: "BizHawk bridge socket disconnected.",
+            }),
+          );
           if (this.#child && !this.#isClosing) {
             this.#options.onBridgeEvent?.({ kind: "lifecycle", event: "bridge_disconnected" });
             this.#emit({
@@ -1537,7 +1465,7 @@ export class BizHawkSession implements SafeRamRegionClient {
       server.once("error", rejectPromise);
       server.listen(0, "127.0.0.1", () => {
         const address = server.address();
-        if (!address || typeof address === "string") {
+        if (address === null || typeof address === "string") {
           rejectPromise(new Error("Failed to bind localhost TCP bridge port."));
           return;
         }
@@ -1601,7 +1529,7 @@ export class BizHawkSession implements SafeRamRegionClient {
             ? this.#status.errorMessage
             : this.#profileLoadError,
         });
-        if (this.#steadyRepelSyncMode !== "off" && this.#options.memoryProfile) {
+        if (this.#steadyRepelSyncMode !== "off" && this.#status.capabilities.steadyRepel) {
           const syncReqId = `repel_sync_${++this.#steadyRepelReqSeq}`;
           this.#sendCommand(
             serializeSetSteadyRepelCommand(syncReqId, this.#steadyRepelSyncMode === "on"),
@@ -1618,7 +1546,6 @@ export class BizHawkSession implements SafeRamRegionClient {
         if (!pending || pending.path !== msg.path || pending.reqId !== msg.reqId) {
           return;
         }
-        clearTimeout(pending.timer);
         this.#pendingCheckpoint = null;
         const eventSeqPromise = this.#options.captureCheckpointEventSeq
           ? this.#options.captureCheckpointEventSeq()
@@ -1630,8 +1557,13 @@ export class BizHawkSession implements SafeRamRegionClient {
           now,
           eventSeqPromise,
         );
-        this.#options.onCheckpointSaveQueued?.(finalizePromise);
-        void finalizePromise;
+        this.#options.onCheckpointSaveQueued?.(
+          finalizePromise.then(
+            () => undefined,
+            () => undefined,
+          ),
+        );
+        pending.resolve(finalizePromise);
         return;
       }
       case "checkpoint_failed": {
@@ -1647,9 +1579,13 @@ export class BizHawkSession implements SafeRamRegionClient {
           return;
         }
         const isAuto = pending.kind === "auto";
-        clearTimeout(pending.timer);
         this.#pendingCheckpoint = null;
-        pending.reject(new Error(`BizHawk failed to save checkpoint: ${msg.message}`));
+        pending.reject(
+          new CheckpointError({
+            code: "save_failed",
+            message: `BizHawk failed to save checkpoint: ${msg.message}`,
+          }),
+        );
         if (!isAuto) {
           this.#emit({ errorMessage: `Checkpoint save failed: ${msg.message}` });
         }
@@ -1665,7 +1601,6 @@ export class BizHawkSession implements SafeRamRegionClient {
         if (msg.reqId !== null) {
           const pendingLoad = this.#pendingLoad;
           if (pendingLoad && pendingLoad.reqId === msg.reqId) {
-            clearTimeout(pendingLoad.timer);
             this.#pendingLoad = null;
             this.#emit({
               frameCount: msg.frame,
@@ -1698,9 +1633,13 @@ export class BizHawkSession implements SafeRamRegionClient {
         if (msg.reqId !== null) {
           const pendingLoad = this.#pendingLoad;
           if (pendingLoad && pendingLoad.reqId === msg.reqId) {
-            clearTimeout(pendingLoad.timer);
             this.#pendingLoad = null;
-            pendingLoad.reject(new Error(`BizHawk failed to load checkpoint: ${msg.message}`));
+            pendingLoad.reject(
+              new CheckpointError({
+                code: "restore_failed",
+                message: `BizHawk failed to load checkpoint: ${msg.message}`,
+              }),
+            );
           }
           // Never treat an on-demand load failure (active or late) as a startup restore failure.
           return;
@@ -1725,7 +1664,6 @@ export class BizHawkSession implements SafeRamRegionClient {
         const pending = this.#pendingRegionReqs.get(msg.reqId);
         if (!pending) return;
         this.#pendingRegionReqs.delete(msg.reqId);
-        clearTimeout(pending.timer);
         if (msg.region !== pending.region) {
           pending.reject(
             new SafeRamError(
@@ -1750,7 +1688,6 @@ export class BizHawkSession implements SafeRamRegionClient {
         const pending = this.#pendingRegionReqs.get(msg.reqId);
         if (!pending) return;
         this.#pendingRegionReqs.delete(msg.reqId);
-        clearTimeout(pending.timer);
         pending.reject(new SafeRamError(msg.code, msg.message));
         return;
       }
@@ -1773,7 +1710,6 @@ export class BizHawkSession implements SafeRamRegionClient {
           const pending = this.#pendingSteadyRepelReqs.get(msg.reqId);
           if (pending) {
             this.#pendingSteadyRepelReqs.delete(msg.reqId);
-            clearTimeout(pending.timer);
             pending.resolve(nextSteadyRepel);
           }
         }
@@ -1788,19 +1724,28 @@ export class BizHawkSession implements SafeRamRegionClient {
         return;
       }
       case "error": {
-        if (
+        const isProfileLoadFailure =
           msg.message.startsWith("Failed loading bridge profile") ||
-          msg.message.startsWith("Failed initializing bridge profile")
-        ) {
+          msg.message.startsWith("Failed initializing bridge profile");
+        if (isProfileLoadFailure) {
           this.#profileLoadError = msg.message;
+          this.#steadyRepelSyncMode = "off";
         }
         this.#options.onBridgeEvent?.({
           kind: "lifecycle",
           event: "lua_error",
           detail: classifyLuaErrorCode(msg.message),
         });
-        this.#rejectPending(new Error(msg.message));
-        this.#emit({ errorMessage: msg.message });
+        this.#rejectPending(new BizHawkError({ code: "bridge_error", message: msg.message }));
+        this.#emit({
+          errorMessage: msg.message,
+          ...(isProfileLoadFailure
+            ? {
+                capabilities: EMPTY_SESSION_CAPABILITIES,
+                steadyRepel: { enabled: false, pending: false, reason: null },
+              }
+            : {}),
+        });
         return;
       }
     }
@@ -1811,57 +1756,80 @@ export class BizHawkSession implements SafeRamRegionClient {
       readonly kind: CheckpointKind;
       readonly reason: CheckpointReason;
       readonly label: string | null;
-      readonly resolve: (path: string) => void;
-      readonly reject: (err: Error) => void;
     },
     savedPath: string,
     frame: number,
     atMs: number,
     eventSeqPromise: Promise<number>,
-  ): Promise<void> {
-    try {
-      const [info, eventSeq] = await Promise.all([stat(savedPath), eventSeqPromise]);
-      if (!info.isFile() || info.size === 0) {
-        throw new Error("Saved checkpoint file is missing or empty.");
-      }
-      await this.#options.onCheckpointSaved({
-        checkpointPath: savedPath,
-        sizeBytes: info.size,
-        atMs,
-        frame,
-        kind: pending.kind,
-        reason: pending.reason,
-        label: pending.label,
-        eventSeq,
-      });
-      this.#options.onBridgeEvent?.({
-        kind: "lifecycle",
-        event: "checkpoint_saved",
-        frame,
-        detail: `${pending.kind}:${pending.reason}`,
-      });
-      this.#emit({
-        frameCount: frame,
-        lastHeartbeatMs: atMs,
-        lastCheckpointPath: savedPath,
-        lastCheckpointAtMs: atMs,
-        lastCheckpointKind: pending.kind,
-        lastCheckpointLabel: pending.label,
-        errorMessage: null,
-      });
-      pending.resolve(savedPath);
-    } catch (err) {
-      const error = err instanceof Error ? err : new Error(String(err));
-      if (pending.kind !== "auto") {
-        this.#emit({ errorMessage: `Failed to commit checkpoint: ${error.message}` });
-      }
-      pending.reject(error);
-    }
+  ): Promise<string> {
+    return Effect.runPromise(
+      Effect.gen({ self: this }, function* () {
+        const [info, eventSeq] = yield* Effect.tryPromise({
+          try: () => Promise.all([stat(savedPath), eventSeqPromise]),
+          catch: (cause) =>
+            new CheckpointError({
+              code: "save_failed",
+              message: formatUnknownError(cause),
+              cause,
+            }),
+        });
+        if (!info.isFile() || info.size === 0) {
+          return yield* Effect.fail(
+            new CheckpointError({
+              code: "missing_file",
+              message: "Saved checkpoint file is missing or empty.",
+            }),
+          );
+        }
+        yield* Effect.tryPromise({
+          try: () =>
+            this.#options.onCheckpointSaved({
+              checkpointPath: savedPath,
+              sizeBytes: info.size,
+              atMs,
+              frame,
+              kind: pending.kind,
+              reason: pending.reason,
+              label: pending.label,
+              eventSeq,
+            }),
+          catch: (cause) =>
+            new CheckpointError({
+              code: "save_failed",
+              message: formatUnknownError(cause),
+              cause,
+            }),
+        });
+        this.#options.onBridgeEvent?.({
+          kind: "lifecycle",
+          event: "checkpoint_saved",
+          frame,
+          detail: `${pending.kind}:${pending.reason}`,
+        });
+        this.#emit({
+          frameCount: frame,
+          lastHeartbeatMs: atMs,
+          lastCheckpointPath: savedPath,
+          lastCheckpointAtMs: atMs,
+          lastCheckpointKind: pending.kind,
+          lastCheckpointLabel: pending.label,
+          errorMessage: null,
+        });
+        return savedPath;
+      }).pipe(
+        Effect.tapError((error) =>
+          Effect.sync(() => {
+            if (pending.kind !== "auto") {
+              this.#emit({ errorMessage: `Failed to commit checkpoint: ${error.message}` });
+            }
+          }),
+        ),
+      ),
+    );
   }
 
-  #rejectPending(error: Error): void {
+  #rejectPending(error: BizHawkError): void {
     for (const [reqId, pendingRegion] of this.#pendingRegionReqs) {
-      clearTimeout(pendingRegion.timer);
       this.#pendingRegionReqs.delete(reqId);
       pendingRegion.reject(
         new SafeRamError(
@@ -1872,18 +1840,26 @@ export class BizHawkSession implements SafeRamRegionClient {
       );
     }
     for (const [reqId, pendingRepel] of this.#pendingSteadyRepelReqs) {
-      clearTimeout(pendingRepel.timer);
       this.#pendingSteadyRepelReqs.delete(reqId);
       pendingRepel.reject(error);
     }
     if (this.#pendingLoad) {
-      clearTimeout(this.#pendingLoad.timer);
       const pendingLoad = this.#pendingLoad;
       this.#pendingLoad = null;
-      pendingLoad.reject(error);
+      // Once LOAD was sent, a disconnect or process error leaves the emulator's loaded timeline uncertain.
+      this.#emit({
+        restoreFailed: true,
+        errorMessage: `Checkpoint restore outcome is uncertain (${error.message}). Retry restoring a checkpoint or close BizHawk without saving.`,
+      });
+      pendingLoad.reject(
+        new CheckpointError({
+          code: "restore_failed",
+          message: `Checkpoint restore outcome is uncertain: ${error.message}`,
+          cause: error,
+        }),
+      );
     }
     if (!this.#pendingCheckpoint) return;
-    clearTimeout(this.#pendingCheckpoint.timer);
     const pending = this.#pendingCheckpoint;
     this.#pendingCheckpoint = null;
     pending.reject(error);

@@ -1,4 +1,4 @@
-import type { RomBossMilestoneSpec } from "../gen3/progression.ts";
+import type { RomBossMilestoneSpec } from "../game-contracts.ts";
 
 // Mandatory Platinum (CPUD rev 0) bosses verified against pret/pokeplatinum.
 // Excludes the opening Lv 5 Route 201 starter fight (unavoidable at Lv 5, pre-Poké Balls).

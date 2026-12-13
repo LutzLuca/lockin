@@ -47,7 +47,7 @@ import { CheckpointBackupsPanel } from "../tools/checkpoint-backups-panel.tsx";
 import { NewSoloChallengeDialog } from "./new-solo-challenge-dialog.tsx";
 
 function formatTime(ms: number | null): string {
-  if (!ms) return "Never";
+  if (ms === null || ms <= 0) return "Never";
   return new Date(ms).toLocaleTimeString([], {
     hour: "2-digit",
     minute: "2-digit",
@@ -450,7 +450,7 @@ export function ChallengesView({
                               </div>
                             )}
 
-                            {att.latestCheckpointAtMs && (
+                            {att.latestCheckpointAtMs !== null && att.latestCheckpointAtMs > 0 && (
                               <span className="hidden text-xs text-fg-subtle sm:inline">
                                 Saved {formatTime(att.latestCheckpointAtMs)}
                               </span>

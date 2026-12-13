@@ -146,6 +146,12 @@ export function useLockinApp() {
       }
       if (next.state === "idle" || next.state === "error") {
         setActiveToolDrawer(null);
+      } else {
+        setActiveToolDrawer((current) => {
+          if (current === "bag" && !next.capabilities.bagEditor) return null;
+          if (current === "pokemon" && !next.capabilities.pokemonEditor) return null;
+          return current;
+        });
       }
       const launchedNewAttempt =
         next.state === "launching" &&
@@ -153,6 +159,7 @@ export function useLockinApp() {
         next.attemptId !== lastLaunchedAttemptIdRef.current;
       if (launchedNewAttempt) {
         lastLaunchedAttemptIdRef.current = next.attemptId;
+        setActiveToolDrawer(null);
         setLiveTab("live");
         setWorkspace(null);
       } else if (next.attemptId !== null) {

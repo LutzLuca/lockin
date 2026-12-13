@@ -1,7 +1,9 @@
 -- German FireRed (BPRD rev 0) GBA profile module loaded by core.lua.
 return function(host)
-  local base64Encode = host.base64Encode
   local bxor16 = host.bxor16
+  local readBinU16 = host.readBinU16
+  local readBinU32 = host.readBinU32
+  local createPcDeltaTracker = host.createPcDeltaTracker
   local jsonStrOrNull = host.jsonStrOrNull
   local sendJson = host.sendJson
   local flushPendingEdgePayloads = host.flushPendingEdgePayloads
@@ -102,17 +104,12 @@ return function(host)
 
   local gbaDomainsReady = false
   local lastSnapshotFrame = -100
-  local lastPcCheckFrame = -100
   local lastSentinel = nil
   local lastInBattle = false
   local bprdInGame = false
   local bprdBattleSeq = 0
   local bprdLatchedOutcome = 0
   local bprdBattleOutcomeArmed = false
-  local forcePcBaseline = true
-  local lastBoxHashes = {}
-  local lastBoxNamesHash = nil
-  local lastCurrentBox = nil
 
   local function ensureGbaDomains()
     if gbaDomainsReady then
@@ -498,77 +495,20 @@ return function(host)
     }
   end
 
+  local pcDelta = createPcDeltaTracker({
+    profileId = "bprd_rev0",
+    boxCount = BPRD_BOX_COUNT,
+    boxSize = BPRD_BOX_SIZE,
+    boxesOffset = 4,
+    boxNamesOffset = BPRD_BOX_NAMES_OFFSET,
+    boxNamesSize = BPRD_BOX_NAMES_SIZE,
+    readCurrentBox = gr8,
+    hashRegion = gHashRegion,
+    readBytes = gReadBytes,
+  })
+
   local function sendPcBoxesIfNeeded(saveLayout, frame, forceCheck)
-    if not forceCheck and not forcePcBaseline and (frame - lastPcCheckFrame) < 60 and frame >= lastPcCheckFrame then
-      return
-    end
-    lastPcCheckFrame = frame
-
-    local pc = saveLayout.pc
-    local currentBox = gr8(pc) or 0
-    if currentBox >= BPRD_BOX_COUNT then
-      return
-    end
-    local namesHash = gHashRegion(pc + BPRD_BOX_NAMES_OFFSET, BPRD_BOX_NAMES_SIZE)
-    local newHashes = {}
-    local changedBoxes = {}
-
-    for box = 0, BPRD_BOX_COUNT - 1 do
-      local boxAddr = pc + 4 + box * BPRD_BOX_SIZE
-      local h = gHashRegion(boxAddr, BPRD_BOX_SIZE)
-      newHashes[box] = h
-      if forcePcBaseline or lastBoxHashes[box] ~= h then
-        changedBoxes[#changedBoxes + 1] = box
-      end
-    end
-
-    local namesChanged = forcePcBaseline or namesHash ~= lastBoxNamesHash
-    local curBoxChanged = forcePcBaseline or currentBox ~= lastCurrentBox
-    if not forcePcBaseline and #changedBoxes == 0 and not namesChanged and not curBoxChanged then
-      return
-    end
-
-    local boxItems = {}
-    for i = 1, #changedBoxes do
-      local box = changedBoxes[i]
-      local bin = gReadBytes(pc + 4 + box * BPRD_BOX_SIZE, BPRD_BOX_SIZE)
-      if not bin then
-        return
-      end
-      boxItems[#boxItems + 1] = '{"index":' .. tostring(box) .. ',"dataB64":"' .. base64Encode(bin) .. '"}'
-    end
-
-    local boxNamesJson = "null"
-    if namesChanged then
-      local namesBin = gReadBytes(pc + BPRD_BOX_NAMES_OFFSET, BPRD_BOX_NAMES_SIZE)
-      if not namesBin then
-        return
-      end
-      boxNamesJson = '"' .. base64Encode(namesBin) .. '"'
-    end
-
-    local payload = '{"type":"pc_boxes_delta","profile":"bprd_rev0","epoch":'
-      .. tostring(getEpoch())
-      .. ',"seq":'
-      .. tostring(nextSeq())
-      .. ',"frame":'
-      .. tostring(frame)
-      .. ',"full":'
-      .. (forcePcBaseline and "true" or "false")
-      .. ',"currentBox":'
-      .. tostring(currentBox)
-      .. ',"boxNamesB64":'
-      .. boxNamesJson
-      .. ',"boxes":['
-      .. table.concat(boxItems, ",")
-      .. "]}"
-
-    if sendJson(payload) then
-      forcePcBaseline = false
-      lastBoxHashes = newHashes
-      lastBoxNamesHash = namesHash
-      lastCurrentBox = currentBox
-    end
+    pcDelta.sendIfNeeded(saveLayout.pc, frame, forceCheck)
   end
 
   local function pollFrame(frame, overrideReason)
@@ -708,7 +648,7 @@ return function(host)
     local nowInBattle = battle ~= nil
     local battleJustEnded = lastInBattle and not nowInBattle
 
-    if liveSave and fieldActive and not teachyTvActive and forcePcBaseline then
+    if liveSave and fieldActive and not teachyTvActive and pcDelta.needsBaseline() then
       sendPcBoxesIfNeeded(liveSave, frame, true)
     end
 
@@ -900,16 +840,6 @@ return function(host)
       return saveLayout, false, "Close in-game menus, shops, or dialogues before " .. action .. "."
     end
     return saveLayout, true, nil
-  end
-
-  local function readBinU16(bin, offset0)
-    local b1, b2 = string.byte(bin, offset0 + 1, offset0 + 2)
-    return b1 + b2 * 256
-  end
-
-  local function readBinU32(bin, offset0)
-    local b1, b2, b3, b4 = string.byte(bin, offset0 + 1, offset0 + 4)
-    return b1 + b2 * 256 + b3 * 65536 + b4 * 16777216
   end
 
   local function isGen3StoredSlotEmpty(slotBin)
@@ -1173,18 +1103,12 @@ return function(host)
       bprdInGame = false
       bprdLatchedOutcome = 0
       bprdBattleOutcomeArmed = false
-      forcePcBaseline = true
-      lastBoxHashes = {}
-      lastBoxNamesHash = nil
-      lastCurrentBox = nil
+      pcDelta.reset()
     end,
     resyncState = function()
       -- Preserve active battle identity and outcome latches across PC/parser resyncs.
       lastSentinel = nil
-      forcePcBaseline = true
-      lastBoxHashes = {}
-      lastBoxNamesHash = nil
-      lastCurrentBox = nil
+      pcDelta.reset()
     end,
     resolveSafeWriteContext = resolveSafeWriteContext,
     resolveRegion = function(name)

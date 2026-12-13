@@ -127,7 +127,7 @@ export function SettingsDialog<T>({
   }
 
   function save(overwrite: boolean) {
-    if (!name.trim() || !onSavePreset || saveError) return;
+    if (!name.trim() || !onSavePreset || typeof saveError === "string") return;
     void run(async () => {
       const saved = await onSavePreset({
         ...(overwrite && preset ? { id: preset.id } : {}),
@@ -333,9 +333,9 @@ export function SettingsDialog<T>({
 
         <div className="flex items-center justify-end gap-2 border-t border-border px-4 py-3">
           {!readOnly && renderFooter?.(disabled)}
-          {(error || validationError || saveError) && (
+          {(Boolean(error) || Boolean(validationError) || typeof saveError === "string") && (
             <span role="alert" className="mr-auto text-xs text-warn-fg">
-              {error || validationError || saveError}
+              {error ?? validationError ?? (typeof saveError === "string" ? saveError : null)}
             </span>
           )}
           {readOnly ? (

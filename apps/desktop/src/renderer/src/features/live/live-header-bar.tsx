@@ -52,7 +52,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "../../components/ui/pop
 import { Tooltip, TooltipContent, TooltipTrigger } from "../../components/ui/tooltip.tsx";
 import type { LiveSubTab, Workspace } from "../../hooks/use-lockin-app.ts";
 import { projectBadgeProgress } from "../../lib/badges.ts";
-import { resolveLiveGameId } from "../../lib/live-state-view.ts";
+import { resolveLiveGameId, selectSessionUtilityMenu } from "../../lib/live-state-view.ts";
 import type { SoulLinkRunMismatchView } from "../../lib/soul-link-wipe.ts";
 import { LevelCapPopover } from "./level-cap-popover.tsx";
 
@@ -162,7 +162,10 @@ export function LiveHeaderBar({
   const isLiveMode = activeRunning && currentWorkspace === "live";
 
   const repel = session?.steadyRepel;
-  const manualRepelActive = Boolean(repel && !repel.enabled && (liveState?.repelSteps ?? 0) > 0);
+  const utilityMenu = selectSessionUtilityMenu(session?.capabilities);
+  const manualRepelActive = Boolean(
+    utilityMenu.showSteadyRepel && repel && !repel.enabled && (liveState?.repelSteps ?? 0) > 0,
+  );
   const accentColor = resolvedGameId ? getGameAccentColor(resolvedGameId) : null;
 
   return (
@@ -306,38 +309,50 @@ export function LiveHeaderBar({
                     </Button>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end" className="w-56">
-                    {session.memoryProfile && (
-                      <DropdownMenuGroup>
-                        <DropdownMenuLabel>Utilities</DropdownMenuLabel>
-                        <DropdownMenuItem
-                          disabled={session.state !== "connected" || steadyRepelBusy}
-                          onSelect={() => onToggleSteadyRepel()}
-                        >
-                          <Shield className="h-3.5 w-3.5 text-fg-muted" />
-                          <span className="flex-1">
-                            Steady Repel
-                            {repel?.pending ? " (pending)" : manualRepelActive ? " (in-game)" : ""}
-                          </span>
-                          {repel?.enabled && <Check className="h-3.5 w-3.5 text-ok" />}
-                        </DropdownMenuItem>
-                        <DropdownMenuItem
-                          disabled={session.state !== "connected"}
-                          onSelect={() => onOpenBag()}
-                        >
-                          <Backpack className="h-3.5 w-3.5 text-fg-muted" />
-                          <span>Bag &amp; Items</span>
-                        </DropdownMenuItem>
-                        <DropdownMenuItem
-                          disabled={session.state !== "connected"}
-                          onSelect={() => onOpenSpawner()}
-                        >
-                          <Sparkles className="h-3.5 w-3.5 text-fg-muted" />
-                          <span>Pokémon Spawner</span>
-                        </DropdownMenuItem>
-                      </DropdownMenuGroup>
-                    )}
+                    {utilityMenu.showUtilitiesSection && (
+                      <>
+                        <DropdownMenuGroup>
+                          <DropdownMenuLabel>Utilities</DropdownMenuLabel>
+                          {utilityMenu.showSteadyRepel && (
+                            <DropdownMenuItem
+                              disabled={session.state !== "connected" || steadyRepelBusy}
+                              onSelect={() => onToggleSteadyRepel()}
+                            >
+                              <Shield className="h-3.5 w-3.5 text-fg-muted" />
+                              <span className="flex-1">
+                                Steady Repel
+                                {repel?.pending
+                                  ? " (pending)"
+                                  : manualRepelActive
+                                    ? " (in-game)"
+                                    : ""}
+                              </span>
+                              {repel?.enabled && <Check className="h-3.5 w-3.5 text-ok" />}
+                            </DropdownMenuItem>
+                          )}
+                          {utilityMenu.showBagEditor && (
+                            <DropdownMenuItem
+                              disabled={session.state !== "connected"}
+                              onSelect={() => onOpenBag()}
+                            >
+                              <Backpack className="h-3.5 w-3.5 text-fg-muted" />
+                              <span>Bag &amp; Items</span>
+                            </DropdownMenuItem>
+                          )}
+                          {utilityMenu.showPokemonEditor && (
+                            <DropdownMenuItem
+                              disabled={session.state !== "connected"}
+                              onSelect={() => onOpenSpawner()}
+                            >
+                              <Sparkles className="h-3.5 w-3.5 text-fg-muted" />
+                              <span>Pokémon Spawner</span>
+                            </DropdownMenuItem>
+                          )}
+                        </DropdownMenuGroup>
 
-                    <DropdownMenuSeparator />
+                        <DropdownMenuSeparator />
+                      </>
+                    )}
                     <DropdownMenuGroup>
                       <DropdownMenuLabel>Checkpoints &amp; Debug</DropdownMenuLabel>
                       <DropdownMenuItem

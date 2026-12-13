@@ -13,12 +13,48 @@
     "no-debugger": "error",
     "no-var": "error",
     "prefer-const": "error",
+    "no-restricted-properties": [
+      "error",
+      {
+        "object": "JSON",
+        "property": "parse",
+        "message": "Use a module-level Effect Schema.fromJsonString(...) codec instead of raw JSON.parse."
+      },
+      {
+        "property": "writeRegion",
+        "message": "Live RAM writes must go through applySafeRegionEdit / undoSafeRegionEdit in safe-ram.ts."
+      },
+      {
+        "object": "ipcMain",
+        "property": "handle",
+        "message": "Register IPC handlers only through the centralized trusted-sender wrapper in main/index.ts."
+      }
+    ],
+    "typescript/consistent-type-assertions": ["error", { "assertionStyle": "never" }],
     "typescript/consistent-type-imports": ["error", { "prefer": "type-imports" }],
+    "typescript/no-confusing-void-expression": ["error", { "ignoreArrowShorthand": true }],
     "typescript/no-explicit-any": "error",
     "typescript/no-floating-promises": "error",
     "typescript/no-misused-promises": "error",
     "typescript/no-non-null-assertion": "error",
-    "typescript/no-unnecessary-condition": "warn",
+    "typescript/no-unnecessary-condition": "error",
+    "typescript/no-unsafe-argument": "error",
+    "typescript/no-unsafe-assignment": "error",
+    "typescript/no-unsafe-call": "error",
+    "typescript/no-unsafe-member-access": "error",
+    "typescript/no-unsafe-return": "error",
+    "typescript/only-throw-error": "error",
+    "typescript/prefer-promise-reject-errors": "error",
+    "typescript/return-await": ["error", "in-try-catch"],
+    "typescript/strict-boolean-expressions": [
+      "error",
+      {
+        "allowNullableBoolean": true,
+        "allowNullableString": true,
+        "allowNullableObject": true,
+        "allowNullableNumber": false
+      }
+    ],
     "typescript/switch-exhaustiveness-check": "error",
     "import/no-cycle": "error",
     "import/no-duplicates": "error",
@@ -33,17 +69,244 @@
   "ignorePatterns": ["tmp/**", "dist/**", "out/**", "node_modules/**", ".wrangler/**"],
   "overrides": [
     {
+      "files": ["packages/domain/src/**/*.ts"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              { "name": "electron", "message": "packages/domain must stay platform-agnostic." }
+            ],
+            "patterns": [
+              {
+                "group": ["node:*", "@effect/sql*", "**/apps/*"],
+                "message": "packages/domain must not depend on Node, SQL, or app modules."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["apps/desktop/src/main/tracker/**/*.ts"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              { "name": "electron", "message": "Tracker logic must stay independent of Electron." }
+            ],
+            "patterns": [
+              {
+                "group": [
+                  "../gen3/*",
+                  "../gen4/*",
+                  "../gen5/*",
+                  "../game-profile*",
+                  "../bizhawk*",
+                  "../service*",
+                  "../db*"
+                ],
+                "message": "Tracker modules must depend only on pure contracts and profile policies, not concrete game or emulator code."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["apps/desktop/src/main/gen3/**/*.ts"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              { "name": "electron", "message": "Game codecs must stay independent of Electron." }
+            ],
+            "patterns": [
+              {
+                "group": [
+                  "../gen4/*",
+                  "../gen5/*",
+                  "../game-profile*",
+                  "../bizhawk*",
+                  "../service*",
+                  "../db*"
+                ],
+                "message": "Gen 3 modules must import shared contracts from ../game-contracts.ts, ../bridge-contracts.ts, or ../live/*."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["apps/desktop/src/main/gen4/**/*.ts"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              { "name": "electron", "message": "Game codecs must stay independent of Electron." }
+            ],
+            "patterns": [
+              {
+                "group": [
+                  "../gen3/*",
+                  "../gen5/*",
+                  "../game-profile*",
+                  "../bizhawk*",
+                  "../service*",
+                  "../db*"
+                ],
+                "message": "Gen 4 modules must import shared contracts from ../game-contracts.ts, ../bridge-contracts.ts, or ../live/*."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["apps/desktop/src/main/gen5/**/*.ts"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              { "name": "electron", "message": "Game codecs must stay independent of Electron." }
+            ],
+            "patterns": [
+              {
+                "group": [
+                  "../gen3/*",
+                  "../gen4/*",
+                  "../game-profile*",
+                  "../bizhawk*",
+                  "../service*",
+                  "../db*"
+                ],
+                "message": "Gen 5 modules must import shared contracts from ../game-contracts.ts, ../bridge-contracts.ts, or ../live/*."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["apps/desktop/src/main/live/**/*.ts"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "electron",
+                "message": "Shared live helpers must stay independent of Electron."
+              }
+            ],
+            "patterns": [
+              {
+                "group": [
+                  "../gen3/*",
+                  "../gen4/*",
+                  "../gen5/*",
+                  "../game-profile*",
+                  "../bizhawk*",
+                  "../service*",
+                  "../db*"
+                ],
+                "message": "Shared live helpers must stay decoupled from concrete games, BizHawk, and service orchestration."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
       "files": ["apps/desktop/src/renderer/src/**/*.ts", "apps/desktop/src/renderer/src/**/*.tsx"],
       "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "electron",
+                "message": "Renderer code must communicate via window.lockin preload API."
+              }
+            ],
+            "patterns": [
+              {
+                "group": ["node:*", "**/main/*", "../main/*", "../../main/*", "../../../main/*"],
+                "message": "Renderer code must not import Node built-ins or Electron main-process modules."
+              }
+            ]
+          }
+        ],
         "lockin/no-continuous-animations": "error",
         "lockin/no-sync-setstate-in-effect": "error",
         "lockin/no-hookless-use-prefix": "error"
       }
     },
     {
+      "files": ["apps/sync-worker/src/**/*.ts"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              { "name": "electron", "message": "Sync worker must stay platform-agnostic." }
+            ],
+            "patterns": [
+              {
+                "group": ["**/desktop/*"],
+                "message": "Sync worker must stay game- and desktop-agnostic."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["apps/desktop/src/main/safe-ram.ts"],
+      "rules": {
+        "no-restricted-properties": [
+          "error",
+          {
+            "object": "JSON",
+            "property": "parse",
+            "message": "Use a module-level Effect Schema.fromJsonString(...) codec instead of raw JSON.parse."
+          },
+          {
+            "object": "ipcMain",
+            "property": "handle",
+            "message": "Register IPC handlers only through the centralized trusted-sender wrapper in main/index.ts."
+          }
+        ]
+      }
+    },
+    {
+      "files": ["apps/desktop/src/main/index.ts"],
+      "rules": {
+        "no-restricted-properties": [
+          "error",
+          {
+            "object": "JSON",
+            "property": "parse",
+            "message": "Use a module-level Effect Schema.fromJsonString(...) codec instead of raw JSON.parse."
+          },
+          {
+            "property": "writeRegion",
+            "message": "Live RAM writes must go through applySafeRegionEdit / undoSafeRegionEdit in safe-ram.ts."
+          }
+        ]
+      }
+    },
+    {
       "files": ["**/*.test.ts", "**/*.test.tsx"],
       "rules": {
         "no-console": "off",
+        "no-restricted-imports": "off",
+        "no-restricted-properties": "off",
         "lockin/no-typographic-dash-copy": "off",
         "lockin/no-inline-schema-codec": "off"
       }

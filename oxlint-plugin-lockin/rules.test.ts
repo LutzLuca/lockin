@@ -37,7 +37,8 @@ function parseDiagnostics(raw: string): readonly LintDiagnostic[] {
   const list = parsed.diagnostics;
   if (!Array.isArray(list)) return [];
   const results: LintDiagnostic[] = [];
-  for (const item of list) {
+  for (const rawItem of list) {
+    const item: unknown = rawItem;
     if (typeof item === "object" && item !== null) {
       const code = "code" in item && typeof item.code === "string" ? item.code : undefined;
       const message =

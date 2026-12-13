@@ -1,6 +1,10 @@
 import type { LiveGameScene, MemoryProfileId } from "@lockin/domain";
-import type { BizHawkPcBoxesDelta, BizHawkRamSnapshot } from "./bizhawk.ts";
-import type { DecodeDiagnostic } from "./gen4/decoder.ts";
+import {
+  estimateRamSnapshotBytes,
+  type BizHawkPcBoxesDelta,
+  type BizHawkRamSnapshot,
+} from "./bizhawk.ts";
+import type { DecodeDiagnostic } from "./live/diagnostics.ts";
 
 export const MAX_DEBUG_TRACE_ENTRIES = 200;
 export const MAX_DEBUG_TRACE_BYTES = 2 * 1024 * 1024;
@@ -100,17 +104,7 @@ interface StoredTraceEntry {
 }
 
 function estimateRamBytes(snap: BizHawkRamSnapshot): number {
-  let bytes = 512 + (snap.partyB64?.length ?? 0);
-  if (snap.battle) {
-    bytes += (snap.battle.activeSlots?.length ?? 0) * 4 + (snap.battle.enemyPartyB64?.length ?? 0);
-    if (snap.profile === "cpud_rev0") {
-      bytes +=
-        (snap.battle.playerPartyB64?.length ?? 0) +
-        (snap.battle.partnerPartyB64?.length ?? 0) +
-        (snap.battle.enemy2PartyB64?.length ?? 0);
-    }
-  }
-  return bytes;
+  return estimateRamSnapshotBytes(snap);
 }
 
 function estimatePcBytes(delta: BizHawkPcBoxesDelta): number {

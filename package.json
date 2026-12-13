@@ -9,7 +9,7 @@
     "build": "pnpm --filter @lockin/desktop build",
     "typecheck": "pnpm -r run typecheck && tsc -p oxlint-plugin-lockin/tsconfig.json --noEmit",
     "test": "vitest run",
-    "lint": "oxlint --type-aware --report-unused-disable-directives",
+    "lint": "oxlint --type-aware --deny-warnings --report-unused-disable-directives",
     "lint:fix": "oxlint --type-aware --fix",
     "fmt": "oxfmt",
     "fmt:check": "oxfmt --check",

@@ -32,8 +32,8 @@ import {
   isE4GauntletActive,
   isTrackableLocationId,
   isTrackableLocationIdForPrefix,
-} from "../game-profile.ts";
-import { getSpeciesFamilyRoot } from "../gen4/families.ts";
+} from "../profile-policy.ts";
+import { getSpeciesFamilyRoot } from "./families.ts";
 import {
   getEvolutionBranchInfo,
   getPartySpeciesConflictKey,

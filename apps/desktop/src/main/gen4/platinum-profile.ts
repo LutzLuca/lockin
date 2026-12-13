@@ -1,6 +1,32 @@
 import { readFile } from "node:fs/promises";
 import { Data, Effect } from "effect";
+import type { FormPersonalIndexResolver } from "../pokemon-types.ts";
 import { gen4Characters } from "./tables.ts";
+
+// Platinum pl_personal.narc alternate form indices (after base species 0..495).
+const PLATINUM_ALT_FORM_PERSONAL_INDEX: Readonly<Record<string, number>> = {
+  "386:1": 496, // Deoxys Attack
+  "386:2": 497, // Deoxys Defense
+  "386:3": 498, // Deoxys Speed
+  "413:1": 499, // Wormadam Sandy
+  "413:2": 500, // Wormadam Trash
+  "487:1": 501, // Giratina Origin
+  "492:1": 502, // Shaymin Sky
+  "479:1": 503, // Rotom Heat
+  "479:2": 504, // Rotom Wash
+  "479:3": 505, // Rotom Frost
+  "479:4": 506, // Rotom Fan
+  "479:5": 507, // Rotom Mow
+};
+
+const PLATINUM_ALT_FORM_SPECIES = new Set([386, 413, 479, 487, 492]);
+
+export function resolvePlatinumFormPersonalIndex(speciesId: number, form: number): number | null {
+  if (form <= 0) return speciesId;
+  const altIndex = PLATINUM_ALT_FORM_PERSONAL_INDEX[`${speciesId}:${form}`];
+  if (altIndex !== undefined) return altIndex;
+  return PLATINUM_ALT_FORM_SPECIES.has(speciesId) ? null : speciesId;
+}
 
 export class PlatinumProfileError extends Data.TaggedError("PlatinumProfileError")<{
   readonly message: string;
@@ -22,6 +48,7 @@ export interface PlatinumRomProfile {
   readonly locations: readonly string[];
   readonly specialLocations: readonly string[];
   readonly eventLocations: readonly string[];
+  readonly resolveFormPersonalIndex?: FormPersonalIndexResolver;
   readonly speciesPrimaryTypes: readonly number[];
   readonly speciesBaseStats: readonly (readonly [number, number, number, number, number, number])[];
   readonly speciesGrowthRates: readonly number[];
@@ -494,6 +521,7 @@ export function derivePlatinumRomProfile(rom: Buffer): PlatinumRomProfile {
     locations,
     specialLocations,
     eventLocations,
+    resolveFormPersonalIndex: resolvePlatinumFormPersonalIndex,
     speciesPrimaryTypes,
     speciesBaseStats,
     speciesGrowthRates,

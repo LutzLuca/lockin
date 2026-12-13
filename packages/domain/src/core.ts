@@ -256,7 +256,7 @@ export const PokemonEvSpreadSchema = Schema.Struct({
 export type PokemonEvSpread = Schema.Schema.Type<typeof PokemonEvSpreadSchema>;
 
 export const SpawnPokemonInputSchema = Schema.Struct({
-  speciesId: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(493)),
+  speciesId: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(1025)),
   level: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(100)),
   nickname: Schema.optionalKey(Schema.NullOr(Schema.String.check(Schema.isMaxLength(12)))),
   shiny: Schema.optionalKey(Schema.Boolean),
@@ -276,7 +276,7 @@ export const SpawnPokemonInputSchema = Schema.Struct({
   evs: Schema.optionalKey(PokemonEvSpreadSchema),
   boxIndex: Schema.optionalKey(
     Schema.NullOr(
-      Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(17)),
+      Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(31)),
     ),
   ),
   slotIndex: Schema.optionalKey(
@@ -512,8 +512,62 @@ export interface ChallengeWithAttempts extends ChallengeRecord {
 
 export type SessionState = "idle" | "launching" | "connected" | "disconnected" | "error";
 
-export const MemoryProfileIdSchema = Schema.Literals(["cpud_rev0", "bprd_rev0"]);
+export const MEMORY_PROFILE_IDS = ["cpud_rev0", "bprd_rev0"] as const;
+export const MemoryProfileIdSchema = Schema.Literals(MEMORY_PROFILE_IDS);
 export type MemoryProfileId = Schema.Schema.Type<typeof MemoryProfileIdSchema>;
+
+export interface MemoryProfileMeta {
+  readonly id: MemoryProfileId;
+  readonly gameId: GameId;
+  readonly system: GameSystem;
+  readonly gameCode: string;
+  readonly revision: number;
+  readonly displayName: string;
+}
+
+export const MEMORY_PROFILE_META: Readonly<Record<MemoryProfileId, MemoryProfileMeta>> = {
+  cpud_rev0: {
+    id: "cpud_rev0",
+    gameId: "platinum",
+    system: "nds",
+    gameCode: "CPUD",
+    revision: 0,
+    displayName: "German Platinum (CPUD rev 0)",
+  },
+  bprd_rev0: {
+    id: "bprd_rev0",
+    gameId: "firered",
+    system: "gba",
+    gameCode: "BPRD",
+    revision: 0,
+    displayName: "German FireRed (BPRD rev 0)",
+  },
+};
+
+export function formatMemoryProfileList(
+  ids: readonly MemoryProfileId[] = MEMORY_PROFILE_IDS,
+): string {
+  const names = ids.map((id) => MEMORY_PROFILE_META[id].displayName);
+  if (names.length === 0) return "no ROM builds";
+  if (names.length === 1) return names[0] ?? "";
+  if (names.length === 2) return `${names[0]} and ${names[1]}`;
+  return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+}
+
+export const SessionCapabilitiesSchema = Schema.Struct({
+  bagEditor: Schema.Boolean,
+  pokemonEditor: Schema.Boolean,
+  steadyRepel: Schema.Boolean,
+  autoBattleStyle: Schema.Boolean,
+});
+export type SessionCapabilities = Schema.Schema.Type<typeof SessionCapabilitiesSchema>;
+
+export const EMPTY_SESSION_CAPABILITIES: SessionCapabilities = {
+  bagEditor: false,
+  pokemonEditor: false,
+  steadyRepel: false,
+  autoBattleStyle: false,
+};
 
 export const RomLibraryEntrySchema = Schema.Struct({
   id: NonEmptyStringSchema,
@@ -570,6 +624,7 @@ export interface LiveSessionStatus {
   readonly attemptId: string | null;
   readonly backend: "bizhawk" | null;
   readonly memoryProfile: MemoryProfileId | null;
+  readonly capabilities: SessionCapabilities;
   readonly frameCount: number;
   readonly emulatorGameName: string | null;
   readonly connectedAtMs: number | null;
@@ -918,6 +973,9 @@ export const ApplyPlayerCorrectionInputSchema = Schema.Struct({
   attemptId: NonEmptyStringSchema,
   payload: PlayerCorrectionPayloadSchema,
 });
+export type ApplyPlayerCorrectionInput = Schema.Schema.Type<
+  typeof ApplyPlayerCorrectionInputSchema
+>;
 
 export const TimelineRewindReasonSchema = Schema.Literals([
   "checkpoint_restore",

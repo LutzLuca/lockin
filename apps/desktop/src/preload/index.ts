@@ -1,174 +1,117 @@
-import type {
-  ApplyBagEditsInput,
-  ApplySoulLinkOverrideInput,
-  AttemptStatus,
-  AttemptTrackerView,
-  CreateChallengeInput,
-  CreateSyncRoomInput,
-  EditPartyPokemonInput,
-  FilePickerKind,
-  JoinSyncRoomInput,
-  KickSyncMemberInput,
-  LevelCapOverride,
-  LiveGameState,
-  LiveSessionStatus,
-  PlayerCorrectionPayload,
-  PromoteSyncRoomInput,
-  SaveRandomizerPresetInput,
-  SaveRulePresetInput,
-  SetDebugPokemonIgnoredInput,
-  SoulLinkRoomSnapshot,
-  SpawnPokemonInput,
-  ToolSettings,
-  UpdateChallengeRulesInput,
-  UpdateRoomSetupInput,
-  UpdateSyncRulesInput,
-  VoteNextRunInput,
-} from "@lockin/domain";
 import { contextBridge, ipcRenderer } from "electron";
 import type { LockinDesktopApi } from "./api.ts";
+import type {
+  IpcEventChannel,
+  IpcEventContract,
+  IpcInvokeContract,
+  IpcPayloadChannel,
+  IpcVoidChannel,
+} from "./ipc-contract.ts";
+
+function invokeVoid<K extends IpcVoidChannel>(channel: K): Promise<IpcInvokeContract[K]["output"]> {
+  return ipcRenderer.invoke(channel);
+}
+
+function invokeWith<K extends IpcPayloadChannel>(
+  channel: K,
+  input: IpcInvokeContract[K]["input"],
+): Promise<IpcInvokeContract[K]["output"]> {
+  return ipcRenderer.invoke(channel, input);
+}
+
+function subscribeEvent<K extends IpcEventChannel>(
+  channel: K,
+  listener: (payload: IpcEventContract[K]) => void,
+): () => void {
+  const handler = (_event: Electron.IpcRendererEvent, payload: IpcEventContract[K]) => {
+    listener(payload);
+  };
+  ipcRenderer.on(channel, handler);
+  return () => {
+    ipcRenderer.removeListener(channel, handler);
+  };
+}
 
 const api: LockinDesktopApi = {
   platform: process.platform,
-  pickFile: (kind: FilePickerKind) => ipcRenderer.invoke("lockin:pickFile", kind),
-  getSettings: () => ipcRenderer.invoke("lockin:getSettings"),
-  saveSettings: (settings: ToolSettings) => ipcRenderer.invoke("lockin:saveSettings", settings),
-  checkToolStatus: () => ipcRenderer.invoke("lockin:checkToolStatus"),
-  inspectRom: (filePath: string) => ipcRenderer.invoke("lockin:inspectRom", filePath),
-  listRomLibrary: () => ipcRenderer.invoke("lockin:listRomLibrary"),
-  addRomToLibrary: (filePath: string) => ipcRenderer.invoke("lockin:addRomToLibrary", filePath),
-  scanRomFolderToLibrary: (dirPath: string) =>
-    ipcRenderer.invoke("lockin:scanRomFolderToLibrary", dirPath),
-  removeRomFromLibrary: (id: string) => ipcRenderer.invoke("lockin:removeRomFromLibrary", id),
-  listChallenges: () => ipcRenderer.invoke("lockin:listChallenges"),
-  createChallenge: (input: CreateChallengeInput) =>
-    ipcRenderer.invoke("lockin:createChallenge", input),
-  deleteChallenge: (challengeId: string) =>
-    ipcRenderer.invoke("lockin:deleteChallenge", { challengeId }),
-  updateChallengeRules: (input: UpdateChallengeRulesInput) =>
-    ipcRenderer.invoke("lockin:updateChallengeRules", input),
-  listRulePresets: () => ipcRenderer.invoke("lockin:listRulePresets"),
-  saveRulePreset: (input: SaveRulePresetInput) =>
-    ipcRenderer.invoke("lockin:saveRulePreset", input),
-  deleteRulePreset: (id: string) => ipcRenderer.invoke("lockin:deleteRulePreset", { id }),
-  listRandomizerPresets: () => ipcRenderer.invoke("lockin:listRandomizerPresets"),
-  saveRandomizerPreset: (input: SaveRandomizerPresetInput) =>
-    ipcRenderer.invoke("lockin:saveRandomizerPreset", input),
-  deleteRandomizerPreset: (id: string) =>
-    ipcRenderer.invoke("lockin:deleteRandomizerPreset", { id }),
-  importRnqsPreset: (filePath: string) =>
-    ipcRenderer.invoke("lockin:importRnqsPreset", { filePath }),
-  createAttempt: (challengeId: string, randomize: boolean) =>
-    ipcRenderer.invoke("lockin:createAttempt", { challengeId, randomize }),
-  setAttemptStatus: (attemptId: string, status: AttemptStatus) =>
-    ipcRenderer.invoke("lockin:setAttemptStatus", { attemptId, status }),
-  launchAttempt: (attemptId: string) => ipcRenderer.invoke("lockin:launchAttempt", attemptId),
-  saveCheckpoint: () => ipcRenderer.invoke("lockin:saveCheckpoint"),
-  listAttemptCheckpoints: (attemptId: string) =>
-    ipcRenderer.invoke("lockin:listAttemptCheckpoints", attemptId),
-  restoreAttemptCheckpoint: (
-    attemptId: string,
-    checkpointId: string,
-    confirmWipeRollback?: boolean,
-  ) =>
-    ipcRenderer.invoke("lockin:restoreAttemptCheckpoint", {
+  pickFile: (kind) => invokeWith("lockin:pickFile", kind),
+  getSettings: () => invokeVoid("lockin:getSettings"),
+  saveSettings: (settings) => invokeWith("lockin:saveSettings", settings),
+  checkToolStatus: () => invokeVoid("lockin:checkToolStatus"),
+  inspectRom: (filePath) => invokeWith("lockin:inspectRom", filePath),
+  listRomLibrary: () => invokeVoid("lockin:listRomLibrary"),
+  addRomToLibrary: (filePath) => invokeWith("lockin:addRomToLibrary", filePath),
+  scanRomFolderToLibrary: (dirPath) => invokeWith("lockin:scanRomFolderToLibrary", dirPath),
+  removeRomFromLibrary: (id) => invokeWith("lockin:removeRomFromLibrary", id),
+  listChallenges: () => invokeVoid("lockin:listChallenges"),
+  createChallenge: (input) => invokeWith("lockin:createChallenge", input),
+  deleteChallenge: (challengeId) => invokeWith("lockin:deleteChallenge", { challengeId }),
+  updateChallengeRules: (input) => invokeWith("lockin:updateChallengeRules", input),
+  listRulePresets: () => invokeVoid("lockin:listRulePresets"),
+  saveRulePreset: (input) => invokeWith("lockin:saveRulePreset", input),
+  deleteRulePreset: (id) => invokeWith("lockin:deleteRulePreset", { id }),
+  listRandomizerPresets: () => invokeVoid("lockin:listRandomizerPresets"),
+  saveRandomizerPreset: (input) => invokeWith("lockin:saveRandomizerPreset", input),
+  deleteRandomizerPreset: (id) => invokeWith("lockin:deleteRandomizerPreset", { id }),
+  importRnqsPreset: (filePath) => invokeWith("lockin:importRnqsPreset", { filePath }),
+  createAttempt: (challengeId, randomize) =>
+    invokeWith("lockin:createAttempt", { challengeId, randomize }),
+  setAttemptStatus: (attemptId, status) =>
+    invokeWith("lockin:setAttemptStatus", { attemptId, status }),
+  launchAttempt: (attemptId) => invokeWith("lockin:launchAttempt", attemptId),
+  saveCheckpoint: () => invokeVoid("lockin:saveCheckpoint"),
+  listAttemptCheckpoints: (attemptId) => invokeWith("lockin:listAttemptCheckpoints", attemptId),
+  restoreAttemptCheckpoint: (attemptId, checkpointId, confirmWipeRollback) =>
+    invokeWith("lockin:restoreAttemptCheckpoint", {
       attemptId,
       checkpointId,
       ...(confirmWipeRollback !== undefined ? { confirmWipeRollback } : {}),
     }),
-  deleteAttemptCheckpoint: (
-    attemptId: string,
-    checkpointId: string,
-    confirmWipeRollback?: boolean,
-  ) =>
-    ipcRenderer.invoke("lockin:deleteAttemptCheckpoint", {
+  deleteAttemptCheckpoint: (attemptId, checkpointId, confirmWipeRollback) =>
+    invokeWith("lockin:deleteAttemptCheckpoint", {
       attemptId,
       checkpointId,
       ...(confirmWipeRollback !== undefined ? { confirmWipeRollback } : {}),
     }),
-  closeSession: (saveBeforeClose: boolean) =>
-    ipcRenderer.invoke("lockin:closeSession", saveBeforeClose),
-  getSessionStatus: () => ipcRenderer.invoke("lockin:getSessionStatus"),
-  onSessionStatus: (listener: (status: LiveSessionStatus) => void) => {
-    const handler = (_event: Electron.IpcRendererEvent, status: LiveSessionStatus) => {
-      listener(status);
-    };
-    ipcRenderer.on("lockin:sessionStatus", handler);
-    return () => {
-      ipcRenderer.removeListener("lockin:sessionStatus", handler);
-    };
-  },
-  getLiveGameState: () => ipcRenderer.invoke("lockin:getLiveGameState"),
-  onLiveGameState: (listener: (state: LiveGameState | null) => void) => {
-    const handler = (_event: Electron.IpcRendererEvent, state: LiveGameState | null) => {
-      listener(state);
-    };
-    ipcRenderer.on("lockin:liveGameState", handler);
-    return () => {
-      ipcRenderer.removeListener("lockin:liveGameState", handler);
-    };
-  },
-  getLiveBag: () => ipcRenderer.invoke("lockin:getLiveBag"),
-  applyBagEdits: (input: ApplyBagEditsInput) => ipcRenderer.invoke("lockin:applyBagEdits", input),
-  setSteadyRepel: (enabled: boolean) => ipcRenderer.invoke("lockin:setSteadyRepel", { enabled }),
-  getLivePokemonEditor: () => ipcRenderer.invoke("lockin:getLivePokemonEditor"),
-  spawnPokemon: (input: SpawnPokemonInput) => ipcRenderer.invoke("lockin:spawnPokemon", input),
-  editPartyPokemon: (input: EditPartyPokemonInput) =>
-    ipcRenderer.invoke("lockin:editPartyPokemon", input),
-  undoLastPokemonEdit: () => ipcRenderer.invoke("lockin:undoLastPokemonEdit"),
-  setDebugPokemonIgnored: (input: SetDebugPokemonIgnoredInput) =>
-    ipcRenderer.invoke("lockin:setDebugPokemonIgnored", input),
-  getActiveTrackerView: () => ipcRenderer.invoke("lockin:getActiveTrackerView"),
-  onTrackerView: (listener: (view: AttemptTrackerView | null) => void) => {
-    const handler = (_event: Electron.IpcRendererEvent, view: AttemptTrackerView | null) => {
-      listener(view);
-    };
-    ipcRenderer.on("lockin:trackerView", handler);
-    return () => {
-      ipcRenderer.removeListener("lockin:trackerView", handler);
-    };
-  },
-  getAttemptTrackerView: (attemptId: string) =>
-    ipcRenderer.invoke("lockin:getAttemptTrackerView", attemptId),
-  applyPlayerCorrection: (attemptId: string, payload: PlayerCorrectionPayload) =>
-    ipcRenderer.invoke("lockin:applyPlayerCorrection", { attemptId, payload }),
-  setAttemptLevelCapOverride: (attemptId: string, override: LevelCapOverride | null) =>
-    ipcRenderer.invoke("lockin:setAttemptLevelCapOverride", { attemptId, override }),
-  listSyncRooms: () => ipcRenderer.invoke("lockin:listSyncRooms"),
-  createSyncRoom: (input: CreateSyncRoomInput) =>
-    ipcRenderer.invoke("lockin:createSyncRoom", input),
-  joinSyncRoom: (input: JoinSyncRoomInput) => ipcRenderer.invoke("lockin:joinSyncRoom", input),
-  leaveSyncRoom: (roomId: string, forceLocal?: boolean) =>
-    ipcRenderer.invoke("lockin:leaveSyncRoom", {
+  closeSession: (saveBeforeClose) => invokeWith("lockin:closeSession", saveBeforeClose),
+  getSessionStatus: () => invokeVoid("lockin:getSessionStatus"),
+  onSessionStatus: (listener) => subscribeEvent("lockin:sessionStatus", listener),
+  getLiveGameState: () => invokeVoid("lockin:getLiveGameState"),
+  onLiveGameState: (listener) => subscribeEvent("lockin:liveGameState", listener),
+  getLiveBag: () => invokeVoid("lockin:getLiveBag"),
+  applyBagEdits: (input) => invokeWith("lockin:applyBagEdits", input),
+  setSteadyRepel: (enabled) => invokeWith("lockin:setSteadyRepel", { enabled }),
+  getLivePokemonEditor: () => invokeVoid("lockin:getLivePokemonEditor"),
+  spawnPokemon: (input) => invokeWith("lockin:spawnPokemon", input),
+  editPartyPokemon: (input) => invokeWith("lockin:editPartyPokemon", input),
+  undoLastPokemonEdit: () => invokeVoid("lockin:undoLastPokemonEdit"),
+  setDebugPokemonIgnored: (input) => invokeWith("lockin:setDebugPokemonIgnored", input),
+  getActiveTrackerView: () => invokeVoid("lockin:getActiveTrackerView"),
+  onTrackerView: (listener) => subscribeEvent("lockin:trackerView", listener),
+  getAttemptTrackerView: (attemptId) => invokeWith("lockin:getAttemptTrackerView", attemptId),
+  applyPlayerCorrection: (attemptId, payload) =>
+    invokeWith("lockin:applyPlayerCorrection", { attemptId, payload }),
+  setAttemptLevelCapOverride: (attemptId, override) =>
+    invokeWith("lockin:setAttemptLevelCapOverride", { attemptId, override }),
+  listSyncRooms: () => invokeVoid("lockin:listSyncRooms"),
+  createSyncRoom: (input) => invokeWith("lockin:createSyncRoom", input),
+  joinSyncRoom: (input) => invokeWith("lockin:joinSyncRoom", input),
+  leaveSyncRoom: (roomId, forceLocal) =>
+    invokeWith("lockin:leaveSyncRoom", {
       roomId,
       ...(forceLocal !== undefined ? { forceLocal } : {}),
     }),
-  updateRoomSetup: (input: UpdateRoomSetupInput) =>
-    ipcRenderer.invoke("lockin:updateRoomSetup", input),
-  promoteSyncRoom: (input: PromoteSyncRoomInput) =>
-    ipcRenderer.invoke("lockin:promoteSyncRoom", input),
-  kickSyncMember: (input: KickSyncMemberInput) =>
-    ipcRenderer.invoke("lockin:kickSyncMember", input),
-  voteNextRun: (input: VoteNextRunInput) => ipcRenderer.invoke("lockin:voteNextRun", input),
-  retryRoomProvisioning: (roomId: string) =>
-    ipcRenderer.invoke("lockin:retryRoomProvisioning", { roomId }),
-  switchToActiveRoomRun: (roomId: string) =>
-    ipcRenderer.invoke("lockin:switchToActiveRoomRun", { roomId }),
-  updateSyncRules: (input: UpdateSyncRulesInput) =>
-    ipcRenderer.invoke("lockin:updateSyncRules", input),
-  applySoulLinkOverride: (input: ApplySoulLinkOverrideInput) =>
-    ipcRenderer.invoke("lockin:applySoulLinkOverride", input),
-  onSyncRooms: (listener: (rooms: readonly SoulLinkRoomSnapshot[]) => void) => {
-    const handler = (_event: Electron.IpcRendererEvent, rooms: readonly SoulLinkRoomSnapshot[]) => {
-      listener(rooms);
-    };
-    ipcRenderer.on("lockin:syncRooms", handler);
-    return () => {
-      ipcRenderer.removeListener("lockin:syncRooms", handler);
-    };
-  },
-  hasDebugTrace: () => ipcRenderer.invoke("lockin:hasDebugTrace"),
-  exportDebugTrace: () => ipcRenderer.invoke("lockin:exportDebugTrace"),
+  updateRoomSetup: (input) => invokeWith("lockin:updateRoomSetup", input),
+  promoteSyncRoom: (input) => invokeWith("lockin:promoteSyncRoom", input),
+  kickSyncMember: (input) => invokeWith("lockin:kickSyncMember", input),
+  voteNextRun: (input) => invokeWith("lockin:voteNextRun", input),
+  retryRoomProvisioning: (roomId) => invokeWith("lockin:retryRoomProvisioning", { roomId }),
+  switchToActiveRoomRun: (roomId) => invokeWith("lockin:switchToActiveRoomRun", { roomId }),
+  updateSyncRules: (input) => invokeWith("lockin:updateSyncRules", input),
+  applySoulLinkOverride: (input) => invokeWith("lockin:applySoulLinkOverride", input),
+  onSyncRooms: (listener) => subscribeEvent("lockin:syncRooms", listener),
+  hasDebugTrace: () => invokeVoid("lockin:hasDebugTrace"),
+  exportDebugTrace: () => invokeVoid("lockin:exportDebugTrace"),
 };
 
 contextBridge.exposeInMainWorld("lockin", api);

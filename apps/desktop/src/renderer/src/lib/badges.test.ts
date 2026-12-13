@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { projectBadgeProgress } from "./badges.ts";
+import { projectBadgeProgress, projectLeagueProgress } from "./badges.ts";
 
 describe("projectBadgeProgress", () => {
   it("uses Platinum gym order and the actual save bits", () => {
@@ -180,5 +180,70 @@ describe("projectBadgeProgress", () => {
     expect(progress.stage).toBe("league");
     expect(progress.league[0]).toMatchObject({ name: "Lorelei", status: "next" });
     expect(progress.league.slice(1).every((t) => t.status === "locked")).toBe(true);
+  });
+
+  it("supports any_order Elite Four specs while keeping the Champion locked until all four are beaten", () => {
+    const unovaStyleSpec = {
+      order: "any_order" as const,
+      trainers: [
+        {
+          id: "e4_0",
+          trainerSlug: "shauntal",
+          name: "Shauntal",
+          roleLabel: "Elite Four",
+          isChampion: false,
+          bit: 0,
+          aceLevel: 58,
+        },
+        {
+          id: "e4_1",
+          trainerSlug: "grimsley",
+          name: "Grimsley",
+          roleLabel: "Elite Four",
+          isChampion: false,
+          bit: 1,
+          aceLevel: 58,
+        },
+        {
+          id: "e4_2",
+          trainerSlug: "marshal",
+          name: "Marshal",
+          roleLabel: "Elite Four",
+          isChampion: false,
+          bit: 2,
+          aceLevel: 58,
+        },
+        {
+          id: "e4_3",
+          trainerSlug: "caitlin",
+          name: "Caitlin",
+          roleLabel: "Elite Four",
+          isChampion: false,
+          bit: 3,
+          aceLevel: 58,
+        },
+        {
+          id: "champ",
+          trainerSlug: "iris",
+          name: "Iris",
+          roleLabel: "Champion",
+          isChampion: true,
+          bit: 4,
+          aceLevel: 59,
+        },
+      ],
+    };
+
+    const oneBeaten = projectLeagueProgress(unovaStyleSpec, 1 << 2);
+    expect(oneBeaten.map((t) => t.status)).toEqual(["next", "next", "earned", "next", "locked"]);
+
+    const allE4Beaten = projectLeagueProgress(unovaStyleSpec, 0b01111);
+    expect(allE4Beaten.map((t) => t.status)).toEqual([
+      "earned",
+      "earned",
+      "earned",
+      "earned",
+      "next",
+    ]);
   });
 });

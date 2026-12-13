@@ -13,8 +13,12 @@ import {
   type PlayerCorrectionPayload,
   type PokemonOriginKind,
 } from "@lockin/domain";
-import { getAreaKeyNamespace, isHealingBerryItem, isTrackableLocationId } from "../game-profile.ts";
-import { getSpeciesFamilyRoot } from "../gen4/families.ts";
+import {
+  getAreaKeyNamespace,
+  isHealingBerryItem,
+  isTrackableLocationId,
+} from "../profile-policy.ts";
+import { getSpeciesFamilyRoot } from "./families.ts";
 
 const SHEDINJA_SPECIES_ID = 292;
 const RECENT_CAPTURE_WINDOW_FRAMES = 180;

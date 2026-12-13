@@ -26,7 +26,7 @@ import {
   type SyncConnectionState,
   type SyncServerMessage,
 } from "@lockin/domain";
-import { Schema } from "effect";
+import { Option, Schema } from "effect";
 
 const PRESENCE_MIN_INTERVAL_MS = 350;
 const HEARTBEAT_INTERVAL_MS = 25_000;
@@ -34,7 +34,9 @@ const MUTATION_TIMEOUT_MS = 10_000;
 const OUTBOX_BATCH_SIZE = Math.min(50, MAX_PUSH_EVENTS_PER_BATCH);
 
 const decodeJoinResponse = Schema.decodeUnknownSync(RoomJoinResponseSchema);
-const decodeServerMessage = Schema.decodeUnknownSync(SyncServerMessageSchema);
+const decodeServerMessageJson = Schema.decodeUnknownOption(
+  Schema.fromJsonString(SyncServerMessageSchema),
+);
 
 export function generateClientRoomCode(): string {
   return formatRoomCodeFromRandomBytes(randomBytes(ROOM_CODE_LENGTH));
@@ -536,13 +538,9 @@ export class SoulLinkRoomConnection {
     ws.addEventListener("message", (event) => {
       if (!this.#isActiveGeneration(gen) || this.#ws !== ws) return;
       const text = typeof event.data === "string" ? event.data : "";
-      let decoded: SyncServerMessage;
-      try {
-        decoded = decodeServerMessage(JSON.parse(text));
-      } catch {
-        return;
-      }
-      this.#handleMessage(decoded, gen);
+      const decoded = decodeServerMessageJson(text);
+      if (Option.isNone(decoded)) return;
+      this.#handleMessage(decoded.value, gen);
     });
 
     ws.addEventListener("close", (ev) => {

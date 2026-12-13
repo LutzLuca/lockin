@@ -450,4 +450,15 @@ describe("PokemonEditorController", () => {
     expect(h.callLog).toContain("detector:observe");
     expect(h.getDebugIgnoreChangedCount()).toBe(1);
   });
+
+  it("rejects out-of-range speciesId and boxIndex before any RAM read or write", async () => {
+    const h = createHarness();
+    await expect(h.controller.spawnPokemon({ speciesId: 494, level: 5 })).rejects.toThrow(
+      /out of range/i,
+    );
+    await expect(
+      h.controller.spawnPokemon({ speciesId: 25, level: 5, boxIndex: 2 }),
+    ).rejects.toThrow(/does not exist/i);
+    expect(h.callLog).toEqual([]);
+  });
 });

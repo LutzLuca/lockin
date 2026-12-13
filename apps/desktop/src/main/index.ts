@@ -38,6 +38,19 @@ import {
 } from "@lockin/domain";
 import { Schema } from "effect";
 import { app, BrowserWindow, dialog, ipcMain, protocol, type IpcMainInvokeEvent } from "electron";
+import type {
+  IpcEventChannel,
+  IpcEventContract,
+  IpcInvokeContract,
+  IpcPayloadChannel,
+  IpcVoidChannel,
+} from "../preload/ipc-contract.ts";
+import {
+  EntityNotFoundError,
+  InvalidOperationError,
+  IpcAuthorizationError,
+  ServiceDisposedError,
+} from "./errors.ts";
 import { LockinService } from "./service.ts";
 import { LOCKIN_SPRITE_SCHEME, SpriteCache } from "./sprite-cache.ts";
 
@@ -97,7 +110,7 @@ if (instanceProfile) {
 
 function getService(): LockinService {
   if (!service) {
-    throw new Error("LockinService is not initialized yet.");
+    throw new ServiceDisposedError("LockinService is not initialized yet.");
   }
   return service;
 }
@@ -109,17 +122,21 @@ function assertTrustedSender(event: IpcMainInvokeEvent): void {
     event.sender !== mainWindow.webContents ||
     event.senderFrame !== mainWindow.webContents.mainFrame
   ) {
-    throw new Error("Rejected IPC call from untrusted sender.");
+    throw new IpcAuthorizationError({ message: "Rejected IPC call from untrusted sender." });
   }
   const frameUrl = event.senderFrame.url;
   const devServerUrl = process.env["ELECTRON_RENDERER_URL"];
   if (devServerUrl) {
     const expectedOrigin = new URL(devServerUrl).origin;
     if (!frameUrl || new URL(frameUrl).origin !== expectedOrigin) {
-      throw new Error("Rejected IPC call from untrusted renderer origin.");
+      throw new IpcAuthorizationError({
+        message: "Rejected IPC call from untrusted renderer origin.",
+      });
     }
   } else if (!frameUrl.startsWith("file://")) {
-    throw new Error("Rejected IPC call from non-local renderer frame.");
+    throw new IpcAuthorizationError({
+      message: "Rejected IPC call from non-local renderer frame.",
+    });
   }
 }
 
@@ -160,21 +177,39 @@ const decodeApplySoulLinkOverride = Schema.decodeUnknownSync(ApplySoulLinkOverri
 const decodeRestoreCheckpoint = Schema.decodeUnknownSync(RestoreCheckpointInputSchema);
 const decodeDeleteCheckpoint = Schema.decodeUnknownSync(DeleteCheckpointInputSchema);
 
-function handleIpc<R>(
-  channel: string,
-  handler: (event: IpcMainInvokeEvent, ...args: unknown[]) => Promise<R> | R,
+function handleIpcVoid<K extends IpcVoidChannel>(
+  channel: K,
+  handler: () => Promise<IpcInvokeContract[K]["output"]> | IpcInvokeContract[K]["output"],
 ): void {
-  ipcMain.handle(channel, (event, ...args: unknown[]) => {
+  ipcMain.handle(channel, (event) => {
     assertTrustedSender(event);
-    return handler(event, ...args);
+    return handler();
   });
+}
+
+function handleIpc<K extends IpcPayloadChannel>(
+  channel: K,
+  decode: (raw: unknown) => IpcInvokeContract[K]["input"],
+  handler: (
+    input: IpcInvokeContract[K]["input"],
+  ) => Promise<IpcInvokeContract[K]["output"]> | IpcInvokeContract[K]["output"],
+): void {
+  ipcMain.handle(channel, (event, rawInput: unknown) => {
+    assertTrustedSender(event);
+    return handler(decode(rawInput));
+  });
+}
+
+function sendIpcEvent<K extends IpcEventChannel>(channel: K, payload: IpcEventContract[K]): void {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send(channel, payload);
+  }
 }
 
 const approvedPresetPaths = new Set<string>();
 
 function registerIpcHandlers(): void {
-  handleIpc("lockin:pickFile", async (_event, rawKind: unknown) => {
-    const kind = decodeFilePickerKind(rawKind);
+  handleIpc("lockin:pickFile", decodeFilePickerKind, async (kind) => {
     if (kind === "rom_folder") {
       const result = mainWindow
         ? await dialog.showOpenDialog(mainWindow, {
@@ -212,186 +247,187 @@ function registerIpcHandlers(): void {
     return picked;
   });
 
-  handleIpc("lockin:getSettings", () => getService().getSettings());
-  handleIpc("lockin:saveSettings", (_event, rawSettings: unknown) =>
-    getService().saveSettings(decodeToolSettings(rawSettings)),
+  handleIpcVoid("lockin:getSettings", () => getService().getSettings());
+  handleIpc("lockin:saveSettings", decodeToolSettings, (settings) =>
+    getService().saveSettings(settings),
   );
-  handleIpc("lockin:checkToolStatus", () => getService().checkToolStatus());
-  handleIpc("lockin:inspectRom", (_event, rawFilePath: unknown) =>
-    getService().inspectRom(decodeNonEmptyString(rawFilePath)),
+  handleIpcVoid("lockin:checkToolStatus", () => getService().checkToolStatus());
+  handleIpc("lockin:inspectRom", decodeNonEmptyString, (filePath) =>
+    getService().inspectRom(filePath),
   );
-  handleIpc("lockin:listRomLibrary", () => getService().listRomLibrary());
-  handleIpc("lockin:addRomToLibrary", (_event, rawFilePath: unknown) =>
-    getService().addRomToLibrary(decodeNonEmptyString(rawFilePath)),
+  handleIpcVoid("lockin:listRomLibrary", () => getService().listRomLibrary());
+  handleIpc("lockin:addRomToLibrary", decodeNonEmptyString, (filePath) =>
+    getService().addRomToLibrary(filePath),
   );
-  handleIpc("lockin:scanRomFolderToLibrary", (_event, rawDirPath: unknown) =>
-    getService().scanRomFolderToLibrary(decodeNonEmptyString(rawDirPath)),
+  handleIpc("lockin:scanRomFolderToLibrary", decodeNonEmptyString, (dirPath) =>
+    getService().scanRomFolderToLibrary(dirPath),
   );
-  handleIpc("lockin:removeRomFromLibrary", (_event, rawId: unknown) =>
-    getService().removeRomFromLibrary(decodeNonEmptyString(rawId)),
+  handleIpc("lockin:removeRomFromLibrary", decodeNonEmptyString, (id) =>
+    getService().removeRomFromLibrary(id),
   );
-  handleIpc("lockin:listChallenges", () => getService().listChallenges());
-  handleIpc("lockin:createChallenge", (_event, rawInput: unknown) => {
-    const input = decodeCreateChallenge(rawInput);
+  handleIpcVoid("lockin:listChallenges", () => getService().listChallenges());
+  handleIpc("lockin:createChallenge", decodeCreateChallenge, (input) => {
     if (
       input.presetPath !== null &&
       input.randomizerSettings !== undefined &&
       input.randomizerSettings !== null
     ) {
-      throw new Error(
-        "Provide either a .rnqs preset file or structured randomizer settings, not both.",
-      );
+      throw new InvalidOperationError({
+        message: "Provide either a .rnqs preset file or structured randomizer settings, not both.",
+      });
     }
     if (input.presetPath !== null && !approvedPresetPaths.has(resolve(input.presetPath))) {
-      throw new Error("Preset file must be selected via the native file picker.");
+      throw new IpcAuthorizationError({
+        message: "Preset file must be selected via the native file picker.",
+      });
     }
     return getService().createChallenge(input);
   });
-  handleIpc("lockin:deleteChallenge", (_event, rawInput: unknown) =>
-    getService().deleteChallenge(decodeDeleteChallenge(rawInput).challengeId),
+  handleIpc("lockin:deleteChallenge", decodeDeleteChallenge, ({ challengeId }) =>
+    getService().deleteChallenge(challengeId),
   );
-  handleIpc("lockin:updateChallengeRules", (_event, rawInput: unknown) =>
-    getService().updateChallengeRules(decodeUpdateChallengeRules(rawInput)),
+  handleIpc("lockin:updateChallengeRules", decodeUpdateChallengeRules, (input) =>
+    getService().updateChallengeRules(input),
   );
-  handleIpc("lockin:listRulePresets", () => getService().listRulePresets());
-  handleIpc("lockin:saveRulePreset", (_event, rawInput: unknown) =>
-    getService().saveRulePreset(decodeSaveRulePreset(rawInput)),
+  handleIpcVoid("lockin:listRulePresets", () => getService().listRulePresets());
+  handleIpc("lockin:saveRulePreset", decodeSaveRulePreset, (input) =>
+    getService().saveRulePreset(input),
   );
-  handleIpc("lockin:deleteRulePreset", (_event, rawInput: unknown) =>
-    getService().deleteRulePreset(decodeDeleteRulePreset(rawInput).id),
+  handleIpc("lockin:deleteRulePreset", decodeDeleteRulePreset, ({ id }) =>
+    getService().deleteRulePreset(id),
   );
-  handleIpc("lockin:listRandomizerPresets", () => getService().listRandomizerPresets());
-  handleIpc("lockin:saveRandomizerPreset", (_event, rawInput: unknown) =>
-    getService().saveRandomizerPreset(decodeSaveRandomizerPreset(rawInput)),
+  handleIpcVoid("lockin:listRandomizerPresets", () => getService().listRandomizerPresets());
+  handleIpc("lockin:saveRandomizerPreset", decodeSaveRandomizerPreset, (input) =>
+    getService().saveRandomizerPreset(input),
   );
-  handleIpc("lockin:deleteRandomizerPreset", (_event, rawInput: unknown) =>
-    getService().deleteRandomizerPreset(decodeDeleteRandomizerPreset(rawInput).id),
+  handleIpc("lockin:deleteRandomizerPreset", decodeDeleteRandomizerPreset, ({ id }) =>
+    getService().deleteRandomizerPreset(id),
   );
-  handleIpc("lockin:importRnqsPreset", (_event, rawInput: unknown) => {
-    const { filePath } = decodeImportRnqsPreset(rawInput);
+  handleIpc("lockin:importRnqsPreset", decodeImportRnqsPreset, ({ filePath }) => {
     if (!approvedPresetPaths.has(resolve(filePath))) {
-      throw new Error("Preset file must be selected via the native file picker.");
+      throw new IpcAuthorizationError({
+        message: "Preset file must be selected via the native file picker.",
+      });
     }
     return getService().importRnqsPreset(filePath);
   });
-  handleIpc("lockin:createAttempt", (_event, rawInput: unknown) => {
-    const { challengeId, randomize } = decodeCreateAttempt(rawInput);
-    return getService().createAttempt(challengeId, randomize);
-  });
-  handleIpc("lockin:setAttemptStatus", (_event, rawInput: unknown) => {
-    const { attemptId, status } = decodeSetAttemptStatus(rawInput);
-    return getService().setAttemptStatus(attemptId, status);
-  });
-  handleIpc("lockin:launchAttempt", (_event, rawAttemptId: unknown) =>
-    getService().launchAttempt(decodeNonEmptyString(rawAttemptId)),
+  handleIpc("lockin:createAttempt", decodeCreateAttempt, ({ challengeId, randomize }) =>
+    getService().createAttempt(challengeId, randomize),
   );
-  handleIpc("lockin:saveCheckpoint", () => getService().saveCheckpoint());
-  handleIpc("lockin:listAttemptCheckpoints", (_event, rawAttemptId: unknown) =>
-    getService().listAttemptCheckpoints(decodeNonEmptyString(rawAttemptId)),
+  handleIpc("lockin:setAttemptStatus", decodeSetAttemptStatus, ({ attemptId, status }) =>
+    getService().setAttemptStatus(attemptId, status),
   );
-  handleIpc("lockin:restoreAttemptCheckpoint", (_event, rawInput: unknown) => {
-    const { attemptId, checkpointId, confirmWipeRollback } = decodeRestoreCheckpoint(rawInput);
-    return getService().restoreAttemptCheckpoint(
-      attemptId,
-      checkpointId,
-      confirmWipeRollback !== undefined ? { confirmWipeRollback } : undefined,
-    );
-  });
-  handleIpc("lockin:deleteAttemptCheckpoint", (_event, rawInput: unknown) => {
-    const { attemptId, checkpointId, confirmWipeRollback } = decodeDeleteCheckpoint(rawInput);
-    return getService().deleteAttemptCheckpoint(
-      attemptId,
-      checkpointId,
-      confirmWipeRollback !== undefined ? { confirmWipeRollback } : undefined,
-    );
-  });
-  handleIpc("lockin:closeSession", (_event, rawSaveBeforeClose: unknown) =>
-    getService().closeSession(decodeBoolean(rawSaveBeforeClose)),
+  handleIpc("lockin:launchAttempt", decodeNonEmptyString, (attemptId) =>
+    getService().launchAttempt(attemptId),
   );
-  handleIpc("lockin:getSessionStatus", () => getService().getSessionStatus());
-  handleIpc("lockin:getLiveGameState", () => getService().getLiveGameState());
-  handleIpc("lockin:getLiveBag", () => getService().getLiveBag());
-  handleIpc("lockin:applyBagEdits", (_event, rawInput: unknown) =>
-    getService().applyBagEdits(decodeApplyBagEdits(rawInput)),
+  handleIpcVoid("lockin:saveCheckpoint", () => getService().saveCheckpoint());
+  handleIpc("lockin:listAttemptCheckpoints", decodeNonEmptyString, (attemptId) =>
+    getService().listAttemptCheckpoints(attemptId),
   );
-  handleIpc("lockin:setSteadyRepel", (_event, rawInput: unknown) =>
-    getService().setSteadyRepel(decodeSetSteadyRepel(rawInput).enabled),
+  handleIpc(
+    "lockin:restoreAttemptCheckpoint",
+    decodeRestoreCheckpoint,
+    ({ attemptId, checkpointId, confirmWipeRollback }) =>
+      getService().restoreAttemptCheckpoint(
+        attemptId,
+        checkpointId,
+        confirmWipeRollback !== undefined ? { confirmWipeRollback } : undefined,
+      ),
   );
-  handleIpc("lockin:getLivePokemonEditor", () => getService().getLivePokemonEditor());
-  handleIpc("lockin:spawnPokemon", (_event, rawInput: unknown) =>
-    getService().spawnPokemon(decodeSpawnPokemon(rawInput)),
+  handleIpc(
+    "lockin:deleteAttemptCheckpoint",
+    decodeDeleteCheckpoint,
+    ({ attemptId, checkpointId, confirmWipeRollback }) =>
+      getService().deleteAttemptCheckpoint(
+        attemptId,
+        checkpointId,
+        confirmWipeRollback !== undefined ? { confirmWipeRollback } : undefined,
+      ),
   );
-  handleIpc("lockin:editPartyPokemon", (_event, rawInput: unknown) =>
-    getService().editPartyPokemon(decodeEditPartyPokemon(rawInput)),
+  handleIpc("lockin:closeSession", decodeBoolean, (saveBeforeClose) =>
+    getService().closeSession(saveBeforeClose),
   );
-  handleIpc("lockin:undoLastPokemonEdit", () => getService().undoLastPokemonEdit());
-  handleIpc("lockin:setDebugPokemonIgnored", (_event, rawInput: unknown) =>
-    getService().setDebugPokemonIgnored(decodeSetDebugPokemonIgnored(rawInput)),
+  handleIpcVoid("lockin:getSessionStatus", () => getService().getSessionStatus());
+  handleIpcVoid("lockin:getLiveGameState", () => getService().getLiveGameState());
+  handleIpcVoid("lockin:getLiveBag", () => getService().getLiveBag());
+  handleIpc("lockin:applyBagEdits", decodeApplyBagEdits, (input) =>
+    getService().applyBagEdits(input),
   );
-  handleIpc("lockin:getActiveTrackerView", () => getService().getActiveTrackerView());
-  handleIpc("lockin:getAttemptTrackerView", (_event, rawAttemptId: unknown) =>
-    getService().getAttemptTrackerView(decodeNonEmptyString(rawAttemptId)),
+  handleIpc("lockin:setSteadyRepel", decodeSetSteadyRepel, ({ enabled }) =>
+    getService().setSteadyRepel(enabled),
   );
-  handleIpc("lockin:applyPlayerCorrection", (_event, rawInput: unknown) => {
-    const { attemptId, payload } = decodeApplyPlayerCorrection(rawInput);
-    return getService().applyPlayerCorrectionAndProject(attemptId, payload);
-  });
-  handleIpc("lockin:setAttemptLevelCapOverride", (_event, rawInput: unknown) => {
-    const { attemptId, override } = decodeSetAttemptLevelCapOverride(rawInput);
-    return getService().setAttemptLevelCapOverride(attemptId, override);
-  });
-  handleIpc("lockin:listSyncRooms", () => getService().listSyncRooms());
-  handleIpc("lockin:createSyncRoom", (_event, rawInput: unknown) =>
-    getService().createSyncRoom(decodeCreateSyncRoom(rawInput)),
+  handleIpcVoid("lockin:getLivePokemonEditor", () => getService().getLivePokemonEditor());
+  handleIpc("lockin:spawnPokemon", decodeSpawnPokemon, (input) => getService().spawnPokemon(input));
+  handleIpc("lockin:editPartyPokemon", decodeEditPartyPokemon, (input) =>
+    getService().editPartyPokemon(input),
   );
-  handleIpc("lockin:joinSyncRoom", (_event, rawInput: unknown) =>
-    getService().joinSyncRoom(decodeJoinSyncRoom(rawInput)),
+  handleIpcVoid("lockin:undoLastPokemonEdit", () => getService().undoLastPokemonEdit());
+  handleIpc("lockin:setDebugPokemonIgnored", decodeSetDebugPokemonIgnored, (input) =>
+    getService().setDebugPokemonIgnored(input),
   );
-  handleIpc("lockin:leaveSyncRoom", (_event, rawInput: unknown) => {
-    const input = decodeLeaveSyncRoom(rawInput);
-    return getService().leaveSyncRoom(input.roomId, input.forceLocal ?? false);
-  });
-  handleIpc("lockin:updateRoomSetup", (_event, rawInput: unknown) => {
-    const input = decodeUpdateRoomSetup(rawInput);
+  handleIpcVoid("lockin:getActiveTrackerView", () => getService().getActiveTrackerView());
+  handleIpc("lockin:getAttemptTrackerView", decodeNonEmptyString, (attemptId) =>
+    getService().getAttemptTrackerView(attemptId),
+  );
+  handleIpc("lockin:applyPlayerCorrection", decodeApplyPlayerCorrection, ({ attemptId, payload }) =>
+    getService().applyPlayerCorrectionAndProject(attemptId, payload),
+  );
+  handleIpc(
+    "lockin:setAttemptLevelCapOverride",
+    decodeSetAttemptLevelCapOverride,
+    ({ attemptId, override }) => getService().setAttemptLevelCapOverride(attemptId, override),
+  );
+  handleIpcVoid("lockin:listSyncRooms", () => getService().listSyncRooms());
+  handleIpc("lockin:createSyncRoom", decodeCreateSyncRoom, (input) =>
+    getService().createSyncRoom(input),
+  );
+  handleIpc("lockin:joinSyncRoom", decodeJoinSyncRoom, (input) => getService().joinSyncRoom(input));
+  handleIpc("lockin:leaveSyncRoom", decodeLeaveSyncRoom, ({ roomId, forceLocal }) =>
+    getService().leaveSyncRoom(roomId, forceLocal ?? false),
+  );
+  handleIpc("lockin:updateRoomSetup", decodeUpdateRoomSetup, (input) => {
     if (input.presetPath !== undefined && input.randomizerSettings !== undefined) {
-      throw new Error(
-        "Provide either a .rnqs preset file or structured randomizer settings, not both.",
-      );
+      throw new InvalidOperationError({
+        message: "Provide either a .rnqs preset file or structured randomizer settings, not both.",
+      });
     }
     if (
       typeof input.presetPath === "string" &&
       !approvedPresetPaths.has(resolve(input.presetPath))
     ) {
-      throw new Error("Preset file must be selected via the native file picker.");
+      throw new IpcAuthorizationError({
+        message: "Preset file must be selected via the native file picker.",
+      });
     }
     return getService().updateRoomSetup(input);
   });
-  handleIpc("lockin:promoteSyncRoom", (_event, rawInput: unknown) =>
-    getService().promoteSyncRoom(decodePromoteSyncRoom(rawInput)),
+  handleIpc("lockin:promoteSyncRoom", decodePromoteSyncRoom, (input) =>
+    getService().promoteSyncRoom(input),
   );
-  handleIpc("lockin:kickSyncMember", (_event, rawInput: unknown) =>
-    getService().kickSyncMember(decodeKickSyncMember(rawInput)),
+  handleIpc("lockin:kickSyncMember", decodeKickSyncMember, (input) =>
+    getService().kickSyncMember(input),
   );
-  handleIpc("lockin:voteNextRun", (_event, rawInput: unknown) =>
-    getService().voteNextRun(decodeVoteNextRun(rawInput)),
+  handleIpc("lockin:voteNextRun", decodeVoteNextRun, (input) => getService().voteNextRun(input));
+  handleIpc("lockin:retryRoomProvisioning", decodeRetryRoomProvisioning, ({ roomId }) =>
+    getService().retryRoomProvisioning(roomId),
   );
-  handleIpc("lockin:retryRoomProvisioning", (_event, rawInput: unknown) =>
-    getService().retryRoomProvisioning(decodeRetryRoomProvisioning(rawInput).roomId),
+  handleIpc("lockin:switchToActiveRoomRun", decodeSwitchToActiveRoomRun, ({ roomId }) =>
+    getService().switchToActiveRoomRun(roomId),
   );
-  handleIpc("lockin:switchToActiveRoomRun", (_event, rawInput: unknown) =>
-    getService().switchToActiveRoomRun(decodeSwitchToActiveRoomRun(rawInput).roomId),
+  handleIpc("lockin:updateSyncRules", decodeUpdateSyncRules, (input) =>
+    getService().updateSyncRules(input),
   );
-  handleIpc("lockin:updateSyncRules", (_event, rawInput: unknown) =>
-    getService().updateSyncRules(decodeUpdateSyncRules(rawInput)),
+  handleIpc("lockin:applySoulLinkOverride", decodeApplySoulLinkOverride, (input) =>
+    getService().applySoulLinkOverride(input),
   );
-  handleIpc("lockin:applySoulLinkOverride", (_event, rawInput: unknown) =>
-    getService().applySoulLinkOverride(decodeApplySoulLinkOverride(rawInput)),
-  );
-  handleIpc("lockin:hasDebugTrace", () => getService().hasDebugTrace());
-  handleIpc("lockin:exportDebugTrace", async () => {
+  handleIpcVoid("lockin:hasDebugTrace", () => getService().hasDebugTrace());
+  handleIpcVoid("lockin:exportDebugTrace", async () => {
     const trace = getService().exportDebugTrace();
     if (!trace) {
-      throw new Error("No session trace available yet. Launch a session first.");
+      throw new EntityNotFoundError({
+        entity: "trace",
+        message: "No session trace available yet. Launch a session first.",
+      });
     }
     const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
     const defaultPath = `lockin-debug-trace-${stamp}.json`;
@@ -461,27 +497,19 @@ void app
     await service.init();
 
     service.subscribeSession((status) => {
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send("lockin:sessionStatus", status);
-      }
+      sendIpcEvent("lockin:sessionStatus", status);
     });
 
     service.subscribeGameState((liveState) => {
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send("lockin:liveGameState", liveState);
-      }
+      sendIpcEvent("lockin:liveGameState", liveState);
     });
 
     service.subscribeTrackerView((trackerView) => {
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send("lockin:trackerView", trackerView);
-      }
+      sendIpcEvent("lockin:trackerView", trackerView);
     });
 
     service.subscribeSyncRooms((rooms) => {
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send("lockin:syncRooms", rooms);
-      }
+      sendIpcEvent("lockin:syncRooms", rooms);
     });
 
     registerIpcHandlers();

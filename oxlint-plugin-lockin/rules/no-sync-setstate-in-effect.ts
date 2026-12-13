@@ -41,7 +41,7 @@ export const noSyncSetStateInEffect: LockinLintRule = {
         if (!isEffectCallee(node.callee)) return;
         const args = node.arguments;
         if (!Array.isArray(args) || args.length === 0) return;
-        const callback = args[0];
+        const callback: unknown = args[0];
         if (!isAstNode(callback) || !FUNCTION_NODE_TYPES.has(callback.type)) return;
         if (callback.async === true) return;
         if (!isAstNode(callback.body)) return;

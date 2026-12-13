@@ -3,10 +3,10 @@ packages:
   - "packages/*"
 
 catalog:
-  effect: 4.1.6
+  effect: 4.2.1
   "@cloudflare/workers-types": 5.20261127.1
-  "@effect/sql-sqlite-node": 4.1.6
-  "@effect/vitest": 4.1.6
+  "@effect/sql-sqlite-node": 4.2.1
+  "@effect/vitest": 4.2.1
   "@types/node": 24.19.4
   "@types/react": 19.3.3
   "@types/react-dom": 19.3.0
@@ -26,12 +26,12 @@ catalog:
   wrangler: 4.168.0
 
 minimumReleaseAgeExclude:
-  - "@effect/sql-sqlite-node@4.1.6"
-  - "@effect/vitest@4.1.6"
+  - "@effect/sql-sqlite-node@4.2.1"
+  - "@effect/vitest@4.2.1"
   - "@types/react@19.3.3"
   - "@vitest/mocker@5.1.2"
   - "@vitest/spy@5.1.2"
-  - effect@4.1.6
+  - effect@4.2.1
   - vitest@5.1.2
   - "@types/node@24.19.4"
   - "@cloudflare/workers-types@5.20261127.1"

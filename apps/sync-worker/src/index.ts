@@ -1,6 +1,9 @@
 import { MAX_HTTP_BODY_BYTES, SYNC_PROTOCOL_VERSION } from "@lockin/domain";
+import { Result, Schema } from "effect";
 import { formatRoomCode, generateRoomCode, normalizeRoomCode } from "./room-code.ts";
 import { SoulLinkRoom } from "./room-do.ts";
+
+const decodeUnknownJson = Schema.decodeUnknownResult(Schema.fromJsonString(Schema.Unknown));
 
 export { SoulLinkRoom };
 
@@ -63,7 +66,11 @@ async function readBoundedBodyText(
       }
       return { ok: true, text: new TextDecoder().decode(merged) };
     }
-    total += next.value.byteLength;
+    const chunk: unknown = next.value;
+    if (!(chunk instanceof Uint8Array)) {
+      return readLoop();
+    }
+    total += chunk.byteLength;
     if (total > MAX_HTTP_BODY_BYTES) {
       await reader.cancel().catch(() => undefined);
       return {
@@ -74,7 +81,7 @@ async function readBoundedBodyText(
         ),
       };
     }
-    chunks.push(next.value);
+    chunks.push(chunk);
     return readLoop();
   };
   return readLoop();
@@ -130,24 +137,24 @@ const worker: ExportedHandler<SyncWorkerEnv> = {
       if (!bodyResult.ok) return bodyResult.response;
       const bodyText = bodyResult.text;
       let requestedCode: string | null = null;
-      try {
-        const raw: unknown = JSON.parse(bodyText);
-        if (
-          typeof raw === "object" &&
-          raw !== null &&
-          "roomCode" in raw &&
-          typeof raw.roomCode === "string"
-        ) {
-          requestedCode = normalizeRoomCode(raw.roomCode);
-          if (!requestedCode) {
-            return jsonResponse(
-              { code: "invalid_message", message: "Invalid requested roomCode format." },
-              400,
-            );
-          }
-        }
-      } catch {
+      const parsedBody = decodeUnknownJson(bodyText);
+      if (Result.isFailure(parsedBody)) {
         return jsonResponse({ code: "invalid_message", message: "Invalid JSON body." }, 400);
+      }
+      const raw = parsedBody.success;
+      if (
+        typeof raw === "object" &&
+        raw !== null &&
+        "roomCode" in raw &&
+        typeof raw.roomCode === "string"
+      ) {
+        requestedCode = normalizeRoomCode(raw.roomCode);
+        if (!requestedCode) {
+          return jsonResponse(
+            { code: "invalid_message", message: "Invalid requested roomCode format." },
+            400,
+          );
+        }
       }
 
       if (requestedCode) {

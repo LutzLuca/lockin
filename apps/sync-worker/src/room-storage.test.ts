@@ -1,6 +1,11 @@
 import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import { DEFAULT_RUN_RULES, MAX_PRESET_DECODED_BYTES } from "@lockin/domain";
+import {
+  DEFAULT_RUN_RULES,
+  MAX_PRESET_DECODED_BYTES,
+  SyncClientMessageSchema,
+} from "@lockin/domain";
+import { Schema } from "effect";
 import { describe, expect, it } from "vitest";
 import {
   formatRoomCode,
@@ -565,5 +570,99 @@ describe("RoomEngine Protocol v2 state machine", () => {
     expect(engine.authenticateMember("mem-b", tokenB)).toBeNull();
     expect(kickBob.room.activeRunNumber).toBe(3);
     expect(kickBob.room.nextRunVotes).toEqual([]);
+  });
+
+  it("preserves unknown future rule fields through schema decode, storage, and log replay", () => {
+    const engine = new RoomEngine(createNodeSqlAdapter());
+    const tokenA = "a".repeat(64);
+
+    const decodeClientMsg = Schema.decodeUnknownSync(SyncClientMessageSchema);
+    const created = engine.initRoom({
+      roomCode: "FUT1-2345",
+      requestId: "req-fut",
+      roomName: "Future Rules Room",
+      displayName: "Alice",
+      memberId: "mem-a",
+      tokenHash: tokenA,
+      nowMs: 1000,
+    });
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+
+    expect(
+      engine.joinRoom({
+        displayName: "Bob",
+        memberId: "mem-b",
+        tokenHash: "b".repeat(64),
+        nowMs: 1002,
+      }).ok,
+    ).toBe(true);
+
+    const setupOk = engine.updateSetup({
+      entryId: "setup-fut",
+      memberId: "mem-a",
+      expectedSetupRevision: 0,
+      gameId: "platinum",
+      gameLabel: "Pokémon Platinum (DE)",
+      preferredRomSha256: null,
+      preset: null,
+      nowMs: 1005,
+    });
+    expect(setupOk.ok).toBe(true);
+
+    const promoted = engine.promoteRoom({
+      entryId: "promote-fut",
+      memberId: "mem-a",
+      expectedSetupRevision: 1,
+      verifiedReadyMemberIds: ["mem-a", "mem-b"],
+      nowMs: 1010,
+    });
+    expect(promoted.ok).toBe(true);
+
+    const decodedMsg = decodeClientMsg({
+      type: "update_rules",
+      entryId: "rules-fut-1",
+      applyMode: "retroactive",
+      rules: {
+        ...DEFAULT_RUN_RULES,
+        futureRuleFlag: { enabled: true, maxTier: 3 },
+      },
+    });
+    expect(decodedMsg.type).toBe("update_rules");
+    if (decodedMsg.type !== "update_rules") return;
+
+    const updated = engine.updateRules({
+      entryId: decodedMsg.entryId,
+      memberId: "mem-a",
+      rules: decodedMsg.rules,
+      applyMode: decodedMsg.applyMode,
+      nowMs: 1020,
+    });
+    expect(updated.ok).toBe(true);
+    if (!updated.ok) return;
+
+    const snapshot = engine.getSnapshot();
+    expect(snapshot?.room.rules["futureRuleFlag"]).toEqual({ enabled: true, maxTier: 3 });
+
+    const page = engine.readLogPage(0);
+    const ruleEntry = page.entries.find((e) => e.entryId === "rules-fut-1");
+    expect(ruleEntry?.payload.kind).toBe("room_rules_updated");
+    if (ruleEntry?.payload.kind === "room_rules_updated") {
+      expect(ruleEntry.payload.rules["futureRuleFlag"]).toEqual({ enabled: true, maxTier: 3 });
+    }
+
+    // Multibyte UTF-8 characters (3 bytes each) exceeding 16 KiB must be rejected even if .length <= 16384.
+    const multibytePad = "é".repeat(9_000); // 9,000 UTF-16 units, 18,000 UTF-8 bytes
+    expect(() =>
+      decodeClientMsg({
+        type: "update_rules",
+        entryId: "rules-too-large-utf8",
+        applyMode: "retroactive",
+        rules: {
+          ...DEFAULT_RUN_RULES,
+          futurePadding: multibytePad,
+        },
+      }),
+    ).toThrow();
   });
 });

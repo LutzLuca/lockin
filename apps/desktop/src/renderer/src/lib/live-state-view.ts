@@ -1,25 +1,43 @@
-import type {
-  DecodedPartyPokemon,
-  GameId,
-  LevelCapMilestoneChoice,
-  LiveBattleState,
-  LiveEncounterHint,
-  LiveGameState,
-  LiveLevelCapView,
-  RunRules,
+import {
+  MEMORY_PROFILE_META,
+  type DecodedPartyPokemon,
+  type GameId,
+  type LevelCapMilestoneChoice,
+  type LiveBattleState,
+  type LiveEncounterHint,
+  type LiveGameState,
+  type LiveLevelCapView,
+  type RunRules,
+  type SessionCapabilities,
 } from "@lockin/domain";
 
-const PROFILE_GAME_IDS = {
-  cpud_rev0: "platinum",
-  bprd_rev0: "firered",
-} as const satisfies Record<LiveGameState["profile"], GameId>;
+export interface SessionUtilityMenuVisibility {
+  readonly showUtilitiesSection: boolean;
+  readonly showSteadyRepel: boolean;
+  readonly showBagEditor: boolean;
+  readonly showPokemonEditor: boolean;
+}
+
+export function selectSessionUtilityMenu(
+  capabilities: SessionCapabilities | null | undefined,
+): SessionUtilityMenuVisibility {
+  const showSteadyRepel = Boolean(capabilities?.steadyRepel);
+  const showBagEditor = Boolean(capabilities?.bagEditor);
+  const showPokemonEditor = Boolean(capabilities?.pokemonEditor);
+  return {
+    showUtilitiesSection: showSteadyRepel || showBagEditor || showPokemonEditor,
+    showSteadyRepel,
+    showBagEditor,
+    showPokemonEditor,
+  };
+}
 
 export function resolveLiveGameId(
   gameId: GameId | null | undefined,
   profile: LiveGameState["profile"] | null | undefined,
 ): GameId | null {
   if (gameId) return gameId;
-  return profile ? PROFILE_GAME_IDS[profile] : null;
+  return profile ? MEMORY_PROFILE_META[profile].gameId : null;
 }
 
 export interface BattleItemAllowanceView {
@@ -36,15 +54,30 @@ export function deriveBattleItemAllowance(
   const mode = activeRules?.inBattleItems ?? "mirror_opponent";
   if (mode === "unlimited") return null;
 
-  const trainerUsed = battle.trainerItemsUsed ?? 0;
-  const playerUsed = battle.playerItemsUsed ?? 0;
+  const trainerUsed = battle.trainerItemsUsed;
+  const playerUsed = battle.playerItemsUsed;
 
   if (mode === "none") {
+    if (playerUsed === undefined) {
+      return {
+        label: "Battle Items: None",
+        title: "In-battle items banned (item usage tracking unavailable for this game)",
+        tone: "neutral",
+      };
+    }
     const violated = playerUsed > 0;
     return {
       label: violated ? `Battle Items Used: ${playerUsed} (Banned)` : "Battle Items: None",
       title: `In-battle items banned, you used ${playerUsed}`,
       tone: violated ? "danger" : "neutral",
+    };
+  }
+
+  if (trainerUsed === undefined || playerUsed === undefined) {
+    return {
+      label: "Track items manually",
+      title: "Match opponent's in-battle items (automatic counting unavailable for this game)",
+      tone: "neutral",
     };
   }
 

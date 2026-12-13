@@ -1,4 +1,5 @@
-import { Schema } from "effect";
+import { Data, Effect, Schema } from "effect";
+import { formatUnknownError } from "./errors.ts";
 
 export const PC_BOX_REGION_NAMES = [
   "pc_box_0",
@@ -39,18 +40,27 @@ export const SafeRamErrorCodeSchema = Schema.Literals([
 ]);
 export type SafeRamErrorCode = Schema.Schema.Type<typeof SafeRamErrorCodeSchema>;
 
-export class SafeRamError extends Error {
+export class SafeRamError extends Data.TaggedError("SafeRamError")<{
   readonly code: SafeRamErrorCode;
-
-  constructor(code: SafeRamErrorCode, message: string, options?: ErrorOptions) {
-    super(message, options);
-    this.name = "SafeRamError";
-    this.code = code;
+  readonly message: string;
+  readonly cause?: unknown;
+}> {
+  constructor(code: SafeRamErrorCode, message: string, options?: { readonly cause?: unknown }) {
+    super({
+      code,
+      message,
+      ...(options?.cause !== undefined ? { cause: options.cause } : {}),
+    });
   }
 }
 
 export function isSafeRamError(err: unknown): err is SafeRamError {
   return err instanceof SafeRamError;
+}
+
+function toSafeRamError(err: unknown, fallbackCode: SafeRamErrorCode): SafeRamError {
+  if (isSafeRamError(err)) return err;
+  return new SafeRamError(fallbackCode, formatUnknownError(err), { cause: err });
 }
 
 export function formatSafeRamRegionLabel(region: SafeRamRegionName): string {
@@ -66,7 +76,7 @@ export function formatSafeRamRegionLabel(region: SafeRamRegionName): string {
 export function pcBoxRegionName(boxIndex: number): SafeRamRegionName {
   const name = Number.isInteger(boxIndex) ? PC_BOX_REGION_NAMES[boxIndex] : undefined;
   if (!name) {
-    throw new Error(`Invalid PC box index: ${boxIndex}`);
+    throw new SafeRamError("pre_write_rejected", `Invalid PC box index: ${boxIndex}`);
   }
   return name;
 }
@@ -101,7 +111,7 @@ export interface SafeRamRegionClient {
 function sanitizeToken(raw: string, label: string): string {
   const safe = raw.replaceAll(/[^a-zA-Z0-9_-]/g, "");
   if (safe.length === 0) {
-    throw new Error(`Invalid ${label} for safe RAM command.`);
+    throw new SafeRamError("pre_write_rejected", `Invalid ${label} for safe RAM command.`);
   }
   return safe;
 }
@@ -110,10 +120,16 @@ function validateNonOverlappingPatches(patches: readonly SafeRamBytePatch[]): vo
   const ranges: { readonly start: number; readonly end: number }[] = [];
   for (const patch of patches) {
     if (!Number.isInteger(patch.offset) || patch.offset < 0) {
-      throw new Error(`Invalid safe RAM patch offset: ${patch.offset}`);
+      throw new SafeRamError(
+        "pre_write_rejected",
+        `Invalid safe RAM patch offset: ${patch.offset}`,
+      );
     }
     if (patch.bytes.byteLength === 0) {
-      throw new Error(`Safe RAM patch at offset ${patch.offset} cannot be empty.`);
+      throw new SafeRamError(
+        "pre_write_rejected",
+        `Safe RAM patch at offset ${patch.offset} cannot be empty.`,
+      );
     }
     ranges.push({ start: patch.offset, end: patch.offset + patch.bytes.byteLength });
   }
@@ -122,7 +138,8 @@ function validateNonOverlappingPatches(patches: readonly SafeRamBytePatch[]): vo
     const prev = ranges[i - 1];
     const curr = ranges[i];
     if (prev && curr && curr.start < prev.end) {
-      throw new Error(
+      throw new SafeRamError(
+        "pre_write_rejected",
         `Overlapping safe RAM patches at offsets ${prev.start}..${prev.end} and ${curr.start}..${curr.end}.`,
       );
     }
@@ -143,7 +160,7 @@ export function serializeRegionWriteCommand(reqId: string, params: SafeRamWriteP
   const safeReqId = sanitizeToken(reqId, "reqId");
   const safeHash = sanitizeToken(params.expectedHash, "expectedHash");
   if (!Number.isInteger(params.expectedEpoch) || params.expectedEpoch < 0) {
-    throw new Error(`Invalid expectedEpoch: ${params.expectedEpoch}`);
+    throw new SafeRamError("pre_write_rejected", `Invalid expectedEpoch: ${params.expectedEpoch}`);
   }
   validateNonOverlappingPatches(params.patches);
   const parts = params.patches.map((patch) => {
@@ -165,7 +182,8 @@ export function buildUndoPatches(
   return forwardPatches.map((patch) => {
     const end = patch.offset + patch.bytes.byteLength;
     if (end > beforeBytes.byteLength) {
-      throw new Error(
+      throw new SafeRamError(
+        "pre_write_rejected",
         `Patch range ${patch.offset}..${end} exceeds region buffer size (${beforeBytes.byteLength}).`,
       );
     }
@@ -183,37 +201,139 @@ export interface SafeRegionEditResult {
   readonly undoPatches: readonly SafeRamBytePatch[];
 }
 
-function verifyAppliedPatches(
+function verifyAppliedPatchesEffect(
   afterBytes: Uint8Array | null,
   patches: readonly SafeRamBytePatch[],
   region: SafeRamRegionName,
-): void {
+): Effect.Effect<void, SafeRamError> {
   if (!afterBytes) {
-    throw new SafeRamError(
-      "uncertain_write",
-      `RAM write to ${region} returned no post-write bytes to verify.`,
+    return Effect.fail(
+      new SafeRamError(
+        "uncertain_write",
+        `RAM write to ${region} returned no post-write bytes to verify.`,
+      ),
     );
   }
   for (const patch of patches) {
     const end = patch.offset + patch.bytes.byteLength;
     if (end > afterBytes.byteLength) {
-      throw new SafeRamError(
-        "uncertain_write",
-        `RAM write to ${region} returned truncated memory (${afterBytes.byteLength} bytes).`,
+      return Effect.fail(
+        new SafeRamError(
+          "uncertain_write",
+          `RAM write to ${region} returned truncated memory (${afterBytes.byteLength} bytes).`,
+        ),
       );
     }
     for (let i = 0; i < patch.bytes.byteLength; i++) {
       if (afterBytes[patch.offset + i] !== patch.bytes[i]) {
-        throw new SafeRamError(
-          "uncertain_write",
-          `RAM write to ${region} did not take effect at offset ${patch.offset + i}.`,
+        return Effect.fail(
+          new SafeRamError(
+            "uncertain_write",
+            `RAM write to ${region} did not take effect at offset ${patch.offset + i}.`,
+          ),
         );
       }
     }
   }
+  return Effect.void;
 }
 
-export async function applySafeRegionEdit(params: {
+function verifyWriteResultEffect(
+  after: SafeRamRegionReadResult,
+  expectedRegion: SafeRamRegionName,
+  expectedEpoch: number,
+  patches: readonly SafeRamBytePatch[],
+): Effect.Effect<void, SafeRamError> {
+  if (after.region !== expectedRegion) {
+    return Effect.fail(
+      new SafeRamError(
+        "uncertain_write",
+        `RAM write to ${expectedRegion} returned mismatched region ${after.region}.`,
+      ),
+    );
+  }
+  if (after.epoch !== expectedEpoch) {
+    return Effect.fail(
+      new SafeRamError(
+        "uncertain_write",
+        `RAM write to ${expectedRegion} returned mismatched epoch ${after.epoch} (expected ${expectedEpoch}).`,
+      ),
+    );
+  }
+  if (!after.regionHash) {
+    return Effect.fail(
+      new SafeRamError(
+        "uncertain_write",
+        `RAM write to ${expectedRegion} returned no post-write hash to verify.`,
+      ),
+    );
+  }
+  return verifyAppliedPatchesEffect(after.bytes, patches, expectedRegion);
+}
+
+export function applySafeRegionEditEffect(params: {
+  readonly client: SafeRamRegionClient;
+  readonly region: SafeRamRegionName;
+  readonly computePatches: (read: {
+    readonly bytes: Buffer;
+    readonly auxKey: number | null;
+  }) => readonly SafeRamBytePatch[];
+  readonly throwIfUneditable?: boolean;
+}): Effect.Effect<SafeRegionEditResult, SafeRamError> {
+  return Effect.gen(function* () {
+    const before = yield* Effect.tryPromise({
+      try: () => params.client.readRegion(params.region),
+      catch: (err) => toSafeRamError(err, "pre_write_rejected"),
+    });
+    if (!before.canEdit || !before.bytes || !before.regionHash) {
+      if (params.throwIfUneditable !== false) {
+        return yield* Effect.fail(
+          new SafeRamError(
+            "uneditable",
+            before.reason ?? `Cannot edit ${formatSafeRamRegionLabel(params.region)} right now.`,
+          ),
+        );
+      }
+      return { before, after: before, changed: false, undoPatches: [] };
+    }
+
+    const beforeBytes = before.bytes;
+    const expectedHash = before.regionHash;
+    // Pass a defensive copy so an in-place mutating patcher cannot corrupt `before.bytes` or `undoPatches`.
+    const computed = yield* Effect.try({
+      try: () => {
+        const patches = params.computePatches({
+          bytes: Buffer.from(beforeBytes),
+          auxKey: before.auxKey,
+        });
+        if (patches.length === 0) {
+          const undoPatches: readonly SafeRamBytePatch[] = [];
+          return { patches, undoPatches };
+        }
+        return { patches, undoPatches: buildUndoPatches(beforeBytes, patches) };
+      },
+      catch: (err) => toSafeRamError(err, "pre_write_rejected"),
+    });
+    if (computed.patches.length === 0) {
+      return { before, after: before, changed: false, undoPatches: [] };
+    }
+
+    const after = yield* Effect.tryPromise({
+      try: () =>
+        params.client.writeRegion({
+          region: params.region,
+          expectedEpoch: before.epoch,
+          expectedHash,
+          patches: computed.patches,
+        }),
+      catch: (err) => toSafeRamError(err, "uncertain_write"),
+    });
+    yield* verifyWriteResultEffect(after, params.region, before.epoch, computed.patches);
+    return { before, after, changed: true, undoPatches: computed.undoPatches };
+  });
+}
+
+export function applySafeRegionEdit(params: {
   readonly client: SafeRamRegionClient;
   readonly region: SafeRamRegionName;
   readonly computePatches: (read: {
@@ -222,68 +342,42 @@ export async function applySafeRegionEdit(params: {
   }) => readonly SafeRamBytePatch[];
   readonly throwIfUneditable?: boolean;
 }): Promise<SafeRegionEditResult> {
-  let before: SafeRamRegionReadResult;
-  try {
-    before = await params.client.readRegion(params.region);
-  } catch (err) {
-    if (isSafeRamError(err)) throw err;
-    throw new SafeRamError("pre_write_rejected", err instanceof Error ? err.message : String(err), {
-      cause: err,
-    });
-  }
-  if (!before.canEdit || !before.bytes || !before.regionHash) {
-    if (params.throwIfUneditable !== false) {
-      throw new SafeRamError(
-        "uneditable",
-        before.reason ?? `Cannot edit ${formatSafeRamRegionLabel(params.region)} right now.`,
-      );
-    }
-    return { before, after: before, changed: false, undoPatches: [] };
-  }
-
-  // Pass a defensive copy so an in-place mutating patcher cannot corrupt `before.bytes` or `undoPatches`.
-  let patches: readonly SafeRamBytePatch[];
-  let undoPatches: readonly SafeRamBytePatch[];
-  try {
-    patches = params.computePatches({
-      bytes: Buffer.from(before.bytes),
-      auxKey: before.auxKey,
-    });
-    if (patches.length === 0) {
-      return { before, after: before, changed: false, undoPatches: [] };
-    }
-    undoPatches = buildUndoPatches(before.bytes, patches);
-  } catch (err) {
-    if (isSafeRamError(err)) throw err;
-    throw new SafeRamError("pre_write_rejected", err instanceof Error ? err.message : String(err), {
-      cause: err,
-    });
-  }
-
-  const after = await params.client.writeRegion({
-    region: params.region,
-    expectedEpoch: before.epoch,
-    expectedHash: before.regionHash,
-    patches,
-  });
-  verifyAppliedPatches(after.bytes, patches, params.region);
-  return { before, after, changed: true, undoPatches };
+  return Effect.runPromise(applySafeRegionEditEffect(params));
 }
 
-export async function undoSafeRegionEdit(params: {
+export function undoSafeRegionEditEffect(params: {
+  readonly client: SafeRamRegionClient;
+  readonly region: SafeRamRegionName;
+  readonly expectedEpoch: number;
+  readonly expectedHash: string;
+  readonly undoPatches: readonly SafeRamBytePatch[];
+}): Effect.Effect<SafeRamRegionReadResult, SafeRamError> {
+  return Effect.gen(function* () {
+    yield* Effect.try({
+      try: () => validateNonOverlappingPatches(params.undoPatches),
+      catch: (err) => toSafeRamError(err, "pre_write_rejected"),
+    });
+    const after = yield* Effect.tryPromise({
+      try: () =>
+        params.client.writeRegion({
+          region: params.region,
+          expectedEpoch: params.expectedEpoch,
+          expectedHash: params.expectedHash,
+          patches: params.undoPatches,
+        }),
+      catch: (err) => toSafeRamError(err, "uncertain_write"),
+    });
+    yield* verifyWriteResultEffect(after, params.region, params.expectedEpoch, params.undoPatches);
+    return after;
+  });
+}
+
+export function undoSafeRegionEdit(params: {
   readonly client: SafeRamRegionClient;
   readonly region: SafeRamRegionName;
   readonly expectedEpoch: number;
   readonly expectedHash: string;
   readonly undoPatches: readonly SafeRamBytePatch[];
 }): Promise<SafeRamRegionReadResult> {
-  validateNonOverlappingPatches(params.undoPatches);
-  const after = await params.client.writeRegion({
-    region: params.region,
-    expectedEpoch: params.expectedEpoch,
-    expectedHash: params.expectedHash,
-    patches: params.undoPatches,
-  });
-  verifyAppliedPatches(after.bytes, params.undoPatches, params.region);
-  return after;
+  return Effect.runPromise(undoSafeRegionEditEffect(params));
 }

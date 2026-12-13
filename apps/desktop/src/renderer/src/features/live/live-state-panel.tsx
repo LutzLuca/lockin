@@ -1,13 +1,14 @@
-import type {
-  AttemptTrackerView,
-  GameId,
-  LiveEncounterHint,
-  LiveGameState,
-  LiveLevelCapView,
-  LiveSessionStatus,
-  RunRules,
-  SoulLinkRoomSnapshot,
-  SpriteStyle,
+import {
+  formatMemoryProfileList,
+  type AttemptTrackerView,
+  type GameId,
+  type LiveEncounterHint,
+  type LiveGameState,
+  type LiveLevelCapView,
+  type LiveSessionStatus,
+  type RunRules,
+  type SoulLinkRoomSnapshot,
+  type SpriteStyle,
 } from "@lockin/domain";
 import { AlertTriangle, Award, Box, Play, RotateCw, Skull, Swords, WifiOff } from "lucide-react";
 import { memo, useMemo, useState } from "react";
@@ -243,8 +244,8 @@ export const LiveStatePanel = memo(function LiveStatePanel({
       <div className="mx-auto flex w-full max-w-6xl flex-col gap-3 p-3.5">
         {roomBanners}
         <div className="px-1.5 py-2 text-[13px] text-fg-muted">
-          Live RAM decoding supports German Platinum (CPUD rev 0) and German FireRed (BPRD rev 0).
-          Session heartbeat and checkpoints remain active for this ROM.
+          Live RAM decoding supports {formatMemoryProfileList()}. Session heartbeat and checkpoints
+          remain active for this ROM.
         </div>
       </div>
     );

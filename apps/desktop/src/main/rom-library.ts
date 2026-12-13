@@ -4,8 +4,9 @@ import { extname, join, resolve } from "node:path";
 import type { RomIdentity, RomLibraryEntry, ScanRomFolderResult } from "@lockin/domain";
 import { Effect } from "effect";
 import type { StoredRomLibraryRow } from "./db.ts";
+import { RomLibraryError, formatUnknownError } from "./errors.ts";
 import { SUPPORTED_LIVE_GAMES_LABEL, detectMemoryProfile } from "./game-profile.ts";
-import { inspectRomFile } from "./rom.ts";
+import { inspectRomFile, type RomInspectError } from "./rom.ts";
 
 const MAX_SCAN_DEPTH = 2;
 
@@ -51,218 +52,281 @@ function toLibraryEntry(row: StoredRomLibraryRow, available: boolean): RomLibrar
   };
 }
 
-async function statFileOrNull(
+function statFileOrNullEffect(
   filePath: string,
-): Promise<{ readonly size: number; readonly mtimeMs: number } | null> {
-  try {
-    const info = await stat(filePath);
-    if (!info.isFile()) return null;
-    return { size: info.size, mtimeMs: Math.trunc(info.mtimeMs) };
-  } catch {
-    return null;
-  }
+): Effect.Effect<{ readonly size: number; readonly mtimeMs: number } | null> {
+  return Effect.tryPromise({
+    try: async () => {
+      const info = await stat(filePath);
+      if (!info.isFile()) return null;
+      return { size: info.size, mtimeMs: Math.trunc(info.mtimeMs) };
+    },
+    catch: () => null,
+  }).pipe(Effect.catch(() => Effect.succeed(null)));
 }
 
-export async function refreshRomLibrary(
+function runStoreCall<A>(fn: () => Promise<A>): Effect.Effect<A, RomLibraryError> {
+  return Effect.tryPromise({
+    try: fn,
+    catch: (cause) =>
+      new RomLibraryError({
+        code: "io_failed",
+        message: formatUnknownError(cause),
+        cause,
+      }),
+  });
+}
+
+export function refreshRomLibraryEffect(
+  store: RomLibraryStore,
+  now: () => number = () => Date.now(),
+): Effect.Effect<readonly RomLibraryEntry[], RomLibraryError> {
+  return Effect.gen(function* () {
+    const rows = yield* runStoreCall(() => store.listRecords());
+    const entries = yield* Effect.forEach(
+      rows,
+      (row) =>
+        Effect.gen(function* () {
+          const fileStat = yield* statFileOrNullEffect(row.filePath);
+          if (!fileStat) {
+            return toLibraryEntry(row, false);
+          }
+          if (fileStat.size === row.fileSize && fileStat.mtimeMs === row.mtimeMs) {
+            return toLibraryEntry(row, true);
+          }
+          const inspected = yield* inspectRomFile(row.filePath).pipe(
+            Effect.catch(() => Effect.succeed(null)),
+          );
+          if (!inspected) {
+            return toLibraryEntry(row, false);
+          }
+          const updated: StoredRomLibraryRow = {
+            ...row,
+            fileSize: fileStat.size,
+            mtimeMs: fileStat.mtimeMs,
+            sha256: inspected.sha256,
+            system: inspected.system,
+            gameId: inspected.gameId,
+            headerTitle: inspected.headerTitle,
+            gameCode: inspected.gameCode,
+            makerCode: inspected.makerCode,
+            revision: inspected.revision,
+            language: inspected.language,
+            updatedAtMs: now(),
+          };
+          yield* runStoreCall(() => store.updateRecordIfExists(updated));
+          return toLibraryEntry(updated, true);
+        }),
+      { concurrency: "unbounded" },
+    );
+    const remaining = yield* runStoreCall(() => store.listRecords());
+    const remainingKeys = new Set(remaining.map((r) => `${r.id}\0${r.filePath}`));
+    return entries
+      .filter((entry) => remainingKeys.has(`${entry.id}\0${entry.filePath}`))
+      .toSorted((a, b) => {
+        if (a.available !== b.available) return a.available ? -1 : 1;
+        return a.gameId.localeCompare(b.gameId) || a.filePath.localeCompare(b.filePath);
+      });
+  });
+}
+
+export function refreshRomLibrary(
   store: RomLibraryStore,
   now: () => number = () => Date.now(),
 ): Promise<readonly RomLibraryEntry[]> {
-  const rows = await store.listRecords();
-  const entries = await Promise.all(
-    rows.map(async (row): Promise<RomLibraryEntry> => {
-      const fileStat = await statFileOrNull(row.filePath);
-      if (!fileStat) {
-        return toLibraryEntry(row, false);
-      }
-      if (fileStat.size === row.fileSize && fileStat.mtimeMs === row.mtimeMs) {
-        return toLibraryEntry(row, true);
-      }
-      try {
-        const identity = await Effect.runPromise(inspectRomFile(row.filePath));
-        const updated: StoredRomLibraryRow = {
-          ...row,
-          fileSize: fileStat.size,
-          mtimeMs: fileStat.mtimeMs,
-          sha256: identity.sha256,
-          system: identity.system,
-          gameId: identity.gameId,
-          headerTitle: identity.headerTitle,
-          gameCode: identity.gameCode,
-          makerCode: identity.makerCode,
-          revision: identity.revision,
-          language: identity.language,
-          updatedAtMs: now(),
-        };
-        await store.updateRecordIfExists(updated);
-        return toLibraryEntry(updated, true);
-      } catch {
-        return toLibraryEntry(row, false);
-      }
-    }),
-  );
-  const remainingKeys = new Set((await store.listRecords()).map((r) => `${r.id}\0${r.filePath}`));
-  return entries
-    .filter((entry) => remainingKeys.has(`${entry.id}\0${entry.filePath}`))
-    .toSorted((a, b) => {
-      if (a.available !== b.available) return a.available ? -1 : 1;
-      return a.gameId.localeCompare(b.gameId) || a.filePath.localeCompare(b.filePath);
-    });
+  return Effect.runPromise(refreshRomLibraryEffect(store, now));
 }
 
-export async function addRomToLibrary(
+export function addRomToLibraryEffect(
+  rawFilePath: string,
+  store: RomLibraryStore,
+  now: () => number = () => Date.now(),
+): Effect.Effect<RomLibraryEntry, RomLibraryError | RomInspectError> {
+  return Effect.gen(function* () {
+    const filePath = resolve(rawFilePath);
+    const fileStat = yield* statFileOrNullEffect(filePath);
+    if (!fileStat) {
+      return yield* Effect.fail(
+        new RomLibraryError({
+          code: "not_found",
+          message: `ROM file not found: ${filePath}`,
+        }),
+      );
+    }
+    const identity = yield* inspectRomFile(filePath);
+    const memoryProfile = detectMemoryProfile(identity);
+    if (!memoryProfile) {
+      return yield* Effect.fail(
+        new RomLibraryError({
+          code: "unsupported_rom",
+          message: `Unsupported ROM (${identity.gameCode} rev ${identity.revision}, ${identity.language.toUpperCase()}). Lockin currently supports ${SUPPORTED_LIVE_GAMES_LABEL}.`,
+        }),
+      );
+    }
+
+    const existing = yield* runStoreCall(() => store.listRecords());
+    const samePath = existing.find((r) => r.filePath.toLowerCase() === filePath.toLowerCase());
+    const timestamp = now();
+
+    // If a previously added copy with the same SHA-256 went missing, recover it in place.
+    let staleSameHash: StoredRomLibraryRow | null = null;
+    if (!samePath) {
+      const candidates = existing.filter((r) => r.sha256 === identity.sha256);
+      const stats = yield* Effect.forEach(candidates, (c) => statFileOrNullEffect(c.filePath), {
+        concurrency: "unbounded",
+      });
+      for (let i = 0; i < candidates.length; i++) {
+        if (stats[i] === null) {
+          staleSameHash = candidates[i] ?? null;
+          break;
+        }
+      }
+    }
+
+    const row: StoredRomLibraryRow = {
+      id: samePath?.id ?? staleSameHash?.id ?? randomUUID(),
+      filePath: samePath?.filePath ?? filePath,
+      fileSize: fileStat.size,
+      mtimeMs: fileStat.mtimeMs,
+      sha256: identity.sha256,
+      system: identity.system,
+      gameId: identity.gameId,
+      headerTitle: identity.headerTitle,
+      gameCode: identity.gameCode,
+      makerCode: identity.makerCode,
+      revision: identity.revision,
+      language: identity.language,
+      createdAtMs: samePath?.createdAtMs ?? staleSameHash?.createdAtMs ?? timestamp,
+      updatedAtMs: timestamp,
+    };
+
+    if (staleSameHash) {
+      const staleId = staleSameHash.id;
+      yield* runStoreCall(() => store.deleteRecord(staleId));
+    }
+    yield* runStoreCall(() => store.upsertRecord(row));
+    return toLibraryEntry(row, true);
+  });
+}
+
+export function addRomToLibrary(
   rawFilePath: string,
   store: RomLibraryStore,
   now: () => number = () => Date.now(),
 ): Promise<RomLibraryEntry> {
-  const filePath = resolve(rawFilePath);
-  const fileStat = await statFileOrNull(filePath);
-  if (!fileStat) {
-    throw new Error(`ROM file not found: ${filePath}`);
-  }
-  const identity = await Effect.runPromise(inspectRomFile(filePath));
-  const memoryProfile = detectMemoryProfile(identity);
-  if (!memoryProfile) {
-    throw new Error(
-      `Unsupported ROM (${identity.gameCode} rev ${identity.revision}, ${identity.language.toUpperCase()}). Lockin currently supports ${SUPPORTED_LIVE_GAMES_LABEL}.`,
-    );
-  }
-
-  const existing = await store.listRecords();
-  const samePath = existing.find((r) => r.filePath.toLowerCase() === filePath.toLowerCase());
-  const timestamp = now();
-
-  // If a previously added copy with the same SHA-256 went missing, recover it in place.
-  let staleSameHash: StoredRomLibraryRow | null = null;
-  if (!samePath) {
-    const candidates = existing.filter((r) => r.sha256 === identity.sha256);
-    const stats = await Promise.all(candidates.map((c) => statFileOrNull(c.filePath)));
-    for (let i = 0; i < candidates.length; i++) {
-      if (stats[i] === null) {
-        staleSameHash = candidates[i] ?? null;
-        break;
-      }
-    }
-  }
-
-  const row: StoredRomLibraryRow = {
-    id: samePath?.id ?? staleSameHash?.id ?? randomUUID(),
-    filePath: samePath?.filePath ?? filePath,
-    fileSize: fileStat.size,
-    mtimeMs: fileStat.mtimeMs,
-    sha256: identity.sha256,
-    system: identity.system,
-    gameId: identity.gameId,
-    headerTitle: identity.headerTitle,
-    gameCode: identity.gameCode,
-    makerCode: identity.makerCode,
-    revision: identity.revision,
-    language: identity.language,
-    createdAtMs: samePath?.createdAtMs ?? staleSameHash?.createdAtMs ?? timestamp,
-    updatedAtMs: timestamp,
-  };
-
-  if (staleSameHash) {
-    await store.deleteRecord(staleSameHash.id);
-  }
-  await store.upsertRecord(row);
-  return toLibraryEntry(row, true);
+  return Effect.runPromise(addRomToLibraryEffect(rawFilePath, store, now));
 }
 
-async function collectRomFilesInFolder(dirPath: string, depth: number): Promise<readonly string[]> {
-  let dirEntries;
-  try {
-    dirEntries = await readdir(dirPath, { withFileTypes: true });
-  } catch {
-    return [];
-  }
-  const files: string[] = [];
-  const subdirs: string[] = [];
-  for (const entry of dirEntries) {
-    const fullPath = join(dirPath, entry.name);
-    if (entry.isFile()) {
-      const ext = extname(entry.name).toLowerCase();
-      if (ext === ".gba" || ext === ".nds") {
-        files.push(resolve(fullPath));
+function collectRomFilesInFolderEffect(
+  dirPath: string,
+  depth: number,
+): Effect.Effect<readonly string[]> {
+  return Effect.gen(function* () {
+    const dirEntries = yield* Effect.tryPromise({
+      try: () => readdir(dirPath, { withFileTypes: true }),
+      catch: () => null,
+    }).pipe(Effect.catch(() => Effect.succeed(null)));
+    if (!dirEntries) return [];
+
+    const files: string[] = [];
+    const subdirs: string[] = [];
+    for (const entry of dirEntries) {
+      const fullPath = join(dirPath, entry.name);
+      if (entry.isFile()) {
+        const ext = extname(entry.name).toLowerCase();
+        if (ext === ".gba" || ext === ".nds") {
+          files.push(resolve(fullPath));
+        }
+      } else if (entry.isDirectory() && depth < MAX_SCAN_DEPTH) {
+        subdirs.push(fullPath);
       }
-    } else if (entry.isDirectory() && depth < MAX_SCAN_DEPTH) {
-      subdirs.push(fullPath);
     }
-  }
-  if (subdirs.length > 0) {
-    const nested = await Promise.all(subdirs.map((sub) => collectRomFilesInFolder(sub, depth + 1)));
-    for (const group of nested) {
-      files.push(...group);
+    if (subdirs.length > 0) {
+      const nested = yield* Effect.forEach(
+        subdirs,
+        (sub) => collectRomFilesInFolderEffect(sub, depth + 1),
+        { concurrency: "unbounded" },
+      );
+      for (const group of nested) {
+        files.push(...group);
+      }
     }
-  }
-  return files;
+    return files;
+  });
 }
 
-export async function scanRomFolderToLibrary(
+export function scanRomFolderToLibraryEffect(
   rawDirPath: string,
   store: RomLibraryStore,
   now: () => number = () => Date.now(),
-): Promise<ScanRomFolderResult> {
-  const dirPath = resolve(rawDirPath);
-  const files = await collectRomFilesInFolder(dirPath, 0);
-  const existing = await store.listRecords();
-  const byLowerPath = new Map(existing.map((r) => [r.filePath.toLowerCase(), r]));
+): Effect.Effect<ScanRomFolderResult, RomLibraryError> {
+  return Effect.gen(function* () {
+    const dirPath = resolve(rawDirPath);
+    const files = yield* collectRomFilesInFolderEffect(dirPath, 0);
+    const existing = yield* runStoreCall(() => store.listRecords());
+    const byLowerPath = new Map(existing.map((r) => [r.filePath.toLowerCase(), r]));
 
-  let added = 0;
-  let updated = 0;
-  let skippedUnsupported = 0;
+    let added = 0;
+    let updated = 0;
+    let skippedUnsupported = 0;
 
-  const processFile = async (idx: number): Promise<void> => {
-    const filePath = files[idx];
-    if (!filePath) return;
-    const fileStat = await statFileOrNull(filePath);
-    if (fileStat) {
+    for (const filePath of files) {
+      const fileStat = yield* statFileOrNullEffect(filePath);
+      if (!fileStat) continue;
+
       const prev = byLowerPath.get(filePath.toLowerCase());
       if (prev && prev.fileSize === fileStat.size && prev.mtimeMs === fileStat.mtimeMs) {
         if (detectMemoryProfile(toRomIdentity(prev)) === null) {
           skippedUnsupported += 1;
         }
+        continue;
+      }
+
+      const identity = yield* inspectRomFile(filePath).pipe(
+        Effect.catch(() => Effect.succeed(null)),
+      );
+      if (!identity || detectMemoryProfile(identity) === null) {
+        skippedUnsupported += 1;
+        continue;
+      }
+
+      const timestamp = now();
+      const row: StoredRomLibraryRow = {
+        id: prev?.id ?? randomUUID(),
+        filePath: prev?.filePath ?? filePath,
+        fileSize: fileStat.size,
+        mtimeMs: fileStat.mtimeMs,
+        sha256: identity.sha256,
+        system: identity.system,
+        gameId: identity.gameId,
+        headerTitle: identity.headerTitle,
+        gameCode: identity.gameCode,
+        makerCode: identity.makerCode,
+        revision: identity.revision,
+        language: identity.language,
+        createdAtMs: prev?.createdAtMs ?? timestamp,
+        updatedAtMs: timestamp,
+      };
+      yield* runStoreCall(() => store.upsertRecord(row));
+      byLowerPath.set(filePath.toLowerCase(), row);
+      if (prev) {
+        updated += 1;
       } else {
-        try {
-          const identity = await Effect.runPromise(inspectRomFile(filePath));
-          if (detectMemoryProfile(identity) === null) {
-            skippedUnsupported += 1;
-          } else {
-            const timestamp = now();
-            const row: StoredRomLibraryRow = {
-              id: prev?.id ?? randomUUID(),
-              filePath: prev?.filePath ?? filePath,
-              fileSize: fileStat.size,
-              mtimeMs: fileStat.mtimeMs,
-              sha256: identity.sha256,
-              system: identity.system,
-              gameId: identity.gameId,
-              headerTitle: identity.headerTitle,
-              gameCode: identity.gameCode,
-              makerCode: identity.makerCode,
-              revision: identity.revision,
-              language: identity.language,
-              createdAtMs: prev?.createdAtMs ?? timestamp,
-              updatedAtMs: timestamp,
-            };
-            await store.upsertRecord(row);
-            byLowerPath.set(filePath.toLowerCase(), row);
-            if (prev) {
-              updated += 1;
-            } else {
-              added += 1;
-            }
-          }
-        } catch {
-          skippedUnsupported += 1;
-        }
+        added += 1;
       }
     }
-    await processFile(idx + 1);
-  };
 
-  await processFile(0);
-  const entries = await refreshRomLibrary(store, now);
-  return { added, updated, skippedUnsupported, entries };
+    const entries = yield* refreshRomLibraryEffect(store, now);
+    return { added, updated, skippedUnsupported, entries };
+  });
+}
+
+export function scanRomFolderToLibrary(
+  rawDirPath: string,
+  store: RomLibraryStore,
+  now: () => number = () => Date.now(),
+): Promise<ScanRomFolderResult> {
+  return Effect.runPromise(scanRomFolderToLibraryEffect(rawDirPath, store, now));
 }
 
 const GAME_DISPLAY_NAMES: Readonly<Record<string, string>> = {

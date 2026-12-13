@@ -62,7 +62,7 @@ import {
   type UpdateSyncRulesInput,
   type VoteNextRunInput,
 } from "@lockin/domain";
-import { Effect, Layer, ManagedRuntime } from "effect";
+import { Data, Effect, Layer, ManagedRuntime } from "effect";
 import { AutoBattleStyleController } from "./battle-style-auto.ts";
 import {
   BizHawkSession,
@@ -82,31 +82,45 @@ import {
 import { LockinDb, type LockinDbService, type SyncRoomRecord } from "./db.ts";
 import { DebugTraceRecorder, type DebugTraceExport } from "./debug-trace.ts";
 import {
-  SUPPORTED_LIVE_GAMES_LABEL,
   buildProfileKnownAreas,
   createLiveAssembler,
   detectMemoryProfile,
+  formatSupportedGamesForCapability,
   getAreaKeyNamespace,
   getGameBagAdapter,
   getGameBossMilestones,
+  getGameRepelAdapter,
+  getSessionCapabilities,
   isTrackableLocationId,
   loadGameRomProfile,
   resolveProfileAreaName,
   type GameBagAdapter,
   type GameRomProfile,
 } from "./game-profile.ts";
+import {
+  CapabilityUnsupportedError,
+  CheckpointError,
+  EntityNotFoundError,
+  InvalidOperationError,
+  RomLibraryError,
+  ServiceDisposedError,
+  SessionAlreadyRunningError,
+  SessionNotConnectedError,
+  formatUnknownError,
+} from "./errors.ts";
+import { SerialWorkQueue } from "./live/serial-queue.ts";
 import { PokemonEditorController } from "./pokemon-editor-controller.ts";
 import { detectJavaVersion, runRandomizer } from "./randomizer.ts";
 import { inspectRomFile, inspectRomHeader } from "./rom.ts";
 import {
-  addRomToLibrary,
+  addRomToLibraryEffect,
   matchRomInLibrary,
-  refreshRomLibrary,
-  scanRomFolderToLibrary,
+  refreshRomLibraryEffect,
+  scanRomFolderToLibraryEffect,
   type RomLibraryStore,
 } from "./rom-library.ts";
 import {
-  applySafeRegionEdit,
+  applySafeRegionEditEffect,
   type SafeRamRegionClient,
   type SafeRamRegionReadResult,
 } from "./safe-ram.ts";
@@ -117,6 +131,10 @@ import {
   summarizeAttemptTracker,
 } from "./tracker/history-stats.ts";
 import { projectAttemptState, resolveLocalEffectiveRules } from "./tracker/projector.ts";
+
+class NonTransientBagPatchError extends Data.TaggedError("NonTransientBagPatchError")<{
+  readonly message: string;
+}> {}
 
 function liveGameStateFingerprint(state: LiveGameState | null): string {
   if (!state) return "null";
@@ -197,10 +215,7 @@ export class LockinService {
   #lastTrackerView: AttemptTrackerView | null = null;
   #debugTrace: DebugTraceRecorder | null = null;
   #eventWriteChain: Promise<void> = Promise.resolve();
-  #ramOpChain: Promise<void> = Promise.resolve();
-  #ramOpActiveCount = 0;
-  #checkpointOpChain: Promise<void> = Promise.resolve();
-  #checkpointOpActiveCount = 0;
+  readonly #sessionOps = new SerialWorkQueue();
   #roomRunSwitchChain: Promise<void> = Promise.resolve();
   #pendingRoomRunSwitch: PendingRoomRunSwitch | null = null;
   #nextRoomRunSwitchId = 0;
@@ -259,7 +274,9 @@ export class LockinService {
         if (!session || !attemptId) return null;
         return {
           attemptId,
-          memoryProfile: session.status.memoryProfile,
+          memoryProfile: session.status.capabilities.pokemonEditor
+            ? session.status.memoryProfile
+            : null,
           connected: session.status.state === "connected",
           ramClient: session,
           romProfile: this.#activeRomProfile,
@@ -809,7 +826,7 @@ export class LockinService {
     }
     this.#sessionReserved = false;
     this.#launchingAttemptId = null;
-    await this.#checkpointOpChain.catch(() => undefined);
+    await this.#sessionOps.drain();
     await this.#drainPendingCheckpointSaves();
     await this.#eventWriteChain.catch(() => undefined);
     await this.#drainPendingCheckpointSaves();
@@ -1004,7 +1021,7 @@ export class LockinService {
 
   async switchToActiveRoomRun(roomId: string): Promise<LiveSessionStatus> {
     if (this.#isDisposed()) {
-      throw new Error("Lockin is shutting down.");
+      throw new ServiceDisposedError();
     }
     const task = this.#roomRunSwitchChain
       .catch(() => undefined)
@@ -1040,7 +1057,11 @@ export class LockinService {
     }
     const attempt = await this.#runDb((db) => db.getAttemptById(attemptId));
     if (!attempt) {
-      throw new Error(`Attempt not found: ${attemptId}`);
+      throw new EntityNotFoundError({
+        entity: "attempt",
+        id: attemptId,
+        message: `Attempt not found: ${attemptId}`,
+      });
     }
     const [events, profile] = await Promise.all([
       this.#runDb((db) => db.listAttemptEvents(attemptId)),
@@ -1126,7 +1147,9 @@ export class LockinService {
         );
         const inserted = rows[0];
         if (!inserted) {
-          throw new Error("Failed to persist player correction event.");
+          throw new InvalidOperationError({
+            message: "Failed to persist player correction event.",
+          });
         }
         if (this.#activeAttemptId === attemptId) {
           this.#appendActiveEvents([inserted]);
@@ -1307,7 +1330,7 @@ export class LockinService {
   async saveRulePreset(input: SaveRulePresetInput): Promise<RulePresetRecord> {
     const trimmedName = input.name.trim();
     if (!trimmedName) {
-      throw new Error("Preset name is required.");
+      throw new InvalidOperationError({ message: "Preset name is required." });
     }
     const now = Date.now();
     const existingList = await this.listRulePresets();
@@ -1334,11 +1357,13 @@ export class LockinService {
   async saveRandomizerPreset(input: SaveRandomizerPresetInput): Promise<RandomizerPresetRecord> {
     const trimmedName = input.name.trim();
     if (!trimmedName) {
-      throw new Error("Profile name is required.");
+      throw new InvalidOperationError({ message: "Profile name is required." });
     }
     const validationErrors = validateRandomizerSettings(input.settings, null);
     if (validationErrors.length > 0) {
-      throw new Error(validationErrors[0] ?? "Invalid randomizer settings.");
+      throw new InvalidOperationError({
+        message: validationErrors[0] ?? "Invalid randomizer settings.",
+      });
     }
     const now = Date.now();
     const existingList = await this.listRandomizerPresets();
@@ -1405,17 +1430,19 @@ export class LockinService {
   }
 
   listRomLibrary(): Promise<readonly RomLibraryEntry[]> {
-    return refreshRomLibrary(this.#romLibraryStore());
+    return Effect.runPromise(refreshRomLibraryEffect(this.#romLibraryStore()));
   }
 
   async addRomToLibrary(filePath: string): Promise<RomLibraryEntry> {
-    const entry = await addRomToLibrary(filePath, this.#romLibraryStore());
+    const entry = await Effect.runPromise(addRomToLibraryEffect(filePath, this.#romLibraryStore()));
     void this.#soulLink.refreshLobbyReadiness();
     return entry;
   }
 
   async scanRomFolderToLibrary(dirPath: string): Promise<ScanRomFolderResult> {
-    const result = await scanRomFolderToLibrary(dirPath, this.#romLibraryStore());
+    const result = await Effect.runPromise(
+      scanRomFolderToLibraryEffect(dirPath, this.#romLibraryStore()),
+    );
     void this.#soulLink.refreshLobbyReadiness();
     return result;
   }
@@ -1430,15 +1457,15 @@ export class LockinService {
     try {
       const info = await fh.stat();
       if (!info.isFile()) {
-        throw new Error("Selected .rnqs preset path is not a file.");
+        throw new InvalidOperationError({ message: "Selected .rnqs preset path is not a file." });
       }
       if (info.size === 0) {
-        throw new Error("Selected .rnqs preset file is empty.");
+        throw new InvalidOperationError({ message: "Selected .rnqs preset file is empty." });
       }
       if (info.size > MAX_PRESET_DECODED_BYTES) {
-        throw new Error(
-          `Randomizer preset file is too large (${info.size} bytes; max ${MAX_PRESET_DECODED_BYTES} bytes).`,
-        );
+        throw new InvalidOperationError({
+          message: `Randomizer preset file is too large (${info.size} bytes; max ${MAX_PRESET_DECODED_BYTES} bytes).`,
+        });
       }
       const maxBuf = Buffer.alloc(MAX_PRESET_DECODED_BYTES + 1);
       const readAll = async (offset: number): Promise<number> => {
@@ -1449,12 +1476,12 @@ export class LockinService {
       };
       const totalRead = await readAll(0);
       if (totalRead === 0) {
-        throw new Error("Selected .rnqs preset file is empty.");
+        throw new InvalidOperationError({ message: "Selected .rnqs preset file is empty." });
       }
       if (totalRead > MAX_PRESET_DECODED_BYTES) {
-        throw new Error(
-          `Randomizer preset file exceeds maximum size of ${MAX_PRESET_DECODED_BYTES} bytes.`,
-        );
+        throw new InvalidOperationError({
+          message: `Randomizer preset file exceeds maximum size of ${MAX_PRESET_DECODED_BYTES} bytes.`,
+        });
       }
       const bytes = maxBuf.subarray(0, totalRead);
       const sha256 = createHash("sha256").update(bytes).digest("hex");
@@ -1477,7 +1504,7 @@ export class LockinService {
 
     if (!challengeId) {
       if (!freshRoom.setup.gameId) {
-        throw new Error("Room has no selected game to provision.");
+        throw new InvalidOperationError({ message: "Room has no selected game to provision." });
       }
       const romLibrary = await this.listRomLibrary();
       const matchedRom = matchRomInLibrary(romLibrary, {
@@ -1486,9 +1513,10 @@ export class LockinService {
       });
       if (!matchedRom) {
         const label = freshRoom.setup.gameLabel ?? freshRoom.setup.gameId;
-        throw new Error(
-          `No matching supported ROM found in ROM Library for ${label}. Add it in Setup and click Retry.`,
-        );
+        throw new RomLibraryError({
+          code: "not_found",
+          message: `No matching supported ROM found in ROM Library for ${label}. Add it in Setup and click Retry.`,
+        });
       }
 
       let syncedPresetPath: string | null = null;
@@ -1496,7 +1524,9 @@ export class LockinService {
         const presetBytes = Buffer.from(freshRoom.setup.preset.bytesBase64, "base64");
         const actualSha = createHash("sha256").update(presetBytes).digest("hex");
         if (actualSha !== freshRoom.setup.preset.sha256.toLowerCase()) {
-          throw new Error("Synced randomizer preset checksum mismatch.");
+          throw new InvalidOperationError({
+            message: "Synced randomizer preset checksum mismatch.",
+          });
         }
         const presetDir = join(this.#dataDir, "sync-presets");
         await mkdir(presetDir, { recursive: true });
@@ -1527,7 +1557,11 @@ export class LockinService {
 
     const challenge = await this.#runDb((db) => db.getChallengeById(challengeId));
     if (!challenge) {
-      throw new Error(`Linked challenge not found: ${challengeId}`);
+      throw new EntityNotFoundError({
+        entity: "challenge",
+        id: challengeId,
+        message: `Linked challenge not found: ${challengeId}`,
+      });
     }
 
     // If the original base ROM was moved or deleted, recover an exact SHA-256 match from ROM Library.
@@ -1543,9 +1577,10 @@ export class LockinService {
           entry.sha256 === challenge.baseRomSha256,
       );
       if (!relocated) {
-        throw new Error(
-          `Base ROM at "${challenge.baseRomPath}" is unavailable or modified and no exact SHA-256 match was found in ROM Library. Re-add the original ROM and click Retry.`,
-        );
+        throw new RomLibraryError({
+          code: "not_found",
+          message: `Base ROM at "${challenge.baseRomPath}" is unavailable or modified and no exact SHA-256 match was found in ROM Library. Re-add the original ROM and click Retry.`,
+        });
       }
       await this.#runDb((db) =>
         db.updateChallengeBaseRom(challenge.id, relocated.filePath, relocated.sha256, Date.now()),
@@ -1654,11 +1689,11 @@ export class LockinService {
 
   async #runManualSwitchToActiveRoomRun(roomId: string): Promise<LiveSessionStatus> {
     if (this.#isDisposed()) {
-      throw new Error("Lockin is shutting down.");
+      throw new ServiceDisposedError();
     }
     const roomRow = await this.#runDb((db) => db.getSyncRoomById(roomId));
     if (!roomRow || roomRow.phase !== "active" || !roomRow.challengeId) {
-      throw new Error("Soul Link room is not active.");
+      throw new InvalidOperationError({ message: "Soul Link room is not active." });
     }
     const bindings = await this.#runDb((db) => db.listSyncRoomBindings(roomId));
     const targetAttemptId = this.#resolveLocalBindingForRun(
@@ -1667,9 +1702,9 @@ export class LockinService {
       roomRow.activeRunNumber,
     );
     if (!targetAttemptId) {
-      throw new Error(
-        `Run #${roomRow.activeRunNumber} is still provisioning. Wait until sync completes before switching.`,
-      );
+      throw new InvalidOperationError({
+        message: `Run #${roomRow.activeRunNumber} is still provisioning. Wait until sync completes before switching.`,
+      });
     }
 
     const session = this.#activeSession;
@@ -1679,14 +1714,14 @@ export class LockinService {
     }
     if (!session || !currentAttemptId || this.#activeChallengeId !== roomRow.challengeId) {
       if (this.#hasSessionBusy()) {
-        throw new Error(
+        throw new SessionAlreadyRunningError(
           "An emulator session for another challenge is running. Close it before switching.",
         );
       }
       return this.launchAttempt(targetAttemptId);
     }
     if (!this.#isSessionSaveReady(session)) {
-      throw new Error(
+      throw new SessionNotConnectedError(
         "Cannot save and switch while BizHawk is disconnected or out of sync. Reconnect or close without saving first.",
       );
     }
@@ -1782,7 +1817,9 @@ export class LockinService {
         if (!this.#isSessionSaveReady(session)) {
           if (pending.mode === "manual") {
             this.#pendingRoomRunSwitch = null;
-            throw new Error("Cannot save and switch while BizHawk is disconnected or out of sync.");
+            throw new SessionNotConnectedError(
+              "Cannot save and switch while BizHawk is disconnected or out of sync.",
+            );
           }
           // Defer auto-switch until BizHawk connects or checkpoint restore recovers.
           return;
@@ -1940,11 +1977,15 @@ export class LockinService {
   }> {
     if (params.randomize) {
       if (!params.presetPath) {
-        throw new Error("Cannot randomize attempt: no .rnqs preset configured on this challenge.");
+        throw new InvalidOperationError({
+          message: "Cannot randomize attempt: no .rnqs preset configured on this challenge.",
+        });
       }
       const settings = await this.getSettings();
       if (!settings.randomizerJarPath) {
-        throw new Error("Cannot randomize attempt: PokeRandoZX.jar path is not configured.");
+        throw new InvalidOperationError({
+          message: "Cannot randomize attempt: PokeRandoZX.jar path is not configured.",
+        });
       }
     }
 
@@ -1967,7 +2008,9 @@ export class LockinService {
       if (params.randomize && params.presetPath) {
         const settings = await this.getSettings();
         if (!settings.randomizerJarPath) {
-          throw new Error("Cannot randomize attempt: PokeRandoZX.jar path is not configured.");
+          throw new InvalidOperationError({
+            message: "Cannot randomize attempt: PokeRandoZX.jar path is not configured.",
+          });
         }
         let saveLog = true;
         try {
@@ -2020,28 +2063,32 @@ export class LockinService {
   }> {
     const trimmedName = input.name.trim();
     if (!trimmedName) {
-      throw new Error("Challenge name is required.");
+      throw new InvalidOperationError({ message: "Challenge name is required." });
     }
     if (
       input.presetPath !== null &&
       input.randomizerSettings !== undefined &&
       input.randomizerSettings !== null
     ) {
-      throw new Error(
-        "Provide either a .rnqs preset file or structured randomizer settings, not both.",
-      );
+      throw new InvalidOperationError({
+        message: "Provide either a .rnqs preset file or structured randomizer settings, not both.",
+      });
     }
     if (input.randomizeFirstAttempt && (input.randomizerSettings || input.presetPath !== null)) {
       const settings = await this.getSettings();
       if (!settings.randomizerJarPath) {
-        throw new Error("Cannot randomize attempt: PokeRandoZX.jar path is not configured.");
+        throw new InvalidOperationError({
+          message: "Cannot randomize attempt: PokeRandoZX.jar path is not configured.",
+        });
       }
     }
     const rom = await this.inspectRom(input.romPath);
     if (input.randomizerSettings) {
       const validationErrors = validateRandomizerSettings(input.randomizerSettings, rom.gameId);
       if (validationErrors.length > 0) {
-        throw new Error(validationErrors[0] ?? "Randomizer settings are invalid for this ROM.");
+        throw new InvalidOperationError({
+          message: validationErrors[0] ?? "Randomizer settings are invalid for this ROM.",
+        });
       }
     }
 
@@ -2060,7 +2107,9 @@ export class LockinService {
       if (decodedSettings) {
         const validationErrors = validateRandomizerSettings(decodedSettings, rom.gameId);
         if (validationErrors.length > 0) {
-          throw new Error(validationErrors[0] ?? "Randomizer preset is invalid for this ROM.");
+          throw new InvalidOperationError({
+            message: validationErrors[0] ?? "Randomizer preset is invalid for this ROM.",
+          });
         }
       }
       managedPresetBytes = rawBytes;
@@ -2137,14 +2186,18 @@ export class LockinService {
   ): Promise<AttemptRecord> {
     const challenge = await this.#runDb((db) => db.getChallengeById(challengeId));
     if (!challenge) {
-      throw new Error(`Challenge not found: ${challengeId}`);
+      throw new EntityNotFoundError({
+        entity: "challenge",
+        id: challengeId,
+        message: `Challenge not found: ${challengeId}`,
+      });
     }
 
     const currentBase = await this.inspectRom(challenge.baseRomPath);
     if (currentBase.sha256 !== challenge.baseRomSha256) {
-      throw new Error(
-        `Base ROM at "${challenge.baseRomPath}" changed since this challenge was created (SHA-256 mismatch).`,
-      );
+      throw new InvalidOperationError({
+        message: `Base ROM at "${challenge.baseRomPath}" changed since this challenge was created (SHA-256 mismatch).`,
+      });
     }
 
     const attemptId = randomUUID();
@@ -2190,13 +2243,15 @@ export class LockinService {
 
   async deleteChallenge(challengeId: string): Promise<void> {
     if (this.#activeChallengeId === challengeId) {
-      throw new Error("Close the running BizHawk session before deleting this challenge.");
+      throw new InvalidOperationError({
+        message: "Close the running BizHawk session before deleting this challenge.",
+      });
     }
     const linkedRoom = await this.#runDb((db) => db.getSyncRoomByChallengeId(challengeId));
     if (linkedRoom) {
-      throw new Error(
-        `Leave the linked Soul Link room (${linkedRoom.roomCode}) before deleting this challenge.`,
-      );
+      throw new InvalidOperationError({
+        message: `Leave the linked Soul Link room (${linkedRoom.roomCode}) before deleting this challenge.`,
+      });
     }
     await this.#runDb((db) => db.deleteChallenge(challengeId));
     await rm(join(this.#dataDir, "challenges", challengeId), {
@@ -2207,31 +2262,37 @@ export class LockinService {
 
   async launchAttempt(attemptId: string, headlessMute = false): Promise<LiveSessionStatus> {
     if (this.#isDisposed()) {
-      throw new Error("Lockin is shutting down.");
+      throw new ServiceDisposedError();
     }
     if (this.#sessionReserved || this.#activeSession) {
-      throw new Error("An emulator session is already running. Close it before launching another.");
+      throw new SessionAlreadyRunningError();
     }
     this.#sessionReserved = true;
     this.#launchingAttemptId = attemptId;
 
     let session: BizHawkSessionLike | null = null;
     try {
-      await this.#checkpointOpChain.catch(() => undefined);
+      await this.#sessionOps.drain();
       await this.#drainPendingCheckpointSaves();
       await this.#eventWriteChain.catch(() => undefined);
       if (this.#isDisposed()) {
-        throw new Error("Lockin is shutting down.");
+        throw new ServiceDisposedError();
       }
       const settings = await this.getSettings();
       this.#autoCheckpointPolicy = resolveAutoCheckpointPolicy(settings);
       if (!settings.bizhawkPath) {
-        throw new Error("BizHawk (EmuHawk.exe) path is not configured in Tool Setup.");
+        throw new InvalidOperationError({
+          message: "BizHawk (EmuHawk.exe) path is not configured in Tool Setup.",
+        });
       }
       const bizhawkExePath = settings.bizhawkPath;
       const initialAttempt = await this.#runDb((db) => db.getAttemptById(attemptId));
       if (!initialAttempt) {
-        throw new Error(`Attempt not found: ${attemptId}`);
+        throw new EntityNotFoundError({
+          entity: "attempt",
+          id: attemptId,
+          message: `Attempt not found: ${attemptId}`,
+        });
       }
 
       const [romHeader, savedSteadyRepel] = await Promise.all([
@@ -2239,6 +2300,7 @@ export class LockinService {
         this.#runDb((db) => db.getAttemptSteadyRepel(initialAttempt.id)),
       ]);
       const memoryProfile = detectMemoryProfile(romHeader);
+      const capabilities = getSessionCapabilities(memoryProfile);
 
       const traceRecorder = new DebugTraceRecorder(memoryProfile);
       traceRecorder.recordLifecycle("session_start", {
@@ -2291,37 +2353,38 @@ export class LockinService {
 
       const processRamSnapshot = (snapshot: BizHawkRamSnapshot): void => {
         if (!assembler || this.#activeSession !== session || this.#liveTimelineDesynced) return;
+        const prevState = this.#lastGameState;
+        const decoded = assembler.applyRamSnapshot(snapshot);
+        if (!decoded || decoded === prevState) return;
         if (snapshot.reason === "restore") {
           this.#starterCandyGrantedInSession.delete(attemptId);
           this.#starterCandyFailedAttempts.delete(attemptId);
           this.#pokemonEditor.onEpochRestored(snapshot.epoch);
         }
-        const decoded = assembler.applyRamSnapshot(snapshot);
-        if (decoded) {
-          this.#autoCheckpointTracker.observeLiveState(decoded, snapshot.reason === "restore");
-          const fp = liveGameStateFingerprint(decoded);
-          if (
-            snapshot.reason === "heartbeat" &&
-            this.#lastGameState !== null &&
-            fp === this.#lastGameStateFingerprint
-          ) {
-            this.#maybeAutoGrantStarterRareCandies(attemptId, decoded);
-            this.#maybeAutoApplyDefaultBattleStyle(attemptId, decoded);
-            return;
-          }
-          const activeDetector = this.#activeDetector;
-          if (activeDetector) {
-            this.#enqueueDetectedEvents(attemptId, activeDetector.observe(decoded), traceRecorder);
-          }
-          this.#publishGameState(decoded, fp);
+        this.#autoCheckpointTracker.observeLiveState(decoded, snapshot.reason === "restore");
+        const fp = liveGameStateFingerprint(decoded);
+        if (
+          snapshot.reason === "heartbeat" &&
+          this.#lastGameState !== null &&
+          fp === this.#lastGameStateFingerprint
+        ) {
           this.#maybeAutoGrantStarterRareCandies(attemptId, decoded);
           this.#maybeAutoApplyDefaultBattleStyle(attemptId, decoded);
+          return;
         }
+        const activeDetector = this.#activeDetector;
+        if (activeDetector) {
+          this.#enqueueDetectedEvents(attemptId, activeDetector.observe(decoded), traceRecorder);
+        }
+        this.#publishGameState(decoded, fp);
+        this.#maybeAutoGrantStarterRareCandies(attemptId, decoded);
+        this.#maybeAutoApplyDefaultBattleStyle(attemptId, decoded);
       };
 
       const processPcBoxesDelta = (delta: BizHawkPcBoxesDelta): void => {
         if (!assembler || this.#activeSession !== session || this.#liveTimelineDesynced) return;
         const result = assembler.applyPcBoxesDelta(delta);
+        if (result.ignored) return;
         if (result.needsResync) {
           schedulePcResync();
         } else {
@@ -2344,7 +2407,7 @@ export class LockinService {
 
       // Re-drain any checkpoint/save/event work before selecting the exact checkpoint record
       // used for BOTH BizHawk launch and tracker reconciliation.
-      await this.#checkpointOpChain.catch(() => undefined);
+      await this.#sessionOps.drain();
       await this.#drainPendingCheckpointSaves();
 
       const installPromise = this.#eventWriteChain
@@ -2352,7 +2415,11 @@ export class LockinService {
         .then(async () => {
           const attempt = await this.#runDb((db) => db.getAttemptById(attemptId));
           if (!attempt) {
-            throw new Error(`Attempt not found: ${attemptId}`);
+            throw new EntityNotFoundError({
+              entity: "attempt",
+              id: attemptId,
+              message: `Attempt not found: ${attemptId}`,
+            });
           }
           const validCheckpoint = await this.#resolveValidCheckpointForAttempt(attempt);
           if (validCheckpoint.checkpointPath === null) {
@@ -2388,7 +2455,7 @@ export class LockinService {
           }
 
           if (this.#isDisposed()) {
-            throw new Error("Lockin is shutting down.");
+            throw new ServiceDisposedError();
           }
           const createdSession = this.#createBizHawkSession({
             bizhawkExePath,
@@ -2399,6 +2466,7 @@ export class LockinService {
             romPath: attempt.romPath,
             restoreCheckpointPath: validCheckpoint.checkpointPath,
             memoryProfile,
+            capabilities,
             initialSteadyRepelMode: savedSteadyRepel,
             headlessMute,
             onStatusChange: (status) => {
@@ -2568,12 +2636,12 @@ export class LockinService {
       const activeSession = await installPromise;
       session = activeSession;
       if (this.#isDisposed()) {
-        throw new Error("Lockin is shutting down.");
+        throw new ServiceDisposedError();
       }
       await activeSession.start();
       if (this.#isDisposed()) {
         await activeSession.close(false).catch(() => undefined);
-        throw new Error("Lockin is shutting down.");
+        throw new ServiceDisposedError();
       }
       this.#debugTrace = traceRecorder;
       this.#startAutoCheckpointTimer();
@@ -2587,30 +2655,23 @@ export class LockinService {
   }
 
   #serializeCheckpointOp<T>(fn: () => Promise<T>): Promise<T> {
-    this.#checkpointOpActiveCount += 1;
-    const run = this.#checkpointOpChain
-      .catch(() => undefined)
-      .then(fn)
-      .finally(() => {
-        this.#checkpointOpActiveCount = Math.max(0, this.#checkpointOpActiveCount - 1);
-      });
-    this.#checkpointOpChain = run.then(
-      () => undefined,
-      () => undefined,
-    );
-    return run;
+    if (this.#isDisposed()) {
+      return Promise.reject(new ServiceDisposedError());
+    }
+    return this.#sessionOps.enqueue(fn);
   }
 
   saveCheckpoint(): Promise<string> {
     return this.#serializeCheckpointOp(async () => {
-      await this.#ramOpChain.catch(() => undefined);
       if (!this.#activeSession) {
-        throw new Error("No active emulator session.");
+        throw new SessionNotConnectedError("No active emulator session.");
       }
       if (this.#liveTimelineDesynced) {
-        throw new Error(
-          "Tracker is out of sync after a failed checkpoint restore. Retry restoring a checkpoint or close BizHawk without saving.",
-        );
+        throw new CheckpointError({
+          code: "restore_failed",
+          message:
+            "Tracker is out of sync after a failed checkpoint restore. Retry restoring a checkpoint or close BizHawk without saving.",
+        });
       }
       return this.#activeSession.saveCheckpoint({
         kind: "manual",
@@ -2681,9 +2742,11 @@ export class LockinService {
   ): Promise<AttemptCheckpointRecord> {
     return this.#serializeCheckpointOp(async () => {
       if (this.#launchingAttemptId === attemptId) {
-        throw new Error("Cannot restore a checkpoint while this attempt is launching.");
+        throw new CheckpointError({
+          code: "busy",
+          message: "Cannot restore a checkpoint while this attempt is launching.",
+        });
       }
-      await this.#ramOpChain.catch(() => undefined);
       await this.#drainPendingCheckpointSaves();
       await this.#eventWriteChain.catch(() => undefined);
 
@@ -2693,7 +2756,11 @@ export class LockinService {
         this.#runDb((db) => db.listAttemptEvents(attemptId)),
       ]);
       if (!cp || !attempt) {
-        throw new Error("Checkpoint not found.");
+        throw new EntityNotFoundError({
+          entity: "checkpoint",
+          id: checkpointId,
+          message: "Checkpoint not found.",
+        });
       }
       if (
         !options?.confirmWipeRollback &&
@@ -2704,20 +2771,25 @@ export class LockinService {
           cp.eventSeq,
         )
       ) {
-        throw new Error(
-          "Restoring this checkpoint rolls back past an enforced party wipe. Confirm rollback to continue.",
-        );
+        throw new CheckpointError({
+          code: "wipe_confirmation_required",
+          message:
+            "Restoring this checkpoint rolls back past an enforced party wipe. Confirm rollback to continue.",
+        });
       }
       const info = await stat(cp.filePath).catch(() => null);
       if (!info?.isFile() || info.size === 0) {
-        throw new Error("Checkpoint file is missing from disk.");
+        throw new CheckpointError({
+          code: "missing_file",
+          message: "Checkpoint file is missing from disk.",
+        });
       }
 
       let resolvedEventSeq = cp.eventSeq;
       const session = this.#activeSession;
       if (session && this.#activeAttemptId === attemptId) {
         if (session.status.state !== "connected") {
-          throw new Error(
+          throw new SessionNotConnectedError(
             "Reconnect or close the active BizHawk session before changing its checkpoint.",
           );
         }
@@ -2890,7 +2962,10 @@ export class LockinService {
   ): Promise<void> {
     return this.#serializeCheckpointOp(async () => {
       if (this.#launchingAttemptId === attemptId) {
-        throw new Error("Cannot delete a checkpoint while this attempt is launching.");
+        throw new CheckpointError({
+          code: "busy",
+          message: "Cannot delete a checkpoint while this attempt is launching.",
+        });
       }
       await this.#drainPendingCheckpointSaves();
       await this.#eventWriteChain.catch(() => undefined);
@@ -2918,9 +2993,11 @@ export class LockinService {
           nextLatest?.eventSeq ?? 0,
         )
       ) {
-        throw new Error(
-          "Deleting the active checkpoint rolls back past an enforced party wipe. Confirm rollback to continue.",
-        );
+        throw new CheckpointError({
+          code: "wipe_confirmation_required",
+          message:
+            "Deleting the active checkpoint rolls back past an enforced party wipe. Confirm rollback to continue.",
+        });
       }
 
       // Surface real filesystem errors (e.g. locked file) and keep the DB row tracked until removal succeeds.
@@ -3015,10 +3092,7 @@ export class LockinService {
       policy: this.#autoCheckpointPolicy,
       session: session.status,
       liveState: this.#lastGameState,
-      busy:
-        this.#checkpointOpActiveCount > 0 ||
-        this.#ramOpActiveCount > 0 ||
-        session.isCheckpointBusy(),
+      busy: this.#sessionOps.isBusy || session.isCheckpointBusy(),
     });
     if (!decision) return;
     void this.#serializeCheckpointOp(async () => {
@@ -3030,7 +3104,7 @@ export class LockinService {
         policy: this.#autoCheckpointPolicy,
         session: session.status,
         liveState: this.#lastGameState,
-        busy: this.#ramOpActiveCount > 0 || session.isCheckpointBusy(),
+        busy: session.isCheckpointBusy(),
       });
       if (!recheck) return;
       try {
@@ -3061,18 +3135,10 @@ export class LockinService {
   }
 
   #serializeRamOp<T>(fn: () => Promise<T>): Promise<T> {
-    this.#ramOpActiveCount += 1;
-    const run = this.#ramOpChain
-      .catch(() => undefined)
-      .then(fn)
-      .finally(() => {
-        this.#ramOpActiveCount = Math.max(0, this.#ramOpActiveCount - 1);
-      });
-    this.#ramOpChain = run.then(
-      () => undefined,
-      () => undefined,
-    );
-    return run;
+    if (this.#isDisposed()) {
+      return Promise.reject(new ServiceDisposedError());
+    }
+    return this.#sessionOps.enqueue(fn);
   }
 
   getLiveBag(): Promise<LiveBagState> {
@@ -3088,12 +3154,14 @@ export class LockinService {
           quickPresets: [],
         };
       }
-      const bagAdapter = getGameBagAdapter(session.status.memoryProfile);
+      const bagAdapter = session.status.capabilities.bagEditor
+        ? getGameBagAdapter(session.status.memoryProfile)
+        : null;
       if (!bagAdapter) {
         return {
           supported: false,
           canEdit: false,
-          disabledReason: `Bag editing currently supports ${SUPPORTED_LIVE_GAMES_LABEL}.`,
+          disabledReason: `Bag editing currently supports ${formatSupportedGamesForCapability("bagEditor")}.`,
           pockets: [],
           catalog: [],
           quickPresets: [],
@@ -3105,36 +3173,53 @@ export class LockinService {
   }
 
   applyBagEdits(input: ApplyBagEditsInput): Promise<LiveBagState> {
-    return this.#serializeRamOp(async () => {
-      const session = this.#activeSession;
-      if (!session || session.status.state !== "connected") {
-        throw new Error("BizHawk session is not connected.");
-      }
-      const bagAdapter = getGameBagAdapter(session.status.memoryProfile);
-      if (!bagAdapter) {
-        throw new Error(`Bag editing currently supports ${SUPPORTED_LIVE_GAMES_LABEL}.`);
-      }
-      const res = await applySafeRegionEdit({
-        client: session,
-        region: "bag",
-        computePatches: ({ bytes, auxKey }) =>
-          bagAdapter.computeBytePatches(bytes, input.edits, auxKey),
-      });
-      if (res.changed && this.#activeAttemptId) {
-        this.#starterCandyFailedAttempts.delete(this.#activeAttemptId);
-      }
-      return this.#buildLiveBagState(bagAdapter, res.after);
-    });
+    return this.#serializeRamOp(() =>
+      Effect.runPromise(
+        Effect.gen({ self: this }, function* () {
+          const session = this.#activeSession;
+          if (!session || session.status.state !== "connected") {
+            return yield* Effect.fail(new SessionNotConnectedError());
+          }
+          const bagAdapter = session.status.capabilities.bagEditor
+            ? getGameBagAdapter(session.status.memoryProfile)
+            : null;
+          if (!bagAdapter) {
+            return yield* Effect.fail(
+              new CapabilityUnsupportedError({
+                capability: "bagEditor",
+                message: `Bag editing currently supports ${formatSupportedGamesForCapability("bagEditor")}.`,
+              }),
+            );
+          }
+          const res = yield* applySafeRegionEditEffect({
+            client: session,
+            region: "bag",
+            computePatches: ({ bytes, auxKey }) =>
+              bagAdapter.computeBytePatches(bytes, input.edits, auxKey),
+          });
+          if (res.changed && this.#activeAttemptId) {
+            this.#starterCandyFailedAttempts.delete(this.#activeAttemptId);
+          }
+          return this.#buildLiveBagState(bagAdapter, res.after);
+        }),
+      ),
+    );
   }
 
   setSteadyRepel(enabled: boolean): Promise<SteadyRepelStatus> {
     return this.#serializeRamOp(async () => {
       const session = this.#activeSession;
       if (!session || session.status.state !== "connected") {
-        throw new Error("BizHawk session is not connected.");
+        throw new SessionNotConnectedError();
       }
-      if (!session.status.memoryProfile) {
-        throw new Error(`Steady Repel currently supports ${SUPPORTED_LIVE_GAMES_LABEL}.`);
+      if (
+        !session.status.capabilities.steadyRepel ||
+        !getGameRepelAdapter(session.status.memoryProfile)
+      ) {
+        throw new CapabilityUnsupportedError({
+          capability: "steadyRepel",
+          message: `Steady Repel currently supports ${formatSupportedGamesForCapability("steadyRepel")}.`,
+        });
       }
       return session.setSteadyRepel(enabled);
     });
@@ -3199,7 +3284,10 @@ export class LockinService {
       return;
     }
     const session = this.#activeSession;
-    const bagAdapter = session ? getGameBagAdapter(session.status.memoryProfile) : null;
+    const bagAdapter =
+      session && session.status.capabilities.bagEditor
+        ? getGameBagAdapter(session.status.memoryProfile)
+        : null;
     if (
       !session ||
       !bagAdapter ||
@@ -3212,65 +3300,73 @@ export class LockinService {
       return;
     }
     this.#starterCandyInFlight.add(attemptId);
-    void this.#serializeRamOp(async () => {
-      const stillAuthorized = () =>
-        this.#activeSession === session &&
-        this.#activeAttemptId === attemptId &&
-        session.status.state === "connected" &&
-        !session.status.restoreFailed &&
-        this.#resolveEffectiveRulesForActiveAttempt(attemptId).rules.starterRareCandies;
+    void this.#serializeRamOp(() =>
+      Effect.runPromise(
+        Effect.gen({ self: this }, function* () {
+          const stillAuthorized = () =>
+            this.#activeSession === session &&
+            this.#activeAttemptId === attemptId &&
+            session.status.state === "connected" &&
+            !session.status.restoreFailed &&
+            this.#resolveEffectiveRulesForActiveAttempt(attemptId).rules.starterRareCandies;
 
-      if (!stillAuthorized()) return;
-      const alreadyPersisted = await this.#runDb((db) =>
-        db.hasStarterRareCandiesGranted(attemptId),
-      );
-      if (alreadyPersisted) {
-        this.#starterCandyPersistedAttempts.add(attemptId);
-        return;
-      }
-      if (!stillAuthorized()) return;
-      class NonTransientBagPatchError extends Error {}
-      let res: Awaited<ReturnType<typeof applySafeRegionEdit>>;
-      try {
-        res = await applySafeRegionEdit({
-          client: session,
-          region: "bag",
-          throwIfUneditable: false,
-          computePatches: ({ bytes, auxKey }) => {
-            if (!stillAuthorized()) return [];
-            const existingQty = bagAdapter.readItemQuantity(
-              bytes,
-              bagAdapter.rareCandyItemId,
-              auxKey,
-            );
-            if (existingQty >= bagAdapter.starterRareCandyQty) return [];
-            try {
-              return bagAdapter.computeBytePatches(
+          if (!stillAuthorized()) return;
+          const alreadyPersisted = yield* Effect.tryPromise({
+            try: () => this.#runDb((db) => db.hasStarterRareCandiesGranted(attemptId)),
+            catch: (cause) =>
+              new InvalidOperationError({ message: formatUnknownError(cause), cause }),
+          });
+          if (alreadyPersisted) {
+            this.#starterCandyPersistedAttempts.add(attemptId);
+            return;
+          }
+          if (!stillAuthorized()) return;
+          const res = yield* applySafeRegionEditEffect({
+            client: session,
+            region: "bag",
+            throwIfUneditable: false,
+            computePatches: ({ bytes, auxKey }) => {
+              if (!stillAuthorized()) return [];
+              const existingQty = bagAdapter.readItemQuantity(
                 bytes,
-                [{ itemId: bagAdapter.rareCandyItemId, quantity: bagAdapter.starterRareCandyQty }],
+                bagAdapter.rareCandyItemId,
                 auxKey,
               );
-            } catch (err) {
-              // Non-transient pocket error (e.g. pocket full or malformed RAM): stop retrying until bag changes.
-              throw new NonTransientBagPatchError(err instanceof Error ? err.message : String(err));
+              if (existingQty >= bagAdapter.starterRareCandyQty) return [];
+              try {
+                return bagAdapter.computeBytePatches(
+                  bytes,
+                  [
+                    {
+                      itemId: bagAdapter.rareCandyItemId,
+                      quantity: bagAdapter.starterRareCandyQty,
+                    },
+                  ],
+                  auxKey,
+                );
+              } catch (err) {
+                // Non-transient pocket error (e.g. pocket full or malformed RAM): stop retrying until bag changes.
+                throw new NonTransientBagPatchError({ message: formatUnknownError(err) });
+              }
+            },
+          });
+          if (!res.before.canEdit || !res.before.bytes || !res.before.regionHash) {
+            // Player may be in a menu, shop, dialogue, or battle; retry next overworld frame.
+            return;
+          }
+          if (!stillAuthorized()) return;
+          // Mark granted in-session now; persist to SQLite once a checkpoint is saved so Close Without Saving doesn't burn it.
+          this.#starterCandyGrantedInSession.add(attemptId);
+        }).pipe(
+          Effect.catchTag("SafeRamError", (err) => {
+            if (err.cause instanceof NonTransientBagPatchError) {
+              this.#starterCandyFailedAttempts.add(attemptId);
             }
-          },
-        });
-      } catch (err) {
-        if (err instanceof NonTransientBagPatchError) {
-          this.#starterCandyFailedAttempts.add(attemptId);
-          return;
-        }
-        throw err;
-      }
-      if (!res.before.canEdit || !res.before.bytes || !res.before.regionHash) {
-        // Player may be in a menu, shop, dialogue, or battle; retry next overworld frame.
-        return;
-      }
-      if (!stillAuthorized()) return;
-      // Mark granted in-session now; persist to SQLite once a checkpoint is saved so Close Without Saving doesn't burn it.
-      this.#starterCandyGrantedInSession.add(attemptId);
-    })
+            return Effect.void;
+          }),
+        ),
+      ),
+    )
       .catch(() => undefined)
       .finally(() => {
         this.#starterCandyInFlight.delete(attemptId);
@@ -3279,7 +3375,11 @@ export class LockinService {
 
   #maybeAutoApplyDefaultBattleStyle(attemptId: string, state: LiveGameState): void {
     const session = this.#activeSession;
-    if (!session || this.#activeAttemptId !== attemptId) {
+    if (
+      !session ||
+      !session.status.capabilities.autoBattleStyle ||
+      this.#activeAttemptId !== attemptId
+    ) {
       return;
     }
     void this.#autoBattleStyle.maybeApply({
@@ -3308,21 +3408,24 @@ export class LockinService {
     const session = this.#activeSession;
     if (!session) return;
     if (saveBeforeClose && this.#liveTimelineDesynced) {
-      throw new Error(
-        "Tracker is out of sync after a failed checkpoint restore. Retry restoring a checkpoint or close BizHawk without saving.",
-      );
+      throw new CheckpointError({
+        code: "restore_failed",
+        message:
+          "Tracker is out of sync after a failed checkpoint restore. Retry restoring a checkpoint or close BizHawk without saving.",
+      });
     }
     const attemptId = this.#activeAttemptId;
     this.#stopAutoCheckpointTimer();
     const run = (async () => {
       try {
         if (saveBeforeClose) {
-          await this.#ramOpChain.catch(() => undefined);
-          await this.#checkpointOpChain.catch(() => undefined);
+          await this.#sessionOps.drain();
           if (this.#liveTimelineDesynced) {
-            throw new Error(
-              "Tracker is out of sync after a failed checkpoint restore. Retry restoring a checkpoint or close BizHawk without saving.",
-            );
+            throw new CheckpointError({
+              code: "restore_failed",
+              message:
+                "Tracker is out of sync after a failed checkpoint restore. Retry restoring a checkpoint or close BizHawk without saving.",
+            });
           }
         }
         if (this.#activeSession !== session) return;

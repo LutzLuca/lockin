@@ -1,5 +1,6 @@
 import {
   DEFAULT_SYNC_SERVER_URL,
+  EMPTY_SESSION_CAPABILITIES,
   type AttemptCheckpointRecord,
   type AttemptEventRecord,
   type LiveGameState,
@@ -26,6 +27,13 @@ function makeSession(overrides: Partial<LiveSessionStatus> = {}): LiveSessionSta
     attemptId: "att-1",
     backend: "bizhawk",
     memoryProfile: "bprd_rev0",
+    capabilities: {
+      ...EMPTY_SESSION_CAPABILITIES,
+      bagEditor: true,
+      pokemonEditor: true,
+      steadyRepel: true,
+      autoBattleStyle: true,
+    },
     frameCount: 5_000,
     emulatorGameName: "FireRed",
     connectedAtMs: 1_000_000,

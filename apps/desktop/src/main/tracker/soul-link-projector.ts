@@ -27,7 +27,7 @@ import {
   type SoulLinkWarning,
   type TrackedPokemonView,
 } from "@lockin/domain";
-import { resolvePrimaryType } from "../gen4/types.ts";
+import { resolvePrimaryType, type FormPersonalIndexResolver } from "../pokemon-types.ts";
 import { computeDupesStateFromTrackerView, projectAttemptState } from "./projector.ts";
 import {
   getEvolutionBranchInfo,
@@ -54,6 +54,7 @@ export interface ProjectSoulLinkHistoryInput {
 export interface ProjectSoulLinkLiveInput {
   readonly localLiveState?: LiveGameState | null;
   readonly localSpeciesPrimaryTypes?: readonly number[] | null;
+  readonly localResolveFormPersonalIndex?: FormPersonalIndexResolver | null;
   readonly localDebugIgnoredInstanceKeys?: ReadonlySet<string> | null;
   readonly localTelemetry?: MemberTelemetry | null;
   readonly localLobbyState?: MemberLobbyState | null;
@@ -1818,6 +1819,7 @@ export function projectSoulLinkWithLive(
               mon.speciesId,
               mon.form,
               live.localSpeciesPrimaryTypes,
+              live.localResolveFormPersonalIndex,
             );
             if (resolved.typeId === null || !resolved.typeName) {
               primaryTypeCoveragePartial = true;

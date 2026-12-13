@@ -11,22 +11,30 @@ import type {
   SpawnPokemonResult,
   UndoPokemonEditResult,
 } from "@lockin/domain";
+import { Effect } from "effect";
 import {
-  SUPPORTED_LIVE_GAMES_LABEL,
+  CapabilityUnsupportedError,
+  PokemonEditError,
+  SessionNotConnectedError,
+  formatUnknownError,
+} from "./errors.ts";
+import {
+  formatSupportedGamesForCapability,
   getGamePokemonAdapter,
   type GamePokemonAdapter,
   type GameRomProfile,
 } from "./game-profile.ts";
 import {
   SafeRamError,
-  applySafeRegionEdit,
+  applySafeRegionEditEffect,
   isSafeRamError,
   pcBoxRegionName,
-  undoSafeRegionEdit,
+  undoSafeRegionEditEffect,
   type SafeRamBytePatch,
   type SafeRamRegionClient,
   type SafeRamRegionName,
   type SafeRamRegionReadResult,
+  type SafeRegionEditResult,
 } from "./safe-ram.ts";
 import type { DetectedEvent } from "./tracker/detector.ts";
 
@@ -231,374 +239,501 @@ export class PokemonEditorController {
     };
   }
 
-  #requireConnectedContext(): {
-    readonly ctx: PokemonEditorSessionContext;
-    readonly adapter: GamePokemonAdapter;
-  } {
+  #requireConnectedContextEffect(actionLabel: "editing" | "spawning" = "editing"): Effect.Effect<
+    {
+      readonly ctx: PokemonEditorSessionContext;
+      readonly adapter: GamePokemonAdapter;
+    },
+    SessionNotConnectedError | CapabilityUnsupportedError
+  > {
     const ctx = this.#deps.getSessionContext();
     if (!ctx || !ctx.connected) {
-      throw new Error("BizHawk session is not connected.");
+      return Effect.fail(new SessionNotConnectedError());
     }
     const adapter = this.#resolveAdapter(ctx.memoryProfile);
     if (!adapter) {
-      throw new Error(`Pokemon editing currently supports ${SUPPORTED_LIVE_GAMES_LABEL}.`);
+      return Effect.fail(
+        new CapabilityUnsupportedError({
+          capability: "pokemonEditor",
+          message: `Pokemon ${actionLabel} currently supports ${formatSupportedGamesForCapability("pokemonEditor")}.`,
+        }),
+      );
     }
-    return { ctx, adapter };
+    return Effect.succeed({ ctx, adapter });
+  }
+
+  #readRegionEffect(
+    client: SafeRamRegionClient,
+    region: SafeRamRegionName,
+  ): Effect.Effect<SafeRamRegionReadResult, SafeRamError> {
+    return Effect.tryPromise({
+      try: () => client.readRegion(region),
+      catch: (err) =>
+        isSafeRamError(err)
+          ? err
+          : new SafeRamError("pre_write_rejected", formatUnknownError(err), { cause: err }),
+    });
   }
 
   getLivePokemonEditor(): Promise<LivePokemonEditorState> {
-    return this.#deps.enqueueRamOp(async () => {
-      const ctx = this.#deps.getSessionContext();
-      if (!ctx || !ctx.connected) {
-        return createUnsupportedEditorState(
-          "Connect to a live BizHawk session to spawn or edit Pokemon.",
-        );
-      }
-      const adapter = this.#resolveAdapter(ctx.memoryProfile);
-      if (!adapter) {
-        return createUnsupportedEditorState(
-          `Pokemon editing currently supports ${SUPPORTED_LIVE_GAMES_LABEL}.`,
-        );
-      }
-      const partyRead = await ctx.ramClient.readRegion("party");
-      return this.#buildLiveEditorState(adapter, partyRead, ctx);
-    });
+    return this.#deps.enqueueRamOp(() =>
+      Effect.runPromise(
+        Effect.gen({ self: this }, function* () {
+          const ctx = this.#deps.getSessionContext();
+          if (!ctx || !ctx.connected) {
+            return createUnsupportedEditorState(
+              "Connect to a live BizHawk session to spawn or edit Pokemon.",
+            );
+          }
+          const adapter = this.#resolveAdapter(ctx.memoryProfile);
+          if (!adapter) {
+            return createUnsupportedEditorState(
+              `Pokemon editing currently supports ${formatSupportedGamesForCapability("pokemonEditor")}.`,
+            );
+          }
+          const partyRead = yield* this.#readRegionEffect(ctx.ramClient, "party");
+          return this.#buildLiveEditorState(adapter, partyRead, ctx);
+        }),
+      ),
+    );
   }
 
   spawnPokemon(input: SpawnPokemonInput): Promise<SpawnPokemonResult> {
-    return this.#deps.enqueueRamOp(async () => {
-      const ctx = this.#deps.getSessionContext();
-      if (!ctx || !ctx.connected) {
-        throw new Error("BizHawk session is not connected.");
-      }
-      const adapter = this.#resolveAdapter(ctx.memoryProfile);
-      if (!adapter) {
-        throw new Error(`Pokemon spawning currently supports ${SUPPORTED_LIVE_GAMES_LABEL}.`);
-      }
-      if (
-        input.boxIndex !== undefined &&
-        input.boxIndex !== null &&
-        input.boxIndex >= adapter.boxCount
-      ) {
-        throw new Error(
-          `Box ${input.boxIndex + 1} does not exist in this game (max ${adapter.boxCount}).`,
-        );
-      }
-
-      const trainerRead = await ctx.ramClient.readRegion("trainer");
-      const fallbackTrainer = {
-        otName: adapter.defaultTrainerName,
-        otGender: 0 as const,
-        tid: ctx.liveState?.trainer?.tid ?? 0,
-        sid: ctx.liveState?.trainer?.sid ?? 0,
-      };
-      const trainer = trainerRead.bytes
-        ? adapter.decodeTrainerInfo(trainerRead.bytes)
-        : fallbackTrainer;
-
-      const { bytes: monBytes, decoded } = adapter.encodeBoxedSpawn({
-        input,
-        trainer,
-        profile: ctx.romProfile,
-      });
-
-      const ignoreInTracker = input.ignoreInTracker !== false;
-      const debugRecord: DebugPokemonRecord = {
-        instanceKey: decoded.instanceKey,
-        identityKey: decoded.identityKey,
-        speciesId: decoded.speciesId,
-        speciesName: decoded.speciesName,
-        displayName: decoded.displayName,
-        createdAtMs: this.#now(),
-      };
-
-      const candidateBoxes: number[] = [];
-      if (input.boxIndex !== undefined && input.boxIndex !== null) {
-        candidateBoxes.push(input.boxIndex);
-      } else {
-        const summaries = this.#buildBoxOccupancySummaries(adapter, ctx.liveState);
-        const startBox =
-          ctx.liveState?.currentBox !== null &&
-          ctx.liveState?.currentBox !== undefined &&
-          ctx.liveState.currentBox >= 0 &&
-          ctx.liveState.currentBox < adapter.boxCount
-            ? ctx.liveState.currentBox
-            : 0;
-        const likelyOpen: number[] = [];
-        const likelyFull: number[] = [];
-        for (let i = 0; i < adapter.boxCount; i++) {
-          const idx = (startBox + i) % adapter.boxCount;
-          if (summaries[idx]?.firstEmptySlot !== null) {
-            likelyOpen.push(idx);
-          } else {
-            likelyFull.push(idx);
+    return this.#deps.enqueueRamOp(() =>
+      Effect.runPromise(
+        Effect.gen({ self: this }, function* () {
+          const { ctx, adapter } = yield* this.#requireConnectedContextEffect("spawning");
+          if (input.speciesId > adapter.maxSpeciesId) {
+            return yield* Effect.fail(
+              new PokemonEditError({
+                code: "out_of_range",
+                message: `Species #${input.speciesId} is out of range for this game (max ${adapter.maxSpeciesId}).`,
+              }),
+            );
           }
-        }
-        candidateBoxes.push(...likelyOpen, ...likelyFull);
-      }
+          if (
+            input.boxIndex !== undefined &&
+            input.boxIndex !== null &&
+            input.boxIndex >= adapter.boxCount
+          ) {
+            return yield* Effect.fail(
+              new PokemonEditError({
+                code: "out_of_range",
+                message: `Box ${input.boxIndex + 1} does not exist in this game (max ${adapter.boxCount}).`,
+              }),
+            );
+          }
 
-      // Pre-register debug ignore before the RAM write so the immediate postWrite PC delta never emits tracker events.
-      const wasAlreadyIgnored = this.#activeDebugIgnoredKeys.has(debugRecord.instanceKey);
-      if (ignoreInTracker && !wasAlreadyIgnored) {
-        this.#provisionalDebugIgnored = [
-          debugRecord,
-          ...this.#provisionalDebugIgnored.filter((r) => r.instanceKey !== debugRecord.instanceKey),
-        ];
-        this.#rebuildDebugIgnoredKeys();
-        ctx.detector?.addDebugIgnoredPokemon(debugRecord);
-      }
+          const trainerRead = yield* this.#readRegionEffect(ctx.ramClient, "trainer");
+          const fallbackTrainer = {
+            otName: adapter.defaultTrainerName,
+            otGender: 0 as const,
+            tid: ctx.liveState?.trainer?.tid ?? 0,
+            sid: ctx.liveState?.trainer?.sid ?? 0,
+          };
+          const trainerBytes = trainerRead.bytes;
+          const trainer = trainerBytes
+            ? yield* Effect.try({
+                try: () => adapter.decodeTrainerInfo(trainerBytes),
+                catch: (cause) =>
+                  new PokemonEditError({
+                    code: "invalid_input",
+                    message: formatUnknownError(cause),
+                    cause,
+                  }),
+              })
+            : fallbackTrainer;
 
-      let writeConfirmed = false;
-      try {
-        const explicitTarget = input.boxIndex !== undefined && input.boxIndex !== null;
+          const { bytes: monBytes, decoded } = yield* Effect.try({
+            try: () =>
+              adapter.encodeBoxedSpawn({
+                input,
+                trainer,
+                profile: ctx.romProfile,
+              }),
+            catch: (cause) =>
+              new PokemonEditError({
+                code: "invalid_input",
+                message: formatUnknownError(cause),
+                cause,
+              }),
+          });
 
-        const attemptSpawnInBox = async (
-          candidatePos: number,
-        ): Promise<{
-          readonly boxIdx: number;
-          readonly slotIdx: number;
-          readonly applied: Awaited<ReturnType<typeof applySafeRegionEdit>>;
-        } | null> => {
-          const boxIdx = candidateBoxes[candidatePos];
-          if (boxIdx === undefined) return null;
-          const slotRef: { value: number | null } = { value: null };
-          const res = await applySafeRegionEdit({
-            client: ctx.ramClient,
-            region: pcBoxRegionName(boxIdx),
-            computePatches: ({ bytes }) => {
-              slotRef.value = adapter.findEmptyPcSlot(
-                bytes,
-                explicitTarget ? input.slotIndex : null,
+          const ignoreInTracker = input.ignoreInTracker !== false;
+          const debugRecord: DebugPokemonRecord = {
+            instanceKey: decoded.instanceKey,
+            identityKey: decoded.identityKey,
+            speciesId: decoded.speciesId,
+            speciesName: decoded.speciesName,
+            displayName: decoded.displayName,
+            createdAtMs: this.#now(),
+          };
+
+          const candidateBoxes: number[] = [];
+          if (input.boxIndex !== undefined && input.boxIndex !== null) {
+            candidateBoxes.push(input.boxIndex);
+          } else {
+            const summaries = this.#buildBoxOccupancySummaries(adapter, ctx.liveState);
+            const startBox =
+              ctx.liveState?.currentBox !== null &&
+              ctx.liveState?.currentBox !== undefined &&
+              ctx.liveState.currentBox >= 0 &&
+              ctx.liveState.currentBox < adapter.boxCount
+                ? ctx.liveState.currentBox
+                : 0;
+            const likelyOpen: number[] = [];
+            const likelyFull: number[] = [];
+            for (let i = 0; i < adapter.boxCount; i++) {
+              const idx = (startBox + i) % adapter.boxCount;
+              if (summaries[idx]?.firstEmptySlot !== null) {
+                likelyOpen.push(idx);
+              } else {
+                likelyFull.push(idx);
+              }
+            }
+            candidateBoxes.push(...likelyOpen, ...likelyFull);
+          }
+
+          // Pre-register debug ignore before the RAM write so the immediate postWrite PC delta never emits tracker events.
+          const wasAlreadyIgnored = this.#activeDebugIgnoredKeys.has(debugRecord.instanceKey);
+          if (ignoreInTracker && !wasAlreadyIgnored) {
+            this.#provisionalDebugIgnored = [
+              debugRecord,
+              ...this.#provisionalDebugIgnored.filter(
+                (r) => r.instanceKey !== debugRecord.instanceKey,
+              ),
+            ];
+            this.#rebuildDebugIgnoredKeys();
+            ctx.detector?.addDebugIgnoredPokemon(debugRecord);
+          }
+
+          let writeConfirmed = false;
+          const explicitTarget = input.boxIndex !== undefined && input.boxIndex !== null;
+
+          const spawnWriteEffect = Effect.gen({ self: this }, function* () {
+            let spawnOutcome: {
+              readonly boxIdx: number;
+              readonly slotIdx: number;
+              readonly applied: SafeRegionEditResult;
+            } | null = null;
+
+            for (const boxIdx of candidateBoxes) {
+              const slotRef: { value: number | null } = { value: null };
+              const res = yield* applySafeRegionEditEffect({
+                client: ctx.ramClient,
+                region: pcBoxRegionName(boxIdx),
+                computePatches: ({ bytes }) => {
+                  slotRef.value = adapter.findEmptyPcSlot(
+                    bytes,
+                    explicitTarget ? input.slotIndex : null,
+                  );
+                  if (slotRef.value === null) {
+                    if (explicitTarget) {
+                      throw new SafeRamError(
+                        "pre_write_rejected",
+                        input.slotIndex !== undefined && input.slotIndex !== null
+                          ? `PC Box ${boxIdx + 1} Slot ${input.slotIndex + 1} is already occupied.`
+                          : `PC Box ${boxIdx + 1} is full.`,
+                      );
+                    }
+                    return [];
+                  }
+                  return adapter.buildPcSpawnPatch(bytes, slotRef.value, monBytes);
+                },
+              });
+              if (res.changed && slotRef.value !== null) {
+                spawnOutcome = { boxIdx, slotIdx: slotRef.value, applied: res };
+                break;
+              }
+            }
+
+            const afterHash = spawnOutcome?.applied.after.regionHash ?? null;
+            if (!spawnOutcome || !afterHash) {
+              return yield* Effect.fail(
+                new SafeRamError(
+                  "pre_write_rejected",
+                  "All PC boxes are full. Free a PC box slot before spawning.",
+                ),
               );
-              if (slotRef.value === null) {
-                if (explicitTarget) {
-                  throw new SafeRamError(
-                    "pre_write_rejected",
-                    input.slotIndex !== undefined && input.slotIndex !== null
-                      ? `PC Box ${boxIdx + 1} Slot ${input.slotIndex + 1} is already occupied.`
-                      : `PC Box ${boxIdx + 1} is full.`,
+            }
+            writeConfirmed = true;
+            const { boxIdx: chosenBox, slotIdx: chosenSlot, applied } = spawnOutcome;
+
+            // Record Undo and active in-memory debug ignore immediately after confirmed RAM write so
+            // any downstream persistence error cannot strip Undo or tracker suppression.
+            const summary = `Spawned ${decoded.displayName} (Lv.${input.level}) into Box ${chosenBox + 1} Slot ${chosenSlot + 1}`;
+            this.#pushPokemonUndo({
+              id: this.#createId(),
+              region: pcBoxRegionName(chosenBox),
+              expectedEpoch: applied.after.epoch,
+              expectedHash: afterHash,
+              undoPatches: applied.undoPatches,
+              summary,
+              createdAtMs: this.#now(),
+              spawnedInstanceKey: decoded.instanceKey,
+              ...(ignoreInTracker ? { spawnedDebugRecord: debugRecord } : {}),
+            });
+
+            if (ignoreInTracker) {
+              this.#provisionalDebugIgnored = this.#provisionalDebugIgnored.filter(
+                (r) => r.instanceKey !== debugRecord.instanceKey,
+              );
+              this.#activeDebugPokemon = [
+                debugRecord,
+                ...this.#activeDebugPokemon.filter(
+                  (r) => r.instanceKey !== debugRecord.instanceKey,
+                ),
+              ];
+              this.#rebuildDebugIgnoredKeys();
+              yield* Effect.tryPromise({
+                try: () => this.#deps.upsertDebugPokemon(ctx.attemptId, debugRecord),
+                catch: (cause) =>
+                  new PokemonEditError({
+                    code: "persistence_failed",
+                    message: `Pokemon was spawned in RAM, but persisting debug tracking failed: ${formatUnknownError(cause)}`,
+                    cause,
+                  }),
+              });
+            }
+
+            const partyRead = yield* this.#readRegionEffect(ctx.ramClient, "party");
+            return {
+              state: this.#buildLiveEditorState(adapter, partyRead, ctx),
+              spawned: {
+                boxIndex: chosenBox,
+                slotIndex: chosenSlot,
+                displayName: decoded.displayName,
+                instanceKey: decoded.instanceKey,
+              },
+            };
+          }).pipe(
+            Effect.tapError((err) =>
+              Effect.sync(() => {
+                // Only roll back provisional ignore when the error guarantees no RAM write occurred.
+                const definitelyNotWritten =
+                  !writeConfirmed && isSafeRamError(err) && err.code !== "uncertain_write";
+                if (ignoreInTracker && !wasAlreadyIgnored && definitelyNotWritten) {
+                  this.#provisionalDebugIgnored = this.#provisionalDebugIgnored.filter(
+                    (r) => r.instanceKey !== debugRecord.instanceKey,
+                  );
+                  this.#rebuildDebugIgnoredKeys();
+                  ctx.detector?.removeDebugIgnoredPokemon(
+                    debugRecord.instanceKey,
+                    this.#remainingDebugIdentityKeys(),
                   );
                 }
-                return [];
-              }
-              return adapter.buildPcSpawnPatch(bytes, slotRef.value, monBytes);
-            },
-          });
-          if (res.changed && slotRef.value !== null) {
-            return { boxIdx, slotIdx: slotRef.value, applied: res };
-          }
-          return attemptSpawnInBox(candidatePos + 1);
-        };
-
-        const spawnOutcome = await attemptSpawnInBox(0);
-        const afterHash = spawnOutcome?.applied.after.regionHash ?? null;
-        if (!spawnOutcome || !afterHash) {
-          throw new SafeRamError(
-            "pre_write_rejected",
-            "All PC boxes are full. Free a PC box slot before spawning.",
+              }),
+            ),
           );
-        }
-        writeConfirmed = true;
-        const { boxIdx: chosenBox, slotIdx: chosenSlot, applied } = spawnOutcome;
 
-        // Record Undo and active in-memory debug ignore immediately after confirmed RAM write so
-        // any downstream persistence error cannot strip Undo or tracker suppression.
-        const summary = `Spawned ${decoded.displayName} (Lv.${input.level}) into Box ${chosenBox + 1} Slot ${chosenSlot + 1}`;
-        this.#pushPokemonUndo({
-          id: this.#createId(),
-          region: pcBoxRegionName(chosenBox),
-          expectedEpoch: applied.after.epoch,
-          expectedHash: afterHash,
-          undoPatches: applied.undoPatches,
-          summary,
-          createdAtMs: this.#now(),
-          spawnedInstanceKey: decoded.instanceKey,
-          ...(ignoreInTracker ? { spawnedDebugRecord: debugRecord } : {}),
-        });
-
-        if (ignoreInTracker) {
-          this.#provisionalDebugIgnored = this.#provisionalDebugIgnored.filter(
-            (r) => r.instanceKey !== debugRecord.instanceKey,
-          );
-          this.#activeDebugPokemon = [
-            debugRecord,
-            ...this.#activeDebugPokemon.filter((r) => r.instanceKey !== debugRecord.instanceKey),
-          ];
-          this.#rebuildDebugIgnoredKeys();
-          await this.#deps.upsertDebugPokemon(ctx.attemptId, debugRecord);
-        }
-
-        const partyRead = await ctx.ramClient.readRegion("party");
-        return {
-          state: this.#buildLiveEditorState(adapter, partyRead, ctx),
-          spawned: {
-            boxIndex: chosenBox,
-            slotIndex: chosenSlot,
-            displayName: decoded.displayName,
-            instanceKey: decoded.instanceKey,
-          },
-        };
-      } catch (err) {
-        // Only roll back provisional ignore when the error guarantees no RAM write occurred.
-        const definitelyNotWritten =
-          !writeConfirmed && isSafeRamError(err) && err.code !== "uncertain_write";
-        if (ignoreInTracker && !wasAlreadyIgnored && definitelyNotWritten) {
-          this.#provisionalDebugIgnored = this.#provisionalDebugIgnored.filter(
-            (r) => r.instanceKey !== debugRecord.instanceKey,
-          );
-          this.#rebuildDebugIgnoredKeys();
-          ctx.detector?.removeDebugIgnoredPokemon(
-            debugRecord.instanceKey,
-            this.#remainingDebugIdentityKeys(),
-          );
-        }
-        throw err;
-      }
-    });
+          return yield* spawnWriteEffect;
+        }),
+      ),
+    );
   }
 
   editPartyPokemon(input: EditPartyPokemonInput): Promise<LivePokemonEditorState> {
-    return this.#deps.enqueueRamOp(async () => {
-      const { ctx, adapter } = this.#requireConnectedContext();
-      let summary = `Edited Party Slot ${input.slot + 1}`;
-      const res = await applySafeRegionEdit({
-        client: ctx.ramClient,
-        region: "party",
-        computePatches: ({ bytes, auxKey }) => {
-          const patched = adapter.patchPartySlot({
-            partyBytes: bytes,
-            auxCount: auxKey,
-            edit: input,
-            profile: ctx.romProfile,
+    return this.#deps.enqueueRamOp(() =>
+      Effect.runPromise(
+        Effect.gen({ self: this }, function* () {
+          const { ctx, adapter } = yield* this.#requireConnectedContextEffect();
+          let summary = `Edited Party Slot ${input.slot + 1}`;
+          const res = yield* applySafeRegionEditEffect({
+            client: ctx.ramClient,
+            region: "party",
+            computePatches: ({ bytes, auxKey }) => {
+              const patched = adapter.patchPartySlot({
+                partyBytes: bytes,
+                auxCount: auxKey,
+                edit: input,
+                profile: ctx.romProfile,
+              });
+              summary = patched.summary;
+              return patched.patches;
+            },
           });
-          summary = patched.summary;
-          return patched.patches;
-        },
-      });
 
-      if (res.changed && res.after.regionHash) {
-        this.#pushPokemonUndo({
-          id: this.#createId(),
-          region: "party",
-          expectedEpoch: res.after.epoch,
-          expectedHash: res.after.regionHash,
-          undoPatches: res.undoPatches,
-          summary,
-          createdAtMs: this.#now(),
-        });
-      }
+          if (res.changed && res.after.regionHash) {
+            this.#pushPokemonUndo({
+              id: this.#createId(),
+              region: "party",
+              expectedEpoch: res.after.epoch,
+              expectedHash: res.after.regionHash,
+              undoPatches: res.undoPatches,
+              summary,
+              createdAtMs: this.#now(),
+            });
+          }
 
-      return this.#buildLiveEditorState(adapter, res.after, ctx);
-    });
+          return this.#buildLiveEditorState(adapter, res.after, ctx);
+        }),
+      ),
+    );
   }
 
   undoLastPokemonEdit(): Promise<UndoPokemonEditResult> {
-    return this.#deps.enqueueRamOp(async () => {
-      const { ctx, adapter } = this.#requireConnectedContext();
-      const top = this.#pokemonUndoStack.at(-1);
-      if (!top) {
-        throw new Error("No recent Pokemon edit is available to undo.");
-      }
+    return this.#deps.enqueueRamOp(() =>
+      Effect.runPromise(
+        Effect.gen({ self: this }, function* () {
+          const { ctx, adapter } = yield* this.#requireConnectedContextEffect();
+          const top = this.#pokemonUndoStack.at(-1);
+          if (!top) {
+            return yield* Effect.fail(
+              new PokemonEditError({
+                code: "nothing_to_undo",
+                message: "No recent Pokemon edit is available to undo.",
+              }),
+            );
+          }
 
-      if (top.region === "party") {
-        // Clear cached party HP baseline before restoring pre-edit bytes so Undo Heal cannot fabricate a faint/wipe.
-        ctx.detector?.clearPartyHpBaseline();
-      }
+          if (top.region === "party") {
+            // Clear cached party HP baseline before restoring pre-edit bytes so Undo Heal cannot fabricate a faint/wipe.
+            ctx.detector?.clearPartyHpBaseline();
+          }
 
-      let afterRead: SafeRamRegionReadResult;
-      try {
-        afterRead = await undoSafeRegionEdit({
-          client: ctx.ramClient,
-          region: top.region,
-          expectedEpoch: top.expectedEpoch,
-          expectedHash: top.expectedHash,
-          undoPatches: top.undoPatches,
-        });
-      } catch (err) {
-        if (isSafeRamError(err) && err.code === "cas_conflict") {
-          // Drop stale CAS entry so the user is not blocked behind an edit whose memory moved on.
-          this.#pokemonUndoStack.pop();
-          throw new SafeRamError(
-            "cas_conflict",
-            `Undo blocked to protect your current game state (${err.message}).`,
-            { cause: err },
+          const afterRead = yield* undoSafeRegionEditEffect({
+            client: ctx.ramClient,
+            region: top.region,
+            expectedEpoch: top.expectedEpoch,
+            expectedHash: top.expectedHash,
+            undoPatches: top.undoPatches,
+          }).pipe(
+            Effect.catchTag("SafeRamError", (err) => {
+              if (err.code === "cas_conflict") {
+                // Drop stale CAS entry so the user is not blocked behind an edit whose memory moved on.
+                this.#pokemonUndoStack.pop();
+                return Effect.fail(
+                  new SafeRamError(
+                    "cas_conflict",
+                    `Undo blocked to protect your current game state (${err.message}).`,
+                    { cause: err },
+                  ),
+                );
+              }
+              return Effect.fail(err);
+            }),
           );
-        }
-        throw err;
-      }
 
-      this.#pokemonUndoStack.pop();
-      if (top.spawnedDebugRecord) {
-        const key = top.spawnedDebugRecord.instanceKey;
-        await this.#deps.deleteDebugPokemon(ctx.attemptId, key);
-        this.#activeDebugPokemon = this.#activeDebugPokemon.filter((r) => r.instanceKey !== key);
-        this.#provisionalDebugIgnored = this.#provisionalDebugIgnored.filter(
-          (r) => r.instanceKey !== key,
-        );
-        this.#rebuildDebugIgnoredKeys();
-        ctx.detector?.removeDebugIgnoredPokemon(key, this.#remainingDebugIdentityKeys());
-      }
+          this.#pokemonUndoStack.pop();
+          if (top.spawnedDebugRecord) {
+            const key = top.spawnedDebugRecord.instanceKey;
+            yield* Effect.tryPromise({
+              try: () => this.#deps.deleteDebugPokemon(ctx.attemptId, key),
+              catch: (cause) =>
+                new PokemonEditError({
+                  code: "invalid_input",
+                  message: formatUnknownError(cause),
+                  cause,
+                }),
+            });
+            this.#activeDebugPokemon = this.#activeDebugPokemon.filter(
+              (r) => r.instanceKey !== key,
+            );
+            this.#provisionalDebugIgnored = this.#provisionalDebugIgnored.filter(
+              (r) => r.instanceKey !== key,
+            );
+            this.#rebuildDebugIgnoredKeys();
+            ctx.detector?.removeDebugIgnoredPokemon(key, this.#remainingDebugIdentityKeys());
+          }
 
-      if (top.spawnedInstanceKey) {
-        await this.#deps.ignoreTrackedSpawnIfRecorded(ctx.attemptId, top.spawnedInstanceKey);
-      }
+          if (top.spawnedInstanceKey) {
+            const spawnedKey = top.spawnedInstanceKey;
+            yield* Effect.tryPromise({
+              try: () => this.#deps.ignoreTrackedSpawnIfRecorded(ctx.attemptId, spawnedKey),
+              catch: (cause) =>
+                new PokemonEditError({
+                  code: "invalid_input",
+                  message: formatUnknownError(cause),
+                  cause,
+                }),
+            });
+          }
 
-      const partyRead =
-        top.region === "party" ? afterRead : await ctx.ramClient.readRegion("party");
-      return {
-        state: this.#buildLiveEditorState(adapter, partyRead, ctx),
-        undoneSummary: top.summary,
-      };
-    });
+          const partyRead =
+            top.region === "party"
+              ? afterRead
+              : yield* this.#readRegionEffect(ctx.ramClient, "party");
+          return {
+            state: this.#buildLiveEditorState(adapter, partyRead, ctx),
+            undoneSummary: top.summary,
+          };
+        }),
+      ),
+    );
   }
 
   setDebugPokemonIgnored(input: SetDebugPokemonIgnoredInput): Promise<LivePokemonEditorState> {
-    return this.#deps.enqueueRamOp(async () => {
-      const { ctx, adapter } = this.#requireConnectedContext();
-      if (!input.ignored) {
-        await this.#deps.deleteDebugPokemon(ctx.attemptId, input.instanceKey);
-        this.#activeDebugPokemon = this.#activeDebugPokemon.filter(
-          (r) => r.instanceKey !== input.instanceKey,
-        );
-        this.#provisionalDebugIgnored = this.#provisionalDebugIgnored.filter(
-          (r) => r.instanceKey !== input.instanceKey,
-        );
-        this.#rebuildDebugIgnoredKeys();
-        ctx.detector?.removeDebugIgnoredPokemon(
-          input.instanceKey,
-          this.#remainingDebugIdentityKeys(),
-        );
+    return this.#deps.enqueueRamOp(() =>
+      Effect.runPromise(
+        Effect.gen({ self: this }, function* () {
+          const { ctx, adapter } = yield* this.#requireConnectedContextEffect();
+          if (!input.ignored) {
+            yield* Effect.tryPromise({
+              try: () => this.#deps.deleteDebugPokemon(ctx.attemptId, input.instanceKey),
+              catch: (cause) =>
+                new PokemonEditError({
+                  code: "invalid_input",
+                  message: formatUnknownError(cause),
+                  cause,
+                }),
+            });
+            this.#activeDebugPokemon = this.#activeDebugPokemon.filter(
+              (r) => r.instanceKey !== input.instanceKey,
+            );
+            this.#provisionalDebugIgnored = this.#provisionalDebugIgnored.filter(
+              (r) => r.instanceKey !== input.instanceKey,
+            );
+            this.#rebuildDebugIgnoredKeys();
+            ctx.detector?.removeDebugIgnoredPokemon(
+              input.instanceKey,
+              this.#remainingDebugIdentityKeys(),
+            );
 
-        if (ctx.detector && ctx.liveState) {
-          this.#deps.onDetectedEvents(ctx.attemptId, ctx.detector.observe(ctx.liveState));
-        }
-      } else {
-        const liveMon =
-          ctx.liveState?.party.find((m) => m.instanceKey === input.instanceKey) ??
-          ctx.liveState?.boxedPokemon.find((m) => m.instanceKey === input.instanceKey);
-        if (!liveMon) {
-          throw new Error("Pokemon not found in live party or PC boxes.");
-        }
-        const rec: DebugPokemonRecord = {
-          instanceKey: liveMon.instanceKey,
-          identityKey: liveMon.identityKey,
-          speciesId: liveMon.speciesId,
-          speciesName: liveMon.speciesName,
-          displayName: liveMon.displayName,
-          createdAtMs: this.#now(),
-        };
-        await this.#deps.upsertDebugPokemon(ctx.attemptId, rec);
-        this.#activeDebugPokemon = [
-          rec,
-          ...this.#activeDebugPokemon.filter((r) => r.instanceKey !== rec.instanceKey),
-        ];
-        this.#rebuildDebugIgnoredKeys();
-        ctx.detector?.addDebugIgnoredPokemon(rec);
-      }
+            if (ctx.detector && ctx.liveState) {
+              this.#deps.onDetectedEvents(ctx.attemptId, ctx.detector.observe(ctx.liveState));
+            }
+          } else {
+            const liveMon =
+              ctx.liveState?.party.find((m) => m.instanceKey === input.instanceKey) ??
+              ctx.liveState?.boxedPokemon.find((m) => m.instanceKey === input.instanceKey);
+            if (!liveMon) {
+              return yield* Effect.fail(
+                new PokemonEditError({
+                  code: "invalid_input",
+                  message: "Pokemon not found in live party or PC boxes.",
+                }),
+              );
+            }
+            const rec: DebugPokemonRecord = {
+              instanceKey: liveMon.instanceKey,
+              identityKey: liveMon.identityKey,
+              speciesId: liveMon.speciesId,
+              speciesName: liveMon.speciesName,
+              displayName: liveMon.displayName,
+              createdAtMs: this.#now(),
+            };
+            yield* Effect.tryPromise({
+              try: () => this.#deps.upsertDebugPokemon(ctx.attemptId, rec),
+              catch: (cause) =>
+                new PokemonEditError({
+                  code: "invalid_input",
+                  message: formatUnknownError(cause),
+                  cause,
+                }),
+            });
+            this.#activeDebugPokemon = [
+              rec,
+              ...this.#activeDebugPokemon.filter((r) => r.instanceKey !== rec.instanceKey),
+            ];
+            this.#rebuildDebugIgnoredKeys();
+            ctx.detector?.addDebugIgnoredPokemon(rec);
+          }
 
-      this.#deps.onDebugIgnoreChanged();
-      const partyRead = await ctx.ramClient.readRegion("party");
-      return this.#buildLiveEditorState(adapter, partyRead, ctx);
-    });
+          this.#deps.onDebugIgnoreChanged();
+          const partyRead = yield* this.#readRegionEffect(ctx.ramClient, "party");
+          return this.#buildLiveEditorState(adapter, partyRead, ctx);
+        }),
+      ),
+    );
   }
 }

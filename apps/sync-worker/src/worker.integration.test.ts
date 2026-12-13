@@ -24,7 +24,7 @@ async function allocateFreePort(): Promise<number> {
     server.on("error", reject);
     server.listen(0, "127.0.0.1", () => {
       const addr = server.address();
-      if (!addr || typeof addr === "string") {
+      if (addr === null || typeof addr === "string") {
         server.close();
         reject(new Error("Failed to allocate port"));
         return;

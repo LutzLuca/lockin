@@ -50,10 +50,7 @@ export interface LockinLintPlugin {
 
 export function isAstNode(value: unknown): value is AstNode {
   return (
-    typeof value === "object" &&
-    value !== null &&
-    "type" in value &&
-    typeof (value as { readonly type?: unknown }).type === "string"
+    typeof value === "object" && value !== null && "type" in value && typeof value.type === "string"
   );
 }
 

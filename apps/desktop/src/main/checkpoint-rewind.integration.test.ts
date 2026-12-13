@@ -5,6 +5,7 @@ import { SqliteClient } from "@effect/sql-sqlite-node";
 import {
   DEFAULT_RUN_RULES,
   DEFAULT_SYNC_SERVER_URL,
+  EMPTY_SESSION_CAPABILITIES,
   type CheckpointKind,
   type LiveSessionStatus,
   type SteadyRepelStatus,
@@ -158,6 +159,7 @@ class FakeBizHawkSession implements BizHawkSessionLike {
       attemptId: options.attemptId,
       backend: "bizhawk",
       memoryProfile: options.memoryProfile ?? null,
+      capabilities: options.capabilities ?? EMPTY_SESSION_CAPABILITIES,
       lastCheckpointPath: options.restoreCheckpointPath,
     };
   }

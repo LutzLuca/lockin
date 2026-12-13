@@ -47,6 +47,7 @@ import {
 import { Context, Effect, Layer, Option, Schema } from "effect";
 import { SqlClient, SqlSchema } from "effect/sql";
 import { DEFAULT_AUTO_CHECKPOINT_POLICY } from "./checkpoints.ts";
+import { EntityNotFoundError } from "./errors.ts";
 
 const SettingRowSchema = Schema.Struct({
   key: Schema.String,
@@ -1641,8 +1642,9 @@ const makeLockinDb = Effect.gen(function* () {
       const current = resolveAttemptTimeline(existingEvents);
       const target = resolveAttemptTimelineAtSeq(existingEvents, input.targetEventSeq);
       if (current.activeTipSeq === target.activeTipSeq) {
+        const rewoundEvent: AttemptEventRecord | null = null;
         return {
-          rewoundEvent: null as AttemptEventRecord | null,
+          rewoundEvent,
           effectiveEvents: current.effectiveEvents,
           allEvents: existingEvents,
           targetSeq: target.activeTipSeq,
@@ -1730,7 +1732,13 @@ const makeLockinDb = Effect.gen(function* () {
           });
           const freshCp = Option.getOrNull(freshCpOpt);
           if (!freshCp) {
-            return yield* Effect.fail(new Error("Checkpoint not found."));
+            return yield* Effect.fail(
+              new EntityNotFoundError({
+                entity: "checkpoint",
+                id: input.resolveTargetFromCheckpointId,
+                message: "Checkpoint not found.",
+              }),
+            );
           }
           targetEventSeq = freshCp.eventSeq;
           checkpointId = freshCp.id;

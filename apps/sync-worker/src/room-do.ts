@@ -16,7 +16,7 @@ import {
   type SyncErrorCode,
   type SyncServerMessage,
 } from "@lockin/domain";
-import { Schema } from "effect";
+import { Result, Schema } from "effect";
 import { hashMemberToken, verifyPresetPayloadChecksum } from "./room-code.ts";
 import { RoomEngine, type SqlBinding, type SqlStorageLike } from "./room-storage.ts";
 
@@ -41,7 +41,8 @@ const SocketAttachmentSchema = Schema.Struct({
 
 const decodeCreateRoomRequest = Schema.decodeUnknownSync(CreateRoomRequestSchema);
 const decodeJoinRoomRequest = Schema.decodeUnknownSync(JoinRoomRequestSchema);
-const decodeClientMessage = Schema.decodeUnknownSync(SyncClientMessageSchema);
+const decodeUnknownJson = Schema.decodeUnknownResult(Schema.fromJsonString(Schema.Unknown));
+const decodeClientMessage = Schema.decodeUnknownResult(SyncClientMessageSchema);
 const decodeAttachment = Schema.decodeUnknownSync(SocketAttachmentSchema);
 
 const textEncoder = new TextEncoder();
@@ -382,10 +383,8 @@ export class SoulLinkRoom extends DurableObject<unknown> {
     }
 
     const text = typeof rawMessage === "string" ? rawMessage : new TextDecoder().decode(rawMessage);
-    let parsedJson: unknown;
-    try {
-      parsedJson = JSON.parse(text);
-    } catch {
+    const parsedJson = decodeUnknownJson(text);
+    if (Result.isFailure(parsedJson)) {
       this.#send(ws, {
         type: "error",
         code: "invalid_message",
@@ -394,10 +393,8 @@ export class SoulLinkRoom extends DurableObject<unknown> {
       return;
     }
 
-    let message: SyncClientMessage;
-    try {
-      message = decodeClientMessage(parsedJson);
-    } catch {
+    const decodedMessage = decodeClientMessage(parsedJson.success);
+    if (Result.isFailure(decodedMessage)) {
       this.#send(ws, {
         type: "error",
         code: "invalid_message",
@@ -405,6 +402,7 @@ export class SoulLinkRoom extends DurableObject<unknown> {
       });
       return;
     }
+    const message: SyncClientMessage = decodedMessage.success;
 
     const att = readSocketAttachment(ws);
     const nowMs = Date.now();

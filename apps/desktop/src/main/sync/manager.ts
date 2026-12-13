@@ -38,12 +38,9 @@ import {
 } from "@lockin/domain";
 import type { Effect } from "effect";
 import type { LockinDbService, SyncRoomRecord } from "../db.ts";
-import {
-  getAreaKeyNamespace,
-  isTrackableLocationId,
-  type GameRomProfile,
-} from "../game-profile.ts";
-import { resolvePrimaryType } from "../gen4/types.ts";
+import type { GameRomProfile } from "../game-contracts.ts";
+import { resolvePrimaryType } from "../pokemon-types.ts";
+import { getAreaKeyNamespace, isTrackableLocationId } from "../profile-policy.ts";
 import { formatRomEntryLabel, matchRomInLibrary } from "../rom-library.ts";
 import { computeSoulLinkRoomStats, computeSoulLinkRunSummary } from "../tracker/history-stats.ts";
 import {
@@ -308,6 +305,7 @@ function buildTelemetryFromLive(
           mon.speciesId,
           mon.form,
           ctx.romProfile?.speciesPrimaryTypes,
+          ctx.romProfile?.resolveFormPersonalIndex,
         );
         return {
           slot: mon.slot,
@@ -1488,6 +1486,9 @@ export class SoulLinkManager {
         localLiveState: isLiveBound ? liveCtx.liveState : null,
         localSpeciesPrimaryTypes: isLiveBound
           ? (liveCtx.romProfile?.speciesPrimaryTypes ?? null)
+          : null,
+        localResolveFormPersonalIndex: isLiveBound
+          ? (liveCtx.romProfile?.resolveFormPersonalIndex ?? null)
           : null,
         localDebugIgnoredInstanceKeys: isLiveBound
           ? (liveCtx.debugIgnoredInstanceKeys ?? null)

@@ -1,4 +1,4 @@
-import type { GameBattleStyle, OptionsPatchResult } from "../game-profile.ts";
+import type { GameBattleStyle, OptionsPatchResult } from "../game-contracts.ts";
 
 // pret/pokeplatinum include/game_options.h struct Options (PlayerSave +0x00, SAVE_TABLE_ENTRY_PLAYER):
 // bits 0..3: textSpeed, bits 4..5: soundMode,

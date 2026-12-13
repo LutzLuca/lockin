@@ -1,0 +1,106 @@
+import type { AreaChoice, MemoryProfileId } from "@lockin/domain";
+
+export interface ProfilePolicy {
+  readonly areaKeyNamespace: string | null;
+  readonly isTrackableLocationId: (locationId: number) => boolean;
+  readonly isHealingBerryItem: (itemId: number) => boolean;
+  readonly isE4GauntletActive: (bossProgressMask: number) => boolean;
+}
+
+const isDefaultTrackableLocationId = (locationId: number): boolean =>
+  locationId > 0 && locationId < 2000;
+
+export const PROFILE_POLICIES: Readonly<Record<MemoryProfileId, ProfilePolicy>> = {
+  cpud_rev0: {
+    areaKeyNamespace: null,
+    isTrackableLocationId: isDefaultTrackableLocationId,
+    isHealingBerryItem: (itemId) => itemId >= 149 && itemId <= 163,
+    // Aaron (bit 14) defeated and Champion Cynthia/Game Clear (bit 18) not yet set.
+    isE4GauntletActive: (mask) => ((mask >>> 14) & 1) === 1 && ((mask >>> 18) & 1) === 0,
+  },
+  bprd_rev0: {
+    areaKeyNamespace: "frlg",
+    isTrackableLocationId: (locationId) => locationId >= 0x58 && locationId <= 0xc4,
+    isHealingBerryItem: (itemId) => itemId >= 133 && itemId <= 147,
+    // Lorelei (bit 7) defeated and Champion/Game Clear (bit 11) not yet set.
+    isE4GauntletActive: (mask) => ((mask >>> 7) & 1) === 1 && ((mask >>> 11) & 1) === 0,
+  },
+};
+
+const POLICY_BY_LOC_PREFIX = new Map<string, ProfilePolicy>(
+  Object.values(PROFILE_POLICIES).map((policy) => [
+    policy.areaKeyNamespace ? `${policy.areaKeyNamespace}:loc:` : "loc:",
+    policy,
+  ]),
+);
+
+export function getAreaKeyNamespace(profileId?: MemoryProfileId | null): string | null {
+  return profileId ? PROFILE_POLICIES[profileId].areaKeyNamespace : null;
+}
+
+export function getAreaKeyPrefix(profileId?: MemoryProfileId | null): string {
+  const ns = getAreaKeyNamespace(profileId);
+  return ns ? `${ns}:loc:` : "loc:";
+}
+
+export function isE4GauntletActive(
+  profileId?: MemoryProfileId | null,
+  bossProgressMask?: number | null,
+): boolean {
+  if (!profileId || typeof bossProgressMask !== "number" || bossProgressMask <= 0) {
+    return false;
+  }
+  return PROFILE_POLICIES[profileId].isE4GauntletActive(bossProgressMask);
+}
+
+export function isTrackableLocationId(
+  locationId: number,
+  profileId?: MemoryProfileId | null,
+): boolean {
+  return profileId
+    ? PROFILE_POLICIES[profileId].isTrackableLocationId(locationId)
+    : isDefaultTrackableLocationId(locationId);
+}
+
+export function isTrackableLocationIdForPrefix(
+  locationId: number,
+  locPrefix: string,
+  fallback: (locId: number) => boolean,
+): boolean {
+  const policy = POLICY_BY_LOC_PREFIX.get(locPrefix);
+  if (policy) {
+    return policy.isTrackableLocationId(locationId);
+  }
+  return fallback(locationId);
+}
+
+export function isHealingBerryItem(itemId: number, profileId?: MemoryProfileId | null): boolean {
+  return profileId ? PROFILE_POLICIES[profileId].isHealingBerryItem(itemId) : false;
+}
+
+export function resolveProfileAreaName(
+  profile: { readonly profileId: MemoryProfileId; readonly locations: readonly string[] } | null,
+  areaKey: string,
+): string | null {
+  if (!profile) return null;
+  const expectedPrefix = getAreaKeyPrefix(profile.profileId);
+  if (!areaKey.startsWith(expectedPrefix)) return null;
+  const locId = Number.parseInt(areaKey.slice(expectedPrefix.length), 10);
+  if (!Number.isInteger(locId) || locId < 0) return null;
+  const label = profile.locations[locId];
+  return label && label.length > 0 ? label : null;
+}
+
+export function buildProfileKnownAreas(
+  profile: { readonly profileId: MemoryProfileId; readonly locations: readonly string[] } | null,
+): readonly AreaChoice[] {
+  if (!profile) return [];
+  const prefix = getAreaKeyPrefix(profile.profileId);
+  const areas: AreaChoice[] = [];
+  for (let locId = 1; locId < profile.locations.length; locId++) {
+    const label = profile.locations[locId]?.trim();
+    if (!label || label === "-") continue;
+    areas.push({ areaKey: `${prefix}${locId}`, areaName: label });
+  }
+  return areas;
+}

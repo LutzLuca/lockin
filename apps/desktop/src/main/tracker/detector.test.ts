@@ -2,136 +2,47 @@ import type {
   AttemptEventRecord,
   DecodedBoxPokemon,
   DecodedPartyPokemon,
-  LiveBattleState,
   LiveGameState,
 } from "@lockin/domain";
 import { describe, expect, it } from "vitest";
 import { LiveObservationDetector } from "./detector.ts";
+import {
+  makeTestBoxMon,
+  makeTestLiveState,
+  makeTestPartyMon,
+  makeTestWildBattle as makeWildBattle,
+} from "./test-fixtures.ts";
 
 function makePartyMon(overrides?: Partial<DecodedPartyPokemon>): DecodedPartyPokemon {
-  const pid = overrides?.pid ?? 0xe6463bdc;
-  const otId = overrides?.otId ?? 0x410b37d7;
-  const speciesId = overrides?.speciesId ?? 166;
-  const identityKey = `${pid.toString(16).padStart(8, "0")}:${otId.toString(16).padStart(8, "0")}`;
-  return {
-    identityKey,
-    instanceKey: `${identityKey}:${speciesId === 292 ? "shedinja" : "std"}`,
-    pid,
-    otId,
-    speciesId,
-    speciesName: overrides?.speciesName ?? "LEDIAN",
-    nickname: overrides?.nickname ?? "LEDIAN",
-    displayName: overrides?.displayName ?? overrides?.speciesName ?? "LEDIAN",
-    isNicknamed: false,
-    isEgg: false,
-    isShiny: false,
-    gender: "male",
-    form: 0,
+  return makeTestPartyMon({
+    pid: 0xe6463bdc,
+    otId: 0x410b37d7,
     abilityId: 68,
     abilityName: "Hexaplaga",
-    heldItemId: 0,
-    heldItemName: null,
-    metLocationId: 16,
-    metLocationName: "Route 201",
-    eggLocationId: 0,
-    eggLocationName: null,
-    metLevel: 5,
-    originGameId: 12,
-    slot: 0,
-    level: 5,
     hp: 21,
     maxHp: 21,
-    statusRaw: 0,
-    statusConditions: [],
     ...overrides,
-  };
+  });
 }
 
 function makeBoxMon(overrides?: Partial<DecodedBoxPokemon>): DecodedBoxPokemon {
-  const base = makePartyMon(overrides);
-  return {
-    identityKey: base.identityKey,
-    instanceKey: base.instanceKey,
-    pid: base.pid,
-    otId: base.otId,
-    speciesId: base.speciesId,
-    speciesName: base.speciesName,
-    nickname: base.nickname,
-    displayName: base.displayName,
-    isNicknamed: base.isNicknamed,
-    isEgg: base.isEgg,
-    isShiny: base.isShiny,
-    gender: base.gender,
-    form: base.form,
-    abilityId: base.abilityId,
-    abilityName: base.abilityName,
-    heldItemId: base.heldItemId,
-    heldItemName: base.heldItemName,
-    metLocationId: base.metLocationId,
-    metLocationName: base.metLocationName,
-    eggLocationId: base.eggLocationId,
-    eggLocationName: base.eggLocationName,
-    metLevel: base.metLevel,
-    originGameId: base.originGameId,
-    box: overrides?.box ?? 0,
-    boxName: overrides?.boxName ?? "BOX 1",
-    slot: overrides?.slot ?? 0,
-  };
+  return makeTestBoxMon({
+    pid: 0xe6463bdc,
+    otId: 0x410b37d7,
+    abilityId: 68,
+    abilityName: "Hexaplaga",
+    ...overrides,
+  });
 }
 
 function makeState(overrides?: Partial<LiveGameState>): LiveGameState {
-  return {
-    profile: "cpud_rev0",
-    epoch: 1,
-    seq: 1,
-    frame: 100,
+  return makeTestLiveState({
     updatedAtMs: 1000,
-    scene: "overworld",
     trainer: { tid: 14295, sid: 16651, badges: 0, badgeCount: 0, bossProgressMask: 0 },
     location: { mapHeaderId: 411, locationId: 1, name: "Zweiblattdorf", settled: true },
     hasPokeballs: false,
-    party: [],
-    boxedCount: 0,
-    currentBox: 0,
-    boxedPokemon: [],
-    battle: null,
-    e4HealingItemCount: null,
-    repelSteps: 0,
-    warning: null,
     ...overrides,
-  };
-}
-
-function makeWildBattle(overrides?: Partial<LiveBattleState>): LiveBattleState {
-  return {
-    dtoAddr: 0x022c0000,
-    kind: "wild",
-    isDouble: false,
-    isPartner: false,
-    inLiveLoop: true,
-    battleType: 0,
-    outcome: "in_progress",
-    rawOutcomeCode: 0,
-    mapHeaderId: 3, // Route 201 -> location 16
-    locationId: 16,
-    locationName: "Route 201",
-    caughtBattlerIdx: 1,
-    activeSlots: [0, 0, 6, 6],
-    enemies: [
-      makePartyMon({
-        pid: 0x11112222,
-        speciesId: 396,
-        speciesName: "STARALILI",
-        level: 3,
-        hp: 15,
-        maxHp: 15,
-      }),
-    ],
-    activeEnemyIndices: [0],
-    seenEnemyIndices: [0],
-    trainerId: null,
-    ...overrides,
-  };
+  });
 }
 
 describe("LiveObservationDetector", () => {

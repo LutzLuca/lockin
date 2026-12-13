@@ -9,7 +9,7 @@ import {
   RoomLogPayloadSchema,
   RoomPhaseSchema,
   RoomSetupSchema,
-  RunRulesSchema,
+  WireRunRulesSchema,
   type MemberRunBinding,
   type PushAttemptEventItem,
   type PushEventAckItem,
@@ -111,7 +111,7 @@ const RoomMetaRowSchema = Schema.Struct({
   create_request_id: Schema.String,
   phase: RoomPhaseSchema,
   setup_json: Schema.fromJsonString(RoomSetupSchema),
-  rules_json: Schema.fromJsonString(RunRulesSchema),
+  rules_json: Schema.fromJsonString(WireRunRulesSchema),
   active_run_number: Schema.Number,
   next_run_votes_json: NextRunVotesJsonSchema,
   created_at_ms: Schema.Number,
@@ -184,7 +184,7 @@ const decodeCountRow = Schema.decodeUnknownSync(CountRowSchema);
 const decodeLastInsertRow = Schema.decodeUnknownSync(LastInsertRowSchema);
 const decodeLogPayloadJson = Schema.decodeUnknownSync(Schema.fromJsonString(RoomLogPayloadSchema));
 const encodeLogPayloadJson = Schema.encodeSync(Schema.fromJsonString(RoomLogPayloadSchema));
-const encodeRulesJson = Schema.encodeSync(Schema.fromJsonString(RunRulesSchema));
+const encodeRulesJson = Schema.encodeSync(Schema.fromJsonString(WireRunRulesSchema));
 const encodeSetupJson = Schema.encodeSync(Schema.fromJsonString(RoomSetupSchema));
 const encodeNextRunVotesJson = Schema.encodeSync(NextRunVotesJsonSchema);
 

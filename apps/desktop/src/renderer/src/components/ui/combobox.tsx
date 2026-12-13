@@ -90,7 +90,9 @@ export function Combobox({
           )}
         >
           <span className="flex min-w-0 flex-1 items-center gap-2">
-            {selected?.icon && <span className="shrink-0">{selected.icon}</span>}
+            {selected?.icon !== undefined && selected.icon !== null && (
+              <span className="shrink-0">{selected.icon}</span>
+            )}
             <span className={cn("truncate", !selected && "text-fg-subtle")}>
               {selected ? selected.label : placeholder}
             </span>
@@ -147,7 +149,9 @@ export function Combobox({
                   )}
                 >
                   <span className="flex min-w-0 flex-1 items-center gap-2">
-                    {opt.icon && <span className="shrink-0">{opt.icon}</span>}
+                    {opt.icon !== undefined && opt.icon !== null && (
+                      <span className="shrink-0">{opt.icon}</span>
+                    )}
                     <span className="truncate">{opt.label}</span>
                   </span>
                   <span className="flex shrink-0 items-center gap-1.5">

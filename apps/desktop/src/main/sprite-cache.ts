@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { ALL_LEAGUE_TRAINER_SPRITE_SLUGS } from "@lockin/domain";
 import { ALLOWED_ITEM_SPRITES } from "./item-sprites.ts";
 
 export const LOCKIN_SPRITE_SCHEME = "lockin-sprite";
@@ -9,18 +10,7 @@ const POKEAPI_SPRITES_BASE = "https://raw.githubusercontent.com/PokeAPI/sprites/
 const POKEAPI_POKEMON_BASE = `${POKEAPI_SPRITES_BASE}/pokemon`;
 const SHOWDOWN_TRAINERS_BASE = "https://play.pokemonshowdown.com/sprites/trainers";
 
-const ALLOWED_TRAINER_SPRITES = new Set<string>([
-  "lorelei-gen3",
-  "bruno-gen3",
-  "agatha-gen3",
-  "lance-gen3",
-  "blue-gen3champion",
-  "aaron",
-  "bertha",
-  "flint",
-  "lucian",
-  "cynthia-gen4",
-]);
+const ALLOWED_TRAINER_SPRITES = new Set<string>(ALL_LEAGUE_TRAINER_SPRITE_SLUGS);
 
 const MAX_SPECIES_ID = 1025;
 const MAX_SPRITE_BYTES = 2 * 1024 * 1024; // 2 MiB safety cap

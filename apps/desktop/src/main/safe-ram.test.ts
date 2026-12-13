@@ -397,5 +397,34 @@ describe("safe-ram region serialization, undo patches, and edit pipeline", () =>
       computePatches: () => [{ offset: 0, bytes: Uint8Array.from([0xff]) }],
     }).catch((err: unknown) => err);
     expect(uncertainErr instanceof SafeRamError && uncertainErr.code).toBe("uncertain_write");
+
+    const missingHashClient: SafeRamRegionClient = {
+      readRegion: (region) =>
+        Promise.resolve({
+          region,
+          epoch: 1,
+          regionHash: "h1",
+          auxKey: null,
+          canEdit: true,
+          reason: null,
+          bytes: Buffer.from([0x01, 0x00]),
+        }),
+      writeRegion: (params) =>
+        Promise.resolve({
+          region: params.region,
+          epoch: 1,
+          regionHash: null,
+          auxKey: null,
+          canEdit: true,
+          reason: null,
+          bytes: Buffer.from([0xff, 0x00]),
+        }),
+    };
+    const missingHashErr = await applySafeRegionEdit({
+      client: missingHashClient,
+      region: "pc_box_0",
+      computePatches: () => [{ offset: 0, bytes: Uint8Array.from([0xff]) }],
+    }).catch((err: unknown) => err);
+    expect(missingHashErr instanceof SafeRamError && missingHashErr.code).toBe("uncertain_write");
   });
 });

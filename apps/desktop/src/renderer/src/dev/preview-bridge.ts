@@ -2,6 +2,7 @@ import {
   DEFAULT_RANDOMIZER_SETTINGS,
   DEFAULT_RUN_RULES,
   DEFAULT_SYNC_SERVER_URL,
+  EMPTY_SESSION_CAPABILITIES,
   LEVEL_CAP_RULE_ADJUSTED_HARDCORE,
   MISC_TWEAK_BITS,
   encodeBase64Bytes,
@@ -16,18 +17,32 @@ import {
   type EditablePartyPokemon,
   type LevelCapOverride,
   type LiveBagState,
+  type LiveBattleState,
   type LiveGameState,
   type LivePokemonEditorState,
   type LiveSessionStatus,
   type RandomizerPresetRecord,
   type RomLibraryEntry,
   type RulePresetRecord,
+  type SessionCapabilities,
+  type SoulLinkGroupView,
   type SoulLinkRoomSnapshot,
+  type SoulLinkRunSummary,
   type ToolSettings,
   type ToolStatus,
   type TrackedPokemonView,
 } from "@lockin/domain";
+
+type TrackedAreaSlotView = AttemptTrackerView["areaSlots"][number];
+type SoulLinkMemberState = SoulLinkRoomSnapshot["projected"]["members"][number];
 import type { LockinDesktopApi } from "../../../preload/api.ts";
+
+const FULL_PREVIEW_CAPABILITIES: SessionCapabilities = {
+  bagEditor: true,
+  pokemonEditor: true,
+  steadyRepel: true,
+  autoBattleStyle: true,
+};
 
 export type PreviewScenario =
   | "live-battle"
@@ -42,6 +57,16 @@ export type PreviewScenario =
 const NOW = 1_743_000_000_000;
 const PLATINUM_SHA = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 const FIRERED_SHA = "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae";
+const PREVIEW_PLATINUM_GAME = {
+  gameId: "platinum",
+  gameLabel: "Pokemon Platinum (EN)",
+  sha256: PLATINUM_SHA,
+};
+const PREVIEW_FIRERED_GAME = {
+  gameId: "firered",
+  gameLabel: "Pokemon FireRed (EN)",
+  sha256: FIRERED_SHA,
+};
 
 const SAMPLE_PLATINUM_RANDOMIZER_SETTINGS = {
   ...DEFAULT_RANDOMIZER_SETTINGS,
@@ -106,87 +131,16 @@ const SAMPLE_EXTERNAL_RNQS_SETTINGS = {
   miscTweaksMask: MISC_TWEAK_BITS.fastestText | MISC_TWEAK_BITS.lowerCasePokemonNames,
 };
 
-const SHA256_K = new Uint32Array([
-  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
-  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
-  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
-  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
-  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
-  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
-  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
-  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
-]);
-
-function sha256Hex(data: Uint8Array): string {
-  const paddedLen = Math.ceil((data.length + 9) / 64) * 64;
-  const buf = new Uint8Array(paddedLen);
-  buf.set(data);
-  buf[data.length] = 0x80;
-  const view = new DataView(buf.buffer);
-  const bitLen = data.length * 8;
-  view.setUint32(paddedLen - 8, Math.floor(bitLen / 0x1_0000_0000), false);
-  view.setUint32(paddedLen - 4, bitLen >>> 0, false);
-
-  let h0 = 0x6a09e667;
-  let h1 = 0xbb67ae85;
-  let h2 = 0x3c6ef372;
-  let h3 = 0xa54ff53a;
-  let h4 = 0x510e527f;
-  let h5 = 0x9b05688c;
-  let h6 = 0x1f83d9ab;
-  let h7 = 0x5be0cd19;
-  const w = new Uint32Array(64);
-
-  for (let offset = 0; offset < paddedLen; offset += 64) {
-    for (let i = 0; i < 16; i += 1) {
-      w[i] = view.getUint32(offset + i * 4, false);
-    }
-    for (let i = 16; i < 64; i += 1) {
-      const w15 = w[i - 15] ?? 0;
-      const w2 = w[i - 2] ?? 0;
-      const s0 = ((w15 >>> 7) | (w15 << 25)) ^ ((w15 >>> 18) | (w15 << 14)) ^ (w15 >>> 3);
-      const s1 = ((w2 >>> 17) | (w2 << 15)) ^ ((w2 >>> 19) | (w2 << 13)) ^ (w2 >>> 10);
-      w[i] = ((w[i - 16] ?? 0) + s0 + (w[i - 7] ?? 0) + s1) >>> 0;
-    }
-
-    let a = h0;
-    let b = h1;
-    let c = h2;
-    let d = h3;
-    let e = h4;
-    let f = h5;
-    let g = h6;
-    let h = h7;
-
-    for (let i = 0; i < 64; i += 1) {
-      const s1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
-      const ch = (e & f) ^ (~e & g);
-      const temp1 = (h + s1 + ch + (SHA256_K[i] ?? 0) + (w[i] ?? 0)) >>> 0;
-      const s0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
-      const maj = (a & b) ^ (a & c) ^ (b & c);
-      const temp2 = (s0 + maj) >>> 0;
-
-      h = g;
-      g = f;
-      f = e;
-      e = (d + temp1) >>> 0;
-      d = c;
-      c = b;
-      b = a;
-      a = (temp1 + temp2) >>> 0;
-    }
-
-    h0 = (h0 + a) >>> 0;
-    h1 = (h1 + b) >>> 0;
-    h2 = (h2 + c) >>> 0;
-    h3 = (h3 + d) >>> 0;
-    h4 = (h4 + e) >>> 0;
-    h5 = (h5 + f) >>> 0;
-    h6 = (h6 + g) >>> 0;
-    h7 = (h7 + h) >>> 0;
+function previewDigestHex(data: Uint8Array): string {
+  const lanes = [
+    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+  ];
+  for (let i = 0; i < data.length; i += 1) {
+    const laneIdx = i & 7;
+    const prev = lanes[laneIdx] ?? 0;
+    lanes[laneIdx] = Math.imul(prev ^ (data[i] ?? 0) ^ (i + 1), 0x01000193) >>> 0;
   }
-
-  return [h0, h1, h2, h3, h4, h5, h6, h7].map((n) => n.toString(16).padStart(8, "0")).join("");
+  return lanes.map((n) => n.toString(16).padStart(8, "0")).join("");
 }
 
 function parseScenario(): PreviewScenario {
@@ -206,63 +160,125 @@ function parseScenario(): PreviewScenario {
   return "live-battle";
 }
 
-function makePartyMon(input: {
-  readonly slot: number;
-  readonly pid: number;
-  readonly speciesId: number;
-  readonly speciesName: string;
-  readonly nickname: string;
-  readonly level: number;
-  readonly hp: number;
-  readonly maxHp: number;
-  readonly metLocationId: number;
-  readonly metLocationName: string;
-  readonly abilityId: number;
-  readonly abilityName: string;
-  readonly heldItemId?: number;
-  readonly heldItemName?: string | null;
-  readonly isShiny?: boolean;
-  readonly statusConditions?: readonly (
-    | "sleep"
-    | "poison"
-    | "burn"
-    | "freeze"
-    | "paralysis"
-    | "toxic"
-  )[];
-}): DecodedPartyPokemon {
+type PartyMonSpec = readonly [
+  pid: number,
+  speciesId: number,
+  speciesName: string,
+  nickname: string,
+  level: number,
+  hp: number,
+  maxHp: number,
+  metLocationId: number,
+  metLocationName: string,
+  abilityId: number,
+  abilityName: string,
+  extra?: {
+    readonly heldItemId?: number;
+    readonly heldItemName?: string | null;
+    readonly isShiny?: boolean;
+    readonly statusConditions?: DecodedPartyPokemon["statusConditions"];
+  },
+];
+
+function makePartyFromSpecs(specs: readonly PartyMonSpec[]): readonly DecodedPartyPokemon[] {
   const otId = 41892;
-  const identityKey = `${input.pid}:${otId}`;
+  return specs.map(
+    (
+      [
+        pid,
+        speciesId,
+        speciesName,
+        nickname,
+        level,
+        hp,
+        maxHp,
+        metLocationId,
+        metLocationName,
+        abilityId,
+        abilityName,
+        extra,
+      ],
+      slot,
+    ) => {
+      const identityKey = `${pid}:${otId}`;
+      return {
+        identityKey,
+        instanceKey: `${identityKey}:${speciesId}`,
+        pid,
+        otId,
+        speciesId,
+        speciesName,
+        nickname,
+        displayName: nickname || speciesName,
+        isNicknamed: nickname.length > 0 && nickname !== speciesName,
+        isEgg: false,
+        isShiny: extra?.isShiny ?? false,
+        gender: slot % 2 === 0 ? "male" : "female",
+        form: 0,
+        abilityId,
+        abilityName,
+        heldItemId: extra?.heldItemId ?? 0,
+        heldItemName: extra?.heldItemName ?? null,
+        metLocationId,
+        metLocationName,
+        eggLocationId: 0,
+        eggLocationName: null,
+        metLevel: Math.max(5, level - 10),
+        originGameId: 12,
+        slot,
+        level,
+        hp,
+        maxHp,
+        statusRaw: (extra?.statusConditions?.length ?? 0) > 0 ? 0x40 : 0,
+        statusConditions: extra?.statusConditions ?? [],
+      };
+    },
+  );
+}
+
+function makeBoxMon(
+  pid: number,
+  speciesId: number,
+  speciesName: string,
+  nickname: string,
+  gender: "male" | "female",
+  abilityId: number,
+  abilityName: string,
+  metLocationId: number,
+  metLocationName: string,
+  metLevel: number,
+  box: number,
+  boxName: string,
+): DecodedBoxPokemon {
+  const otId = 41892;
+  const identityKey = `${pid}:${otId}`;
   return {
     identityKey,
-    instanceKey: `${identityKey}:${input.speciesId}`,
-    pid: input.pid,
+    instanceKey: `${identityKey}:${speciesId}`,
+    pid,
     otId,
-    speciesId: input.speciesId,
-    speciesName: input.speciesName,
-    nickname: input.nickname,
-    displayName: input.nickname || input.speciesName,
-    isNicknamed: input.nickname.length > 0 && input.nickname !== input.speciesName,
+    speciesId,
+    speciesName,
+    nickname,
+    displayName: nickname,
+    isNicknamed: true,
     isEgg: false,
-    isShiny: input.isShiny ?? false,
-    gender: input.slot % 2 === 0 ? "male" : "female",
+    isShiny: false,
+    gender,
     form: 0,
-    abilityId: input.abilityId,
-    abilityName: input.abilityName,
-    heldItemId: input.heldItemId ?? 0,
-    heldItemName: input.heldItemName ?? null,
-    metLocationId: input.metLocationId,
-    metLocationName: input.metLocationName,
+    abilityId,
+    abilityName,
+    heldItemId: 0,
+    heldItemName: null,
+    metLocationId,
+    metLocationName,
     eggLocationId: 0,
     eggLocationName: null,
-    metLevel: Math.max(5, input.level - 10),
+    metLevel,
     originGameId: 12,
-    slot: input.slot,
-    level: input.level,
-    hp: input.hp,
-    maxHp: input.maxHp,
-    statusRaw: (input.statusConditions?.length ?? 0) > 0 ? 0x40 : 0,
-    statusConditions: input.statusConditions ?? [],
+    box,
+    boxName,
+    slot: 0,
   };
 }
 
@@ -308,159 +324,158 @@ function buildSampleRomLibrary(): RomLibraryEntry[] {
 }
 
 function buildLiveParty(): readonly DecodedPartyPokemon[] {
-  return [
-    makePartyMon({
-      slot: 0,
-      pid: 100001,
-      speciesId: 391,
-      speciesName: "Monferno",
-      nickname: "Sunburst",
-      level: 22,
-      hp: 47,
-      maxHp: 64,
-      metLocationId: 47,
-      metLocationName: "Route 201",
-      abilityId: 66,
-      abilityName: "Blaze",
-      heldItemId: 249,
-      heldItemName: "Charcoal",
-    }),
-    makePartyMon({
-      slot: 1,
-      pid: 100002,
-      speciesId: 397,
-      speciesName: "Staravia",
-      nickname: "Zephyr",
-      level: 20,
-      hp: 58,
-      maxHp: 58,
-      metLocationId: 48,
-      metLocationName: "Route 202",
-      abilityId: 22,
-      abilityName: "Intimidate",
-      isShiny: true,
-    }),
-    makePartyMon({
-      slot: 2,
-      pid: 100003,
-      speciesId: 404,
-      speciesName: "Luxio",
-      nickname: "Volt",
-      level: 20,
-      hp: 31,
-      maxHp: 61,
-      metLocationId: 49,
-      metLocationName: "Route 203",
-      abilityId: 22,
-      abilityName: "Intimidate",
-      statusConditions: ["paralysis"],
-    }),
-    makePartyMon({
-      slot: 3,
-      pid: 100004,
-      speciesId: 418,
-      speciesName: "Buizel",
-      nickname: "Riptide",
-      level: 19,
-      hp: 54,
-      maxHp: 54,
-      metLocationId: 51,
-      metLocationName: "Route 205",
-      abilityId: 33,
-      abilityName: "Swift Swim",
-      heldItemId: 155,
-      heldItemName: "Oran Berry",
-    }),
-    makePartyMon({
-      slot: 4,
-      pid: 100005,
-      speciesId: 315,
-      speciesName: "Roselia",
-      nickname: "Briar",
-      level: 20,
-      hp: 52,
-      maxHp: 52,
-      metLocationId: 60,
-      metLocationName: "Eterna Forest",
-      abilityId: 30,
-      abilityName: "Natural Cure",
-    }),
-    makePartyMon({
-      slot: 5,
-      pid: 100006,
-      speciesId: 436,
-      speciesName: "Bronzor",
-      nickname: "Aegis",
-      level: 19,
-      hp: 56,
-      maxHp: 56,
-      metLocationId: 65,
-      metLocationName: "Wayward Cave",
-      abilityId: 26,
-      abilityName: "Levitate",
-    }),
-  ];
+  return makePartyFromSpecs([
+    [
+      100001,
+      391,
+      "Monferno",
+      "Sunburst",
+      22,
+      47,
+      64,
+      47,
+      "Route 201",
+      66,
+      "Blaze",
+      { heldItemId: 249, heldItemName: "Charcoal" },
+    ],
+    [
+      100002,
+      397,
+      "Staravia",
+      "Zephyr",
+      20,
+      58,
+      58,
+      48,
+      "Route 202",
+      22,
+      "Intimidate",
+      { isShiny: true },
+    ],
+    [
+      100003,
+      404,
+      "Luxio",
+      "Volt",
+      20,
+      31,
+      61,
+      49,
+      "Route 203",
+      22,
+      "Intimidate",
+      { statusConditions: ["paralysis"] },
+    ],
+    [
+      100004,
+      418,
+      "Buizel",
+      "Riptide",
+      19,
+      54,
+      54,
+      51,
+      "Route 205",
+      33,
+      "Swift Swim",
+      { heldItemId: 155, heldItemName: "Oran Berry" },
+    ],
+    [100005, 315, "Roselia", "Briar", 20, 52, 52, 60, "Eterna Forest", 30, "Natural Cure"],
+    [100006, 436, "Bronzor", "Aegis", 19, 56, 56, 65, "Wayward Cave", 26, "Levitate"],
+  ]);
 }
 
 function buildBoxedPokemon(): readonly DecodedBoxPokemon[] {
   return [
-    {
-      identityKey: "100007:41892",
-      instanceKey: "100007:41892:74",
-      pid: 100007,
-      otId: 41892,
-      speciesId: 74,
-      speciesName: "Geodude",
-      nickname: "Pebble",
-      displayName: "Pebble",
-      isNicknamed: true,
-      isEgg: false,
-      isShiny: false,
-      gender: "male",
-      form: 0,
-      abilityId: 69,
-      abilityName: "Rock Head",
-      heldItemId: 0,
-      heldItemName: null,
-      metLocationId: 56,
-      metLocationName: "Oreburgh Gate",
-      eggLocationId: 0,
-      eggLocationName: null,
-      metLevel: 7,
-      originGameId: 12,
-      box: 0,
-      boxName: "BOX 1",
-      slot: 0,
-    },
-    {
-      identityKey: "100008:41892",
-      instanceKey: "100008:41892:400",
-      pid: 100008,
-      otId: 41892,
-      speciesId: 400,
-      speciesName: "Bibarel",
-      nickname: "Timber",
-      displayName: "Timber",
-      isNicknamed: true,
-      isEgg: false,
-      isShiny: false,
-      gender: "female",
-      form: 0,
-      abilityId: 109,
-      abilityName: "Unaware",
-      heldItemId: 0,
-      heldItemName: null,
-      metLocationId: 50,
-      metLocationName: "Route 204",
-      eggLocationId: 0,
-      eggLocationName: null,
-      metLevel: 6,
-      originGameId: 12,
-      box: 1,
-      boxName: "GRAVEYARD",
-      slot: 0,
-    },
+    makeBoxMon(
+      100007,
+      74,
+      "Geodude",
+      "Pebble",
+      "male",
+      69,
+      "Rock Head",
+      56,
+      "Oreburgh Gate",
+      7,
+      0,
+      "BOX 1",
+    ),
+    makeBoxMon(
+      100008,
+      400,
+      "Bibarel",
+      "Timber",
+      "female",
+      109,
+      "Unaware",
+      50,
+      "Route 204",
+      6,
+      1,
+      "GRAVEYARD",
+    ),
   ];
+}
+
+function makeLiveState(
+  party: readonly DecodedPartyPokemon[],
+  overrides: {
+    readonly epoch?: number;
+    readonly seq: number;
+    readonly frame: number;
+    readonly scene: "overworld" | "battle";
+    readonly badges?: number;
+    readonly badgeCount?: number;
+    readonly bossProgressMask?: number;
+    readonly location: LiveGameState["location"];
+    readonly battle: LiveBattleState | null;
+    readonly warning?: string | null;
+  },
+): LiveGameState {
+  return {
+    profile: "cpud_rev0",
+    epoch: overrides.epoch ?? 4,
+    seq: overrides.seq,
+    frame: overrides.frame,
+    updatedAtMs: NOW,
+    scene: overrides.scene,
+    trainer: {
+      tid: 41892,
+      sid: 10294,
+      badges: overrides.badges ?? 0b00000001,
+      badgeCount: overrides.badgeCount ?? 1,
+      bossProgressMask: overrides.bossProgressMask ?? 0b11,
+    },
+    location: overrides.location,
+    hasPokeballs: true,
+    party,
+    boxedCount: 2,
+    currentBox: 0,
+    boxedPokemon: buildBoxedPokemon(),
+    battle: overrides.battle,
+    e4HealingItemCount: null,
+    repelSteps: 0,
+    warning: overrides.warning ?? null,
+  };
+}
+
+function makeBattleState(
+  overrides: Omit<
+    LiveBattleState,
+    "dtoAddr" | "isPartner" | "inLiveLoop" | "outcome" | "rawOutcomeCode" | "caughtBattlerIdx"
+  >,
+): LiveBattleState {
+  return {
+    dtoAddr: 0x0226_1200,
+    isPartner: false,
+    inLiveLoop: true,
+    outcome: "in_progress",
+    rawOutcomeCode: 0,
+    caughtBattlerIdx: -1,
+    ...overrides,
+  };
 }
 
 function buildLiveGameState(
@@ -468,139 +483,63 @@ function buildLiveGameState(
   scenario: PreviewScenario = "live-battle",
 ): LiveGameState {
   if (scenario === "live-overworld") {
-    return {
-      profile: "cpud_rev0",
-      epoch: 4,
+    return makeLiveState(party, {
       seq: 1310,
       frame: 486_420,
-      updatedAtMs: NOW,
       scene: "overworld",
-      trainer: {
-        tid: 41892,
-        sid: 10294,
-        badges: 0b00000001,
-        badgeCount: 1,
-        bossProgressMask: 0b11,
-      },
-      location: {
-        mapHeaderId: 358,
-        locationId: 20,
-        name: "Route 205",
-        settled: true,
-      },
-      hasPokeballs: true,
-      party,
-      boxedCount: 2,
-      currentBox: 0,
-      boxedPokemon: buildBoxedPokemon(),
+      location: { mapHeaderId: 358, locationId: 20, name: "Route 205", settled: true },
       battle: null,
-      e4HealingItemCount: null,
-      repelSteps: 0,
-      warning: null,
-    };
+    });
   }
 
   if (scenario === "live-double-battle") {
-    const doubleEnemies: readonly DecodedPartyPokemon[] = [
-      makePartyMon({
-        slot: 0,
-        pid: 910001,
-        speciesId: 432,
-        speciesName: "Purugly",
-        nickname: "Purugly",
-        level: 21,
-        hp: 44,
-        maxHp: 68,
-        metLocationId: 53,
-        metLocationName: "Route 207",
-        abilityId: 47,
-        abilityName: "Thick Fat",
-        heldItemId: 155,
-        heldItemName: "Oran Berry",
-      }),
-      makePartyMon({
-        slot: 1,
-        pid: 910002,
-        speciesId: 435,
-        speciesName: "Skuntank",
-        nickname: "Skuntank",
-        level: 22,
-        hp: 61,
-        maxHp: 74,
-        metLocationId: 53,
-        metLocationName: "Route 207",
-        abilityId: 106,
-        abilityName: "Aftermath",
-        statusConditions: ["burn"],
-      }),
-      makePartyMon({
-        slot: 2,
-        pid: 910003,
-        speciesId: 42,
-        speciesName: "Golbat",
-        nickname: "Golbat",
-        level: 20,
-        hp: 0,
-        maxHp: 60,
-        metLocationId: 53,
-        metLocationName: "Route 207",
-        abilityId: 39,
-        abilityName: "Inner Focus",
-      }),
-      makePartyMon({
-        slot: 3,
-        pid: 910004,
-        speciesId: 436,
-        speciesName: "Bronzor",
-        nickname: "Bronzor",
-        level: 21,
-        hp: 58,
-        maxHp: 58,
-        metLocationId: 53,
-        metLocationName: "Route 207",
-        abilityId: 26,
-        abilityName: "Levitate",
-      }),
-    ];
-
-    return {
-      profile: "cpud_rev0",
-      epoch: 4,
+    const doubleEnemies = makePartyFromSpecs([
+      [
+        910001,
+        432,
+        "Purugly",
+        "Purugly",
+        21,
+        44,
+        68,
+        53,
+        "Route 207",
+        47,
+        "Thick Fat",
+        { heldItemId: 155, heldItemName: "Oran Berry" },
+      ],
+      [
+        910002,
+        435,
+        "Skuntank",
+        "Skuntank",
+        22,
+        61,
+        74,
+        53,
+        "Route 207",
+        106,
+        "Aftermath",
+        { statusConditions: ["burn"] },
+      ],
+      [910003, 42, "Golbat", "Golbat", 20, 0, 60, 53, "Route 207", 39, "Inner Focus"],
+      [910004, 436, "Bronzor", "Bronzor", 21, 58, 58, 53, "Route 207", 26, "Levitate"],
+    ]);
+    return makeLiveState(party, {
       seq: 1322,
       frame: 489_105,
-      updatedAtMs: NOW,
       scene: "battle",
-      trainer: {
-        tid: 41892,
-        sid: 10294,
-        badges: 0b00000011,
-        badgeCount: 2,
-        bossProgressMask: 0b111,
-      },
-      location: {
-        mapHeaderId: 360,
-        locationId: 22,
-        name: "Route 207",
-        settled: true,
-      },
-      hasPokeballs: true,
-      party,
-      boxedCount: 2,
-      currentBox: 0,
-      boxedPokemon: buildBoxedPokemon(),
-      battle: {
-        dtoAddr: 0x0226_1200,
+      badges: 0b00000011,
+      badgeCount: 2,
+      bossProgressMask: 0b111,
+      location: { mapHeaderId: 360, locationId: 22, name: "Route 207", settled: true },
+      battle: makeBattleState({
         kind: "trainer",
         isDouble: true,
-        isPartner: false,
-        inLiveLoop: true,
         battleType: 0x05,
-        outcome: "in_progress",
-        rawOutcomeCode: 0,
         mapHeaderId: 360,
         locationId: 22,
         locationName: "Route 207",
-        caughtBattlerIdx: -1,
         activeSlots: [0, 0, 1, 1],
         enemies: doubleEnemies,
         activeEnemyIndices: [0, 1],
@@ -609,69 +548,27 @@ function buildLiveGameState(
         trainerId2: 405,
         trainerItemsUsed: 1,
         playerItemsUsed: 0,
-      },
-      e4HealingItemCount: null,
-      repelSteps: 0,
-      warning: null,
-    };
+      }),
+    });
   }
 
   if (scenario === "live-warnings") {
-    const wildEnemy: readonly DecodedPartyPokemon[] = [
-      makePartyMon({
-        slot: 0,
-        pid: 920001,
-        speciesId: 396,
-        speciesName: "Starly",
-        nickname: "Starly",
-        level: 17,
-        hp: 42,
-        maxHp: 46,
-        metLocationId: 52,
-        metLocationName: "Route 206",
-        abilityId: 51,
-        abilityName: "Keen Eye",
-      }),
-    ];
-
-    return {
-      profile: "cpud_rev0",
+    const wildEnemy = makePartyFromSpecs([
+      [920001, 396, "Starly", "Starly", 17, 42, 46, 52, "Route 206", 51, "Keen Eye"],
+    ]);
+    return makeLiveState(party, {
       epoch: 5,
       seq: 1355,
       frame: 492_800,
-      updatedAtMs: NOW,
       scene: "battle",
-      trainer: {
-        tid: 41892,
-        sid: 10294,
-        badges: 0b00000001,
-        badgeCount: 1,
-        bossProgressMask: 0b11,
-      },
-      location: {
-        mapHeaderId: 359,
-        locationId: 21,
-        name: "Route 206",
-        settled: true,
-      },
-      hasPokeballs: true,
-      party,
-      boxedCount: 2,
-      currentBox: 0,
-      boxedPokemon: buildBoxedPokemon(),
-      battle: {
-        dtoAddr: 0x0226_1200,
+      location: { mapHeaderId: 359, locationId: 21, name: "Route 206", settled: true },
+      battle: makeBattleState({
         kind: "wild",
         isDouble: false,
-        isPartner: false,
-        inLiveLoop: true,
         battleType: 0x00,
-        outcome: "in_progress",
-        rawOutcomeCode: 0,
         mapHeaderId: 359,
         locationId: 21,
         locationName: "Route 206",
-        caughtBattlerIdx: -1,
         activeSlots: [0, 0, 6, 6],
         enemies: wildEnemy,
         activeEnemyIndices: [0],
@@ -680,98 +577,41 @@ function buildLiveGameState(
         trainerId2: null,
         trainerItemsUsed: 0,
         playerItemsUsed: 0,
-      },
-      e4HealingItemCount: null,
-      repelSteps: 0,
+      }),
       warning: "Single-frame RAM tear skipped while fast-forwarding (recovered automatically).",
-    };
+    });
   }
 
-  const enemies: readonly DecodedPartyPokemon[] = [
-    makePartyMon({
-      slot: 0,
-      pid: 900001,
-      speciesId: 387,
-      speciesName: "Turtwig",
-      nickname: "Turtwig",
-      level: 20,
-      hp: 0,
-      maxHp: 56,
-      metLocationId: 10,
-      metLocationName: "Eterna City",
-      abilityId: 65,
-      abilityName: "Overgrow",
-    }),
-    makePartyMon({
-      slot: 1,
-      pid: 900002,
-      speciesId: 421,
-      speciesName: "Cherrim",
-      nickname: "Cherrim",
-      level: 20,
-      hp: 34,
-      maxHp: 62,
-      metLocationId: 10,
-      metLocationName: "Eterna City",
-      abilityId: 122,
-      abilityName: "Flower Gift",
-    }),
-    makePartyMon({
-      slot: 2,
-      pid: 900003,
-      speciesId: 407,
-      speciesName: "Roserade",
-      nickname: "Roserade",
-      level: 22,
-      hp: 65,
-      maxHp: 65,
-      metLocationId: 10,
-      metLocationName: "Eterna City",
-      abilityId: 30,
-      abilityName: "Natural Cure",
-      heldItemId: 158,
-      heldItemName: "Sitrus Berry",
-    }),
-  ];
-
-  return {
-    profile: "cpud_rev0",
-    epoch: 4,
+  const enemies = makePartyFromSpecs([
+    [900001, 387, "Turtwig", "Turtwig", 20, 0, 56, 10, "Eterna City", 65, "Overgrow"],
+    [900002, 421, "Cherrim", "Cherrim", 20, 34, 62, 10, "Eterna City", 122, "Flower Gift"],
+    [
+      900003,
+      407,
+      "Roserade",
+      "Roserade",
+      22,
+      65,
+      65,
+      10,
+      "Eterna City",
+      30,
+      "Natural Cure",
+      { heldItemId: 158, heldItemName: "Sitrus Berry" },
+    ],
+  ]);
+  return makeLiveState(party, {
     seq: 1284,
     frame: 482_190,
-    updatedAtMs: NOW,
     scene: "battle",
-    trainer: {
-      tid: 41892,
-      sid: 10294,
-      badges: 0b00000001,
-      badgeCount: 1,
-      bossProgressMask: 0b11,
-    },
-    location: {
-      mapHeaderId: 134,
-      locationId: 9,
-      name: "Eterna City Gym",
-      settled: true,
-    },
-    hasPokeballs: true,
-    party,
-    boxedCount: 2,
-    currentBox: 0,
-    boxedPokemon: buildBoxedPokemon(),
-    battle: {
-      dtoAddr: 0x0226_1200,
+    location: { mapHeaderId: 134, locationId: 9, name: "Eterna City Gym", settled: true },
+    battle: makeBattleState({
       kind: "trainer",
       isDouble: false,
-      isPartner: false,
-      inLiveLoop: true,
       battleType: 0x04,
-      outcome: "in_progress",
-      rawOutcomeCode: 0,
       mapHeaderId: 134,
       locationId: 9,
       locationName: "Eterna City Gym",
-      caughtBattlerIdx: -1,
       activeSlots: [0, 1, 6, 6],
       enemies,
       activeEnemyIndices: [1],
@@ -780,11 +620,8 @@ function buildLiveGameState(
       trainerId2: null,
       trainerItemsUsed: 0,
       playerItemsUsed: 0,
-    },
-    e4HealingItemCount: null,
-    repelSteps: 0,
-    warning: null,
-  };
+    }),
+  });
 }
 
 function buildTrackedPokemon(party: readonly DecodedPartyPokemon[]): readonly TrackedPokemonView[] {
@@ -801,15 +638,16 @@ function buildTrackedPokemon(party: readonly DecodedPartyPokemon[]): readonly Tr
   const partyViews: TrackedPokemonView[] = party.map((mon, idx) => {
     const areaKey = areaKeys[idx] ?? `loc:${mon.metLocationId}`;
     const slotKind = idx === 0 ? "starter" : "wild";
+    const familyRootId = familyRoots[mon.speciesId] ?? mon.speciesId;
     return {
       pokemonId: `mon-${idx + 1}`,
       identityKey: mon.identityKey,
       instanceKey: mon.instanceKey,
-      obtainedSpeciesId: familyRoots[mon.speciesId] ?? mon.speciesId,
+      obtainedSpeciesId: familyRootId,
       obtainedSpeciesName: mon.speciesName,
       currentSpeciesId: mon.speciesId,
       currentSpeciesName: mon.speciesName,
-      familyRootId: familyRoots[mon.speciesId] ?? mon.speciesId,
+      familyRootId,
       speciesHistory: [{ speciesId: mon.speciesId, speciesName: mon.speciesName }],
       nickname: mon.nickname,
       displayName: mon.displayName,
@@ -912,6 +750,32 @@ function buildTrackedPokemon(party: readonly DecodedPartyPokemon[]): readonly Tr
   return [...partyViews, boxedDead];
 }
 
+function makeWildAreaSlot(
+  areaKey: string,
+  areaName: string,
+  status: TrackedAreaSlotView["status"],
+  primaryPokemonId: string | null,
+  seenOffsetMs: number,
+  failedEncounter: TrackedAreaSlotView["failedEncounter"] = null,
+): TrackedAreaSlotView {
+  return {
+    slotKey: `${areaKey}:wild:0`,
+    areaKey,
+    areaName,
+    encounterKind: "wild",
+    status,
+    primaryPokemonId,
+    alternativePokemonIds: [],
+    extraPokemonIds: [],
+    failedEncounter,
+    rerolls: [],
+    overridden: false,
+    overrideReason: null,
+    firstSeenAtMs: NOW - seenOffsetMs,
+    updatedAtMs: NOW - seenOffsetMs,
+  };
+}
+
 function buildTrackerView(
   attemptId: string,
   party: readonly DecodedPartyPokemon[],
@@ -924,22 +788,14 @@ function buildTrackerView(
   const isWarnings = scenario === "live-warnings";
   const isOverworld = scenario === "live-overworld";
   const isDouble = scenario === "live-double-battle";
-
   const lead = party[0];
-  const currentAreaKey = isOverworld
-    ? "loc:20"
+  const [currentAreaKey, currentAreaName] = isOverworld
+    ? ["loc:20", "Route 205"]
     : isDouble
-      ? "loc:22"
+      ? ["loc:22", "Route 207"]
       : isWarnings
-        ? "loc:21"
-        : "loc:9";
-  const currentAreaName = isOverworld
-    ? "Route 205"
-    : isDouble
-      ? "Route 207"
-      : isWarnings
-        ? "Route 206"
-        : "Eterna City Gym";
+        ? ["loc:21", "Route 206"]
+        : ["loc:9", "Eterna City Gym"];
 
   return {
     attemptId,
@@ -961,80 +817,23 @@ function buildTrackerView(
         )
       : pokemon,
     areaSlots: [
-      {
-        slotKey: "loc:16:wild:0",
-        areaKey: "loc:16",
-        areaName: "Route 201",
-        encounterKind: "wild",
-        status: "caught",
-        primaryPokemonId: "mon-1",
-        alternativePokemonIds: [],
-        extraPokemonIds: [],
-        failedEncounter: null,
-        rerolls: [],
-        overridden: false,
-        overrideReason: null,
-        firstSeenAtMs: NOW - 5_400_000,
-        updatedAtMs: NOW - 5_400_000,
-      },
-      {
-        slotKey: "loc:17:wild:0",
-        areaKey: "loc:17",
-        areaName: "Route 202",
-        encounterKind: "wild",
-        status: "caught",
-        primaryPokemonId: "mon-2",
-        alternativePokemonIds: [],
-        extraPokemonIds: [],
-        failedEncounter: null,
-        rerolls: [],
-        overridden: false,
-        overrideReason: null,
-        firstSeenAtMs: NOW - 4_800_000,
-        updatedAtMs: NOW - 4_800_000,
-      },
-      {
-        slotKey: "loc:18:wild:0",
-        areaKey: "loc:18",
-        areaName: "Route 203",
-        encounterKind: "wild",
-        status: "caught",
-        primaryPokemonId: "mon-3",
-        alternativePokemonIds: [],
-        extraPokemonIds: [],
-        failedEncounter: null,
-        rerolls: [],
-        overridden: false,
-        overrideReason: null,
-        firstSeenAtMs: NOW - 4_200_000,
-        updatedAtMs: NOW - 4_200_000,
-      },
-      {
-        slotKey: "loc:20:wild:0",
-        areaKey: "loc:20",
-        areaName: "Route 205",
-        encounterKind: "wild",
-        status: isOverworld ? "open" : "caught",
-        primaryPokemonId: isOverworld ? null : "mon-4",
-        alternativePokemonIds: [],
-        extraPokemonIds: [],
-        failedEncounter: null,
-        rerolls: [],
-        overridden: false,
-        overrideReason: null,
-        firstSeenAtMs: NOW - 3_600_000,
-        updatedAtMs: NOW - 3_600_000,
-      },
-      {
-        slotKey: "loc:21:wild:0",
-        areaKey: "loc:21",
-        areaName: "Route 206",
-        encounterKind: "wild",
-        status: isWarnings ? "open" : "failed",
-        primaryPokemonId: null,
-        alternativePokemonIds: [],
-        extraPokemonIds: [],
-        failedEncounter: isWarnings
+      makeWildAreaSlot("loc:16", "Route 201", "caught", "mon-1", 5_400_000),
+      makeWildAreaSlot("loc:17", "Route 202", "caught", "mon-2", 4_800_000),
+      makeWildAreaSlot("loc:18", "Route 203", "caught", "mon-3", 4_200_000),
+      makeWildAreaSlot(
+        "loc:20",
+        "Route 205",
+        isOverworld ? "open" : "caught",
+        isOverworld ? null : "mon-4",
+        3_600_000,
+      ),
+      makeWildAreaSlot(
+        "loc:21",
+        "Route 206",
+        isWarnings ? "open" : "failed",
+        null,
+        600_000,
+        isWarnings
           ? null
           : {
               eventId: "evt-fail-1",
@@ -1046,12 +845,7 @@ function buildTrackerView(
               outcome: "win",
               atMs: NOW - 600_000,
             },
-        rerolls: [],
-        overridden: false,
-        overrideReason: null,
-        firstSeenAtMs: NOW - 600_000,
-        updatedAtMs: NOW - 600_000,
-      },
+      ),
     ],
     availableAreas: [
       { areaKey: "loc:16", areaName: "Route 201" },
@@ -1184,6 +978,157 @@ function buildTrackerView(
   };
 }
 
+function makeTelemetryMon(
+  slot: number,
+  speciesId: number,
+  speciesName: string,
+  displayName: string,
+  level: number,
+  hp: number,
+  maxHp: number,
+  primaryTypeId: number,
+  primaryTypeName: string,
+) {
+  return {
+    slot,
+    instanceKey: `r-${slot + 1}:${speciesId}`,
+    speciesId,
+    speciesName,
+    displayName,
+    level,
+    hp,
+    maxHp,
+    isShiny: false,
+    isEgg: false,
+    primaryTypeId,
+    primaryTypeName,
+    statusConditions: [] as const,
+  };
+}
+
+function makeGroupMember(
+  input: Pick<
+    SoulLinkGroupView["members"][number],
+    | "memberId"
+    | "displayName"
+    | "attemptId"
+    | "pokemonId"
+    | "displayNameMon"
+    | "speciesName"
+    | "speciesId"
+    | "status"
+    | "inParty"
+  > & {
+    readonly isShiny?: boolean;
+    readonly linkedDeathSourceMemberName?: string | null;
+    readonly linkedDeathSourceMonName?: string | null;
+    readonly linkedDeathEventId?: string | null;
+  },
+): SoulLinkGroupView["members"][number] {
+  return {
+    ...input,
+    isShiny: input.isShiny ?? false,
+    failedSpeciesName: null,
+    failedOutcome: null,
+    isManualOverride: false,
+    linkedDeathSourceMemberName: input.linkedDeathSourceMemberName ?? null,
+    linkedDeathSourceMonName: input.linkedDeathSourceMonName ?? null,
+    linkedDeathEventId: input.linkedDeathEventId ?? null,
+  };
+}
+
+function makeLinkGroup(
+  slotKey: string,
+  areaKey: string,
+  label: string,
+  status: SoulLinkGroupView["status"],
+  partyStatus: SoulLinkGroupView["partyStatus"],
+  members: SoulLinkGroupView["members"],
+  broken?: { readonly by: string; readonly reason: string },
+): SoulLinkGroupView {
+  return {
+    groupId: slotKey,
+    label,
+    slotKey,
+    areaKey,
+    status,
+    partyStatus,
+    statusOverride: null,
+    overridden: false,
+    overrideReason: null,
+    brokenByMemberName: broken?.by ?? null,
+    brokenReason: broken?.reason ?? null,
+    members,
+  };
+}
+
+function makeRunStats(
+  runNumber: number,
+  isActive: boolean,
+  outcome: SoulLinkRunSummary["outcome"],
+  badgesReached: number,
+  wipeCount: number,
+  luca: readonly [direct: number, caused: number, suffered: number],
+  rando: readonly [direct: number, caused: number, suffered: number],
+): SoulLinkRunSummary {
+  const totalDirectDeaths = luca[0] + rando[0];
+  const totalLinkedLosses = luca[2] + rando[2];
+  return {
+    runNumber,
+    isActive,
+    outcome,
+    badgesReached,
+    totalDirectDeaths,
+    totalLinkedLosses,
+    totalKilledMons: totalDirectDeaths + totalLinkedLosses,
+    wipeCount,
+    memberAttribution: [
+      {
+        memberId: "member-luca",
+        displayName: "Luca",
+        directDeaths: luca[0],
+        partnerLossesCaused: luca[1],
+        linkedLossesSuffered: luca[2],
+      },
+      {
+        memberId: "member-rando",
+        displayName: "Rando",
+        directDeaths: rando[0],
+        partnerLossesCaused: rando[1],
+        linkedLossesSuffered: rando[2],
+      },
+    ],
+  };
+}
+
+function makeLobbyMember(
+  memberId: string,
+  displayName: string,
+  isLocal: boolean,
+  joinedAgoMs: number,
+): SoulLinkMemberState {
+  return {
+    memberId,
+    displayName,
+    isLocal,
+    joinedAtMs: NOW - joinedAgoMs,
+    leftAtMs: null,
+    boundAttemptId: null,
+    connected: true,
+    telemetry: null,
+    lobbyState: {
+      availableGames: [PREVIEW_PLATINUM_GAME, PREVIEW_FIRERED_GAME],
+      readySetupRevision: 2,
+      readiness: "ready",
+      matchedRomLabel: "Pokemon Platinum (EN)",
+      missingToolsReason: null,
+    },
+    tracker: null,
+    pokemonEffectiveStatus: {},
+    linkedDeathDetails: {},
+  };
+}
+
 function buildActiveRoomSnapshot(
   party: readonly DecodedPartyPokemon[],
   tracker: AttemptTrackerView,
@@ -1193,6 +1138,16 @@ function buildActiveRoomSnapshot(
   const isOverworld = scenario === "live-overworld";
   const buizel = party[3];
   const lead = party[0];
+
+  const currentRun = makeRunStats(
+    3,
+    true,
+    "active",
+    4,
+    0,
+    [1, 1, isWarnings ? 1 : 0],
+    [isWarnings ? 1 : 0, isWarnings ? 1 : 0, 1],
+  );
 
   return {
     roomId: "room-plat-active",
@@ -1276,10 +1231,7 @@ function buildActiveRoomSnapshot(
             updatedAtMs: NOW,
           },
           lobbyState: {
-            availableGames: [
-              { gameId: "platinum", gameLabel: "Pokemon Platinum (EN)", sha256: PLATINUM_SHA },
-              { gameId: "firered", gameLabel: "Pokemon FireRed (EN)", sha256: FIRERED_SHA },
-            ],
+            availableGames: [PREVIEW_PLATINUM_GAME, PREVIEW_FIRERED_GAME],
             readySetupRevision: 3,
             readiness: "ready",
             matchedRomLabel: "Pokemon Platinum (EN)",
@@ -1333,104 +1285,18 @@ function buildActiveRoomSnapshot(
             badgeCount: 1,
             battle: null,
             party: [
-              {
-                slot: 0,
-                instanceKey: "r-1:394",
-                speciesId: 394,
-                speciesName: "Prinplup",
-                displayName: "Skipper",
-                level: 21,
-                hp: 63,
-                maxHp: 63,
-                isShiny: false,
-                isEgg: false,
-                primaryTypeId: 11,
-                primaryTypeName: "Water",
-                statusConditions: [],
-              },
-              {
-                slot: 1,
-                instanceKey: "r-2:42",
-                speciesId: 42,
-                speciesName: "Golbat",
-                displayName: "Sonar",
-                level: 20,
-                hp: 60,
-                maxHp: 60,
-                isShiny: false,
-                isEgg: false,
-                primaryTypeId: 4,
-                primaryTypeName: "Poison",
-                statusConditions: [],
-              },
-              {
-                slot: 2,
-                instanceKey: "r-3:93",
-                speciesId: 93,
-                speciesName: "Haunter",
-                displayName: "Phantom",
-                level: 20,
-                hp: 49,
-                maxHp: 52,
-                isShiny: false,
-                isEgg: false,
-                primaryTypeId: 8,
-                primaryTypeName: "Ghost",
-                statusConditions: [],
-              },
-              {
-                slot: 3,
-                instanceKey: "r-4:281",
-                speciesId: 281,
-                speciesName: "Kirlia",
-                displayName: "Lyra",
-                level: 19,
-                hp: 46,
-                maxHp: 46,
-                isShiny: false,
-                isEgg: false,
-                primaryTypeId: 14,
-                primaryTypeName: "Psychic",
-                statusConditions: [],
-              },
-              {
-                slot: 4,
-                instanceKey: "r-5:214",
-                speciesId: 214,
-                speciesName: "Heracross",
-                displayName: "Beetle",
-                level: 20,
-                hp: 64,
-                maxHp: 64,
-                isShiny: false,
-                isEgg: false,
-                primaryTypeId: 7,
-                primaryTypeName: "Bug",
-                statusConditions: [],
-              },
-              {
-                slot: 5,
-                instanceKey: "r-6:208",
-                speciesId: 208,
-                speciesName: "Steelix",
-                displayName: "Ironclad",
-                level: 19,
-                hp: 58,
-                maxHp: 62,
-                isShiny: false,
-                isEgg: false,
-                primaryTypeId: 9,
-                primaryTypeName: "Steel",
-                statusConditions: [],
-              },
+              makeTelemetryMon(0, 394, "Prinplup", "Skipper", 21, 63, 63, 11, "Water"),
+              makeTelemetryMon(1, 42, "Golbat", "Sonar", 20, 60, 60, 4, "Poison"),
+              makeTelemetryMon(2, 93, "Haunter", "Phantom", 20, 49, 52, 8, "Ghost"),
+              makeTelemetryMon(3, 281, "Kirlia", "Lyra", 19, 46, 46, 14, "Psychic"),
+              makeTelemetryMon(4, 214, "Heracross", "Beetle", 20, 64, 64, 7, "Bug"),
+              makeTelemetryMon(5, 208, "Steelix", "Ironclad", 19, 58, 62, 9, "Steel"),
             ],
             overLevelCapInstanceKeys: [],
             updatedAtMs: NOW - 4000,
           },
           lobbyState: {
-            availableGames: [
-              { gameId: "platinum", gameLabel: "Pokemon Platinum (EN)", sha256: PLATINUM_SHA },
-            ],
+            availableGames: [PREVIEW_PLATINUM_GAME],
             readySetupRevision: 3,
             readiness: "ready",
             matchedRomLabel: "Pokemon Platinum (EN)",
@@ -1450,122 +1316,63 @@ function buildActiveRoomSnapshot(
         },
       ],
       groups: [
-        {
-          groupId: "loc:16:starter:0",
-          label: "Route 201 (Starter)",
-          slotKey: "loc:16:starter:0",
-          areaKey: "loc:16",
-          status: "linked",
-          partyStatus: "matched",
-          statusOverride: null,
-          overridden: false,
-          overrideReason: null,
-          brokenByMemberName: null,
-          brokenReason: null,
-          members: [
-            {
-              memberId: "member-luca",
-              displayName: "Luca",
-              attemptId: "att-plat-3",
-              pokemonId: "mon-1",
-              displayNameMon: "Sunburst",
-              speciesName: "Monferno",
-              speciesId: 391,
-              isShiny: false,
-              status: "alive",
-              inParty: true,
-              failedSpeciesName: null,
-              failedOutcome: null,
-              isManualOverride: false,
-              linkedDeathSourceMemberName: null,
-              linkedDeathSourceMonName: null,
-              linkedDeathEventId: null,
-            },
-            {
-              memberId: "member-rando",
-              displayName: "Rando",
-              attemptId: "att-rando-3",
-              pokemonId: "rmon-1",
-              displayNameMon: "Skipper",
-              speciesName: "Prinplup",
-              speciesId: 394,
-              isShiny: false,
-              status: "alive",
-              inParty: true,
-              failedSpeciesName: null,
-              failedOutcome: null,
-              isManualOverride: false,
-              linkedDeathSourceMemberName: null,
-              linkedDeathSourceMonName: null,
-              linkedDeathEventId: null,
-            },
-          ],
-        },
-        {
-          groupId: "loc:17:wild:0",
-          label: "Route 202",
-          slotKey: "loc:17:wild:0",
-          areaKey: "loc:17",
-          status: "linked",
-          partyStatus: "matched",
-          statusOverride: null,
-          overridden: false,
-          overrideReason: null,
-          brokenByMemberName: null,
-          brokenReason: null,
-          members: [
-            {
-              memberId: "member-luca",
-              displayName: "Luca",
-              attemptId: "att-plat-3",
-              pokemonId: "mon-2",
-              displayNameMon: "Zephyr",
-              speciesName: "Staravia",
-              speciesId: 397,
-              isShiny: true,
-              status: "alive",
-              inParty: true,
-              failedSpeciesName: null,
-              failedOutcome: null,
-              isManualOverride: false,
-              linkedDeathSourceMemberName: null,
-              linkedDeathSourceMonName: null,
-              linkedDeathEventId: null,
-            },
-            {
-              memberId: "member-rando",
-              displayName: "Rando",
-              attemptId: "att-rando-3",
-              pokemonId: "rmon-2",
-              displayNameMon: "Sonar",
-              speciesName: "Golbat",
-              speciesId: 42,
-              isShiny: false,
-              status: "alive",
-              inParty: true,
-              failedSpeciesName: null,
-              failedOutcome: null,
-              isManualOverride: false,
-              linkedDeathSourceMemberName: null,
-              linkedDeathSourceMonName: null,
-              linkedDeathEventId: null,
-            },
-          ],
-        },
-        {
-          groupId: "loc:19:wild:0",
-          label: "Route 204",
-          slotKey: "loc:19:wild:0",
-          areaKey: "loc:19",
-          status: "linked_dead",
-          partyStatus: "none",
-          statusOverride: null,
-          overridden: false,
-          overrideReason: null,
-          brokenByMemberName: "Luca",
-          brokenReason: "Timber fainted at Valley Windworks",
-          members: [
-            {
+        makeLinkGroup("loc:16:starter:0", "loc:16", "Route 201 (Starter)", "linked", "matched", [
+          makeGroupMember({
+            memberId: "member-luca",
+            displayName: "Luca",
+            attemptId: "att-plat-3",
+            pokemonId: "mon-1",
+            displayNameMon: "Sunburst",
+            speciesName: "Monferno",
+            speciesId: 391,
+            status: "alive",
+            inParty: true,
+          }),
+          makeGroupMember({
+            memberId: "member-rando",
+            displayName: "Rando",
+            attemptId: "att-rando-3",
+            pokemonId: "rmon-1",
+            displayNameMon: "Skipper",
+            speciesName: "Prinplup",
+            speciesId: 394,
+            status: "alive",
+            inParty: true,
+          }),
+        ]),
+        makeLinkGroup("loc:17:wild:0", "loc:17", "Route 202", "linked", "matched", [
+          makeGroupMember({
+            memberId: "member-luca",
+            displayName: "Luca",
+            attemptId: "att-plat-3",
+            pokemonId: "mon-2",
+            displayNameMon: "Zephyr",
+            speciesName: "Staravia",
+            speciesId: 397,
+            isShiny: true,
+            status: "alive",
+            inParty: true,
+          }),
+          makeGroupMember({
+            memberId: "member-rando",
+            displayName: "Rando",
+            attemptId: "att-rando-3",
+            pokemonId: "rmon-2",
+            displayNameMon: "Sonar",
+            speciesName: "Golbat",
+            speciesId: 42,
+            status: "alive",
+            inParty: true,
+          }),
+        ]),
+        makeLinkGroup(
+          "loc:19:wild:0",
+          "loc:19",
+          "Route 204",
+          "linked_dead",
+          "none",
+          [
+            makeGroupMember({
               memberId: "member-luca",
               displayName: "Luca",
               attemptId: "att-plat-3",
@@ -1573,17 +1380,10 @@ function buildActiveRoomSnapshot(
               displayNameMon: "Timber",
               speciesName: "Bibarel",
               speciesId: 400,
-              isShiny: false,
               status: "dead",
               inParty: false,
-              failedSpeciesName: null,
-              failedOutcome: null,
-              isManualOverride: false,
-              linkedDeathSourceMemberName: null,
-              linkedDeathSourceMonName: null,
-              linkedDeathEventId: null,
-            },
-            {
+            }),
+            makeGroupMember({
               memberId: "member-rando",
               displayName: "Rando",
               attemptId: "att-rando-3",
@@ -1591,18 +1391,15 @@ function buildActiveRoomSnapshot(
               displayNameMon: "Sprout",
               speciesName: "Budew",
               speciesId: 406,
-              isShiny: false,
               status: "linked_dead",
               inParty: false,
-              failedSpeciesName: null,
-              failedOutcome: null,
-              isManualOverride: false,
               linkedDeathSourceMemberName: "Luca",
               linkedDeathSourceMonName: "Timber",
               linkedDeathEventId: "evt-death-1",
-            },
+            }),
           ],
-        },
+          { by: "Luca", reason: "Timber fainted at Valley Windworks" },
+        ),
       ],
       sharedExcludedFamilyRootIds: [390, 393, 396, 41, 403, 92, 418, 280, 406, 214, 436, 95, 399],
       sharedExcludedFamilyOwners: { 390: ["Luca"], 393: ["Rando"] },
@@ -1633,32 +1430,7 @@ function buildActiveRoomSnapshot(
       partyLinkCoveragePartial: false,
     },
     stats: {
-      currentRun: {
-        runNumber: 3,
-        isActive: true,
-        outcome: "active",
-        badgesReached: 4,
-        totalDirectDeaths: isWarnings ? 2 : 1,
-        totalLinkedLosses: isWarnings ? 2 : 1,
-        totalKilledMons: isWarnings ? 4 : 2,
-        wipeCount: 0,
-        memberAttribution: [
-          {
-            memberId: "member-luca",
-            displayName: "Luca",
-            directDeaths: 1,
-            partnerLossesCaused: 1,
-            linkedLossesSuffered: isWarnings ? 1 : 0,
-          },
-          {
-            memberId: "member-rando",
-            displayName: "Rando",
-            directDeaths: isWarnings ? 1 : 0,
-            partnerLossesCaused: isWarnings ? 1 : 0,
-            linkedLossesSuffered: 1,
-          },
-        ],
-      },
+      currentRun,
       allRunsTotal: {
         runCount: 3,
         bestBadgesReached: 5,
@@ -1683,84 +1455,9 @@ function buildActiveRoomSnapshot(
         ],
       },
       runs: [
-        {
-          runNumber: 3,
-          isActive: true,
-          outcome: "active",
-          badgesReached: 4,
-          totalDirectDeaths: isWarnings ? 2 : 1,
-          totalLinkedLosses: isWarnings ? 2 : 1,
-          totalKilledMons: isWarnings ? 4 : 2,
-          wipeCount: 0,
-          memberAttribution: [
-            {
-              memberId: "member-luca",
-              displayName: "Luca",
-              directDeaths: 1,
-              partnerLossesCaused: 1,
-              linkedLossesSuffered: isWarnings ? 1 : 0,
-            },
-            {
-              memberId: "member-rando",
-              displayName: "Rando",
-              directDeaths: isWarnings ? 1 : 0,
-              partnerLossesCaused: isWarnings ? 1 : 0,
-              linkedLossesSuffered: 1,
-            },
-          ],
-        },
-        {
-          runNumber: 2,
-          isActive: false,
-          outcome: "failed",
-          badgesReached: 5,
-          totalDirectDeaths: 4,
-          totalLinkedLosses: 4,
-          totalKilledMons: 8,
-          wipeCount: 1,
-          memberAttribution: [
-            {
-              memberId: "member-luca",
-              displayName: "Luca",
-              directDeaths: 1,
-              partnerLossesCaused: 1,
-              linkedLossesSuffered: 3,
-            },
-            {
-              memberId: "member-rando",
-              displayName: "Rando",
-              directDeaths: 3,
-              partnerLossesCaused: 3,
-              linkedLossesSuffered: 1,
-            },
-          ],
-        },
-        {
-          runNumber: 1,
-          isActive: false,
-          outcome: "failed",
-          badgesReached: 2,
-          totalDirectDeaths: 2,
-          totalLinkedLosses: 2,
-          totalKilledMons: 4,
-          wipeCount: 1,
-          memberAttribution: [
-            {
-              memberId: "member-luca",
-              displayName: "Luca",
-              directDeaths: 1,
-              partnerLossesCaused: 1,
-              linkedLossesSuffered: 1,
-            },
-            {
-              memberId: "member-rando",
-              displayName: "Rando",
-              directDeaths: 1,
-              partnerLossesCaused: 1,
-              linkedLossesSuffered: 1,
-            },
-          ],
-        },
+        currentRun,
+        makeRunStats(2, false, "failed", 5, 1, [1, 1, 3], [3, 3, 1]),
+        makeRunStats(1, false, "failed", 2, 1, [1, 1, 1], [1, 1, 1]),
       ],
     },
   };
@@ -1785,7 +1482,7 @@ function buildLobbyRoomSnapshot(): SoulLinkRoomSnapshot {
       preferredRomSha256: PLATINUM_SHA,
       preset: {
         fileName: "Platinum-Balanced-Hardcore.rnqs",
-        sha256: sha256Hex(samplePresetBytes),
+        sha256: previewDigestHex(samplePresetBytes),
         bytesBase64: encodeBase64Bytes(samplePresetBytes),
       },
     },
@@ -1804,52 +1501,8 @@ function buildLobbyRoomSnapshot(): SoulLinkRoomSnapshot {
       appliedServerSeq: 4,
       localMemberId: "member-luca",
       members: [
-        {
-          memberId: "member-luca",
-          displayName: "Luca",
-          isLocal: true,
-          joinedAtMs: NOW - 120_000,
-          leftAtMs: null,
-          boundAttemptId: null,
-          connected: true,
-          telemetry: null,
-          lobbyState: {
-            availableGames: [
-              { gameId: "platinum", gameLabel: "Pokemon Platinum (EN)", sha256: PLATINUM_SHA },
-              { gameId: "firered", gameLabel: "Pokemon FireRed (EN)", sha256: FIRERED_SHA },
-            ],
-            readySetupRevision: 2,
-            readiness: "ready",
-            matchedRomLabel: "Pokemon Platinum (EN)",
-            missingToolsReason: null,
-          },
-          tracker: null,
-          pokemonEffectiveStatus: {},
-          linkedDeathDetails: {},
-        },
-        {
-          memberId: "member-rando",
-          displayName: "Rando",
-          isLocal: false,
-          joinedAtMs: NOW - 90_000,
-          leftAtMs: null,
-          boundAttemptId: null,
-          connected: true,
-          telemetry: null,
-          lobbyState: {
-            availableGames: [
-              { gameId: "platinum", gameLabel: "Pokemon Platinum (EN)", sha256: PLATINUM_SHA },
-              { gameId: "firered", gameLabel: "Pokemon FireRed (EN)", sha256: FIRERED_SHA },
-            ],
-            readySetupRevision: 2,
-            readiness: "ready",
-            matchedRomLabel: "Pokemon Platinum (EN)",
-            missingToolsReason: null,
-          },
-          tracker: null,
-          pokemonEffectiveStatus: {},
-          linkedDeathDetails: {},
-        },
+        makeLobbyMember("member-luca", "Luca", true, 120_000),
+        makeLobbyMember("member-rando", "Rando", false, 90_000),
       ],
       groups: [],
       sharedExcludedFamilyRootIds: [],
@@ -2115,6 +1768,30 @@ function buildPokemonEditorState(party: readonly DecodedPartyPokemon[]): LivePok
   };
 }
 
+function makeIdlePreviewSession(overrides?: Partial<LiveSessionStatus>): LiveSessionStatus {
+  return {
+    state: "idle",
+    challengeId: null,
+    attemptId: null,
+    backend: null,
+    memoryProfile: null,
+    capabilities: EMPTY_SESSION_CAPABILITIES,
+    frameCount: 0,
+    emulatorGameName: null,
+    connectedAtMs: null,
+    lastHeartbeatMs: null,
+    lastCheckpointPath: null,
+    lastCheckpointAtMs: null,
+    lastCheckpointKind: null,
+    lastCheckpointLabel: null,
+    lastRewind: null,
+    restoreFailed: false,
+    errorMessage: null,
+    steadyRepel: { enabled: false, pending: false, reason: null },
+    ...overrides,
+  };
+}
+
 function createPreviewApi(scenario: PreviewScenario): LockinDesktopApi {
   const isLive =
     scenario === "live-battle" ||
@@ -2179,9 +1856,12 @@ function createPreviewApi(scenario: PreviewScenario): LockinDesktopApi {
         },
       ];
 
-  const toolStatus: ToolStatus = isEmpty
-    ? { bizhawkOk: false, randomizerOk: false, javaOk: true, javaVersion: "openjdk 21.0.4" }
-    : { bizhawkOk: true, randomizerOk: true, javaOk: true, javaVersion: "openjdk 21.0.4" };
+  const toolStatus: ToolStatus = {
+    bizhawkOk: !isEmpty,
+    randomizerOk: !isEmpty,
+    javaOk: true,
+    javaVersion: "openjdk 21.0.4",
+  };
 
   let romLibrary: RomLibraryEntry[] = isEmpty ? [] : buildSampleRomLibrary();
   let challenges: ChallengeWithAttempts[] =
@@ -2208,12 +1888,13 @@ function createPreviewApi(scenario: PreviewScenario): LockinDesktopApi {
     ? buildTrackerView("att-plat-3", party, null, scenario)
     : null;
   let sessionStatus: LiveSessionStatus = isLive
-    ? {
+    ? makeIdlePreviewSession({
         state: "connected",
         challengeId: "ch-plat-sl",
         attemptId: "att-plat-3",
         backend: "bizhawk",
         memoryProfile: "cpud_rev0",
+        capabilities: FULL_PREVIEW_CAPABILITIES,
         frameCount: 482_190,
         emulatorGameName: "Pokemon - Platinum Version (USA)",
         connectedAtMs: NOW - 3_600_000,
@@ -2222,30 +1903,8 @@ function createPreviewApi(scenario: PreviewScenario): LockinDesktopApi {
         lastCheckpointAtMs: NOW - 180_000,
         lastCheckpointKind: "auto",
         lastCheckpointLabel: "Badge 2",
-        lastRewind: null,
-        restoreFailed: false,
-        errorMessage: null,
-        steadyRepel: { enabled: false, pending: false, reason: null },
-      }
-    : {
-        state: "idle",
-        challengeId: null,
-        attemptId: null,
-        backend: null,
-        memoryProfile: null,
-        frameCount: 0,
-        emulatorGameName: null,
-        connectedAtMs: null,
-        lastHeartbeatMs: null,
-        lastCheckpointPath: null,
-        lastCheckpointAtMs: null,
-        lastCheckpointKind: null,
-        lastCheckpointLabel: null,
-        lastRewind: null,
-        restoreFailed: false,
-        errorMessage: null,
-        steadyRepel: { enabled: false, pending: false, reason: null },
-      };
+      })
+    : makeIdlePreviewSession();
 
   let syncRooms: SoulLinkRoomSnapshot[] =
     isLive && activeTracker
@@ -2299,6 +1958,21 @@ function createPreviewApi(scenario: PreviewScenario): LockinDesktopApi {
     for (const fn of roomListeners) fn(syncRooms);
   };
 
+  const mutateRoom = (
+    roomId: string,
+    updater: (room: SoulLinkRoomSnapshot) => SoulLinkRoomSnapshot,
+  ): SoulLinkRoomSnapshot => {
+    let updated: SoulLinkRoomSnapshot | undefined;
+    syncRooms = syncRooms.map((room) => {
+      if (room.roomId !== roomId) return room;
+      updated = updater(room);
+      return updated;
+    });
+    emitRooms();
+    if (!updated) throw new Error("Room not found");
+    return updated;
+  };
+
   return {
     platform: "browser-preview",
     pickFile: async (kind) => (kind === "preset" ? "C:\\Presets\\platinum-duo.rnqs" : null),
@@ -2322,14 +1996,8 @@ function createPreviewApi(scenario: PreviewScenario): LockinDesktopApi {
     listRomLibrary: async () => romLibrary,
     addRomToLibrary: async (filePath) => {
       const template = buildSampleRomLibrary()[0];
-      if (!template) {
-        throw new Error("Sample ROM template unavailable");
-      }
-      const entry: RomLibraryEntry = {
-        ...template,
-        id: `rom-${Date.now()}`,
-        filePath,
-      };
+      if (!template) throw new Error("Sample ROM template unavailable");
+      const entry: RomLibraryEntry = { ...template, id: `rom-${Date.now()}`, filePath };
       romLibrary = [entry, ...romLibrary];
       return entry;
     },
@@ -2344,9 +2012,10 @@ function createPreviewApi(scenario: PreviewScenario): LockinDesktopApi {
     },
     listChallenges: async () => challenges,
     createChallenge: async (input) => {
-      const id = `ch-${Date.now()}`;
+      const now = Date.now();
+      const id = `ch-${now}`;
       const attempt: AttemptRecord = {
-        id: `att-${Date.now()}`,
+        id: `att-${now}`,
         challengeId: id,
         attemptNumber: 1,
         status: "active",
@@ -2359,8 +2028,8 @@ function createPreviewApi(scenario: PreviewScenario): LockinDesktopApi {
         latestCheckpointAtMs: null,
         latestCheckpointEventSeq: 0,
         initialRules: input.rules,
-        createdAtMs: Date.now(),
-        updatedAtMs: Date.now(),
+        createdAtMs: now,
+        updatedAtMs: now,
       };
       const challenge: ChallengeWithAttempts = {
         id,
@@ -2376,8 +2045,8 @@ function createPreviewApi(scenario: PreviewScenario): LockinDesktopApi {
           input.presetPath ??
           (input.randomizerSettings ? `C:\\Lockin\\challenges\\${id}\\preset.rnqs` : null),
         rules: input.rules,
-        createdAtMs: Date.now(),
-        updatedAtMs: Date.now(),
+        createdAtMs: now,
+        updatedAtMs: now,
         attempts: [attempt],
       };
       challenges = [challenge, ...challenges];
@@ -2393,12 +2062,13 @@ function createPreviewApi(scenario: PreviewScenario): LockinDesktopApi {
     },
     listRulePresets: async () => rulePresets,
     saveRulePreset: async (input) => {
+      const now = Date.now();
       const record: RulePresetRecord = {
-        id: input.id ?? `preset-${Date.now()}`,
+        id: input.id ?? `preset-${now}`,
         name: input.name,
         rules: input.rules,
-        createdAtMs: Date.now(),
-        updatedAtMs: Date.now(),
+        createdAtMs: now,
+        updatedAtMs: now,
       };
       rulePresets = [record, ...rulePresets.filter((p) => p.id !== record.id)];
       return record;
@@ -2431,8 +2101,9 @@ function createPreviewApi(scenario: PreviewScenario): LockinDesktopApi {
     createAttempt: async (challengeId, randomize) => {
       const target = challenges.find((c) => c.id === challengeId);
       const nextNum = (target?.attempts[0]?.attemptNumber ?? 0) + 1;
+      const now = Date.now();
       const attempt: AttemptRecord = {
-        id: `att-${Date.now()}`,
+        id: `att-${now}`,
         challengeId,
         attemptNumber: nextNum,
         status: "active",
@@ -2445,8 +2116,8 @@ function createPreviewApi(scenario: PreviewScenario): LockinDesktopApi {
         latestCheckpointAtMs: null,
         latestCheckpointEventSeq: 0,
         initialRules: target?.rules ?? DEFAULT_RUN_RULES,
-        createdAtMs: Date.now(),
-        updatedAtMs: Date.now(),
+        createdAtMs: now,
+        updatedAtMs: now,
       };
       challenges = challenges.map((c) =>
         c.id === challengeId ? { ...c, attempts: [attempt, ...c.attempts] } : c,
@@ -2461,25 +2132,19 @@ function createPreviewApi(scenario: PreviewScenario): LockinDesktopApi {
     },
     launchAttempt: async (attemptId) => {
       const challenge = challenges.find((c) => c.attempts.some((a) => a.id === attemptId));
-      sessionStatus = {
+      const now = Date.now();
+      sessionStatus = makeIdlePreviewSession({
         state: "connected",
         challengeId: challenge?.id ?? "ch-plat-sl",
         attemptId,
         backend: "bizhawk",
         memoryProfile: "cpud_rev0",
+        capabilities: FULL_PREVIEW_CAPABILITIES,
         frameCount: 482_190,
         emulatorGameName: "Pokemon - Platinum Version (USA)",
-        connectedAtMs: Date.now(),
-        lastHeartbeatMs: Date.now(),
-        lastCheckpointPath: null,
-        lastCheckpointAtMs: null,
-        lastCheckpointKind: null,
-        lastCheckpointLabel: null,
-        lastRewind: null,
-        restoreFailed: false,
-        errorMessage: null,
-        steadyRepel: { enabled: false, pending: false, reason: null },
-      };
+        connectedAtMs: now,
+        lastHeartbeatMs: now,
+      });
       liveGameState = buildLiveGameState(party);
       activeTracker = buildTrackerView(attemptId, party);
       emitSession();
@@ -2505,20 +2170,7 @@ function createPreviewApi(scenario: PreviewScenario): LockinDesktopApi {
           isLatest: true,
         },
         ...mockCheckpoints.map((cp) =>
-          cp.attemptId === attemptId
-            ? {
-                id: cp.id,
-                attemptId: cp.attemptId,
-                kind: cp.kind,
-                reason: cp.reason,
-                label: cp.label,
-                filePath: cp.filePath,
-                fileSizeBytes: cp.fileSizeBytes,
-                eventSeq: cp.eventSeq,
-                createdAtMs: cp.createdAtMs,
-                isLatest: false,
-              }
-            : cp,
+          cp.attemptId === attemptId ? { ...cp, isLatest: false } : cp,
         ),
       ];
       sessionStatus = {
@@ -2533,28 +2185,13 @@ function createPreviewApi(scenario: PreviewScenario): LockinDesktopApi {
     },
     listAttemptCheckpoints: async (attemptId) =>
       mockCheckpoints.filter((cp) => cp.attemptId === attemptId),
-    restoreAttemptCheckpoint: async (attemptId, checkpointId, _confirmWipeRollback) => {
+    restoreAttemptCheckpoint: async (attemptId, checkpointId) => {
       const target = mockCheckpoints.find(
         (cp) => cp.attemptId === attemptId && cp.id === checkpointId,
       );
-      if (!target) {
-        throw new Error("Checkpoint not found.");
-      }
+      if (!target) throw new Error("Checkpoint not found.");
       mockCheckpoints = mockCheckpoints.map((cp) =>
-        cp.attemptId === attemptId
-          ? {
-              id: cp.id,
-              attemptId: cp.attemptId,
-              kind: cp.kind,
-              reason: cp.reason,
-              label: cp.label,
-              filePath: cp.filePath,
-              fileSizeBytes: cp.fileSizeBytes,
-              eventSeq: cp.eventSeq,
-              createdAtMs: cp.createdAtMs,
-              isLatest: cp.id === checkpointId,
-            }
-          : cp,
+        cp.attemptId === attemptId ? { ...cp, isLatest: cp.id === checkpointId } : cp,
       );
       if (sessionStatus.attemptId === attemptId) {
         sessionStatus = {
@@ -2566,32 +2203,15 @@ function createPreviewApi(scenario: PreviewScenario): LockinDesktopApi {
         };
         emitSession();
       }
-      return {
-        id: target.id,
-        attemptId: target.attemptId,
-        kind: target.kind,
-        reason: target.reason,
-        label: target.label,
-        filePath: target.filePath,
-        fileSizeBytes: target.fileSizeBytes,
-        eventSeq: target.eventSeq,
-        createdAtMs: target.createdAtMs,
-        isLatest: true,
-      };
+      return { ...target, isLatest: true };
     },
-    deleteAttemptCheckpoint: async (attemptId, checkpointId, _confirmWipeRollback) => {
+    deleteAttemptCheckpoint: async (attemptId, checkpointId) => {
       mockCheckpoints = mockCheckpoints.filter(
         (cp) => !(cp.attemptId === attemptId && cp.id === checkpointId),
       );
     },
     closeSession: async () => {
-      sessionStatus = {
-        ...sessionStatus,
-        state: "idle",
-        challengeId: null,
-        attemptId: null,
-        steadyRepel: { enabled: false, pending: false, reason: null },
-      };
+      sessionStatus = makeIdlePreviewSession();
       liveGameState = null;
       activeTracker = null;
       emitSession();
@@ -2705,10 +2325,7 @@ function createPreviewApi(scenario: PreviewScenario): LockinDesktopApi {
           `Lobby setup changed (expected rev ${input.expectedSetupRevision}, current rev ${existingRoom.setup.setupRevision}).`,
         );
       }
-
-      let updated: SoulLinkRoomSnapshot | undefined;
-      syncRooms = syncRooms.map((room) => {
-        if (room.roomId !== input.roomId) return room;
+      return mutateRoom(input.roomId, (room) => {
         let nextPreset = room.setup.preset;
         if (input.randomizerSettings === null || input.presetPath === null) {
           nextPreset = null;
@@ -2718,20 +2335,19 @@ function createPreviewApi(scenario: PreviewScenario): LockinDesktopApi {
           const safeStem = rawName.replace(/\.rnqs$/i, "").replaceAll(/[^a-zA-Z0-9._-]+/g, "-");
           nextPreset = {
             fileName: `${safeStem || "lockin-randomizer"}.rnqs`,
-            sha256: sha256Hex(bytes),
+            sha256: previewDigestHex(bytes),
             bytesBase64: encodeBase64Bytes(bytes),
           };
         } else if (input.presetPath !== undefined) {
           const bytes = encodeRnqsBytes(SAMPLE_EXTERNAL_RNQS_SETTINGS);
-          const fileName = input.presetPath.split(/[\\/]/).pop() ?? "preset.rnqs";
           nextPreset = {
-            fileName,
-            sha256: sha256Hex(bytes),
+            fileName: input.presetPath.split(/[\\/]/).pop() ?? "preset.rnqs",
+            sha256: previewDigestHex(bytes),
             bytesBase64: encodeBase64Bytes(bytes),
           };
         }
         const nextRevision = room.setup.setupRevision + 1;
-        updated = {
+        return {
           ...room,
           setup: {
             ...room.setup,
@@ -2749,70 +2365,35 @@ function createPreviewApi(scenario: PreviewScenario): LockinDesktopApi {
             rules: input.rules ?? room.projected.rules,
             members: room.projected.members.map((m) =>
               m.lobbyState
-                ? {
-                    ...m,
-                    lobbyState: {
-                      ...m.lobbyState,
-                      readySetupRevision: nextRevision,
-                    },
-                  }
+                ? { ...m, lobbyState: { ...m.lobbyState, readySetupRevision: nextRevision } }
                 : m,
             ),
           },
         };
-        return updated;
       });
-      emitRooms();
-      if (!updated) throw new Error("Room not found");
-      return updated;
     },
-    promoteSyncRoom: async (input) => {
-      let promoted: SoulLinkRoomSnapshot | undefined;
-      syncRooms = syncRooms.map((room) => {
-        if (room.roomId !== input.roomId) return room;
-        promoted = {
-          ...room,
-          phase: "active",
-          activeRunNumber: 1,
-          projected: { ...room.projected, runNumber: 1 },
-        };
-        return promoted;
-      });
-      emitRooms();
-      if (!promoted) throw new Error("Room not found");
-      return promoted;
-    },
-    kickSyncMember: async (input) => {
-      let updated: SoulLinkRoomSnapshot | undefined;
-      syncRooms = syncRooms.map((room) => {
-        if (room.roomId !== input.roomId) return room;
-        updated = {
-          ...room,
-          projected: {
-            ...room.projected,
-            members: room.projected.members.filter((m) => m.memberId !== input.targetMemberId),
-          },
-        };
-        return updated;
-      });
-      emitRooms();
-      if (!updated) throw new Error("Room not found");
-      return updated;
-    },
-    voteNextRun: async (input) => {
-      let updated: SoulLinkRoomSnapshot | undefined;
-      syncRooms = syncRooms.map((room) => {
-        if (room.roomId !== input.roomId) return room;
-        const nextVotes = input.ready
+    promoteSyncRoom: async (input) =>
+      mutateRoom(input.roomId, (room) => ({
+        ...room,
+        phase: "active",
+        activeRunNumber: 1,
+        projected: { ...room.projected, runNumber: 1 },
+      })),
+    kickSyncMember: async (input) =>
+      mutateRoom(input.roomId, (room) => ({
+        ...room,
+        projected: {
+          ...room.projected,
+          members: room.projected.members.filter((m) => m.memberId !== input.targetMemberId),
+        },
+      })),
+    voteNextRun: async (input) =>
+      mutateRoom(input.roomId, (room) => ({
+        ...room,
+        nextRunVotes: input.ready
           ? Array.from(new Set([...room.nextRunVotes, room.localMemberId]))
-          : room.nextRunVotes.filter((id) => id !== room.localMemberId);
-        updated = { ...room, nextRunVotes: nextVotes };
-        return updated;
-      });
-      emitRooms();
-      if (!updated) throw new Error("Room not found");
-      return updated;
-    },
+          : room.nextRunVotes.filter((id) => id !== room.localMemberId),
+      })),
     retryRoomProvisioning: async (roomId) => {
       const found = syncRooms.find((r) => r.roomId === roomId);
       if (!found) throw new Error("Room not found");
@@ -2835,20 +2416,11 @@ function createPreviewApi(scenario: PreviewScenario): LockinDesktopApi {
       emitTracker();
       return sessionStatus;
     },
-    updateSyncRules: async (input) => {
-      let updated: SoulLinkRoomSnapshot | undefined;
-      syncRooms = syncRooms.map((room) => {
-        if (room.roomId !== input.roomId) return room;
-        updated = {
-          ...room,
-          projected: { ...room.projected, rules: input.rules },
-        };
-        return updated;
-      });
-      emitRooms();
-      if (!updated) throw new Error("Room not found");
-      return updated;
-    },
+    updateSyncRules: async (input) =>
+      mutateRoom(input.roomId, (room) => ({
+        ...room,
+        projected: { ...room.projected, rules: input.rules },
+      })),
     applySoulLinkOverride: async (input) => {
       const found = syncRooms.find((r) => r.roomId === input.roomId);
       if (!found) throw new Error("Room not found");

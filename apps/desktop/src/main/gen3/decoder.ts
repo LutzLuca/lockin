@@ -14,9 +14,17 @@ import type {
   BizHawkBprdRamSnapshot,
   BizHawkPcBoxesDelta,
   BizHawkRamSnapshot,
-} from "../bizhawk.ts";
-import type { LiveAssemblerTraceObserver, LiveStateAssembler } from "../game-profile.ts";
-import type { DecodeContext, DecodeDiagnostic, DecodeDiagnosticSource } from "../gen4/decoder.ts";
+} from "../bridge-contracts.ts";
+import type { LiveAssemblerTraceObserver, LiveStateAssembler } from "../game-contracts.ts";
+import {
+  countSetBits8,
+  reportDecodeDiagnostic,
+  type DecodeContext,
+  type DecodeDiagnostic,
+  type DecodeDiagnosticSource,
+} from "../live/diagnostics.ts";
+import { PcBoxCache, mergePcBoxesIntoLiveState } from "../live/pc-box-cache.ts";
+import { SnapshotStreamGuard } from "../live/stream-guard.ts";
 import { decodeGen3String } from "./charmap.ts";
 import {
   FIRERED_MAPSEC_END,
@@ -220,13 +228,7 @@ export function resolveFireRedMapLocation(
 }
 
 function reportDiag(ctx: DecodeContext | undefined, reason: DecodeDiagnostic["reason"]): void {
-  if (!ctx?.onDiagnostic) return;
-  ctx.onDiagnostic({
-    source: ctx.source,
-    ...(ctx.box !== undefined ? { box: ctx.box } : {}),
-    ...(ctx.slot !== undefined ? { slot: ctx.slot } : {}),
-    reason,
-  });
+  reportDecodeDiagnostic(ctx, reason);
 }
 
 export function decodeGen3StoredMon(
@@ -388,7 +390,7 @@ export function decodeGen3PartyMon(
     return null;
   }
   const stored = decodeGen3StoredMon(raw.subarray(0, GEN3_STORED_MON_SIZE), profile, diagCtx);
-  if (!stored || stored === "empty") {
+  if (stored === null || stored === "empty") {
     if (stored === "empty") reportDiag(diagCtx, "bad_fields");
     return null;
   }
@@ -606,31 +608,11 @@ export function mapFireRedBattleOutcome(rawCode: number): BattleOutcome {
   }
 }
 
-function countSetBits8(mask: number): number {
-  let n = mask & 0xff;
-  let count = 0;
-  while (n !== 0) {
-    count += n & 1;
-    n >>>= 1;
-  }
-  return count;
-}
-
 export class FireRedLiveAssembler implements LiveStateAssembler {
   readonly #profile: FireRedRomProfile | null;
   readonly #traceObserver: LiveAssemblerTraceObserver | null;
-  #epoch = -1;
-  #lastRamSeq = 0;
-  #lastPcSeq = 0;
-  #boxNames: readonly string[] = Array.from(
-    { length: GEN3_PC_BOX_COUNT },
-    (_, i) => `BOX ${i + 1}`,
-  );
-  #boxes: (readonly DecodedBoxPokemon[] | null)[] = Array.from(
-    { length: GEN3_PC_BOX_COUNT },
-    () => null,
-  );
-  #currentBox: number | null = null;
+  readonly #streamGuard = new SnapshotStreamGuard();
+  readonly #pcBoxes: PcBoxCache;
   #lastConfirmedParty: readonly DecodedPartyPokemon[] = [];
   #unsettledPartyCount = 0;
   #unsettledPartySinceMs: number | null = null;
@@ -638,9 +620,9 @@ export class FireRedLiveAssembler implements LiveStateAssembler {
   #latchedOutcomeCode = 0;
   #lastActiveEnemyIndices: readonly number[] = [];
   #seenEnemyIndices = new Set<number>();
-  #latchedTrainerItemsUsed = 0;
+  #latchedTrainerItemsUsed: number | null = null;
   #battleStartBagConsumableCount: number | null = null;
-  #latchedPlayerItemsUsed = 0;
+  #latchedPlayerItemsUsed: number | null = null;
   #lastState: LiveGameState | null = null;
 
   constructor(
@@ -649,19 +631,26 @@ export class FireRedLiveAssembler implements LiveStateAssembler {
   ) {
     this.#profile = profile;
     this.#traceObserver = traceObserver;
+    this.#pcBoxes = new PcBoxCache({
+      boxCount: GEN3_PC_BOX_COUNT,
+      decodeBoxNames: (bytes, onDiagnostic) => {
+        const names = decodeGen3BoxNames(bytes);
+        if (!names) {
+          onDiagnostic?.({ source: "pc_box_names", reason: "bad_text" });
+        }
+        return names;
+      },
+      decodeBox: (bytes, boxIndex, boxName, onDiagnostic) =>
+        decodeGen3PcBox(bytes, boxIndex, boxName, this.#profile, onDiagnostic),
+    });
   }
 
   get state(): LiveGameState | null {
     return this.#lastState;
   }
 
-  #resetForEpoch(epoch: number): void {
-    this.#epoch = epoch;
-    this.#lastRamSeq = 0;
-    this.#lastPcSeq = 0;
-    this.#boxNames = Array.from({ length: GEN3_PC_BOX_COUNT }, (_, i) => `BOX ${i + 1}`);
-    this.#boxes = Array.from({ length: GEN3_PC_BOX_COUNT }, () => null);
-    this.#currentBox = null;
+  #resetForEpoch(): void {
+    this.#pcBoxes.reset();
     this.#lastConfirmedParty = [];
     this.#unsettledPartyCount = 0;
     this.#unsettledPartySinceMs = null;
@@ -669,37 +658,29 @@ export class FireRedLiveAssembler implements LiveStateAssembler {
     this.#latchedOutcomeCode = 0;
     this.#lastActiveEnemyIndices = [];
     this.#seenEnemyIndices.clear();
-    this.#latchedTrainerItemsUsed = 0;
+    this.#latchedTrainerItemsUsed = null;
     this.#battleStartBagConsumableCount = null;
-    this.#latchedPlayerItemsUsed = 0;
+    this.#latchedPlayerItemsUsed = null;
     this.#lastState = null;
-  }
-
-  #flattenBoxed(): readonly DecodedBoxPokemon[] {
-    const all: DecodedBoxPokemon[] = [];
-    for (let boxIdx = 0; boxIdx < this.#boxes.length; boxIdx++) {
-      const box = this.#boxes[boxIdx];
-      if (!box) continue;
-      const boxName = this.#boxNames[boxIdx] ?? `BOX ${boxIdx + 1}`;
-      for (const mon of box) {
-        all.push(mon.boxName === boxName ? mon : { ...mon, boxName });
-      }
-    }
-    return all;
   }
 
   applyPcBoxesDelta(
     delta: BizHawkPcBoxesDelta,
     nowMs = Date.now(),
-  ): { readonly state: LiveGameState | null; readonly needsResync: boolean } {
+  ): {
+    readonly state: LiveGameState | null;
+    readonly needsResync: boolean;
+    readonly ignored?: boolean;
+  } {
     if (delta.profile !== "bprd_rev0") {
-      return { state: this.#lastState, needsResync: false };
+      return { state: this.#lastState, needsResync: false, ignored: true };
     }
-    if (delta.epoch < this.#epoch) {
+    const streamDecision = this.#streamGuard.accept("pc", delta.epoch, delta.seq);
+    if (streamDecision.outcome !== "accepted") {
       this.#traceObserver?.onPcDecision?.(
         delta,
         {
-          outcome: "stale_epoch",
+          outcome: streamDecision.outcome,
           appliedBoxes: [],
           retainedBoxes: [],
           needsResync: false,
@@ -707,25 +688,11 @@ export class FireRedLiveAssembler implements LiveStateAssembler {
         },
         nowMs,
       );
-      return { state: this.#lastState, needsResync: false };
+      return { state: this.#lastState, needsResync: false, ignored: true };
     }
-    if (delta.epoch > this.#epoch) {
-      this.#resetForEpoch(delta.epoch);
-    } else if (delta.seq <= this.#lastPcSeq) {
-      this.#traceObserver?.onPcDecision?.(
-        delta,
-        {
-          outcome: "stale_seq",
-          appliedBoxes: [],
-          retainedBoxes: [],
-          needsResync: false,
-          diagnostics: [],
-        },
-        nowMs,
-      );
-      return { state: this.#lastState, needsResync: false };
+    if (streamDecision.epochChanged) {
+      this.#resetForEpoch();
     }
-    this.#lastPcSeq = delta.seq;
 
     const diagnostics: DecodeDiagnostic[] | null = this.#traceObserver ? [] : null;
     const onDiagnostic = diagnostics
@@ -734,77 +701,35 @@ export class FireRedLiveAssembler implements LiveStateAssembler {
         }
       : undefined;
 
-    let nextBoxNames = this.#boxNames;
-    if (delta.boxNamesB64) {
-      const decodedNames = decodeGen3BoxNames(Buffer.from(delta.boxNamesB64, "base64"));
-      if (decodedNames) {
-        nextBoxNames = decodedNames;
-      } else {
-        onDiagnostic?.({ source: "pc_box_names", reason: "bad_text" });
-      }
-    }
-
-    const stagedBoxes: (readonly DecodedBoxPokemon[] | null)[] = delta.full
-      ? Array.from({ length: GEN3_PC_BOX_COUNT }, () => null)
-      : [...this.#boxes];
-    const appliedBoxes: number[] | null = this.#traceObserver ? [] : null;
-    const retainedBoxes: number[] | null = this.#traceObserver ? [] : null;
-    let hadInvalidBox = false;
-    for (const entry of delta.boxes) {
-      if (entry.index < 0 || entry.index >= GEN3_PC_BOX_COUNT) continue;
-      const boxName = nextBoxNames[entry.index] ?? `BOX ${entry.index + 1}`;
-      const decoded = decodeGen3PcBox(
-        Buffer.from(entry.dataB64, "base64"),
-        entry.index,
-        boxName,
-        this.#profile,
-        onDiagnostic,
-      );
-      if (decoded) {
-        stagedBoxes[entry.index] = decoded;
-        appliedBoxes?.push(entry.index);
-      } else {
-        stagedBoxes[entry.index] = this.#boxes[entry.index] ?? null;
-        retainedBoxes?.push(entry.index);
-        hadInvalidBox = true;
-      }
-    }
-
-    this.#boxNames = nextBoxNames;
-    this.#boxes = stagedBoxes;
-    this.#currentBox =
-      delta.currentBox >= 0 && delta.currentBox < GEN3_PC_BOX_COUNT ? delta.currentBox : null;
+    const pcResult = this.#pcBoxes.applyDelta(delta, {
+      collectBoxIndices: this.#traceObserver !== null,
+      onDiagnostic,
+    });
 
     this.#traceObserver?.onPcDecision?.(
       delta,
       {
         outcome: "accepted",
-        appliedBoxes: appliedBoxes ?? [],
-        retainedBoxes: retainedBoxes ?? [],
-        needsResync: hadInvalidBox,
+        appliedBoxes: pcResult.appliedBoxes,
+        retainedBoxes: pcResult.retainedBoxes,
+        needsResync: pcResult.needsResync,
         diagnostics: diagnostics ?? [],
       },
       nowMs,
     );
 
     if (!this.#lastState) {
-      return { state: null, needsResync: hadInvalidBox };
+      return { state: null, needsResync: pcResult.needsResync };
     }
 
-    const boxedPokemon = this.#flattenBoxed();
-    this.#lastState = {
-      ...this.#lastState,
-      seq: Math.max(this.#lastState.seq, delta.seq),
-      frame: Math.max(this.#lastState.frame, delta.frame),
-      updatedAtMs: nowMs,
-      currentBox: this.#currentBox,
-      boxedCount: boxedPokemon.length,
-      boxedPokemon,
-      warning: hadInvalidBox
-        ? "A PC box was read mid-update; requesting fresh PC sync."
-        : this.#lastState.warning,
-    };
-    return { state: this.#lastState, needsResync: hadInvalidBox };
+    this.#lastState = mergePcBoxesIntoLiveState(
+      this.#lastState,
+      delta,
+      this.#pcBoxes,
+      pcResult,
+      nowMs,
+    );
+    return { state: this.#lastState, needsResync: pcResult.needsResync };
   }
 
   applyRamSnapshot(snap: BizHawkRamSnapshot, nowMs = Date.now()): LiveGameState | null {
@@ -815,11 +740,12 @@ export class FireRedLiveAssembler implements LiveStateAssembler {
   }
 
   #applyBprdSnapshot(snap: BizHawkBprdRamSnapshot, nowMs: number): LiveGameState | null {
-    if (snap.epoch < this.#epoch) {
+    const streamDecision = this.#streamGuard.accept("ram", snap.epoch, snap.seq);
+    if (streamDecision.outcome !== "accepted") {
       this.#traceObserver?.onRamDecision?.(
         snap,
         {
-          outcome: "stale_epoch",
+          outcome: streamDecision.outcome,
           scene: this.#lastState?.scene ?? null,
           usedBattleParty: false,
           retainedSavedParty: false,
@@ -830,24 +756,9 @@ export class FireRedLiveAssembler implements LiveStateAssembler {
       );
       return this.#lastState;
     }
-    if (snap.epoch > this.#epoch) {
-      this.#resetForEpoch(snap.epoch);
-    } else if (snap.seq <= this.#lastRamSeq) {
-      this.#traceObserver?.onRamDecision?.(
-        snap,
-        {
-          outcome: "stale_seq",
-          scene: this.#lastState?.scene ?? null,
-          usedBattleParty: false,
-          retainedSavedParty: false,
-          effectiveBattleOutcomeCode: null,
-          diagnostics: [],
-        },
-        nowMs,
-      );
-      return this.#lastState;
+    if (streamDecision.epochChanged) {
+      this.#resetForEpoch();
     }
-    this.#lastRamSeq = snap.seq;
 
     const diagnostics: DecodeDiagnostic[] = [];
     const onDiagnostic = this.#traceObserver
@@ -870,9 +781,9 @@ export class FireRedLiveAssembler implements LiveStateAssembler {
         this.#latchedOutcomeCode = 0;
         this.#lastActiveEnemyIndices = [];
         this.#seenEnemyIndices.clear();
-        this.#latchedTrainerItemsUsed = 0;
+        this.#latchedTrainerItemsUsed = null;
         this.#battleStartBagConsumableCount = null;
-        this.#latchedPlayerItemsUsed = 0;
+        this.#latchedPlayerItemsUsed = null;
       }
 
       const effectiveRaw = rawOutcome !== 0 ? rawOutcome : this.#latchedOutcomeCode;
@@ -940,16 +851,17 @@ export class FireRedLiveAssembler implements LiveStateAssembler {
       if (kind === "trainer") {
         if (b.trainerItemsUsed !== null && b.trainerItemsUsed >= 0) {
           this.#latchedTrainerItemsUsed = Math.max(
-            this.#latchedTrainerItemsUsed,
+            this.#latchedTrainerItemsUsed ?? 0,
             b.trainerItemsUsed,
           );
         }
         if (b.playerBagConsumableCount !== null && b.playerBagConsumableCount >= 0) {
           if (this.#battleStartBagConsumableCount === null) {
             this.#battleStartBagConsumableCount = b.playerBagConsumableCount;
+            this.#latchedPlayerItemsUsed = 0;
           } else if (b.playerBagConsumableCount < this.#battleStartBagConsumableCount) {
             this.#latchedPlayerItemsUsed = Math.max(
-              this.#latchedPlayerItemsUsed,
+              this.#latchedPlayerItemsUsed ?? 0,
               this.#battleStartBagConsumableCount - b.playerBagConsumableCount,
             );
           }
@@ -975,11 +887,11 @@ export class FireRedLiveAssembler implements LiveStateAssembler {
         activeEnemyIndices,
         seenEnemyIndices,
         trainerId: b.trainerId,
-        ...(kind === "trainer"
-          ? {
-              trainerItemsUsed: this.#latchedTrainerItemsUsed,
-              playerItemsUsed: this.#latchedPlayerItemsUsed,
-            }
+        ...(kind === "trainer" && this.#latchedTrainerItemsUsed !== null
+          ? { trainerItemsUsed: this.#latchedTrainerItemsUsed }
+          : {}),
+        ...(kind === "trainer" && this.#latchedPlayerItemsUsed !== null
+          ? { playerItemsUsed: this.#latchedPlayerItemsUsed }
           : {}),
       };
     } else {
@@ -987,9 +899,9 @@ export class FireRedLiveAssembler implements LiveStateAssembler {
       this.#latchedOutcomeCode = 0;
       this.#lastActiveEnemyIndices = [];
       this.#seenEnemyIndices.clear();
-      this.#latchedTrainerItemsUsed = 0;
+      this.#latchedTrainerItemsUsed = null;
       this.#battleStartBagConsumableCount = null;
-      this.#latchedPlayerItemsUsed = 0;
+      this.#latchedPlayerItemsUsed = null;
     }
 
     let warning: string | null = null;
@@ -1061,7 +973,7 @@ export class FireRedLiveAssembler implements LiveStateAssembler {
           }
         : null;
 
-    const boxedPokemon = this.#flattenBoxed();
+    const boxedPokemon = this.#pcBoxes.flatten();
     const state: LiveGameState = {
       profile: "bprd_rev0",
       epoch: snap.epoch,
@@ -1074,7 +986,7 @@ export class FireRedLiveAssembler implements LiveStateAssembler {
       hasPokeballs: snap.hasPokeballs,
       party,
       boxedCount: boxedPokemon.length,
-      currentBox: this.#currentBox,
+      currentBox: this.#pcBoxes.currentBox,
       boxedPokemon,
       battle: battleState,
       e4HealingItemCount: snap.e4HealingItemCount,

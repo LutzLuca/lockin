@@ -551,11 +551,24 @@ describe("Gen IV PK4/EK4 decoder & Platinum live assembler", () => {
       battle: baseTrainerBattle,
     };
 
+    // Frame 0: before Lua delivers valid item counts, trainer item counters stay omitted (unknown).
+    const s0 = assembler.applyRamSnapshot(
+      {
+        ...baseSnap,
+        seq: 1,
+        battle: { ...baseTrainerBattle, trainerItemsUsed: null, playerBagConsumableCount: null },
+      },
+      900,
+    );
+    expect(s0?.battle?.trainerItemsUsed).toBeUndefined();
+    expect(s0?.battle?.playerItemsUsed).toBeUndefined();
+
     // Frame 1: trainer sends out slot 0 -> only slot 0 is seen; slots 1 & 2 remain hidden.
-    // Both item counters start at 0 (player starts battle with 5 bag consumables).
+    // Both item counters latch at 0 once observed (player starts battle with 5 bag consumables).
     const s1 = assembler.applyRamSnapshot(
       {
         ...baseSnap,
+        seq: 2,
         battle: { ...baseTrainerBattle, trainerItemsUsed: 0, playerBagConsumableCount: 5 },
       },
       1000,
@@ -565,11 +578,23 @@ describe("Gen IV PK4/EK4 decoder & Platinum live assembler", () => {
     expect(s1?.battle?.trainerItemsUsed).toBe(0);
     expect(s1?.battle?.playerItemsUsed).toBe(0);
 
+    // Transient null reads preserve already-observed zeroes.
+    const s1TransientNull = assembler.applyRamSnapshot(
+      {
+        ...baseSnap,
+        seq: 3,
+        battle: { ...baseTrainerBattle, trainerItemsUsed: null, playerBagConsumableCount: null },
+      },
+      1500,
+    );
+    expect(s1TransientNull?.battle?.trainerItemsUsed).toBe(0);
+    expect(s1TransientNull?.battle?.playerItemsUsed).toBe(0);
+
     // Frame 2: trainer uses 2 potions, player uses 1 potion, and trainer sends out slot 2.
     const s2 = assembler.applyRamSnapshot(
       {
         ...baseSnap,
-        seq: 2,
+        seq: 4,
         frame: 200,
         battle: {
           ...baseTrainerBattle,
@@ -585,11 +610,11 @@ describe("Gen IV PK4/EK4 decoder & Platinum live assembler", () => {
     expect(s2?.battle?.playerItemsUsed).toBe(1);
 
     // Frame 3: battle ends -> seenEnemyIndices and item counters reset for the next battle.
-    assembler.applyRamSnapshot({ ...baseSnap, seq: 3, frame: 300, battle: null }, 3000);
+    assembler.applyRamSnapshot({ ...baseSnap, seq: 5, frame: 300, battle: null }, 3000);
     const s4 = assembler.applyRamSnapshot(
       {
         ...baseSnap,
-        seq: 4,
+        seq: 6,
         frame: 400,
         battle: {
           ...baseTrainerBattle,
@@ -604,5 +629,94 @@ describe("Gen IV PK4/EK4 decoder & Platinum live assembler", () => {
     expect(s4?.battle?.seenEnemyIndices).toEqual([0]);
     expect(s4?.battle?.trainerItemsUsed).toBe(0);
     expect(s4?.battle?.playerItemsUsed).toBe(0);
+  });
+
+  it("tracks independent RAM/PC sequences, ignores wrong profiles, and clears battle/PC caches across epoch restores", () => {
+    const ramOutcomes: string[] = [];
+    const pcOutcomes: string[] = [];
+    const assembler = new PlatinumLiveAssembler(profile, {
+      onRamDecision: (_snap, decision) => ramOutcomes.push(decision.outcome),
+      onPcDecision: (_delta, decision) => pcOutcomes.push(decision.outcome),
+    });
+
+    const partyBuf = buildPartyBuffer([Buffer.from(LIVE_CPUD_LEDIAN_HEX, "hex")]);
+    const box0 = new Uint8Array(GEN4_PC_BOX_BYTES);
+    box0.set(Buffer.from(LIVE_CPUD_LEDIAN_HEX, "hex").subarray(0, GEN4_STORED_MON_SIZE), 0);
+
+    const baseSnap: BizHawkRamSnapshot = {
+      type: "ram_snapshot",
+      profile: "cpud_rev0",
+      epoch: 1,
+      seq: 10,
+      frame: 100,
+      reason: "init",
+      saveValid: true,
+      fieldActive: true,
+      runningFieldMap: 1,
+      trainer: { tid: 14295, sid: 16651, badges: 0, bossProgressMask: 0 },
+      location: { mapHeaderId: 411, warpId: 1, x: 10, z: 20, facing: 0 },
+      hasPokeballs: true,
+      e4HealingItemCount: null,
+      repelSteps: 0,
+      partyB64: Buffer.from(partyBuf).toString("base64"),
+      battle: null,
+    };
+
+    const basePc: BizHawkPcBoxesDelta = {
+      type: "pc_boxes_delta",
+      profile: "cpud_rev0",
+      epoch: 1,
+      seq: 9,
+      frame: 105,
+      full: true,
+      currentBox: 0,
+      boxNamesB64: null,
+      boxes: [{ index: 0, dataB64: Buffer.from(box0).toString("base64") }],
+    };
+
+    // RAM seq 10 -> PC seq 9 -> RAM seq 11 all accept independently.
+    expect(assembler.applyRamSnapshot(baseSnap, 1000)?.party).toHaveLength(1);
+    const pc1 = assembler.applyPcBoxesDelta(basePc, 1010);
+    expect(pc1.needsResync).toBe(false);
+    expect(pc1.state?.boxedCount).toBe(1);
+    expect(assembler.applyRamSnapshot({ ...baseSnap, seq: 11, frame: 110 }, 1020)?.boxedCount).toBe(
+      1,
+    );
+
+    // Wrong profile does not mutate epoch or state.
+    expect(
+      assembler.applyPcBoxesDelta({ ...basePc, profile: "bprd_rev0", epoch: 99 }, 1030).state
+        ?.epoch,
+    ).toBe(1);
+
+    // Duplicate seq and stale epoch are traced and ignored.
+    expect(assembler.applyRamSnapshot({ ...baseSnap, seq: 11 }, 1040)?.seq).toBe(11);
+    expect(assembler.applyRamSnapshot({ ...baseSnap, epoch: 0, seq: 99 }, 1050)?.epoch).toBe(1);
+    expect(assembler.applyPcBoxesDelta({ ...basePc, seq: 9 }, 1060).state?.boxedCount).toBe(1);
+
+    // Restore to epoch 2 (RAM-first) drops prior boxed Pokemon until epoch 2 PC arrives.
+    const epoch2Ram = assembler.applyRamSnapshot({ ...baseSnap, epoch: 2, seq: 1 }, 2000);
+    expect(epoch2Ram?.epoch).toBe(2);
+    expect(epoch2Ram?.boxedCount).toBe(0);
+
+    // Restore to epoch 3 (PC-first) clears prior RAM state until epoch 3 RAM arrives.
+    const epoch3Pc = assembler.applyPcBoxesDelta({ ...basePc, epoch: 3, seq: 1, boxes: [] }, 3000);
+    expect(epoch3Pc.state).toBeNull();
+    const epoch3Ram = assembler.applyRamSnapshot({ ...baseSnap, epoch: 3, seq: 1 }, 3010);
+    expect(epoch3Ram?.epoch).toBe(3);
+    expect(epoch3Ram?.boxedCount).toBe(0);
+
+    // Late epoch 2 packet is rejected.
+    expect(assembler.applyRamSnapshot({ ...baseSnap, epoch: 2, seq: 99 }, 3020)?.epoch).toBe(3);
+    expect(ramOutcomes).toEqual([
+      "accepted",
+      "accepted",
+      "stale_seq",
+      "stale_epoch",
+      "accepted",
+      "accepted",
+      "stale_epoch",
+    ]);
+    expect(pcOutcomes).toEqual(["accepted", "stale_seq", "accepted"]);
   });
 });

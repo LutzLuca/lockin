@@ -238,7 +238,7 @@ describe("Gen III PK3 decoder & FireRed live assembler", () => {
     });
     const decodedShed = decodeGen3StoredMon(shedinja.subarray(0, GEN3_STORED_MON_SIZE), profile);
     expect(decodedShed !== null && decodedShed !== "empty").toBe(true);
-    if (decodedShed && decodedShed !== "empty") {
+    if (decodedShed !== null && decodedShed !== "empty") {
       expect(decodedShed.speciesId).toBe(292);
       expect(decodedShed.instanceKey.endsWith(":shedinja")).toBe(true);
     }
@@ -496,5 +496,203 @@ describe("Gen III PK3 decoder & FireRed live assembler", () => {
       level: 25,
     });
     expect(decodeGen3PartyMon(unownB, 0, profile)?.form).toBe(1);
+  });
+
+  it("enforces independent RAM/PC sequence ordering, ignores wrong profiles, and resets caches on epoch restore", () => {
+    const profile = makeTestProfile();
+    const ramOutcomes: string[] = [];
+    const pcOutcomes: string[] = [];
+    const assembler = new FireRedLiveAssembler(profile, {
+      onRamDecision: (_snap, decision) => ramOutcomes.push(decision.outcome),
+      onPcDecision: (_delta, decision) => pcOutcomes.push(decision.outcome),
+    });
+
+    const partyBuf = new Uint8Array(GEN3_PARTY_BUFFER_SIZE);
+    partyBuf.set(
+      buildSyntheticGen3Mon({
+        pid: 0x10203040,
+        otId: 0x00010002,
+        internalSpeciesId: 4,
+        nickname: "GLUMANDA",
+        level: 5,
+      }),
+      0,
+    );
+
+    const box0 = new Uint8Array(GEN3_PC_BOX_BYTES);
+    box0.set(
+      buildSyntheticGen3Mon({
+        pid: 0x55667788,
+        otId: 0x00010002,
+        internalSpeciesId: 25,
+        nickname: "PIKACHU",
+      }).subarray(0, GEN3_STORED_MON_SIZE),
+      0,
+    );
+
+    const baseSnap: BizHawkBprdRamSnapshot = {
+      type: "ram_snapshot",
+      profile: "bprd_rev0",
+      epoch: 1,
+      seq: 10,
+      frame: 100,
+      reason: "init",
+      saveValid: true,
+      fieldActive: true,
+      inOverworld: true,
+      trainer: { tid: 2, sid: 1, badges: 0, bossProgressMask: 0 },
+      location: { mapGroup: 3, mapNum: 0, x: 5, y: 5 },
+      hasPokeballs: true,
+      e4HealingItemCount: null,
+      repelSteps: 0,
+      partyCount: 1,
+      partyB64: Buffer.from(partyBuf).toString("base64"),
+      battle: null,
+    };
+
+    const basePc: BizHawkPcBoxesDelta = {
+      type: "pc_boxes_delta",
+      profile: "bprd_rev0",
+      epoch: 1,
+      seq: 9,
+      frame: 105,
+      full: true,
+      currentBox: 0,
+      boxNamesB64: null,
+      boxes: [{ index: 0, dataB64: Buffer.from(box0).toString("base64") }],
+    };
+
+    // RAM seq 10, then PC seq 9, then RAM seq 11 all accept independently.
+    expect(assembler.applyRamSnapshot(baseSnap, 1000)?.party).toHaveLength(1);
+    const pc1 = assembler.applyPcBoxesDelta(basePc, 1010);
+    expect(pc1.needsResync).toBe(false);
+    expect(pc1.state?.boxedCount).toBe(1);
+    expect(assembler.applyRamSnapshot({ ...baseSnap, seq: 11, frame: 110 }, 1020)?.boxedCount).toBe(
+      1,
+    );
+
+    // Duplicate/older seq and older epoch are rejected without mutating state.
+    expect(assembler.applyRamSnapshot({ ...baseSnap, seq: 11 }, 1030)?.seq).toBe(11);
+    expect(assembler.applyRamSnapshot({ ...baseSnap, epoch: 0, seq: 99 }, 1040)?.epoch).toBe(1);
+    expect(assembler.applyPcBoxesDelta({ ...basePc, seq: 9 }, 1050)).toMatchObject({
+      needsResync: false,
+      ignored: true,
+    });
+
+    // Wrong profile is ignored without advancing epoch/seq.
+    const wrongProfilePc: BizHawkPcBoxesDelta = { ...basePc, profile: "cpud_rev0", epoch: 99 };
+    expect(assembler.applyPcBoxesDelta(wrongProfilePc, 1060)).toMatchObject({
+      needsResync: false,
+      ignored: true,
+    });
+    expect(assembler.state?.epoch).toBe(1);
+
+    // Restore to epoch 2 with PC arriving first clears prior PC and RAM caches cleanly.
+    const epoch2Pc = assembler.applyPcBoxesDelta({ ...basePc, epoch: 2, seq: 1, boxes: [] }, 2000);
+    expect(epoch2Pc.state).toBeNull();
+    const epoch2Ram = assembler.applyRamSnapshot({ ...baseSnap, epoch: 2, seq: 1 }, 2010);
+    expect(epoch2Ram?.epoch).toBe(2);
+    expect(epoch2Ram?.boxedCount).toBe(0);
+
+    // Late packet from epoch 1 is ignored after restore.
+    expect(assembler.applyRamSnapshot({ ...baseSnap, epoch: 1, seq: 50 }, 2020)?.epoch).toBe(2);
+    expect(ramOutcomes).toEqual([
+      "accepted",
+      "accepted",
+      "stale_seq",
+      "stale_epoch",
+      "accepted",
+      "stale_epoch",
+    ]);
+    expect(pcOutcomes).toEqual(["accepted", "stale_seq", "accepted"]);
+  });
+
+  it("omits unobserved trainer battle item counters and retains measured zeroes across transient nulls", () => {
+    const profile = makeTestProfile();
+    const assembler = new FireRedLiveAssembler(profile);
+    const partyBuf = new Uint8Array(GEN3_PARTY_BUFFER_SIZE);
+    partyBuf.set(
+      buildSyntheticGen3Mon({
+        pid: 0x11111111,
+        otId: 0x00010002,
+        internalSpeciesId: 4,
+        nickname: "GLUMANDA",
+        level: 10,
+      }),
+      0,
+    );
+    const enemyBuf = new Uint8Array(GEN3_PARTY_BUFFER_SIZE);
+    enemyBuf.set(
+      buildSyntheticGen3Mon({
+        pid: 0x22222222,
+        otId: 0,
+        internalSpeciesId: 25,
+        nickname: "PIKACHU",
+        level: 9,
+      }),
+      0,
+    );
+
+    const baseBattle: NonNullable<BizHawkBprdRamSnapshot["battle"]> = {
+      battleInstanceId: 42,
+      inLiveLoop: true,
+      battleType: 0x08, // BTYPE_TRAINER
+      outcome: 0,
+      mapGroup: 3,
+      mapNum: 19,
+      battlersCount: 2,
+      activeSlots: [0, 0, 6, 6],
+      caughtBattlerIdx: 0,
+      trainerId: 100,
+      trainerItemsUsed: null,
+      playerBagConsumableCount: null,
+      enemyPartyCount: 1,
+      enemyPartyB64: Buffer.from(enemyBuf).toString("base64"),
+    };
+    const baseSnap: BizHawkBprdRamSnapshot = {
+      type: "ram_snapshot",
+      profile: "bprd_rev0",
+      epoch: 1,
+      seq: 1,
+      frame: 100,
+      reason: "edge",
+      saveValid: true,
+      fieldActive: true,
+      inOverworld: false,
+      trainer: { tid: 2, sid: 1, badges: 0, bossProgressMask: 0 },
+      location: { mapGroup: 3, mapNum: 19, x: 5, y: 5 },
+      hasPokeballs: true,
+      e4HealingItemCount: null,
+      repelSteps: 0,
+      partyCount: 1,
+      partyB64: Buffer.from(partyBuf).toString("base64"),
+      battle: baseBattle,
+    };
+
+    const s0 = assembler.applyRamSnapshot(baseSnap, 1000);
+    expect(s0?.battle?.trainerItemsUsed).toBeUndefined();
+    expect(s0?.battle?.playerItemsUsed).toBeUndefined();
+
+    const s1 = assembler.applyRamSnapshot(
+      {
+        ...baseSnap,
+        seq: 2,
+        battle: { ...baseBattle, trainerItemsUsed: 0, playerBagConsumableCount: 4 },
+      },
+      1100,
+    );
+    expect(s1?.battle?.trainerItemsUsed).toBe(0);
+    expect(s1?.battle?.playerItemsUsed).toBe(0);
+
+    const s2 = assembler.applyRamSnapshot(
+      {
+        ...baseSnap,
+        seq: 3,
+        battle: { ...baseBattle, trainerItemsUsed: null, playerBagConsumableCount: null },
+      },
+      1200,
+    );
+    expect(s2?.battle?.trainerItemsUsed).toBe(0);
+    expect(s2?.battle?.playerItemsUsed).toBe(0);
   });
 });

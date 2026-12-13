@@ -1,5 +1,5 @@
 import type { DupesMode } from "@lockin/domain";
-import { getSpeciesFamilyRoot } from "../gen4/families.ts";
+import { getSpeciesFamilyRoot } from "./families.ts";
 
 // Complete Gen 1–5 Legendary & Mythical National Dex IDs (1..649).
 const LEGENDARY_OR_MYTHICAL_IDS = new Set<number>([

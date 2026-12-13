@@ -1,4 +1,4 @@
-import type { GameBattleStyle, OptionsPatchResult } from "../game-profile.ts";
+import type { GameBattleStyle, OptionsPatchResult } from "../game-contracts.ts";
 
 // pret/pokefirered include/global.h struct SaveBlock2 (+0x14):
 // bits 0..2: optionsTextSpeed, bits 3..7: optionsWindowFrameType,

@@ -7,6 +7,7 @@ import { join, resolve } from "node:path";
 import {
   DEFAULT_RANDOMIZER_SETTINGS,
   DEFAULT_RUN_RULES,
+  EMPTY_SESSION_CAPABILITIES,
   decodeRnqsFromBase64,
   type LiveSessionStatus,
   type RandomizerSettings,
@@ -24,7 +25,7 @@ async function allocateFreePort(): Promise<number> {
     server.on("error", reject);
     server.listen(0, "127.0.0.1", () => {
       const addr = server.address();
-      if (!addr || typeof addr === "string") {
+      if (addr === null || typeof addr === "string") {
         server.close();
         reject(new Error("Failed to allocate port"));
         return;
@@ -664,6 +665,7 @@ describe("Two-player desktop LockinService Protocol v2 sync integration", () => 
           attemptId: options.attemptId,
           backend: "bizhawk",
           memoryProfile: options.memoryProfile ?? null,
+          capabilities: options.capabilities ?? EMPTY_SESSION_CAPABILITIES,
           lastCheckpointPath: options.restoreCheckpointPath,
         };
         const stub: BizHawkSessionLike = {
@@ -955,6 +957,7 @@ describe("Two-player desktop LockinService Protocol v2 sync integration", () => 
           attemptId: options.attemptId,
           backend: "bizhawk",
           memoryProfile: options.memoryProfile ?? null,
+          capabilities: options.capabilities ?? EMPTY_SESSION_CAPABILITIES,
           lastCheckpointPath: options.restoreCheckpointPath,
         };
         const record: ControllableSession = {
