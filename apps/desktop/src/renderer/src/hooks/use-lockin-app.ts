@@ -30,8 +30,12 @@ import {
 } from "@lockin/domain";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-export type Workspace = "live" | "challenges" | "setup" | "room" | "inspection";
-export type LiveSubTab = "live" | "links" | "tracker" | "graveyard";
+export type Workspace = "live" | "challenges" | "setup" | "library" | "room" | "inspection";
+export type LiveSubTab = "live" | "links" | "areas" | "roster" | "graveyard";
+export interface PendingAction {
+  readonly label: string;
+  readonly kind: "checkpoint" | "save-close" | "other";
+}
 export type ToolDrawer = "bag" | "pokemon" | "checkpoints";
 
 export function useLockinApp() {
@@ -70,7 +74,7 @@ export function useLockinApp() {
   } | null>(null);
   const [hasTrace, setHasTrace] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
-  const [busy, setBusy] = useState<string | null>(null);
+  const [busy, setBusy] = useState<PendingAction | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [editingChallengeRulesId, setEditingChallengeRulesId] = useState<string | null>(null);
 
@@ -117,8 +121,12 @@ export function useLockinApp() {
   }, [api]);
 
   const runAction = useCallback(
-    async (label: string, fn: () => Promise<void>): Promise<boolean> => {
-      setBusy(label);
+    async (
+      label: string,
+      fn: () => Promise<void>,
+      kind: PendingAction["kind"] = "other",
+    ): Promise<boolean> => {
+      setBusy({ label, kind });
       setError(null);
       try {
         await fn();
@@ -395,7 +403,7 @@ export function useLockinApp() {
   const handleSetLevelCapOverride = useCallback(
     async (override: LevelCapOverride | null) => {
       if (!api || !activeSessionAttemptId) return;
-      setBusy("Updating level cap...");
+      setBusy({ label: "Updating level cap...", kind: "other" });
       setError(null);
       try {
         await api.setAttemptLevelCapOverride(activeSessionAttemptId, override);
@@ -689,7 +697,7 @@ export function useLockinApp() {
       if (activeRunning && activeTracker?.attemptId === attemptId) {
         inspectReqSeq.current += 1;
         setInspectedTracker(null);
-        setLiveTab("tracker");
+        setLiveTab("areas");
         selectWorkspace("live");
         return;
       }
@@ -737,9 +745,13 @@ export function useLockinApp() {
 
   const handleSaveCheckpoint = useCallback(() => {
     if (!api) return Promise.resolve(false);
-    return runAction("Saving checkpoint...", async () => {
-      await api.saveCheckpoint();
-    });
+    return runAction(
+      "Saving checkpoint...",
+      async () => {
+        await api.saveCheckpoint();
+      },
+      "checkpoint",
+    );
   }, [api, runAction]);
 
   const handleListAttemptCheckpoints = useCallback(
@@ -820,6 +832,7 @@ export function useLockinApp() {
         async () => {
           await api.closeSession(saveBeforeClose);
         },
+        saveBeforeClose ? "save-close" : "other",
       );
     },
     [api, runAction],
@@ -1050,10 +1063,11 @@ export function useLockinApp() {
     { id: "room", label: "Open Room", available: Boolean(otherRoom) },
     {
       id: "inspection",
-      label: "Inspected Attempt",
+      label: "History",
       available: Boolean(inspectedTracker && !inspectedIsActive),
     },
-    { id: "setup", label: "Setup", available: true },
+    { id: "library", label: "Library", available: true },
+    { id: "setup", label: "Settings", available: true },
   ] as const;
   const currentWorkspace: Workspace = workspaces.some(
     (item) => item.id === workspace && item.available,
@@ -1062,13 +1076,11 @@ export function useLockinApp() {
     : activeRunning
       ? "live"
       : "challenges";
-  const effectiveLiveTab: LiveSubTab =
-    liveTab === "links" && !activeSessionRoom
-      ? "tracker"
-      : liveTab === "graveyard" && !activeTracker
-        ? "live"
-        : liveTab;
-  const toolsMissing = Boolean(toolStatus && (!toolStatus.bizhawkOk || !toolStatus.javaOk));
+  const effectiveLiveTab =
+    (liveTab === "links" && !activeSessionRoom) ||
+    (liveTab !== "live" && liveTab !== "links" && !activeTracker)
+      ? "live"
+      : liveTab;
 
   return {
     bridgeAvailable: Boolean(api),
@@ -1110,7 +1122,6 @@ export function useLockinApp() {
     currentWorkspace,
     liveTab: effectiveLiveTab,
     setLiveTab,
-    toolsMissing,
     selectWorkspace,
     openRoom,
     handleSetLevelCapOverride,

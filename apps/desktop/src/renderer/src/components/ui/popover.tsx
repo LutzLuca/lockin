@@ -3,6 +3,7 @@ import type { ComponentProps } from "react";
 import { cn } from "./cn.ts";
 
 export const Popover = PopoverPrimitive.Root;
+export const PopoverAnchor = PopoverPrimitive.Anchor;
 export const PopoverTrigger = PopoverPrimitive.Trigger;
 export const PopoverClose = PopoverPrimitive.Close;
 

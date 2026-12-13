@@ -1792,7 +1792,7 @@ function makeIdlePreviewSession(overrides?: Partial<LiveSessionStatus>): LiveSes
   };
 }
 
-function createPreviewApi(scenario: PreviewScenario): LockinDesktopApi {
+export function createPreviewApi(scenario: PreviewScenario): LockinDesktopApi {
   const isLive =
     scenario === "live-battle" ||
     scenario === "live-overworld" ||

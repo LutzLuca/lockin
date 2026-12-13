@@ -99,28 +99,28 @@ describe("live-state-view", () => {
         ...DEFAULT_RUN_RULES,
         inBattleItems: "none",
       }),
-    ).toMatchObject({ label: "Battle Items Used: 1 (Banned)", tone: "danger" });
+    ).toMatchObject({ label: "1 banned item used", tone: "danger" });
 
     expect(
       deriveBattleItemAllowance(makeBattle({ trainerItemsUsed: 2, playerItemsUsed: 1 }), {
         ...DEFAULT_RUN_RULES,
         inBattleItems: "mirror_opponent",
       }),
-    ).toMatchObject({ label: "Usable Items: +1", tone: "positive" });
+    ).toMatchObject({ label: "1 item available", tone: "positive" });
 
     expect(
       deriveBattleItemAllowance(makeBattle({ trainerItemsUsed: 0, playerItemsUsed: 1 }), {
         ...DEFAULT_RUN_RULES,
         inBattleItems: "mirror_opponent",
       }),
-    ).toMatchObject({ label: "Usable Items: -1", tone: "danger" });
+    ).toMatchObject({ label: "1 over item limit", tone: "danger" });
 
     expect(
       deriveBattleItemAllowance(makeBattle({ trainerItemsUsed: 0, playerItemsUsed: 0 }), {
         ...DEFAULT_RUN_RULES,
         inBattleItems: "mirror_opponent",
       }),
-    ).toMatchObject({ label: "Usable Items: 0", tone: "neutral" });
+    ).toMatchObject({ label: "0 items available", tone: "neutral" });
   });
 
   it("distinguishes unknown battle item counters from measured zeroes", () => {
@@ -151,7 +151,7 @@ describe("live-state-view", () => {
       ...DEFAULT_RUN_RULES,
       inBattleItems: "none",
     });
-    expect(noneUnknown).toMatchObject({ label: "Battle Items: None", tone: "neutral" });
+    expect(noneUnknown).toMatchObject({ label: "No items allowed", tone: "neutral" });
     expect(noneUnknown?.title).not.toContain("you used 0");
 
     expect(
@@ -160,7 +160,7 @@ describe("live-state-view", () => {
         { ...DEFAULT_RUN_RULES, inBattleItems: "none" },
       ),
     ).toMatchObject({
-      label: "Battle Items: None",
+      label: "No items allowed",
       title: "In-battle items banned, you used 0",
       tone: "neutral",
     });
@@ -170,7 +170,7 @@ describe("live-state-view", () => {
         { ...withoutCounts, playerItemsUsed: 2 },
         { ...DEFAULT_RUN_RULES, inBattleItems: "none" },
       ),
-    ).toMatchObject({ label: "Battle Items Used: 2 (Banned)", tone: "danger" });
+    ).toMatchObject({ label: "2 banned items used", tone: "danger" });
   });
 
   it("gates utility menu entries per capability without grouping unrelated editors", () => {

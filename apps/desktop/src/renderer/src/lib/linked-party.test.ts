@@ -234,7 +234,7 @@ describe("deriveWildCatchVerdict", () => {
 });
 
 describe("projectLinkedParty", () => {
-  it("caps inline partners at 2 and surfaces linkedDeathReason inline", () => {
+  it("keeps all partners in room order and surfaces the linked death reason", () => {
     const localMon = makePartyMon(0, 388, "Grotle");
     const trackedLocal = makeTracked(localMon, "p-local", 387);
 
@@ -418,9 +418,8 @@ describe("projectLinkedParty", () => {
     });
 
     expect(slots).toHaveLength(1);
-    expect(slots[0]?.visiblePartners).toHaveLength(2);
-    expect(slots[0]?.overflowPartners).toHaveLength(1);
-    expect(slots[0]?.overflowPartners[0]?.memberName).toBe("Kai");
+    expect(slots[0]?.partners).toHaveLength(3);
+    expect(slots[0]?.partners[2]?.memberName).toBe("Kai");
     expect(slots[0]?.linkedDeathReason).toBe("Alex's Monferno fainted");
 
     expect(

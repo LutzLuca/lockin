@@ -9,26 +9,28 @@ import type {
 import {
   AlertTriangle,
   Award,
-  ChevronDown,
-  ChevronRight,
+  Expand,
   Compass,
   Link2,
   Link2Off,
   LocateFixed,
-  PanelRight,
   Swords,
   WifiOff,
-  X,
+  Pin,
+  PinOff,
 } from "lucide-react";
 import { memo, useCallback, useMemo, useState } from "react";
 import { BadgeSprite } from "../../components/badge-sprite.tsx";
 import { PokeBallGlyph } from "../../components/pokeball-glyph.tsx";
 import { PokemonSprite } from "../../components/pokemon-sprite.tsx";
+import { LocationSearch } from "./location-search.tsx";
+import { Select } from "../../components/ui/input.tsx";
 import { cn } from "../../components/ui/cn.ts";
 import { projectRegionMap } from "../../lib/maps/projector.ts";
 import { getRegionMapSpec } from "../../lib/maps/registry.ts";
 import type {
   MapViewBox,
+  ProjectedRegionMap,
   ProjectedMapLinkPair,
   ProjectedMapNode,
   ProjectedMapPokemonSummary,
@@ -36,7 +38,13 @@ import type {
 } from "../../lib/maps/types.ts";
 import { PARTNER_PIN_COLORS, RegionMapCanvas, type HoveredMapCell } from "./region-map-canvas.tsx";
 
-type EncounterBrowserTab = "open" | "caught" | "failed";
+import {
+  Dialog,
+  DialogContent,
+  DialogTrigger,
+  DialogTitle,
+  DialogDescription,
+} from "../../components/ui/dialog.tsx";
 
 const KIND_LABELS: Readonly<Record<ProjectedMapNode["kind"], string>> = {
   city: "City",
@@ -59,48 +67,6 @@ function nodeToCell(subMapId: string, node: ProjectedMapNode): HoveredMapCell {
     y: node.y,
     locationIds: [node.locationId],
   };
-}
-
-function EncounterLegendRow({
-  openCount,
-  caughtCount,
-  failedCount,
-  showCounts = false,
-}: {
-  readonly openCount: number;
-  readonly caughtCount: number;
-  readonly failedCount: number;
-  readonly showCounts?: boolean;
-}) {
-  return (
-    <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px] text-fg-muted">
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-        <span className="inline-flex items-center gap-1.5">
-          <span className="h-2.5 w-2.5 rounded-[2px] border border-[#38bdf8] bg-[#38bdf8]/35" />
-          Open
-        </span>
-        <span className="inline-flex items-center gap-1.5">
-          <span className="h-2.5 w-2.5 rounded-[2px] border border-[#4ade80] bg-[#22c55e]/55" />
-          Caught
-        </span>
-        <span className="inline-flex items-center gap-1.5">
-          <span className="h-2.5 w-2.5 rounded-[2px] border border-[#f87171] bg-[#ef4444]/55" />
-          Failed
-        </span>
-        <span className="inline-flex items-center gap-1.5">
-          <span className="h-2 w-2 rotate-45 rounded-[1px] bg-fg-muted" />
-          Dungeon
-        </span>
-      </div>
-      {showCounts && (
-        <div className="flex items-center gap-2 font-mono text-[11px] tabular-nums">
-          <span className="text-info-fg">{openCount} open</span>
-          <span className="text-ok-fg">{caughtCount} caught</span>
-          {failedCount > 0 && <span className="text-danger-fg">{failedCount} failed</span>}
-        </div>
-      )}
-    </div>
-  );
 }
 
 function CaughtPokemonRow({
@@ -153,7 +119,7 @@ function CaughtPokemonRow({
           {pokemon.displayName}
         </div>
         <div className="text-[11px] text-fg-subtle">
-          {prefixLabel && isRetired ? `${prefixLabel} · ${statusLabel}` : statusLabel}
+          {prefixLabel && isRetired ? `${prefixLabel} / ${statusLabel}` : statusLabel}
         </div>
       </div>
     </div>
@@ -169,7 +135,7 @@ function SoulLinkPairSection({
 }) {
   const isBroken = pair.status === "broken_failed" || pair.status === "linked_dead";
   return (
-    <div className="space-y-1.5 border-t border-border/70 pt-2">
+    <div className="space-y-1.5 pt-2">
       <div className="flex items-center justify-between gap-2 text-[10px]">
         <span className="inline-flex items-center gap-1 font-medium tracking-wide text-fg-subtle uppercase">
           {isBroken ? (
@@ -265,25 +231,19 @@ function MapAreaDetails({
           <span
             className={cn(
               "truncate font-semibold text-fg",
-              isDocked ? "text-[15px] leading-tight" : "text-[13px]",
+              isDocked ? "text-lg leading-tight" : "text-[13px]",
             )}
           >
             {node.displayName}
           </span>
-          {node.isPlayerHere && (
-            <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-info-border/70 bg-info-surface/75 px-2 py-0.5 text-[10px] font-semibold text-info-fg">
-              <span className="h-1.5 w-1.5 rounded-full bg-info" />
-              You are here
-            </span>
-          )}
         </div>
-        <span className="shrink-0 rounded bg-surface-2 px-1.5 py-0.5 text-[10px] font-medium tracking-wide text-fg-subtle uppercase">
-          {KIND_LABELS[node.kind]}
-        </span>
+        {!node.displayName.includes(KIND_LABELS[node.kind]) && (
+          <span className="shrink-0 text-xs text-fg-muted">{KIND_LABELS[node.kind]}</span>
+        )}
       </div>
 
       {node.partnersHere.length > 0 && (
-        <div className="space-y-1 border-t border-border/70 pt-2">
+        <div className="space-y-1 pt-2">
           {node.partnersHere.map((partner) => (
             <div key={partner.memberId} className="space-y-0.5 text-xs">
               <div className="flex items-center justify-between gap-2">
@@ -311,14 +271,12 @@ function MapAreaDetails({
       )}
 
       {showEncounterSection && (
-        <div className={cn("space-y-1.5", !isDocked && "border-t border-border/70 pt-1.5")}>
+        <div className={cn("space-y-1.5", !isDocked && "pt-1.5")}>
           {node.encounterStatus === "open" && (
             <div
               className={cn(
                 "flex items-center gap-2 text-info-fg",
-                isDocked
-                  ? "rounded-md border border-info-border/45 bg-info-surface/35 px-2.5 py-2 text-xs font-medium"
-                  : "text-xs",
+                isDocked ? "py-1 text-sm font-medium" : "text-xs",
               )}
             >
               <PokeBallGlyph variant="open" size={isDocked ? 20 : 16} />
@@ -332,9 +290,7 @@ function MapAreaDetails({
               <div
                 className={cn(
                   "flex items-center gap-2 text-ok-fg",
-                  isDocked
-                    ? "rounded-md border border-ok-border/45 bg-ok-surface/25 px-2.5 py-2 text-xs font-medium"
-                    : "text-xs",
+                  isDocked ? "py-1 text-sm font-medium" : "text-xs",
                 )}
               >
                 <PokeBallGlyph variant="caught" size={isDocked ? 20 : 16} />
@@ -345,9 +301,7 @@ function MapAreaDetails({
             <div
               className={cn(
                 "flex items-center gap-2 text-danger-fg",
-                isDocked
-                  ? "rounded-md border border-danger-border/50 bg-danger-surface/30 px-2.5 py-2 text-xs font-medium"
-                  : "text-xs",
+                isDocked ? "py-1 text-sm font-medium" : "text-xs",
               )}
             >
               <PokeBallGlyph variant="blocked" size={isDocked ? 20 : 16} />
@@ -360,9 +314,7 @@ function MapAreaDetails({
             <div
               className={cn(
                 "flex items-center gap-2 text-warn-fg",
-                isDocked
-                  ? "rounded-md border border-warn-border/50 bg-warn-surface/30 px-2.5 py-2 text-xs font-medium"
-                  : "text-xs",
+                isDocked ? "py-1 text-sm font-medium" : "text-xs",
               )}
             >
               <AlertTriangle className={cn("shrink-0", isDocked ? "h-4 w-4" : "h-3.5 w-3.5")} />
@@ -383,12 +335,7 @@ function MapAreaDetails({
       {node.soulLinkPair && <SoulLinkPairSection pair={node.soulLinkPair} compact={!isDocked} />}
 
       {gym && (
-        <div
-          className={cn(
-            "flex items-center gap-2.5 border-t border-border/70 pt-2",
-            isDocked && "rounded-md border border-border/70 bg-surface/60 px-2.5 py-2",
-          )}
-        >
+        <div className={cn("flex items-center gap-2.5 pt-2", isDocked && "py-2")}>
           {gym.badgeId !== null ? (
             <BadgeSprite
               badgeId={gym.badgeId}
@@ -409,21 +356,24 @@ function MapAreaDetails({
             {gym.isLeague && gym.nextTargetName && gym.nextTargetAceLevel !== null ? (
               <>
                 <div className="text-[11px] text-fg-muted">
-                  Next: {gym.nextTargetName} ({gym.nextTargetRole}) · Lv.{gym.nextTargetAceLevel}
+                  Next: {gym.nextTargetName} ({gym.nextTargetRole}) / Lv.{gym.nextTargetAceLevel}
                 </div>
                 <div className="text-[10px] text-fg-subtle">Champion Lv.{gym.aceLevel}</div>
               </>
             ) : (
               <div className="text-[11px] text-fg-muted">
-                {gym.leaderName} · {gym.specialty} · Lv.{gym.aceLevel}
+                {gym.leaderName} / {gym.specialty} / Lv.{gym.aceLevel}
               </div>
             )}
             {gym.effectiveAceCap !== null && (
-              <div className="font-mono text-[10px] text-fg-subtle tabular-nums">
-                Cap:{" "}
-                {gym.effectiveRestCap !== null && gym.effectiveRestCap !== gym.effectiveAceCap
-                  ? `Ace ${gym.effectiveAceCap} · Rest ${gym.effectiveRestCap}`
-                  : `Lv.${gym.effectiveAceCap}`}
+              <div className="text-xs text-fg-muted tabular-nums">
+                Level cap{" "}
+                <strong className="text-shiny">
+                  {gym.effectiveAceCap}
+                  {gym.effectiveRestCap !== null &&
+                    gym.effectiveRestCap !== gym.effectiveAceCap &&
+                    `/${gym.effectiveRestCap}`}
+                </strong>
               </div>
             )}
           </div>
@@ -465,10 +415,7 @@ function MapCellTooltip({
       className="pointer-events-none absolute z-20 w-max max-w-64 space-y-2 rounded-md border border-border-strong bg-surface/95 px-3 py-2.5 text-xs shadow-lg backdrop-blur-xs"
     >
       {nodes.map((node, idx) => (
-        <div
-          key={node.locationId}
-          className={idx > 0 ? "border-t border-border-strong/80 pt-2" : ""}
-        >
+        <div key={node.locationId} className={idx > 0 ? "pt-2" : ""}>
           <MapAreaDetails
             node={node}
             showEncounters={showEncounters}
@@ -556,302 +503,33 @@ function PartnerStatusRow({
   );
 }
 
-function SubMapEncounterBrowser({
-  subMapId,
-  nodes,
-  showEncounters,
-  openCount,
-  caughtCount,
-  failedCount,
-  onHoverNode,
-  onSelectNode,
-}: {
-  readonly subMapId: string;
-  readonly nodes: readonly ProjectedMapNode[];
-  readonly showEncounters: boolean;
-  readonly openCount: number;
-  readonly caughtCount: number;
-  readonly failedCount: number;
-  readonly onHoverNode: (cell: HoveredMapCell | null) => void;
-  readonly onSelectNode: (cell: HoveredMapCell) => void;
-}) {
-  const [tab, setTab] = useState<EncounterBrowserTab>("open");
-
-  const openNodes = useMemo(() => nodes.filter((n) => n.encounterStatus === "open"), [nodes]);
-  const caughtNodes = useMemo(() => nodes.filter((n) => n.encounterStatus === "caught"), [nodes]);
-  const failedNodes = useMemo(() => nodes.filter((n) => n.encounterStatus === "failed"), [nodes]);
-
-  if (!showEncounters) {
-    if (caughtNodes.length === 0) return null;
-    return (
-      <div className="flex min-h-0 flex-1 flex-col gap-1.5">
-        <div className="shrink-0 text-[10px] font-semibold tracking-wider text-fg-subtle uppercase">
-          Caught on this map ({caughtNodes.length})
-        </div>
-        <div
-          onPointerLeave={() => onHoverNode(null)}
-          className="grid h-[120px] auto-rows-max grid-cols-2 gap-1.5 overflow-y-auto pr-0.5"
-        >
-          {caughtNodes.map((node) => {
-            const mon = node.caughtPokemon;
-            const retired = mon ? mon.status === "dead" || mon.linkedDead : false;
-            return (
-              <button
-                key={node.locationId}
-                type="button"
-                onPointerEnter={() => onHoverNode(nodeToCell(subMapId, node))}
-                onPointerLeave={() => onHoverNode(null)}
-                onFocus={(e) => {
-                  if (e.currentTarget.matches(":focus-visible")) {
-                    onHoverNode(nodeToCell(subMapId, node));
-                  }
-                }}
-                onBlur={() => onHoverNode(null)}
-                onClick={() => onSelectNode(nodeToCell(subMapId, node))}
-                className="flex cursor-pointer items-center gap-1.5 rounded-md border border-border/70 bg-bg/55 px-2 py-1 text-left transition-colors hover:border-border-strong hover:bg-surface-2"
-              >
-                {mon ? (
-                  <PokemonSprite
-                    speciesId={mon.speciesId}
-                    speciesName={mon.speciesName}
-                    isShiny={mon.isShiny}
-                    mode="icon"
-                    size={28}
-                    className={retired ? "opacity-50 grayscale" : ""}
-                  />
-                ) : (
-                  <PokeBallGlyph variant="caught" size={16} />
-                )}
-                <div className="min-w-0">
-                  <div
-                    className={cn(
-                      "truncate text-[11px] font-medium",
-                      retired ? "text-danger-fg line-through" : "text-fg",
-                    )}
-                  >
-                    {mon?.displayName ?? "Caught"}
-                  </div>
-                  <div className="truncate text-[10px] text-fg-subtle">{node.displayName}</div>
-                </div>
-              </button>
-            );
-          })}
-        </div>
-      </div>
-    );
-  }
-
-  return (
-    <div className="flex min-h-0 flex-1 flex-col gap-2">
-      <div
-        role="tablist"
-        aria-label="Map encounters"
-        className="flex shrink-0 items-center gap-1 rounded-md border border-border/80 bg-bg/55 p-0.5 text-[11px]"
-      >
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === "open"}
-          onClick={() => {
-            setTab("open");
-            onHoverNode(null);
-          }}
-          className={cn(
-            "flex-1 cursor-pointer rounded px-2 py-1 font-medium transition-colors",
-            tab === "open" ? "bg-info-surface/80 text-info-fg" : "text-fg-muted hover:text-fg",
-          )}
-        >
-          Open <span className="font-mono opacity-80 tabular-nums">{openCount}</span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === "caught"}
-          onClick={() => {
-            setTab("caught");
-            onHoverNode(null);
-          }}
-          className={cn(
-            "flex-1 cursor-pointer rounded px-2 py-1 font-medium transition-colors",
-            tab === "caught" ? "bg-ok-surface/80 text-ok-fg" : "text-fg-muted hover:text-fg",
-          )}
-        >
-          Caught <span className="font-mono opacity-80 tabular-nums">{caughtCount}</span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === "failed"}
-          onClick={() => {
-            setTab("failed");
-            onHoverNode(null);
-          }}
-          className={cn(
-            "flex-1 cursor-pointer rounded px-2 py-1 font-medium transition-colors",
-            tab === "failed"
-              ? "bg-danger-surface/80 text-danger-fg"
-              : "text-fg-muted hover:text-fg",
-          )}
-        >
-          Failed <span className="font-mono opacity-80 tabular-nums">{failedCount}</span>
-        </button>
-      </div>
-
-      {tab === "open" &&
-        (openNodes.length > 0 ? (
-          <div
-            onPointerLeave={() => onHoverNode(null)}
-            className="flex h-[112px] flex-wrap content-start gap-1.5 overflow-y-auto pr-0.5"
-          >
-            {openNodes.map((node) => (
-              <button
-                key={node.locationId}
-                type="button"
-                onPointerEnter={() => onHoverNode(nodeToCell(subMapId, node))}
-                onPointerLeave={() => onHoverNode(null)}
-                onFocus={(e) => {
-                  if (e.currentTarget.matches(":focus-visible")) {
-                    onHoverNode(nodeToCell(subMapId, node));
-                  }
-                }}
-                onBlur={() => onHoverNode(null)}
-                onClick={() => onSelectNode(nodeToCell(subMapId, node))}
-                className={cn(
-                  "inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors",
-                  node.isPlayerHere
-                    ? "border-info-border bg-info-surface/60 text-info-fg"
-                    : "border-border/75 bg-bg/55 text-fg-muted hover:border-info-border/70 hover:text-fg",
-                )}
-              >
-                {node.kind === "dungeon" && (
-                  <span className="h-1.5 w-1.5 rotate-45 rounded-[1px] bg-info" />
-                )}
-                <span>{node.displayName}</span>
-              </button>
-            ))}
-          </div>
-        ) : (
-          <p className="text-[11px] text-fg-subtle">No open encounters left on this map.</p>
-        ))}
-
-      {tab === "caught" &&
-        (caughtNodes.length > 0 ? (
-          <div
-            onPointerLeave={() => onHoverNode(null)}
-            className="grid h-[112px] auto-rows-max grid-cols-2 gap-1.5 overflow-y-auto pr-0.5"
-          >
-            {caughtNodes.map((node) => {
-              const mon = node.caughtPokemon;
-              const retired = mon ? mon.status === "dead" || mon.linkedDead : false;
-              return (
-                <button
-                  key={node.locationId}
-                  type="button"
-                  onPointerEnter={() => onHoverNode(nodeToCell(subMapId, node))}
-                  onPointerLeave={() => onHoverNode(null)}
-                  onFocus={(e) => {
-                    if (e.currentTarget.matches(":focus-visible")) {
-                      onHoverNode(nodeToCell(subMapId, node));
-                    }
-                  }}
-                  onBlur={() => onHoverNode(null)}
-                  onClick={() => onSelectNode(nodeToCell(subMapId, node))}
-                  className="flex cursor-pointer items-center gap-1.5 rounded-md border border-border/70 bg-bg/55 px-2 py-1 text-left transition-colors hover:border-ok-border/70 hover:bg-surface-2"
-                >
-                  {mon ? (
-                    <PokemonSprite
-                      speciesId={mon.speciesId}
-                      speciesName={mon.speciesName}
-                      isShiny={mon.isShiny}
-                      mode="icon"
-                      size={28}
-                      className={retired ? "opacity-50 grayscale" : ""}
-                    />
-                  ) : (
-                    <PokeBallGlyph variant="caught" size={16} />
-                  )}
-                  <div className="min-w-0">
-                    <div
-                      className={cn(
-                        "truncate text-[11px] font-medium",
-                        retired ? "text-danger-fg line-through" : "text-fg",
-                      )}
-                    >
-                      {mon?.displayName ?? "Caught"}
-                    </div>
-                    <div className="truncate text-[10px] text-fg-subtle">{node.displayName}</div>
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-        ) : (
-          <p className="text-[11px] text-fg-subtle">No encounters caught on this map yet.</p>
-        ))}
-
-      {tab === "failed" &&
-        (failedNodes.length > 0 ? (
-          <div
-            onPointerLeave={() => onHoverNode(null)}
-            className="flex h-[112px] flex-wrap content-start gap-1.5 overflow-y-auto pr-0.5"
-          >
-            {failedNodes.map((node) => (
-              <button
-                key={node.locationId}
-                type="button"
-                onPointerEnter={() => onHoverNode(nodeToCell(subMapId, node))}
-                onPointerLeave={() => onHoverNode(null)}
-                onFocus={(e) => {
-                  if (e.currentTarget.matches(":focus-visible")) {
-                    onHoverNode(nodeToCell(subMapId, node));
-                  }
-                }}
-                onBlur={() => onHoverNode(null)}
-                onClick={() => onSelectNode(nodeToCell(subMapId, node))}
-                className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-danger-border/50 bg-danger-surface/25 px-2 py-1 text-[11px] text-danger-fg transition-colors hover:border-danger-border hover:bg-danger-surface/45"
-              >
-                <span className="font-medium">{node.displayName}</span>
-                {node.failedSpeciesName && (
-                  <span className="opacity-75">· {node.failedSpeciesName}</span>
-                )}
-              </button>
-            ))}
-          </div>
-        ) : (
-          <p className="text-[11px] text-fg-subtle">No failed encounters on this map.</p>
-        ))}
-    </div>
-  );
-}
-
 export const RegionMapCard = memo(function RegionMapCard({
   gameId,
   liveState,
   tracker,
   room,
   levelCap,
-  showContext = false,
-  onToggleContext,
+  map,
 }: {
   readonly gameId: GameId | null;
   readonly liveState: LiveGameState | null;
   readonly tracker?: AttemptTrackerView | null | undefined;
   readonly room?: SoulLinkRoomSnapshot | null | undefined;
   readonly levelCap?: Pick<LiveLevelCapView, "capLevel" | "rule"> | null | undefined;
-  readonly showContext?: boolean | undefined;
-  readonly onToggleContext?: (() => void) | undefined;
+  readonly map: ProjectedRegionMap;
 }) {
   const spec = getRegionMapSpec(gameId);
   const [manualSubMapId, setManualSubMapId] = useState<string | null>(null);
   const [showEncounters, setShowEncounters] = useState(false);
   const [showGyms, setShowGyms] = useState(false);
-  const [collapsed, setCollapsed] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const [filter, setFilter] = useState<"open" | "caught" | "failed">("open");
   const [hoveredCell, setHoveredCell] = useState<HoveredMapCell | null>(null);
   const [pinnedCell, setPinnedCell] = useState<HoveredMapCell | null>(null);
 
   const projected = useMemo(
     () =>
-      spec && !collapsed
+      spec && expanded && manualSubMapId !== null
         ? projectRegionMap({
             spec,
             selectedSubMapId: manualSubMapId,
@@ -860,25 +538,17 @@ export const RegionMapCard = memo(function RegionMapCard({
             room,
             levelCap,
           })
-        : null,
-    [spec, collapsed, manualSubMapId, liveState, tracker, room, levelCap],
+        : map,
+    [spec, expanded, map, manualSubMapId, liveState, tracker, room, levelCap],
   );
 
-  const activeSubMapId = projected?.subMap.id ?? null;
-  const isHovering = Boolean(
-    activeSubMapId && hoveredCell && hoveredCell.subMapId === activeSubMapId,
-  );
-  const isPinned = Boolean(activeSubMapId && pinnedCell && pinnedCell.subMapId === activeSubMapId);
-
-  const activeCell = useMemo(() => {
-    if (!activeSubMapId) return null;
-    if (hoveredCell && hoveredCell.subMapId === activeSubMapId) return hoveredCell;
-    if (pinnedCell && pinnedCell.subMapId === activeSubMapId) return pinnedCell;
-    return null;
-  }, [activeSubMapId, hoveredCell, pinnedCell]);
+  const activeSubMapId = projected.subMap.id;
+  const isPinned = pinnedCell?.subMapId === activeSubMapId;
+  const preview = hoveredCell?.subMapId === activeSubMapId ? hoveredCell : null;
+  const activeCell = isPinned ? pinnedCell : preview;
 
   const activeCellNodes = useMemo(() => {
-    if (!projected || !activeCell) return [];
+    if (!activeCell) return [];
     const ids = new Set(activeCell.locationIds);
     const matching = projected.nodes.filter((n) => ids.has(n.locationId));
     if (matching.length <= 1) return matching;
@@ -899,12 +569,12 @@ export const RegionMapCard = memo(function RegionMapCard({
 
   const inspectedNodes = useMemo(() => {
     if (activeCellNodes.length > 0) return activeCellNodes;
-    if (!projected) return [];
     const playerNode = projected.nodes.find((n) => n.isPlayerHere);
     return playerNode ? [playerNode] : [];
   }, [projected, activeCellNodes]);
 
   const handleSelectCell = useCallback((cell: HoveredMapCell) => {
+    setHoveredCell(null);
     setPinnedCell((prev) =>
       prev &&
       prev.subMapId === cell.subMapId &&
@@ -925,7 +595,7 @@ export const RegionMapCard = memo(function RegionMapCard({
   const handleLocatePartner = useCallback(
     (partner: ProjectedPartnerSummary) => {
       if (!partner.subMapId || partner.locationId === null || !partner.cell) return;
-      setManualSubMapId(partner.subMapId === projected?.playerSubMapId ? null : partner.subMapId);
+      setManualSubMapId(partner.subMapId === projected.playerSubMapId ? null : partner.subMapId);
       setHoveredCell(null);
       setPinnedCell({
         subMapId: partner.subMapId,
@@ -934,311 +604,276 @@ export const RegionMapCard = memo(function RegionMapCard({
         locationIds: [partner.locationId],
       });
     },
-    [projected?.playerSubMapId],
+    [projected.playerSubMapId],
   );
 
   if (!spec) return null;
-
-  const isDetachedFromPlayerSubMap = Boolean(
-    projected &&
-    manualSubMapId !== null &&
-    projected.playerSubMapId !== null &&
-    projected.playerSubMapId !== projected.subMap.id,
+  const counts = {
+    open: projected.openEncounterCount,
+    caught: projected.caughtEncounterCount,
+    failed: projected.failedEncounterCount,
+  };
+  const filteredNodes = expanded ? projected.nodes.filter((n) => n.encounterStatus === filter) : [];
+  const canvas = (
+    <RegionMapCanvas
+      map={projected}
+      showEncounters={expanded && showEncounters}
+      showGyms={expanded && showGyms}
+      expanded={expanded}
+      activeCell={activeCell}
+      onHoverCell={setHoveredCell}
+      onSelectCell={handleSelectCell}
+      onDismissSelection={handleDismissSelection}
+    />
   );
-
-  const inspectorHeading = isHovering ? "Inspecting" : isPinned ? "Pinned" : "Current Area";
-
   return (
-    <section aria-label={`${spec.regionName} map`} className="space-y-2">
-      <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setCollapsed((prev) => !prev)}
-            className="inline-flex cursor-pointer items-center gap-1 text-xs font-semibold tracking-wider text-fg-subtle uppercase hover:text-fg"
-          >
-            {collapsed ? (
-              <ChevronRight className="h-3.5 w-3.5" />
-            ) : (
-              <ChevronDown className="h-3.5 w-3.5" />
-            )}
-            <span>{spec.regionName} Map</span>
-          </button>
+    <Dialog
+      open={expanded}
+      onOpenChange={(open) => {
+        setExpanded(open);
+        setHoveredCell(null);
+        if (!open) {
+          setManualSubMapId(null);
+          setPinnedCell(null);
+        }
+      }}
+    >
+      <div
+        className="relative min-w-0 self-center"
+        style={{ aspectRatio: map.subMap.viewBox.width / map.subMap.viewBox.height }}
+      >
+        {!expanded && <div className="overflow-hidden rounded-lg">{canvas}</div>}
+        <DialogTrigger
+          aria-label="Expand region map"
+          className="absolute right-2 bottom-2 grid size-8 cursor-pointer place-items-center rounded-md bg-black/75 text-white hover:bg-black"
+        >
+          <Expand size={18} />
+        </DialogTrigger>
+        {!expanded && activeCell && activeCellNodes.length > 0 && (
+          <MapCellTooltip
+            cell={activeCell}
+            nodes={activeCellNodes}
+            viewBox={projected.subMap.viewBox}
+            showEncounters={false}
+            showGyms={false}
+          />
+        )}
+      </div>
 
-          {!collapsed && projected && projected.subMaps.length > 1 && (
-            <div
-              role="group"
-              aria-label="Region sub-maps"
-              className="flex items-center gap-0.5 rounded-md border border-border bg-surface p-0.5"
-            >
-              {projected.subMaps.map((sm) => {
-                const active = projected.subMap.id === sm.id;
-                return (
-                  <button
-                    key={sm.id}
-                    type="button"
-                    aria-pressed={active}
-                    onClick={() => {
-                      setManualSubMapId(sm.id === projected.playerSubMapId ? null : sm.id);
-                      setHoveredCell(null);
-                      setPinnedCell(null);
-                    }}
-                    className={cn(
-                      "cursor-pointer rounded px-2 py-0.5 text-[11px] font-medium transition-colors",
-                      active ? "bg-surface-3 text-fg" : "text-fg-muted hover:text-fg",
-                    )}
-                  >
+      <DialogContent className="h-[48rem] max-h-[calc(100vh-2rem)] max-w-[62rem] gap-4 bg-bg px-5 pt-4 pb-5">
+        <div className="flex h-8 shrink-0 items-center gap-3 pr-9">
+          <DialogTitle className="text-xl">{spec.regionName}</DialogTitle>
+          <DialogDescription className="sr-only">
+            Select an area or use the encounter list to inspect it. Toggle markers on the map with
+            the layer controls.
+          </DialogDescription>
+          {projected.subMaps.length > 1 && (
+            <>
+              <Select
+                aria-label="Region sub-map"
+                value={activeSubMapId}
+                onChange={(event) => {
+                  const id = event.target.value;
+                  setManualSubMapId(id === projected.playerSubMapId ? null : id);
+                  handleDismissSelection();
+                }}
+              >
+                {projected.subMaps.map((sm) => (
+                  <option key={sm.id} value={sm.id}>
                     {sm.label}
-                  </button>
-                );
-              })}
-            </div>
+                  </option>
+                ))}
+              </Select>
+              <button
+                type="button"
+                className="run-link text-xs disabled:opacity-40"
+                disabled={!manualSubMapId && !isPinned}
+                onClick={() => {
+                  setManualSubMapId(null);
+                  handleDismissSelection();
+                }}
+              >
+                <LocateFixed />
+                Locate me
+              </button>
+            </>
           )}
-
-          {!collapsed && isDetachedFromPlayerSubMap && (
-            <button
-              type="button"
-              onClick={() => {
-                setManualSubMapId(null);
-                setHoveredCell(null);
-                setPinnedCell(null);
-              }}
-              className="inline-flex cursor-pointer items-center gap-1 rounded border border-info-border bg-info-surface px-1.5 py-0.5 text-[11px] font-medium text-info-fg hover:brightness-110"
-            >
-              <LocateFixed className="h-3 w-3" />
-              <span>Locate me</span>
-            </button>
-          )}
-
-          {!showContext && projected?.unmappedPlayerLocationName && (
-            <span className="inline-flex items-center gap-1 rounded bg-surface-2 px-1.5 py-0.5 text-[11px] text-fg-muted">
-              <Compass className="h-3 w-3 text-info" />
-              {projected.unmappedPlayerLocationName}
-            </span>
-          )}
-        </div>
-
-        {!collapsed && projected && (
-          <div className="flex items-center gap-1.5">
+          <div className="ml-auto flex gap-2" role="group" aria-label="Map layers">
             <button
               type="button"
               aria-pressed={showEncounters}
-              onClick={() => setShowEncounters((prev) => !prev)}
-              className={cn(
-                "inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-2 py-1 text-xs leading-none font-medium transition-colors",
-                showEncounters
-                  ? "border-info-border bg-info-surface text-info-fg"
-                  : "border-border bg-surface text-fg-muted hover:bg-surface-2 hover:text-fg",
-              )}
+              onClick={() => setShowEncounters((v) => !v)}
+              className="map-layer"
             >
-              <PokeBallGlyph variant={showEncounters ? "catchable" : "open"} size={12} />
-              <span className="inline-flex items-baseline gap-1.5">
-                <span>Encounters</span>
-                {showEncounters && (
-                  <span className="font-mono text-[11px] opacity-80 tabular-nums">
-                    {projected.openEncounterCount} open
-                  </span>
-                )}
-              </span>
+              <PokeBallGlyph variant="open" size={15} />
+              Encounters
             </button>
-
             {projected.subMap.gyms.length > 0 && (
               <button
                 type="button"
                 aria-pressed={showGyms}
-                onClick={() => setShowGyms((prev) => !prev)}
-                className={cn(
-                  "inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-2 py-1 text-xs leading-none font-medium transition-colors",
-                  showGyms
-                    ? "border-shiny-border bg-shiny-surface text-shiny-fg"
-                    : "border-border bg-surface text-fg-muted hover:bg-surface-2 hover:text-fg",
-                )}
+                onClick={() => setShowGyms((v) => !v)}
+                className="map-layer"
               >
-                <Award className="h-3 w-3" />
-                <span>Gyms</span>
-              </button>
-            )}
-
-            {onToggleContext && (
-              <button
-                type="button"
-                aria-pressed={showContext}
-                onClick={onToggleContext}
-                className={cn(
-                  "inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-2 py-1 text-xs leading-none font-medium transition-colors",
-                  showContext
-                    ? "border-border-strong bg-surface-3 text-fg"
-                    : "border-border bg-surface text-fg-muted hover:bg-surface-2 hover:text-fg",
-                )}
-              >
-                <PanelRight className="h-3 w-3" />
-                <span>Context</span>
+                <Award size={15} />
+                Gyms
               </button>
             )}
           </div>
-        )}
-      </div>
-
-      {!collapsed && projected && (
-        <div className="rounded-lg border border-border bg-surface/60 p-2.5">
-          {showContext ? (
-            <div className="flex flex-col gap-3 md:flex-row md:items-stretch">
-              <div
-                className="mx-auto w-full shrink-0 md:mx-0"
-                style={{ maxWidth: projected.subMap.maxWidthPx ?? 448 }}
-              >
-                <div className="overflow-hidden rounded-md border border-border-strong/70 bg-bg shadow-sm">
-                  <RegionMapCanvas
-                    map={projected}
-                    showEncounters={showEncounters}
-                    showGyms={showGyms}
-                    activeCell={activeCell}
-                    onHoverCell={setHoveredCell}
-                    onSelectCell={handleSelectCell}
-                    onDismissSelection={handleDismissSelection}
-                  />
-                </div>
-              </div>
-
-              <aside
-                aria-label="Map context"
-                className="flex min-w-0 flex-1 flex-col gap-2.5 border-t border-border/70 pt-2.5 md:border-t-0 md:border-l md:pt-0 md:pl-3"
-              >
-                <div className="h-[132px] shrink-0 overflow-y-auto rounded-md border border-border/80 bg-bg/60 p-2.5">
-                  <div className="mb-1.5 flex items-center justify-between gap-2">
-                    <span className="text-[10px] font-semibold tracking-wider text-fg-subtle uppercase">
-                      {inspectorHeading}
+        </div>
+        <div className="grid shrink-0 grid-cols-[min(61%,63vh)_minmax(0,1fr)] items-start gap-6">
+          <div className="overflow-hidden rounded-lg">{canvas}</div>
+          <aside className="flex h-0 min-h-full min-w-0 flex-col">
+            <div>
+              <LocationSearch
+                key={activeSubMapId}
+                nodes={projected.nodes}
+                onSelect={(node) => {
+                  setHoveredCell(null);
+                  setPinnedCell(nodeToCell(activeSubMapId, node));
+                }}
+              />
+              <div className="mt-3 mb-1 flex h-9 items-center justify-between gap-2 text-[13px] text-fg-muted">
+                {isPinned ? (
+                  <>
+                    <span className="inline-flex items-center gap-1.5 font-medium">
+                      <Pin size={15} /> Pinned
                     </span>
-                    {isPinned && !isHovering && (
-                      <button
-                        type="button"
-                        onClick={handleDismissSelection}
-                        className="inline-flex cursor-pointer items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] text-fg-muted hover:bg-surface-2 hover:text-fg"
-                      >
-                        <X className="h-2.5 w-2.5" />
-                        <span>Clear</span>
-                      </button>
-                    )}
-                  </div>
-
-                  {inspectedNodes.length > 0 ? (
-                    <div className="space-y-2.5">
-                      {inspectedNodes.map((node, idx) => (
-                        <div
-                          key={node.locationId}
-                          className={idx > 0 ? "border-t border-border/70 pt-2" : ""}
-                        >
-                          <MapAreaDetails
-                            node={node}
-                            showEncounters={showEncounters}
-                            showGyms={showGyms}
-                            variant="docked"
-                          />
-                        </div>
-                      ))}
+                    <button
+                      type="button"
+                      onClick={handleDismissSelection}
+                      className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md bg-surface-2 px-3 font-medium text-fg hover:bg-surface-3"
+                    >
+                      <PinOff size={15} />
+                      Unpin
+                    </button>
+                  </>
+                ) : (
+                  <span>
+                    {inspectedNodes.some((n) => n.isPlayerHere)
+                      ? "Current area"
+                      : preview
+                        ? "Preview"
+                        : "Location"}
+                  </span>
+                )}
+              </div>
+            </div>
+            <div
+              key={activeCell?.locationIds.join(",") ?? "current"}
+              className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-contain pr-1 [scrollbar-gutter:stable]"
+            >
+              {inspectedNodes.length > 0 ? (
+                <div className="shrink-0 space-y-2.5">
+                  {inspectedNodes.map((node, idx) => (
+                    <div key={node.locationId} className={idx > 0 ? "pt-2" : ""}>
+                      <MapAreaDetails node={node} showEncounters showGyms variant="docked" />
                     </div>
-                  ) : (
-                    <div className="space-y-1 text-xs text-fg-muted">
-                      {projected.unmappedPlayerLocationName && (
-                        <div className="inline-flex items-center gap-1.5 font-medium text-fg">
-                          <Compass className="h-4 w-4 shrink-0 text-info" />
-                          <span className="truncate">{projected.unmappedPlayerLocationName}</span>
-                        </div>
-                      )}
-                      <p className="text-[11px] text-fg-subtle">
-                        Hover or click a location on the map to inspect.
-                      </p>
+                  ))}
+                </div>
+              ) : (
+                <div className="space-y-1 text-xs text-fg-muted">
+                  {projected.unmappedPlayerLocationName && (
+                    <div className="inline-flex items-center gap-1.5 font-medium text-fg">
+                      <Compass className="h-4 w-4 shrink-0 text-info" />
+                      <span className="truncate">{projected.unmappedPlayerLocationName}</span>
                     </div>
                   )}
+                  <p className="text-[11px] text-fg-subtle">
+                    Hover or click a location on the map to inspect.
+                  </p>
                 </div>
+              )}
 
-                {projected.partners.length > 0 && (
-                  <div className="shrink-0 space-y-1">
-                    <div className="text-[10px] font-semibold tracking-wider text-fg-subtle uppercase">
-                      {projected.partners.length === 1
-                        ? "Partner"
-                        : `Partners (${projected.partners.length})`}
-                    </div>
-                    <div className="-mx-2 max-h-[84px] space-y-0.5 overflow-y-auto">
-                      {projected.partners.map((partner) => (
-                        <PartnerStatusRow
-                          key={partner.memberId}
-                          partner={partner}
-                          onLocate={handleLocatePartner}
-                        />
-                      ))}
-                    </div>
+              {projected.partners.length > 0 && (
+                <div className="mt-auto shrink-0 space-y-1">
+                  <div className="text-[10px] font-semibold tracking-wider text-fg-subtle uppercase">
+                    {projected.partners.length === 1
+                      ? "Partner"
+                      : `Partners (${projected.partners.length})`}
                   </div>
-                )}
-
-                <SubMapEncounterBrowser
-                  subMapId={projected.subMap.id}
-                  nodes={projected.nodes}
-                  showEncounters={showEncounters}
-                  openCount={projected.openEncounterCount}
-                  caughtCount={projected.caughtEncounterCount}
-                  failedCount={projected.failedEncounterCount}
-                  onHoverNode={setHoveredCell}
-                  onSelectNode={handleSelectCell}
-                />
-
-                {showEncounters && (
-                  <div className="mt-auto shrink-0 border-t border-border/70 pt-2">
-                    <EncounterLegendRow
-                      openCount={projected.openEncounterCount}
-                      caughtCount={projected.caughtEncounterCount}
-                      failedCount={projected.failedEncounterCount}
-                    />
+                  <div className="space-y-0.5">
+                    {projected.partners.map((partner) => (
+                      <PartnerStatusRow
+                        key={partner.memberId}
+                        partner={partner}
+                        onLocate={handleLocatePartner}
+                      />
+                    ))}
                   </div>
-                )}
-              </aside>
-            </div>
-          ) : (
-            <div className="space-y-2">
-              <div
-                className="relative mx-auto w-full"
-                style={{ maxWidth: projected.subMap.maxWidthPx ?? 448 }}
-              >
-                <div className="overflow-hidden rounded-md border border-border-strong/70 bg-bg shadow-sm">
-                  <RegionMapCanvas
-                    map={projected}
-                    showEncounters={showEncounters}
-                    showGyms={showGyms}
-                    activeCell={activeCell}
-                    onHoverCell={setHoveredCell}
-                    onSelectCell={handleSelectCell}
-                    onDismissSelection={handleDismissSelection}
-                  />
-                </div>
-
-                {activeCell && activeCellNodes.length > 0 && (
-                  <MapCellTooltip
-                    cell={activeCell}
-                    nodes={activeCellNodes}
-                    viewBox={projected.subMap.viewBox}
-                    showEncounters={showEncounters}
-                    showGyms={showGyms}
-                  />
-                )}
-              </div>
-
-              {showEncounters && (
-                <div
-                  className="mx-auto w-full px-0.5"
-                  style={{ maxWidth: projected.subMap.maxWidthPx ?? 448 }}
-                >
-                  <EncounterLegendRow
-                    openCount={projected.openEncounterCount}
-                    caughtCount={projected.caughtEncounterCount}
-                    failedCount={projected.failedEncounterCount}
-                    showCounts
-                  />
                 </div>
               )}
             </div>
-          )}
+          </aside>
         </div>
-      )}
-    </section>
+        <div
+          className="flex items-center gap-5 text-sm"
+          role="group"
+          aria-label="Filter encounters"
+        >
+          {(["open", "caught", "failed"] as const).map((status) => (
+            <button
+              key={status}
+              type="button"
+              className="run-link capitalize tabular-nums"
+              aria-pressed={filter === status}
+              onClick={() => {
+                setHoveredCell(null);
+                setFilter(status);
+              }}
+            >
+              <span
+                className={cn(
+                  "size-2 rounded-sm",
+                  status === "open" ? "bg-info" : status === "caught" ? "bg-ok" : "bg-danger",
+                )}
+              />
+              {status} {counts[status]}
+            </button>
+          ))}
+          <span className="ml-auto flex items-center gap-2 text-xs text-fg-muted">
+            <span className="size-2 rotate-45 bg-fg-muted" />
+            Dungeon
+          </span>
+        </div>
+        <div
+          key={activeSubMapId + filter}
+          className="min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-gutter:stable]"
+        >
+          <div
+            className="grid grid-cols-3 text-[13px]"
+            onPointerLeave={() => setHoveredCell(null)}
+            onBlur={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget)) setHoveredCell(null);
+            }}
+          >
+            {filteredNodes.map((node) => (
+              <button
+                key={node.locationId}
+                type="button"
+                aria-pressed={isPinned && pinnedCell.locationIds.includes(node.locationId)}
+                className="flex h-9 min-w-0 cursor-pointer items-center justify-between gap-2 rounded-md px-2.5 text-left text-fg-muted hover:bg-surface-2 hover:text-fg aria-pressed:bg-surface-3 aria-pressed:text-fg"
+                onPointerEnter={() => setHoveredCell(nodeToCell(activeSubMapId, node))}
+                onFocus={(event) => {
+                  if (event.currentTarget.matches(":focus-visible"))
+                    setHoveredCell(nodeToCell(activeSubMapId, node));
+                }}
+                onClick={() => handleSelectCell(nodeToCell(activeSubMapId, node))}
+              >
+                <span className="truncate">{node.displayName}</span>
+                <span className="truncate text-xs text-fg-subtle">
+                  {node.caughtPokemon?.displayName ?? node.failedSpeciesName}
+                </span>
+              </button>
+            ))}
+            {!filteredNodes.length && (
+              <p className="col-span-full py-3 text-sm text-fg-muted">
+                No {filter} encounters in this region.
+              </p>
+            )}
+          </div>
+        </div>
+      </DialogContent>
+    </Dialog>
   );
 });

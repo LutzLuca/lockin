@@ -1,6 +1,7 @@
 import type { GameId, SpriteStyle } from "@lockin/domain";
 import { memo, useEffect, useState } from "react";
 import { buildPokemonSpriteUrl, type PokemonSpriteMode } from "../hooks/sprite-url.ts";
+import { formatGameName } from "../lib/pokemon-display.ts";
 
 const MAX_AUTO_RETRIES = 2;
 const RETRY_DELAY_MS = 35_000;
@@ -123,14 +124,15 @@ export const PokemonSprite = memo(function PokemonSprite({
     );
   }
 
+  const normalizedName = speciesName ? formatGameName(speciesName) : undefined;
   if (!src || isFailed) {
-    const label = speciesName?.trim()
-      ? speciesName.trim().slice(0, 3).toUpperCase()
+    const label = normalizedName?.trim()
+      ? normalizedName.trim().slice(0, 3).toUpperCase()
       : `#${speciesId}`;
     return (
       <div
         role="img"
-        aria-label={speciesName ?? `Pokémon #${speciesId}`}
+        aria-label={normalizedName ?? `Pokémon #${speciesId}`}
         style={{ width: size, height: size }}
         className={`flex shrink-0 items-center justify-center rounded bg-surface font-mono text-[10px] font-semibold text-fg-muted select-none ${className}`}
       >
@@ -147,7 +149,7 @@ export const PokemonSprite = memo(function PokemonSprite({
       <img
         key={`${src}#${attemptNonce}`}
         src={src}
-        alt={speciesName ?? `Pokémon #${speciesId}`}
+        alt={normalizedName ?? `Pokémon #${speciesId}`}
         loading="lazy"
         decoding="async"
         draggable={false}

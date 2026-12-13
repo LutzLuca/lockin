@@ -1,5 +1,7 @@
 import type { AttemptCheckpointRecord, ToolSettings } from "@lockin/domain";
 import { useCallback, useEffect, useState } from "react";
+import { Button } from "../../components/ui/button.tsx";
+import { cn } from "../../components/ui/cn.ts";
 import { WIPE_RESET_CONFIRMATION_MESSAGE } from "../tracker/tracker-helpers.ts";
 
 interface CheckpointBackupsPanelProps {
@@ -24,7 +26,6 @@ interface CheckpointBackupsPanelProps {
     checkpointId: string,
     confirmWipeRollback?: boolean,
   ) => Promise<boolean>;
-  readonly onClose?: () => void;
 }
 
 function formatBytes(bytes: number): string {
@@ -43,8 +44,8 @@ function formatTimestamp(ms: number): string {
     date.getMonth() === now.getMonth() &&
     date.getDate() === now.getDate();
   return sameDay
-    ? date.toLocaleTimeString()
-    : `${date.toLocaleDateString()} ${date.toLocaleTimeString()}`;
+    ? date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+    : `${date.toLocaleDateString([], { month: "short", day: "numeric" })} ${date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
 }
 
 function summarizeAutoPolicy(settings: ToolSettings): string {
@@ -55,7 +56,7 @@ function summarizeAutoPolicy(settings: ToolSettings): string {
   }
   if (settings.autoCheckpointOnMilestones) triggers.push("milestones");
   if (triggers.length === 0) return "Auto-checkpoints enabled (no triggers selected)";
-  return `Auto-checkpoints: ${triggers.join(" + ")} · keeping last ${settings.autoCheckpointMaxCount}`;
+  return `Auto: ${triggers.join(" + ")}, keeping last ${settings.autoCheckpointMaxCount}`;
 }
 
 export function CheckpointBackupsPanel({
@@ -70,7 +71,6 @@ export function CheckpointBackupsPanel({
   onRestore,
   onRestoreAndLaunch,
   onDelete,
-  onClose,
 }: CheckpointBackupsPanelProps) {
   const [checkpoints, setCheckpoints] = useState<readonly AttemptCheckpointRecord[]>([]);
   const [loadedKey, setLoadedKey] = useState<string | null>(null);
@@ -155,45 +155,36 @@ export function CheckpointBackupsPanel({
   const autoCount = checkpoints.filter((cp) => cp.kind === "auto").length;
 
   return (
-    <div className="rounded-md border border-border bg-bg p-3 text-[13px]">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2">
+    <div className="space-y-3 text-[13px]">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-fg-subtle">
+        <div className="flex items-center gap-3 font-medium text-fg-muted">
           {!loading && checkpoints.length > 0 && (
-            <span className="text-xs font-medium text-fg-muted">
-              {manualCount} manual · {autoCount} auto
-            </span>
+            <>
+              <span>{manualCount} manual</span>
+              <span>{autoCount} auto</span>
+            </>
           )}
         </div>
-        <div className="flex items-center gap-2">
-          <span className="text-xs text-fg-subtle">{summarizeAutoPolicy(settings)}</span>
-          {onClose && (
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded border border-border-strong bg-surface px-2 py-0.5 text-[11px] text-fg-muted hover:bg-surface-2"
-            >
-              Hide
-            </button>
-          )}
-        </div>
+        <span>{summarizeAutoPolicy(settings)}</span>
       </div>
 
-      {loadError && <p className="mt-2 text-rose-300">{loadError}</p>}
+      {loadError && <p className="text-xs text-danger-fg">{loadError}</p>}
 
       {confirmWipeRollback && (
-        <div className="mt-2 rounded-md border border-amber-500/40 bg-amber-950/30 px-3 py-2 text-xs text-amber-100">
+        <div className="rounded-md border border-warn-border bg-warn-surface px-3 py-2.5 text-xs text-warn-fg">
           <p className="font-medium">{WIPE_RESET_CONFIRMATION_MESSAGE}</p>
-          <div className="mt-2 flex items-center justify-end gap-1.5">
-            <button
-              type="button"
+          <div className="mt-2.5 flex items-center justify-end gap-2">
+            <Button
+              size="xs"
+              variant="ghost"
               disabled={busy}
               onClick={() => setConfirmWipeRollback(null)}
-              className="rounded border border-border-strong bg-surface px-2 py-0.5 text-[11px] text-fg-muted hover:text-white disabled:opacity-40"
             >
               Cancel
-            </button>
-            <button
-              type="button"
+            </Button>
+            <Button
+              size="xs"
+              variant="warn"
               disabled={busy}
               onClick={() => {
                 const pending = confirmWipeRollback;
@@ -204,42 +195,41 @@ export function CheckpointBackupsPanel({
                   executeRestore(pending.checkpoint, pending.launch, true);
                 }
               }}
-              className="rounded bg-amber-600 px-2 py-0.5 text-[11px] font-medium text-white hover:bg-amber-500 disabled:opacity-40"
             >
               {confirmWipeRollback.kind === "delete"
                 ? "Confirm Delete & Rollback"
                 : confirmWipeRollback.launch
                   ? "Confirm & Play"
                   : "Confirm Rollback"}
-            </button>
+            </Button>
           </div>
         </div>
       )}
 
       {loading && checkpoints.length === 0 ? (
-        <p className="mt-2 text-fg-subtle">Loading checkpoints...</p>
+        <p className="py-4 text-center text-fg-subtle">Loading checkpoints…</p>
       ) : checkpoints.length === 0 ? (
-        <p className="mt-2 text-fg-subtle">No saved checkpoints yet for this attempt.</p>
+        <p className="py-4 text-center text-fg-subtle">No saved checkpoints yet for this run.</p>
       ) : (
-        <div className="mt-2 flex max-h-56 flex-col gap-1.5 overflow-y-auto pr-0.5">
+        <div className="flex max-h-72 flex-col gap-1.5 overflow-y-auto pr-0.5">
           {checkpoints.map((cp) => {
             const sizeText = formatBytes(cp.fileSizeBytes);
             return (
               <div
                 key={cp.id}
-                className={`flex flex-wrap items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 ${
-                  cp.isLatest
-                    ? "border-emerald-500/35 bg-emerald-950/15"
-                    : "border-border bg-surface"
-                }`}
+                className={cn(
+                  "flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2",
+                  cp.isLatest ? "border-ok-border bg-ok-surface/40" : "border-border bg-bg/60",
+                )}
               >
-                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2.5 gap-y-1">
                   <span
-                    className={`rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${
+                    className={cn(
+                      "rounded px-1.5 py-0.5 text-[10px] font-semibold tracking-wide uppercase",
                       cp.kind === "auto"
-                        ? "bg-cyan-500/15 text-cyan-300"
-                        : "bg-indigo-500/15 text-indigo-200"
-                    }`}
+                        ? "bg-surface-3 text-fg-muted"
+                        : "bg-info-surface text-info-fg",
+                    )}
                   >
                     {cp.kind === "auto" ? "Auto" : "Manual"}
                   </span>
@@ -247,87 +237,86 @@ export function CheckpointBackupsPanel({
                     {cp.label ?? (cp.kind === "auto" ? "Auto" : "Manual")}
                   </span>
                   {cp.isLatest && (
-                    <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300">
-                      Active
-                    </span>
+                    <span className="text-[11px] font-medium text-ok-fg">Active</span>
                   )}
-                  <span className="font-mono text-[11px] text-fg-muted">
+                  <span
+                    className="font-mono text-[11px] text-fg-muted tabular-nums"
+                    title={new Date(cp.createdAtMs).toLocaleString()}
+                  >
                     {formatTimestamp(cp.createdAtMs)}
                   </span>
                   {sizeText && (
-                    <span className="font-mono text-[11px] text-fg-subtle">{sizeText}</span>
+                    <span className="font-mono text-[11px] text-fg-subtle tabular-nums">
+                      {sizeText}
+                    </span>
                   )}
                 </div>
                 <div className="ml-auto flex shrink-0 items-center gap-1.5">
                   {isRunningAttempt ? (
-                    <button
-                      type="button"
+                    <Button
+                      size="xs"
+                      variant="ok"
                       disabled={busy || !isConnected}
                       title={
                         isConnected
                           ? "Load this checkpoint into the running BizHawk session"
                           : "BizHawk bridge is not connected"
                       }
-                      onClick={() => {
-                        requestRestore(cp, false);
-                      }}
-                      className="rounded border border-emerald-500/40 bg-emerald-950/40 px-2 py-0.5 text-[11px] font-medium text-emerald-200 hover:bg-emerald-900/50 disabled:opacity-40"
+                      onClick={() => requestRestore(cp, false)}
                     >
                       Load Now
-                    </button>
+                    </Button>
                   ) : (
                     <>
                       {!cp.isLatest && (
-                        <button
-                          type="button"
+                        <Button
+                          size="xs"
+                          variant="secondary"
                           disabled={busy}
-                          onClick={() => {
-                            requestRestore(cp, false);
-                          }}
-                          className="rounded border border-border-strong bg-surface-2 px-2 py-0.5 text-[11px] font-medium text-fg hover:bg-surface-3 disabled:opacity-40"
+                          onClick={() => requestRestore(cp, false)}
                         >
                           Set Active
-                        </button>
+                        </Button>
                       )}
                       {onRestoreAndLaunch && (
-                        <button
-                          type="button"
+                        <Button
+                          size="xs"
+                          variant="ok"
                           disabled={busy || !canLaunch}
-                          onClick={() => {
-                            requestRestore(cp, true);
-                          }}
-                          className="rounded bg-emerald-600 px-2 py-0.5 text-[11px] font-medium text-white hover:bg-emerald-500 disabled:opacity-40"
+                          onClick={() => requestRestore(cp, true)}
                         >
                           Play from Here
-                        </button>
+                        </Button>
                       )}
                     </>
                   )}
                   {confirmDeleteId === cp.id ? (
                     <>
-                      <button
-                        type="button"
+                      <Button
+                        size="xs"
+                        variant="destructive"
                         disabled={busy}
                         onClick={() => {
                           setConfirmDeleteId(null);
                           executeDelete(cp, false);
                         }}
-                        className="rounded bg-rose-600 px-2 py-0.5 text-[11px] font-medium text-white hover:bg-rose-500 disabled:opacity-40"
                       >
                         Confirm
-                      </button>
-                      <button
-                        type="button"
+                      </Button>
+                      <Button
+                        size="xs"
+                        variant="ghost"
                         disabled={busy}
                         onClick={() => setConfirmDeleteId(null)}
-                        className="rounded border border-border-strong bg-surface px-1.5 py-0.5 text-[11px] text-fg-muted hover:text-white disabled:opacity-40"
                       >
                         Cancel
-                      </button>
+                      </Button>
                     </>
                   ) : (
-                    <button
-                      type="button"
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      className="text-fg-muted hover:text-danger-fg"
                       disabled={busy}
                       onClick={() => {
                         if (cp.deleteRewindsPastWipe) {
@@ -338,10 +327,9 @@ export function CheckpointBackupsPanel({
                           setConfirmDeleteId(cp.id);
                         }
                       }}
-                      className="rounded border border-border bg-surface px-2 py-0.5 text-[11px] text-fg-muted hover:text-rose-300 disabled:opacity-40"
                     >
                       Delete
-                    </button>
+                    </Button>
                   )}
                 </div>
               </div>

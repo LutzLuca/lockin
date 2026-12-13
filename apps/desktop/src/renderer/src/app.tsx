@@ -10,9 +10,10 @@ import { cleanIpcErrorMessage, ToastStack, type ToastItem } from "./components/u
 import { TooltipProvider } from "./components/ui/tooltip.tsx";
 import { ChallengesView } from "./features/challenges/challenges-view.tsx";
 import { RulesModal } from "./features/challenges/rules-modal.tsx";
-import { LiveHeaderBar, type AttentionItem } from "./features/live/live-header-bar.tsx";
+import { LiveHeaderBar } from "./features/live/live-header-bar.tsx";
 import { LiveStatePanel } from "./features/live/live-state-panel.tsx";
 import { SetupView } from "./features/setup/setup-view.tsx";
+import { RomLibrarySection } from "./features/setup/rom-library-section.tsx";
 import { SoulLinkPanel } from "./features/soul-link/soul-link-panel.tsx";
 import { BagEditorDrawer } from "./features/tools/bag-editor-drawer.tsx";
 import { CheckpointBackupsPanel } from "./features/tools/checkpoint-backups-panel.tsx";
@@ -20,7 +21,7 @@ import { PokemonEditorDrawer } from "./features/tools/pokemon-editor-drawer.tsx"
 import { computeChallengeKilledTotals } from "./features/tracker/tracker-helpers.ts";
 import { TrackerPanel } from "./features/tracker/tracker-panel.tsx";
 import { useLockinApp } from "./hooks/use-lockin-app.ts";
-import { projectSoulLinkRunMismatch, projectSoulLinkRunWipe } from "./lib/soul-link-wipe.ts";
+import { projectSoulLinkRunMismatch } from "./lib/soul-link-wipe.ts";
 
 export function App() {
   const {
@@ -63,7 +64,6 @@ export function App() {
     currentWorkspace,
     liveTab,
     setLiveTab,
-    toolsMissing,
     selectWorkspace,
     openRoom,
     handleSetLevelCapOverride,
@@ -188,20 +188,6 @@ export function App() {
   const unresolvedCount = activeTracker
     ? activeTracker.pokemon.filter((m) => m.unresolved && m.status !== "ignored").length
     : 0;
-  const deadCount = useMemo(() => {
-    if (!activeTracker) return 0;
-    return activeTracker.pokemon.filter((m) => {
-      if (m.unresolved) return false;
-      if (m.status === "dead") return true;
-      const eff = activeLocalLinkedStatus?.[m.pokemonId];
-      return eff === "linked_dead" || eff === "link_broken";
-    }).length;
-  }, [activeLocalLinkedStatus, activeTracker]);
-
-  const activeRoomWipe = useMemo(
-    () => projectSoulLinkRunWipe(activeRoomBoundToAttempt, activeTracker),
-    [activeRoomBoundToAttempt, activeTracker],
-  );
   const activeRoomMismatch = useMemo(
     () =>
       projectSoulLinkRunMismatch({
@@ -229,121 +215,6 @@ export function App() {
     return handleSwitchToActiveRoomRun(activeSessionRoomId);
   }, [activeSessionRoomId, handleSwitchToActiveRoomRun]);
 
-  const attentionItems = useMemo((): readonly AttentionItem[] => {
-    const items: AttentionItem[] = [];
-    if (toolsMissing) {
-      items.push({
-        id: "tools-missing",
-        severity: "warn",
-        title: "Emulator tools missing",
-        detail: "Configure BizHawk and Java in Setup before launching a run.",
-        actionLabel: "Setup",
-        onAction: () => selectWorkspace("setup"),
-      });
-    }
-    if (activeRunning && session && (session.state === "disconnected" || session.restoreFailed)) {
-      items.push({
-        id: "session-disconnected",
-        severity: "danger",
-        title: session.restoreFailed ? "Checkpoint restore failed" : "BizHawk bridge disconnected",
-        detail:
-          session.errorMessage ?? "Displaying last known game state until BizHawk reconnects.",
-      });
-    }
-    if (activeSessionRoom && activeSessionRoom.connectionState !== "connected") {
-      items.push({
-        id: "sync-offline",
-        severity: activeSessionRoom.connectionState === "error" ? "danger" : "warn",
-        title: `Soul Link ${activeSessionRoom.connectionState}`,
-        detail:
-          activeSessionRoom.lastError ??
-          "Changes stay local and will sync once connection resumes.",
-      });
-    }
-    if (activeRoomMismatch && !activeRoomMismatch.isProvisioning) {
-      const hasSwitchTarget = Boolean(activeRoomMismatch.targetAttemptId);
-      items.push({
-        id: `room-run-mismatch-${activeRoomMismatch.roomRunNumber}`,
-        severity: "warn",
-        title: "Not synced with Soul Link",
-        detail:
-          activeRoomMismatch.playingRunNumber !== null
-            ? `Playing Run #${activeRoomMismatch.playingRunNumber}. Live sync is only active on Run #${activeRoomMismatch.roomRunNumber}.`
-            : `This attempt is not bound to the room's active Run #${activeRoomMismatch.roomRunNumber}.`,
-        ...(hasSwitchTarget
-          ? {
-              actionLabel: `Switch to #${activeRoomMismatch.roomRunNumber}`,
-              actionDisabled: !canSaveCheckpoint,
-              actionTitle: canSaveCheckpoint
-                ? `Save this run and launch Run #${activeRoomMismatch.roomRunNumber}`
-                : "Reconnect BizHawk or resolve checkpoint restore before saving and switching.",
-              onAction: () => {
-                void handleLiveSwitchToActiveRoomRun();
-              },
-            }
-          : {}),
-      });
-    }
-    if (unresolvedCount > 0) {
-      items.push({
-        id: "unresolved-mons",
-        severity: "warn",
-        title: `${unresolvedCount} Pokémon need classification`,
-        detail: "Assign their route or starter slot when convenient.",
-        actionLabel: "Classify",
-        onAction: () => {
-          selectWorkspace("live");
-          setLiveTab("tracker");
-        },
-      });
-    }
-    const localWipeWarning = (activeTracker?.warnings ?? []).find((w) => w.code === "party_wipe");
-    if (localWipeWarning) {
-      items.push({
-        id: "tracker-party_wipe",
-        severity: "warn",
-        title: "Party wipe",
-        detail: localWipeWarning.message,
-      });
-    }
-    for (const wipe of activeRoomWipe?.wipedMembers ?? []) {
-      if (wipe.isLocal) continue;
-      items.push({
-        id: `room-wipe-${wipe.memberId}`,
-        severity: "warn",
-        title: "Party wipe",
-        detail: wipe.latestAreaName
-          ? `${wipe.displayName}'s party wiped at ${wipe.latestAreaName}.`
-          : `${wipe.displayName}'s party wiped.`,
-      });
-    }
-    const nonPartyTrackerWarnings = (activeTracker?.warnings ?? []).filter(
-      (w) => w.code !== "unclassified_pokemon" && w.code !== "party_wipe",
-    );
-    for (const w of nonPartyTrackerWarnings.slice(0, 3)) {
-      items.push({
-        id: `tracker-${w.code}-${w.pokemonId ?? w.slotKey ?? ""}`,
-        severity: "warn",
-        title: "Tracker warning",
-        detail: w.message,
-      });
-    }
-    return items;
-  }, [
-    activeRoomMismatch,
-    activeRoomWipe,
-    activeRunning,
-    activeSessionRoom,
-    activeTracker?.warnings,
-    canSaveCheckpoint,
-    handleLiveSwitchToActiveRoomRun,
-    selectWorkspace,
-    session,
-    setLiveTab,
-    toolsMissing,
-    unresolvedCount,
-  ]);
-
   if (!bridgeAvailable) {
     return (
       <main className="mx-auto max-w-xl p-8 text-fg-muted">
@@ -352,12 +223,6 @@ export function App() {
       </main>
     );
   }
-
-  const showE4Counter = Boolean(
-    activeTracker &&
-    activeTracker.activeRules.eliteFourOutOfBattleItemCap !== null &&
-    (activeTracker.e4GauntletActive || activeTracker.e4ItemsUsed > 0),
-  );
 
   const activeTrackerTotals = activeTracker
     ? computeChallengeKilledTotals(
@@ -377,27 +242,19 @@ export function App() {
           onSelectWorkspace={selectWorkspace}
           activeRunning={activeRunning}
           session={session}
-          liveState={liveState}
           gameId={activeChallenge?.gameId ?? null}
+          challengeName={activeChallenge?.name}
           attemptNumber={activeAttempt?.attemptNumber ?? null}
-          levelCap={activeTracker?.levelCap}
-          onSetLevelCapOverride={session?.attemptId ? handleSetLevelCapOverride : undefined}
-          activeSessionRoom={activeSessionRoom}
-          roomRunMismatch={activeRoomMismatch}
-          attentionItems={attentionItems}
+          hasRoom={Boolean(activeSessionRoom)}
+          manualRepelActive={!session?.steadyRepel.enabled && (liveState?.repelSteps ?? 0) > 0}
           hasTrace={hasTrace}
           steadyRepelBusy={steadyRepelBusy}
           canSaveCheckpoint={canSaveCheckpoint}
-          busyLabel={busy}
+          pending={busy}
           liveTab={liveTab}
           onSelectLiveTab={setLiveTab}
           hasActiveTracker={Boolean(activeTracker)}
           unresolvedCount={unresolvedCount}
-          deadCount={deadCount}
-          e4ItemsUsed={activeTracker?.e4ItemsUsed ?? 0}
-          e4ItemCap={activeTracker?.activeRules.eliteFourOutOfBattleItemCap ?? null}
-          showE4Counter={showE4Counter}
-          onSetE4ItemsUsed={session?.attemptId ? handleSetE4ItemsUsed : undefined}
           onOpenRules={
             activeRoomBoundToAttempt
               ? () => setLiveRoomRulesModalOpen(true)
@@ -434,16 +291,15 @@ export function App() {
             <div className="flex flex-1 flex-col">
               {liveTab === "live" && (
                 <LiveStatePanel
-                  sessionState={session.state}
-                  hasMemoryProfile={Boolean(session.memoryProfile)}
+                  session={session}
+                  onSetLevelCapOverride={handleSetLevelCapOverride}
+                  onSetE4ItemsUsed={handleSetE4ItemsUsed}
+                  onOpenJournal={setLiveTab}
                   liveState={liveState}
                   tracker={activeTracker}
                   room={activeRoomBoundToAttempt}
                   sessionRoom={activeSessionRoom}
                   roomRunMismatch={activeRoomMismatch}
-                  activeRules={activeTracker?.activeRules}
-                  encounterHint={activeTracker?.liveEncounterHint}
-                  levelCap={activeTracker?.levelCap}
                   deadInstanceKeys={deadInstanceKeys}
                   linkedDeadLabelsByInstance={linkedDeadLabelsByInstance}
                   partyMismatchesByInstance={partyMismatchesByInstance}
@@ -502,29 +358,15 @@ export function App() {
                 />
               )}
 
-              {liveTab === "tracker" && activeTracker && (
+              {liveTab !== "live" && liveTab !== "links" && activeTracker && (
                 <TrackerPanel
-                  title="Attempt Tracker"
+                  initialTab={liveTab}
+                  title="Journal"
                   view={activeTracker}
                   linkedStatusByPokemonId={activeLocalLinkedStatus}
                   linkedDeathDetails={activeLocalLinkedDeathDetails}
                   challengeTotals={activeTrackerTotals}
                   busy={Boolean(busy)}
-                  embeddedInLive
-                  onCorrect={(payload) => handleApplyCorrection(activeTracker.attemptId, payload)}
-                />
-              )}
-
-              {liveTab === "graveyard" && activeTracker && (
-                <TrackerPanel
-                  key="graveyard-view"
-                  title="Graveyard"
-                  view={activeTracker}
-                  linkedStatusByPokemonId={activeLocalLinkedStatus}
-                  linkedDeathDetails={activeLocalLinkedDeathDetails}
-                  challengeTotals={activeTrackerTotals}
-                  busy={Boolean(busy)}
-                  initialTab="graveyard"
                   embeddedInLive
                   onCorrect={(payload) => handleApplyCorrection(activeTracker.attemptId, payload)}
                 />
@@ -627,6 +469,10 @@ export function App() {
               onCreateAttempt={handleCreateAttempt}
               onDeleteChallenge={handleDeleteChallenge}
               onSetAttemptStatus={handleSetAttemptStatus}
+              onReturnToLive={() => {
+                setLiveTab("live");
+                selectWorkspace("live");
+              }}
               onInspectAttempt={handleInspectAttempt}
               onLaunchAttempt={handleLaunchAttempt}
               onCreateSyncRoom={handleCreateSyncRoom}
@@ -643,14 +489,21 @@ export function App() {
             <SetupView
               settings={settings}
               toolStatus={toolStatus}
-              romLibrary={romLibrary}
               busy={Boolean(busy)}
               onPickTool={handlePickTool}
               onSaveSettingsPatch={handleSaveSettingsPatch}
-              onAddRomToLibrary={handleAddRomToLibrary}
-              onScanRomFolder={handleScanRomFolder}
-              onRemoveRomFromLibrary={handleRemoveRomFromLibrary}
             />
+          )}
+          {currentWorkspace === "library" && (
+            <div className="workspace-page">
+              <RomLibrarySection
+                romLibrary={romLibrary}
+                busy={Boolean(busy)}
+                onAddRomToLibrary={handleAddRomToLibrary}
+                onScanRomFolder={handleScanRomFolder}
+                onRemoveRomFromLibrary={handleRemoveRomFromLibrary}
+              />
+            </div>
           )}
         </main>
 
@@ -726,7 +579,6 @@ export function App() {
                   onList={handleListAttemptCheckpoints}
                   onRestore={handleRestoreAttemptCheckpoint}
                   onDelete={handleDeleteAttemptCheckpoint}
-                  onClose={() => setActiveToolDrawer(null)}
                 />
               )}
             </div>
@@ -735,7 +587,7 @@ export function App() {
 
         {liveRoomRulesModalOpen && activeSessionRoom && (
           <RulesModal
-            title={`Room Rules · ${activeSessionRoom.roomName}`}
+            title={`Room Rules (${activeSessionRoom.roomName})`}
             mode="soul_link"
             initialRules={activeSessionRoom.projected.rules}
             presets={rulePresets}
@@ -763,7 +615,7 @@ export function App() {
                 : (ch.attempts[0]?.id ?? null);
             return (
               <RulesModal
-                title={`Rules · ${ch.name}`}
+                title={`Rules (${ch.name})`}
                 mode={ch.mode}
                 initialRules={ch.rules}
                 presets={rulePresets}

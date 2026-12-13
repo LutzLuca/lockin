@@ -38,7 +38,7 @@ export function fuzzyScore(query: string, target: string): number {
 export function fuzzyFilter<T>(
   items: readonly T[],
   query: string,
-  getText: (item: T) => string,
+  getText: (item: T) => string | readonly string[],
   limit?: number,
 ): readonly T[] {
   const trimmed = query.trim();
@@ -50,7 +50,11 @@ export function fuzzyFilter<T>(
   for (let i = 0; i < items.length; i += 1) {
     const item = items[i];
     if (item === undefined) continue;
-    const score = fuzzyScore(trimmed, getText(item));
+    const names = getText(item);
+    const score =
+      typeof names === "string"
+        ? fuzzyScore(trimmed, names)
+        : Math.max(...names.map((name) => fuzzyScore(trimmed, name)));
     if (score >= 0) {
       scored.push({ item, score, index: i });
     }

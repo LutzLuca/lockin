@@ -18,6 +18,7 @@ import type {
 } from "@lockin/domain";
 import type { PokeBallGlyphVariant } from "../components/pokeball-glyph.tsx";
 import { projectBadgeProgress } from "./badges.ts";
+import { formatGameName } from "./pokemon-display.ts";
 
 export interface LinkedPartnerMonView {
   readonly memberId: string;
@@ -60,8 +61,7 @@ export interface LinkedPartySlotView {
   readonly mismatchReason: string | null;
   readonly primaryTypeConflict: string | null;
   readonly linkGroup: SoulLinkGroupView | null;
-  readonly visiblePartners: readonly LinkedPartnerMonView[];
-  readonly overflowPartners: readonly LinkedPartnerMonView[];
+  readonly partners: readonly LinkedPartnerMonView[];
   readonly isSoulLink: boolean;
 }
 
@@ -70,14 +70,13 @@ export interface LinkedPartyRoomInput {
   readonly projected: Pick<
     SoulLinkRoomSnapshot["projected"],
     "localMemberId" | "groups" | "members" | "warnings" | "sharedExcludedFamilyOwners"
-  >;
+  > & { readonly runNumber?: number };
 }
-
-const MAX_INLINE_PARTNERS = 2;
 
 function resolvePartnerLiveMon(
   member: SoulLinkMemberProjection | undefined,
   slot: SoulLinkGroupMemberSlot,
+  runNumber: number | undefined,
 ): {
   readonly livePartyMon: PresencePartyMon | null;
   readonly trackedMon: TrackedPokemonView | null;
@@ -86,12 +85,19 @@ function resolvePartnerLiveMon(
     return { livePartyMon: null, trackedMon: null };
   }
   const trackedMon = member.tracker?.pokemon.find((p) => p.pokemonId === slot.pokemonId) ?? null;
+  if (
+    !member.connected ||
+    !member.telemetry ||
+    (runNumber !== undefined && member.telemetry.runNumber !== runNumber) ||
+    (member.boundAttemptId !== null && member.telemetry.attemptId !== member.boundAttemptId)
+  )
+    return { livePartyMon: null, trackedMon };
   let livePartyMon: PresencePartyMon | null = null;
-  if (member.telemetry && trackedMon) {
+  if (trackedMon) {
     livePartyMon =
       member.telemetry.party.find((p) => p.instanceKey === trackedMon.instanceKey) ?? null;
   }
-  if (!livePartyMon && member.telemetry && slot.speciesId !== null && slot.displayNameMon) {
+  if (!trackedMon && slot.speciesId !== null && slot.displayNameMon) {
     livePartyMon =
       member.telemetry.party.find(
         (p) => p.speciesId === slot.speciesId && p.displayName === slot.displayNameMon,
@@ -196,7 +202,11 @@ export function projectLinkedParty(params: {
         if (member?.leftAtMs !== null && member?.leftAtMs !== undefined && !slot.pokemonId) {
           continue;
         }
-        const { livePartyMon, trackedMon: partnerTracked } = resolvePartnerLiveMon(member, slot);
+        const { livePartyMon, trackedMon: partnerTracked } = resolvePartnerLiveMon(
+          member,
+          slot,
+          room?.projected.runNumber,
+        );
         const overLevelCap = Boolean(
           livePartyMon &&
           member?.telemetry?.overLevelCapInstanceKeys.includes(livePartyMon.instanceKey),
@@ -218,8 +228,8 @@ export function projectLinkedParty(params: {
           isShiny: livePartyMon?.isShiny ?? slot.isShiny,
           isEgg: livePartyMon?.isEgg ?? partnerTracked?.isEgg ?? false,
           level: livePartyMon?.level ?? partnerTracked?.level ?? null,
-          hp: livePartyMon?.hp ?? partnerTracked?.hp ?? null,
-          maxHp: livePartyMon?.maxHp ?? partnerTracked?.maxHp ?? null,
+          hp: livePartyMon?.hp ?? null,
+          maxHp: livePartyMon?.maxHp ?? null,
           statusConditions: livePartyMon?.statusConditions ?? [],
           primaryTypeName: livePartyMon?.primaryTypeName ?? null,
           inParty: Boolean(livePartyMon) || slot.inParty === true,
@@ -251,8 +261,7 @@ export function projectLinkedParty(params: {
         ? (primaryTypeConflictByPokemonId.get(trackedMon.pokemonId) ?? null)
         : null,
       linkGroup,
-      visiblePartners: partners.slice(0, MAX_INLINE_PARTNERS),
-      overflowPartners: partners.slice(MAX_INLINE_PARTNERS),
+      partners,
       isSoulLink,
     };
   });
@@ -304,7 +313,9 @@ export function resolveDuplicateFamilyReason(params: {
           (p) => p.familyRootId === enemy.familyRootId && p.status !== "ignored",
         );
         if (matchedMon) {
-          details.push(`${member?.isLocal ? "You" : ownerName}: ${matchedMon.currentSpeciesName}`);
+          details.push(
+            `${member?.isLocal ? "You" : ownerName}: ${formatGameName(matchedMon.currentSpeciesName)}`,
+          );
         } else {
           details.push(member?.isLocal ? "You" : ownerName);
         }
@@ -319,7 +330,7 @@ export function resolveDuplicateFamilyReason(params: {
     (p) => p.familyRootId === enemy.familyRootId && p.status !== "ignored",
   );
   if (localMatch) {
-    return localMatch.currentSpeciesName;
+    return formatGameName(localMatch.currentSpeciesName);
   }
   return "Duplicate family";
 }

@@ -6,7 +6,7 @@ import type {
   SoulLinkPokemonEffectiveStatus,
   TrackedPokemonView,
 } from "@lockin/domain";
-import { formatGameName } from "../../components/item-glyph.tsx";
+import { formatGameName, formatPokemonDisplayName } from "../pokemon-display.ts";
 import { projectBadgeProgress } from "../badges.ts";
 import type {
   MapEncounterStatus,
@@ -194,8 +194,8 @@ function toPokemonSummary(
   const linkedDead = effective === "linked_dead" || effective === "link_broken";
   return {
     speciesId: mon.currentSpeciesId,
-    displayName: mon.displayName,
-    speciesName: mon.currentSpeciesName,
+    displayName: formatPokemonDisplayName(mon.displayName, mon.currentSpeciesName),
+    speciesName: formatGameName(mon.currentSpeciesName),
     status: mon.status,
     linkedDead,
     isShiny: mon.isShiny,
@@ -299,7 +299,9 @@ export function projectRegionMap({
 
     const enemies = tel?.battle?.enemies ?? [];
     const battleEnemySummary =
-      enemies.length > 0 ? enemies.map((e) => `${e.speciesName} Lv.${e.level}`).join(", ") : null;
+      enemies.length > 0
+        ? enemies.map((e) => `${formatGameName(e.speciesName)} Lv.${e.level}`).join(", ")
+        : null;
     const rawAreaName = tel?.areaName ?? tel?.battle?.areaName ?? "";
     const formattedAreaName = rawAreaName ? formatGameName(rawAreaName) : null;
 
@@ -364,11 +366,13 @@ export function projectRegionMap({
           memberId: m.memberId,
           displayName: m.displayName,
           speciesId: m.speciesId,
-          speciesName: m.speciesName,
-          pokemonName: m.displayNameMon,
+          speciesName: m.speciesName ? formatGameName(m.speciesName) : null,
+          pokemonName: m.displayNameMon
+            ? formatPokemonDisplayName(m.displayNameMon, m.speciesName)
+            : null,
           isShiny: m.isShiny,
           status: m.status,
-          failedSpeciesName: m.failedSpeciesName,
+          failedSpeciesName: m.failedSpeciesName ? formatGameName(m.failedSpeciesName) : null,
         }));
       if (partnerSlots.length === 0) continue;
       const entry: IndexedSoulLinkGroup = {
@@ -515,7 +519,9 @@ export function projectRegionMap({
         caughtEncounterCount += 1;
       } else if (primaryWildSlot.status === "failed") {
         encounterStatus = "failed";
-        failedSpeciesName = primaryWildSlot.failedEncounter?.speciesName ?? null;
+        failedSpeciesName = primaryWildSlot.failedEncounter?.speciesName
+          ? formatGameName(primaryWildSlot.failedEncounter.speciesName)
+          : null;
         appendExtraPokemon(primaryWildSlot);
         failedEncounterCount += 1;
       } else if (primaryWildSlot.status === "open") {
@@ -545,7 +551,9 @@ export function projectRegionMap({
       } else if (fallbackFailed) {
         encounterStatus = "failed";
         primaryResolvedSlot = fallbackFailed;
-        failedSpeciesName = fallbackFailed.failedEncounter?.speciesName ?? null;
+        failedSpeciesName = fallbackFailed.failedEncounter?.speciesName
+          ? formatGameName(fallbackFailed.failedEncounter.speciesName)
+          : null;
         appendExtraPokemon(fallbackFailed);
         failedEncounterCount += 1;
       }

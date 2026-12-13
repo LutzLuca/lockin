@@ -52,12 +52,7 @@ export function DialogContent({
 }
 
 export function DialogHeader({ className, ...props }: HTMLAttributes<HTMLDivElement>) {
-  return (
-    <div
-      className={cn("flex flex-col gap-1 border-b border-border px-4 py-3 pr-11", className)}
-      {...props}
-    />
-  );
+  return <div className={cn("flex flex-col gap-1 px-4 py-3 pr-11", className)} {...props} />;
 }
 
 export function DialogTitle({ className, ...props }: ComponentProps<typeof DialogPrimitive.Title>) {

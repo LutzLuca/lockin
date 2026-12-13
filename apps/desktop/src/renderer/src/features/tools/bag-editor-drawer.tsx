@@ -1,7 +1,8 @@
 import type { BagItemEdit, LiveBagState } from "@lockin/domain";
 import { Check, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { memo, useMemo } from "react";
-import { formatGameName, ItemGlyph } from "../../components/item-glyph.tsx";
+import { ItemGlyph } from "../../components/item-glyph.tsx";
+import { formatGameName } from "../../lib/pokemon-display.ts";
 import { Button } from "../../components/ui/button.tsx";
 import { cn } from "../../components/ui/cn.ts";
 import { Combobox, type ComboboxOption } from "../../components/ui/combobox.tsx";
@@ -159,7 +160,7 @@ export const BagEditorDrawer = memo(function BagEditorDrawer({
             </div>
           </section>
 
-          <section className="space-y-3 border-t border-border pt-3">
+          <section className="space-y-3 pt-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div role="group" aria-label="Bag pockets" className="flex flex-wrap gap-1">
                 {bag.pockets.map((pocket) => (
@@ -210,7 +211,7 @@ export const BagEditorDrawer = memo(function BagEditorDrawer({
                       No HMs available for this ROM.
                     </p>
                   ) : (
-                    <div className="divide-y divide-border/60">
+                    <div className="space-y-1">
                       {pocketCatalog.map((entry) => {
                         const owned = (currentQtyByItemId.get(entry.itemId) ?? 0) > 0;
                         const label = formatGameName(entry.name);
@@ -322,7 +323,7 @@ export const BagEditorDrawer = memo(function BagEditorDrawer({
                         No items in {currentPocketState.label}.
                       </p>
                     ) : (
-                      <div className="divide-y divide-border/60">
+                      <div className="space-y-1">
                         {currentPocketState.items.map((item) => {
                           const draft = qtyDrafts[item.itemId] ?? String(item.quantity);
                           const changed = draft !== String(item.quantity);

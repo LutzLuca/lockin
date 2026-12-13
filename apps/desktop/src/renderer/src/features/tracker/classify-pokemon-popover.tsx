@@ -10,6 +10,7 @@ import { Button } from "../../components/ui/button.tsx";
 import { Combobox, type ComboboxOption } from "../../components/ui/combobox.tsx";
 import { Select } from "../../components/ui/input.tsx";
 import { Popover, PopoverContent, PopoverTrigger } from "../../components/ui/popover.tsx";
+import { formatGameName, formatPokemonDisplayName } from "../../lib/pokemon-display.ts";
 import {
   CLASSIFY_KIND_OPTIONS,
   deriveDefaultAreaKey,
@@ -75,7 +76,7 @@ export function ClassifyPokemonPopover({
           : undefined;
       return {
         value: area.areaKey,
-        label: area.areaName,
+        label: formatGameName(area.areaName),
         searchText: `${area.areaName} ${area.areaKey}`,
         secondary,
       };
@@ -117,7 +118,7 @@ export function ClassifyPokemonPopover({
           size={mon.unresolved ? "sm" : "icon-xs"}
           variant={mon.unresolved ? "warn" : "ghost"}
           disabled={disabled}
-          aria-label={`Edit ${mon.displayName}`}
+          aria-label={`Edit ${formatPokemonDisplayName(mon.displayName, mon.currentSpeciesName)}`}
           title="Classify or edit"
         >
           {mon.unresolved ? "Classify" : <SlidersHorizontal className="h-3.5 w-3.5" />}
@@ -125,9 +126,9 @@ export function ClassifyPokemonPopover({
       </PopoverTrigger>
       <PopoverContent align="end" className="w-72 space-y-2.5 text-xs">
         <div className="text-[13px] font-semibold text-fg">
-          {mon.displayName}
+          {formatPokemonDisplayName(mon.displayName, mon.currentSpeciesName)}
           {mon.displayName.toLowerCase() !== mon.currentSpeciesName.toLowerCase()
-            ? ` (${mon.currentSpeciesName})`
+            ? ` (${formatGameName(mon.currentSpeciesName)})`
             : ""}
         </div>
 
@@ -166,14 +167,14 @@ export function ClassifyPokemonPopover({
                   disabled={disabled}
                   onClick={() => setSelectedAreaKey(metArea.areaKey)}
                 >
-                  Use met area ({metArea.areaName})
+                  Use met area ({formatGameName(metArea.areaName)})
                 </Button>
               )}
             </div>
           )}
         </div>
 
-        <div className="flex items-center justify-between gap-2 border-t border-border pt-2.5">
+        <div className="flex items-center justify-between gap-2 pt-2.5">
           <Button
             size="xs"
             variant="ghost"

@@ -2,11 +2,11 @@ import type {
   AreaChoice,
   AttemptTrackerView,
   ChallengeWithAttempts,
-  EncounterTrackKind,
   SlotKind,
   SoulLinkPokemonEffectiveStatus,
   TrackedPokemonView,
 } from "@lockin/domain";
+import { formatGameName } from "../../lib/pokemon-display.ts";
 
 export interface TrackerChallengeKilledTotals {
   readonly attemptCount: number;
@@ -50,13 +50,6 @@ export function computeChallengeKilledTotals(
   };
 }
 
-export const ENCOUNTER_KIND_LABELS: Readonly<Record<EncounterTrackKind, string>> = {
-  wild: "Wild",
-  static: "Static",
-  safari: "Safari",
-  roaming: "Roaming",
-};
-
 export const CLASSIFY_KIND_OPTIONS: readonly {
   readonly value: SlotKind;
   readonly label: string;
@@ -73,13 +66,6 @@ export const CLASSIFY_KIND_OPTIONS: readonly {
 export const WIPE_RESET_CONFIRMATION_MESSAGE =
   "You were wiped and lost, skill issue, get better; I hope you know what you are doing in resetting to before the wipe";
 
-export function formatLineage(mon: TrackedPokemonView): string {
-  if (mon.speciesHistory.length <= 1) {
-    return mon.currentSpeciesName;
-  }
-  return mon.speciesHistory.map((step) => step.speciesName).join(" → ");
-}
-
 export function formatSlotBadge(mon: TrackedPokemonView): string {
   if (mon.status === "ignored") return "Ignored";
   if (mon.unresolved) return "Unresolved";
@@ -89,7 +75,7 @@ export function formatSlotBadge(mon: TrackedPokemonView): string {
   const kindLabel =
     mon.assignedSlot.slotKind.charAt(0).toUpperCase() + mon.assignedSlot.slotKind.slice(1);
   const altSuffix = mon.assignedSlot.isAlternative ? " (Alt)" : "";
-  return `${mon.assignedSlot.areaName} • ${kindLabel}${altSuffix}`;
+  return `${formatGameName(mon.assignedSlot.areaName)} (${kindLabel})${altSuffix}`;
 }
 
 export function formatLocationBadge(mon: TrackedPokemonView): string | null {

@@ -2,17 +2,24 @@ import {
   formatMemoryProfileList,
   type AttemptTrackerView,
   type GameId,
-  type LiveEncounterHint,
+  type LevelCapOverride,
   type LiveGameState,
-  type LiveLevelCapView,
   type LiveSessionStatus,
-  type RunRules,
   type SoulLinkRoomSnapshot,
   type SpriteStyle,
 } from "@lockin/domain";
-import { AlertTriangle, Award, Box, Play, RotateCw, Skull, Swords, WifiOff } from "lucide-react";
-import { memo, useMemo, useState } from "react";
-import { PokeBallGlyph } from "../../components/pokeball-glyph.tsx";
+import { AlertTriangle, Box, Play, RotateCw, Skull, WifiOff } from "lucide-react";
+import { memo, useMemo } from "react";
+import { Progression } from "./progression.tsx";
+import {
+  projectBattle,
+  areaSummary,
+  partyMessage,
+  projectPartyRows,
+  partyJournalTab,
+} from "../../lib/run-display.ts";
+import { projectRegionMap } from "../../lib/maps/projector.ts";
+import { RouteSummary } from "./route-summary.tsx";
 import { PokemonSprite } from "../../components/pokemon-sprite.tsx";
 import { Button } from "../../components/ui/button.tsx";
 import { cn } from "../../components/ui/cn.ts";
@@ -21,22 +28,22 @@ import { normalizeLocalActiveSlots } from "../../lib/battle-slots.ts";
 import { projectLinkedParty } from "../../lib/linked-party.ts";
 import { resolveLiveGameId } from "../../lib/live-state-view.ts";
 import { getRegionMapSpec } from "../../lib/maps/registry.ts";
+import { formatGameName, formatPokemonDisplayName } from "../../lib/pokemon-display.ts";
 import { projectSoulLinkRunWipe, type SoulLinkRunMismatchView } from "../../lib/soul-link-wipe.ts";
 import { BattleStrip } from "./battle-strip.tsx";
 import { LinkedPartyGrid } from "./linked-party-grid.tsx";
 import { RegionMapCard } from "./region-map-card.tsx";
 
 export const LiveStatePanel = memo(function LiveStatePanel({
-  sessionState,
-  hasMemoryProfile,
+  session,
+  onSetE4ItemsUsed,
+  onSetLevelCapOverride,
+  onOpenJournal,
   liveState,
   tracker,
   room,
   sessionRoom,
   roomRunMismatch,
-  activeRules,
-  encounterHint,
-  levelCap,
   deadInstanceKeys,
   linkedDeadLabelsByInstance,
   partyMismatchesByInstance,
@@ -49,16 +56,15 @@ export const LiveStatePanel = memo(function LiveStatePanel({
   onRetryProvisioning,
   onSwitchToActiveRoomRun,
 }: {
-  readonly sessionState: LiveSessionStatus["state"];
-  readonly hasMemoryProfile: boolean;
+  readonly session: LiveSessionStatus;
+  readonly onSetE4ItemsUsed: (count: number) => Promise<void>;
+  readonly onSetLevelCapOverride: (override: LevelCapOverride | null) => Promise<void>;
+  readonly onOpenJournal: (tab: "roster" | "graveyard" | "areas") => void;
   readonly liveState: LiveGameState | null;
-  readonly tracker?: AttemptTrackerView | null | undefined;
-  readonly room?: SoulLinkRoomSnapshot | null | undefined;
+  readonly tracker: AttemptTrackerView | null;
+  readonly room: SoulLinkRoomSnapshot | null;
   readonly sessionRoom?: SoulLinkRoomSnapshot | null | undefined;
   readonly roomRunMismatch?: SoulLinkRunMismatchView | null | undefined;
-  readonly activeRules?: RunRules | null | undefined;
-  readonly encounterHint?: LiveEncounterHint | null | undefined;
-  readonly levelCap?: LiveLevelCapView | null | undefined;
   readonly deadInstanceKeys?: ReadonlySet<string> | undefined;
   readonly linkedDeadLabelsByInstance?:
     | ReadonlyMap<string, "LINKED DEAD" | "RETIRE AFTER BATTLE" | "LINK BROKEN">
@@ -76,7 +82,20 @@ export const LiveStatePanel = memo(function LiveStatePanel({
   readonly onSwitchToActiveRoomRun?: (() => Promise<boolean>) | undefined;
 }) {
   const resolvedGameId = resolveLiveGameId(gameId, liveState?.profile ?? null);
-  const [showMapContext, setShowMapContext] = useState(false);
+  const levelCap = tracker?.levelCap;
+  const spec = getRegionMapSpec(resolvedGameId);
+  const map = useMemo(
+    () =>
+      spec && liveState ? projectRegionMap({ spec, liveState, tracker, room, levelCap }) : null,
+    [spec, liveState, tracker, room, levelCap],
+  );
+  const battle = useMemo(
+    () =>
+      liveState?.battle
+        ? projectBattle(liveState.battle, tracker, room, hideUnseenTrainerPokemon)
+        : null,
+    [liveState?.battle, tracker, room, hideUnseenTrainerPokemon],
+  );
 
   const activePartySlots = useMemo(
     () =>
@@ -110,7 +129,7 @@ export const LiveStatePanel = memo(function LiveStatePanel({
 
   const wipeBanner = useMemo(() => projectSoulLinkRunWipe(room, tracker), [room, tracker]);
   const statusRoom = sessionRoom ?? room;
-  const isDisconnected = sessionState === "disconnected";
+  const isDisconnected = session.state === "disconnected";
 
   const roomBanners = (
     <>
@@ -154,9 +173,6 @@ export const LiveStatePanel = memo(function LiveStatePanel({
             <AlertTriangle className="h-4 w-4 shrink-0 text-warn" />
             <span className="font-semibold text-warn-fg">Not synced with Soul Link</span>
             <span className="inline-flex min-w-0 items-center gap-2 text-xs text-fg-muted">
-              <span className="text-warn-fg/40" aria-hidden="true">
-                ·
-              </span>
               <span className="break-words">
                 {roomRunMismatch.playingRunNumber !== null
                   ? `Playing Run #${roomRunMismatch.playingRunNumber}. Live sync is only active on Run #${roomRunMismatch.roomRunNumber}.`
@@ -197,9 +213,6 @@ export const LiveStatePanel = memo(function LiveStatePanel({
             </span>
             {wipeBanner.detail && (
               <span className="inline-flex min-w-0 items-center gap-2 text-xs text-fg-muted">
-                <span className="text-danger-fg/40" aria-hidden="true">
-                  ·
-                </span>
                 <span className="break-words">{wipeBanner.detail}</span>
               </span>
             )}
@@ -239,276 +252,230 @@ export const LiveStatePanel = memo(function LiveStatePanel({
     </>
   );
 
-  if (!hasMemoryProfile) {
-    return (
-      <div className="mx-auto flex w-full max-w-6xl flex-col gap-3 p-3.5">
-        {roomBanners}
-        <div className="px-1.5 py-2 text-[13px] text-fg-muted">
-          Live RAM decoding supports {formatMemoryProfileList()}. Session heartbeat and checkpoints
-          remain active for this ROM.
-        </div>
-      </div>
-    );
-  }
-
-  if (!liveState) {
-    return (
-      <div className="mx-auto flex w-full max-w-6xl flex-col gap-3 p-3.5">
-        {roomBanners}
-        <div className="px-1.5 py-2 text-[13px] text-fg-muted">
-          {sessionState === "connected"
-            ? "Waiting for live game telemetry from BizHawk…"
-            : "Connecting to BizHawk memory bridge…"}
-        </div>
-      </div>
-    );
-  }
-
-  const hasRegionMap = getRegionMapSpec(resolvedGameId) !== null;
-  const partnerMembers =
-    room?.projected.members.filter((m) => !m.isLocal && m.leftAtMs === null) ?? [];
-  const partnerSlotsCount = Math.min(2, partnerMembers.length);
-
-  const currentAreaSlot =
-    tracker && tracker.currentAreaKey
-      ? (tracker.areaSlots.find(
-          (s) => s.areaKey === tracker.currentAreaKey && s.encounterKind === "wild",
-        ) ?? null)
-      : null;
-
+  const rows = projectPartyRows(room, linkedSlots);
+  const node = map?.nodes.find((n) => n.isPlayerHere);
+  const rawLocation =
+    liveState?.battle?.locationName || liveState?.location?.name || node?.displayName;
+  const location = rawLocation ? formatGameName(rawLocation) : undefined;
+  const hasSave = liveState && liveState.scene !== "title" && liveState.scene !== "booting";
   return (
-    <div
-      className={cn(
-        "mx-auto flex w-full max-w-6xl flex-col gap-3 p-3.5",
-        isDisconnected && "opacity-75",
-      )}
-    >
+    <div className="shell run-view">
       {roomBanners}
-
-      {liveState.battle ? (
-        <BattleStrip
-          battle={liveState.battle}
-          encounterHint={encounterHint}
-          activeRules={activeRules}
-          tracker={tracker}
-          room={room}
-          hideUnseenTrainerPokemon={hideUnseenTrainerPokemon}
-          spriteStyle={spriteStyle}
-          gameId={resolvedGameId}
-        />
-      ) : (
-        <div className="flex items-center justify-between gap-3 rounded-lg border border-border bg-surface/70 px-3.5 py-2 text-[13px]">
-          <div className="flex min-w-0 items-center gap-2.5">
-            {currentAreaSlot && (
-              <PokeBallGlyph
-                variant={
-                  currentAreaSlot.status === "open"
-                    ? "open"
-                    : currentAreaSlot.status === "caught"
-                      ? "caught"
-                      : "blocked"
-                }
-                size={16}
-                title={`Route encounter: ${currentAreaSlot.status}`}
-              />
-            )}
-            <span className="truncate font-medium text-fg">
-              {liveState.location?.name ??
-                (liveState.scene === "title"
-                  ? "Title Screen"
-                  : liveState.scene === "booting"
-                    ? "Booting…"
-                    : "Overworld")}
-            </span>
-            {currentAreaSlot && (
-              <span
-                className={cn(
-                  "text-xs",
-                  currentAreaSlot.status === "failed"
-                    ? "text-danger-fg"
-                    : currentAreaSlot.status === "open"
-                      ? "text-ok-fg"
-                      : "text-fg-subtle",
-                )}
-              >
-                {currentAreaSlot.status === "open"
-                  ? "Area open"
-                  : currentAreaSlot.status === "caught"
-                    ? "Caught"
-                    : currentAreaSlot.status === "failed"
-                      ? "Area failed"
-                      : "Ignored"}
-              </span>
-            )}
-          </div>
-
-          {liveState.warning && (
-            <span className="max-w-64 truncate text-xs text-warn-fg" title={liveState.warning}>
-              {liveState.warning}
-            </span>
-          )}
-        </div>
+      {session.restoreFailed && (
+        <p role="alert" className="text-danger-fg">
+          Checkpoint restore failed. {session.errorMessage}
+        </p>
       )}
-
-      <section aria-label="Party" className="space-y-2">
-        <div className="flex items-center justify-between gap-2 px-0.5">
-          <div className="flex items-baseline gap-2">
-            <h2 className="text-xs font-semibold uppercase tracking-wider text-fg-subtle">Party</h2>
-            <span className="font-mono text-xs text-fg-muted tabular-nums">
-              {liveState.party.length}/6
-            </span>
-          </div>
-
-          {liveState.boxedPokemon.length > 0 && (
-            <Popover>
-              <PopoverTrigger asChild>
-                <button
-                  type="button"
-                  className="inline-flex cursor-pointer items-center gap-1.5 rounded px-2 py-0.5 text-xs text-fg-muted hover:bg-surface-2 hover:text-fg"
-                >
-                  <Box className="h-3.5 w-3.5" />
-                  <span>Box</span>
-                  <span className="font-mono tabular-nums">{liveState.boxedCount}</span>
-                </button>
-              </PopoverTrigger>
-              <PopoverContent align="end" className="max-h-72 w-80 overflow-y-auto p-3">
-                <div className="mb-2 flex items-center justify-between text-xs">
-                  <span className="font-semibold text-fg">
-                    PC Box ({liveState.boxedPokemon.length})
-                  </span>
-                  {liveState.currentBox !== null && (
-                    <span className="text-fg-subtle">Box #{liveState.currentBox + 1}</span>
-                  )}
-                </div>
-                <div className="grid grid-cols-2 gap-1.5">
-                  {liveState.boxedPokemon.map((mon) => {
-                    const isDead = deadInstanceKeys?.has(mon.instanceKey) ?? false;
-                    const linkedLabel = linkedDeadLabelsByInstance?.get(mon.instanceKey) ?? null;
-                    const retired =
-                      isDead || linkedLabel === "LINKED DEAD" || linkedLabel === "LINK BROKEN";
-                    return (
-                      <div
-                        key={`${mon.instanceKey}-${mon.box}-${mon.slot}`}
+      {isDisconnected && (
+        <p role="alert" className="text-warn-fg">
+          Emulator disconnected. Showing the last known state.
+        </p>
+      )}
+      {statusRoom && statusRoom.connectionState !== "connected" && (
+        <p role="status" className="text-warn-fg">
+          Soul Link {statusRoom.connectionState}. Partner updates paused.
+        </p>
+      )}
+      {liveState?.warning && (
+        <p role="status" className="text-warn-fg">
+          {liveState.warning}
+        </p>
+      )}
+      {!session.memoryProfile ? (
+        <p>
+          Live tracking supports {formatMemoryProfileList()}. Session and checkpoint controls remain
+          available.
+        </p>
+      ) : !liveState ? (
+        <p>{session.state === "connected" ? "Waiting for game data…" : "Connecting to BizHawk…"}</p>
+      ) : !hasSave ? (
+        <p className="pt-8 text-fg-muted">
+          {liveState.scene === "title"
+            ? "Load your save in BizHawk to see your party."
+            : "Starting game…"}
+        </p>
+      ) : (
+        <div className={cn(isDisconnected && "opacity-60")}>
+          <Progression
+            onSetLevelCapOverride={onSetLevelCapOverride}
+            trainer={liveState.trainer}
+            tracker={tracker}
+            gameId={resolvedGameId}
+            busy={busy}
+            onSetE4ItemsUsed={onSetE4ItemsUsed}
+          />
+          <div className={cn("run-scene", map && "mapped")}>
+            <div className="flex min-w-0 flex-col">
+              <div className="flex items-center justify-between gap-2">
+                <h1 className="text-[clamp(24px,3.8cqw,38px)] leading-tight font-medium tracking-[-0.055em]">
+                  {location || battle?.title || session.emulatorGameName}
+                </h1>
+                {battle && (
+                  <div className="flex shrink-0 flex-col items-end gap-0.5">
+                    {battle.allowance && (
+                      <span
+                        title={battle.allowance.title}
                         className={cn(
-                          "flex items-center gap-1.5 rounded bg-surface-2 px-2 py-1 text-xs",
-                          retired && "opacity-55",
+                          "text-sm font-semibold tabular-nums",
+                          battle.allowance.tone === "danger"
+                            ? "text-danger-fg"
+                            : battle.allowance.tone === "positive"
+                              ? "text-ok-fg"
+                              : "text-fg-muted",
                         )}
                       >
-                        <PokemonSprite
-                          speciesId={mon.speciesId}
-                          speciesName={mon.speciesName}
-                          isShiny={mon.isShiny}
-                          isEgg={mon.isEgg}
-                          mode="icon"
-                          size={26}
-                          className={retired ? "grayscale" : ""}
-                        />
-                        <div className="min-w-0">
-                          <div
-                            className={cn(
-                              "truncate font-medium",
-                              retired ? "text-danger-fg line-through" : "text-fg",
-                            )}
-                          >
-                            {mon.displayName}
-                          </div>
-                          <div className="truncate text-[11px] text-fg-subtle">{mon.boxName}</div>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </PopoverContent>
-            </Popover>
-          )}
-        </div>
-
-        <LinkedPartyGrid
-          slots={linkedSlots}
-          partnerSlotsCount={partnerSlotsCount}
-          spriteStyle={spriteStyle}
-          gameId={resolvedGameId}
-          emptyMessage={
-            liveState.scene === "title" || liveState.scene === "booting"
-              ? "Load your save in BizHawk to display live team data."
-              : "No Pokémon in party yet."
-          }
-        />
-      </section>
-
-      {(!hasRegionMap || !showMapContext) && partnerMembers.length > 0 && (
-        <section aria-label="Partner progress" className="space-y-1.5">
-          <div className="px-0.5 text-xs font-semibold uppercase tracking-wider text-fg-subtle">
-            {partnerMembers.length === 1 ? "Partner" : `Partners (${partnerMembers.length})`}
-          </div>
-          <div className="overflow-hidden rounded-lg border border-border bg-surface/75">
-            <div className="flex flex-col divide-y divide-border/70 sm:flex-row sm:flex-wrap sm:divide-x sm:divide-y-0">
-              {partnerMembers.map((member) => {
-                const rawTel = member.telemetry;
-                const telMatchesRun =
-                  rawTel !== null &&
-                  (room?.projected.runNumber === undefined ||
-                    rawTel.runNumber === room.projected.runNumber) &&
-                  (member.boundAttemptId === null || rawTel.attemptId === member.boundAttemptId);
-                const tel = telMatchesRun ? rawTel : null;
-                const enemySummary =
-                  tel?.battle && tel.battle.enemies.length > 0
-                    ? tel.battle.enemies.map((e) => `${e.speciesName} Lv.${e.level}`).join(", ")
-                    : null;
-                return (
-                  <div
-                    key={member.memberId}
-                    className="flex min-w-[220px] flex-1 items-center justify-between gap-3 px-3.5 py-2 text-[13px]"
-                  >
-                    <div className="flex min-w-0 items-center gap-2.5">
-                      {!member.connected && (
-                        <WifiOff className="h-3.5 w-3.5 shrink-0 text-fg-subtle" />
-                      )}
+                        {battle.allowance.label}
+                      </span>
+                    )}
+                    {location && (
                       <span
                         className={cn(
-                          "shrink-0 font-semibold",
-                          member.connected ? "text-fg" : "text-fg-subtle",
+                          "text-fg-muted",
+                          battle.allowance ? "text-xs" : "text-[clamp(13px,1.7cqw,17px)]",
                         )}
                       >
-                        {member.displayName}
-                      </span>
-                      <span className="truncate text-xs text-fg-muted">
-                        {tel?.areaName ?? (member.connected ? "Idle" : "Offline")}
-                      </span>
-                      {enemySummary && (
-                        <span className="inline-flex min-w-0 items-center gap-1 text-xs text-info-fg">
-                          <Swords className="h-3 w-3 shrink-0" />
-                          <span className="truncate">{enemySummary}</span>
-                        </span>
-                      )}
-                    </div>
-
-                    {tel?.badgeCount !== null && tel?.badgeCount !== undefined && (
-                      <span
-                        title={`${tel.badgeCount} of 8 gym badges`}
-                        className="inline-flex shrink-0 items-center gap-1 font-mono text-xs text-fg-muted tabular-nums"
-                      >
-                        <Award className="h-3.5 w-3.5 text-fg-subtle" />
-                        {tel.badgeCount}/8
+                        {battle.title}
                       </span>
                     )}
                   </div>
-                );
-              })}
+                )}
+              </div>
+              {battle ? (
+                <BattleStrip battle={battle} spriteStyle={spriteStyle} gameId={resolvedGameId} />
+              ) : (
+                <RouteSummary
+                  summary={areaSummary(liveState, tracker, node)}
+                  node={liveState.location?.settled && tracker?.challengeStarted ? node : undefined}
+                  gameId={resolvedGameId}
+                  spriteStyle={spriteStyle}
+                />
+              )}
             </div>
+            {map && (
+              <RegionMapCard
+                gameId={resolvedGameId}
+                liveState={liveState}
+                tracker={tracker}
+                room={room}
+                levelCap={levelCap}
+                map={map}
+              />
+            )}
           </div>
-        </section>
+          <section aria-label="Party">
+            <div className="flex min-h-11 items-center gap-3">
+              <h2 className="text-[clamp(22px,2.85cqw,28px)] font-semibold tracking-[-0.05em]">
+                Party
+              </h2>
+              {liveState.boxedPokemon.length > 0 && (
+                <Popover>
+                  <PopoverTrigger asChild>
+                    <button
+                      type="button"
+                      className="inline-flex cursor-pointer items-center gap-1.5 rounded px-2 py-0.5 text-xs text-fg-muted hover:bg-surface-2 hover:text-fg"
+                    >
+                      <Box className="h-3.5 w-3.5" />
+                      <span>Box</span>
+                      <span className="font-mono tabular-nums">{liveState.boxedCount}</span>
+                    </button>
+                  </PopoverTrigger>
+                  <PopoverContent align="end" className="max-h-72 w-80 overflow-y-auto p-3">
+                    <div className="mb-2 flex items-center justify-between text-xs">
+                      <span className="font-semibold text-fg">
+                        PC Box ({liveState.boxedPokemon.length})
+                      </span>
+                      {liveState.currentBox !== null && (
+                        <span className="text-fg-subtle">Box #{liveState.currentBox + 1}</span>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {liveState.boxedPokemon.map((mon) => {
+                        const isDead = deadInstanceKeys?.has(mon.instanceKey) ?? false;
+                        const linkedLabel =
+                          linkedDeadLabelsByInstance?.get(mon.instanceKey) ?? null;
+                        const retired =
+                          isDead || linkedLabel === "LINKED DEAD" || linkedLabel === "LINK BROKEN";
+                        return (
+                          <div
+                            key={`${mon.instanceKey}-${mon.box}-${mon.slot}`}
+                            className={cn(
+                              "flex items-center gap-1.5 rounded bg-surface-2 px-2 py-1 text-xs",
+                              retired && "opacity-55",
+                            )}
+                          >
+                            <PokemonSprite
+                              speciesId={mon.speciesId}
+                              speciesName={mon.speciesName}
+                              isShiny={mon.isShiny}
+                              isEgg={mon.isEgg}
+                              mode="icon"
+                              size={26}
+                              className={retired ? "grayscale" : ""}
+                            />
+                            <div className="min-w-0">
+                              <div
+                                className={cn(
+                                  "truncate font-medium",
+                                  retired ? "text-danger-fg line-through" : "text-fg",
+                                )}
+                              >
+                                {formatPokemonDisplayName(mon.displayName, mon.speciesName)}
+                              </div>
+                              <div className="truncate text-[11px] text-fg-subtle">
+                                {mon.boxName}
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </PopoverContent>
+                </Popover>
+              )}
+            </div>
+            {linkedSlots.map((slot) => {
+              const message = partyMessage(slot);
+              return (
+                message && (
+                  <button
+                    type="button"
+                    className="block cursor-pointer text-left text-sm whitespace-pre-line text-warn-fg hover:underline"
+                    key={slot.mon.instanceKey}
+                    disabled={!tracker}
+                    onClick={() => onOpenJournal(partyJournalTab(slot))}
+                  >
+                    {message}
+                  </button>
+                )
+              );
+            })}
+            {tracker?.warnings
+              .filter(
+                (w) =>
+                  w.code !== "unclassified_pokemon" &&
+                  w.code !== "dead_in_party" &&
+                  (!wipeBanner || w.code !== "party_wipe"),
+              )
+              .map((w) => (
+                <button
+                  type="button"
+                  key={w.code + (w.pokemonId ?? w.slotKey ?? w.message)}
+                  onClick={() => onOpenJournal(w.pokemonId ? "roster" : "areas")}
+                  className="block cursor-pointer text-sm text-warn-fg"
+                >
+                  {w.message}
+                </button>
+              ))}
+            <LinkedPartyGrid
+              slots={linkedSlots}
+              rows={rows}
+              gameId={resolvedGameId}
+              spriteStyle={spriteStyle}
+              onOpenJournal={tracker ? onOpenJournal : null}
+            />
+          </section>
+        </div>
       )}
-
-      <RegionMapCard
-        gameId={resolvedGameId}
-        liveState={liveState}
-        tracker={tracker}
-        room={room}
-        levelCap={levelCap}
-        showContext={showMapContext}
-        onToggleContext={() => setShowMapContext((prev) => !prev)}
-      />
     </div>
   );
 });

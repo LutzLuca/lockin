@@ -18,7 +18,7 @@ export interface HoveredMapCell {
 const ENCOUNTER_COLORS: Readonly<
   Record<MapEncounterStatus, { readonly fill: string; readonly stroke: string } | null>
 > = {
-  open: { fill: "rgba(56, 189, 248, 0.28)", stroke: "#38bdf8" },
+  open: { fill: "rgba(70, 127, 235, 0.28)", stroke: "#437fe0" },
   caught: { fill: "rgba(34, 197, 94, 0.44)", stroke: "#4ade80" },
   failed: { fill: "rgba(239, 68, 68, 0.48)", stroke: "#f87171" },
   unresolved: { fill: "rgba(245, 158, 11, 0.48)", stroke: "#fbbf24" },
@@ -74,6 +74,7 @@ export interface RegionMapCanvasProps {
   readonly map: ProjectedRegionMap;
   readonly showEncounters: boolean;
   readonly showGyms: boolean;
+  readonly expanded: boolean;
   readonly activeCell: HoveredMapCell | null;
   readonly onHoverCell: (cell: HoveredMapCell | null) => void;
   readonly onSelectCell: (cell: HoveredMapCell) => void;
@@ -85,6 +86,7 @@ export const RegionMapCanvas = memo(function RegionMapCanvas({
   showEncounters,
   showGyms,
   activeCell,
+  expanded,
   onHoverCell,
   onSelectCell,
   onDismissSelection,
@@ -200,7 +202,7 @@ export const RegionMapCanvas = memo(function RegionMapCanvas({
         width={subMap.imageWidth}
         height={subMap.imageHeight}
         style={{ imageRendering: "pixelated" }}
-        onPointerEnter={() => onHoverCell(null)}
+        onPointerEnter={expanded ? undefined : () => onHoverCell(null)}
         onClick={onDismissSelection}
       />
 
@@ -342,7 +344,7 @@ export const RegionMapCanvas = memo(function RegionMapCanvas({
           <circle
             cx={playerNode.x}
             cy={playerNode.y}
-            r={5.6}
+            r={6.2}
             fill="rgba(15, 23, 42, 0.35)"
             stroke="#0f172a"
             strokeWidth={1.6}
@@ -358,9 +360,9 @@ export const RegionMapCanvas = memo(function RegionMapCanvas({
           <circle
             cx={playerNode.x}
             cy={playerNode.y}
-            r={2.8}
-            fill="#38bdf8"
-            stroke="#0f172a"
+            r={4.9}
+            fill="#e04c35"
+            stroke="#ffffff"
             strokeWidth={0.9}
           />
         </g>
@@ -387,7 +389,7 @@ export const RegionMapCanvas = memo(function RegionMapCanvas({
               height={cellSize}
               fill="transparent"
               role="button"
-              tabIndex={0}
+              tabIndex={-1}
               aria-label={cell.names.join(" / ")}
               className="cursor-pointer focus:outline-none"
               onPointerEnter={() => onHoverCell(payload)}

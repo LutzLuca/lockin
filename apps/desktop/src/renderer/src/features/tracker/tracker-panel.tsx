@@ -8,14 +8,7 @@ import {
   type SoulLinkPokemonEffectiveStatus,
   type TrackedPokemonView,
 } from "@lockin/domain";
-import {
-  AlertTriangle,
-  HeartPulse,
-  MoreHorizontal,
-  RotateCcw,
-  Skull,
-  Sparkles,
-} from "lucide-react";
+import { AlertTriangle, HeartPulse, Pencil, RotateCcw, Skull, Sparkles } from "lucide-react";
 import { useState } from "react";
 import { PokeBallGlyph } from "../../components/pokeball-glyph.tsx";
 import { PokemonSprite } from "../../components/pokemon-sprite.tsx";
@@ -28,6 +21,7 @@ import {
   DropdownMenuTrigger,
 } from "../../components/ui/dropdown-menu.tsx";
 import { ClassifyPokemonPopover } from "./classify-pokemon-popover.tsx";
+import { formatGameName, formatPokemonDisplayName } from "../../lib/pokemon-display.ts";
 import {
   deriveDefaultSlotKind,
   formatLocationBadge,
@@ -48,12 +42,14 @@ function formatGraveyardCause(
     }
     const parts = ["Fainted"];
     if (mon.death.level !== null) parts.push(`at Lv.${mon.death.level}`);
-    if (mon.death.opponentSpeciesName) parts.push(`vs ${mon.death.opponentSpeciesName}`);
-    if (mon.death.areaName) parts.push(`in ${mon.death.areaName}`);
+    if (mon.death.opponentSpeciesName) {
+      parts.push(`vs ${formatGameName(mon.death.opponentSpeciesName)}`);
+    }
+    if (mon.death.areaName) parts.push(`in ${formatGameName(mon.death.areaName)}`);
     return parts.join(" ");
   }
   if (linkedDeathDetail) {
-    return `Linked loss: ${linkedDeathDetail.sourceMemberName}'s ${linkedDeathDetail.sourcePokemonName} fainted`;
+    return `Linked loss: ${linkedDeathDetail.sourceMemberName}'s ${formatGameName(linkedDeathDetail.sourcePokemonName)} fainted`;
   }
   if (linkedStatus === "linked_dead") {
     return "Linked loss (partner fainted)";
@@ -83,6 +79,7 @@ function CompactPokemonRow({
 }) {
   const isLinkRetired = linkedStatus === "linked_dead" || linkedStatus === "link_broken";
   const isDead = mon.status === "dead" || isLinkRetired;
+  const displayName = formatPokemonDisplayName(mon.displayName, mon.currentSpeciesName);
   const locBadge = formatLocationBadge(mon);
 
   return (
@@ -116,7 +113,7 @@ function CompactPokemonRow({
                 isDead ? "text-danger-fg line-through" : "text-fg",
               )}
             >
-              {mon.displayName}
+              {displayName}
             </span>
             {mon.isShiny && <Sparkles className="h-3.5 w-3.5 shrink-0 text-shiny" />}
             {!mon.isEgg && mon.level !== null && (
@@ -134,12 +131,12 @@ function CompactPokemonRow({
               <span className="font-medium text-danger-fg">
                 {formatGraveyardCause(mon, linkedStatus, linkedDeathDetail)}
               </span>
-              <span className="text-fg-subtle">· {formatSlotBadge(mon)}</span>
+              <span className="text-fg-subtle">{formatSlotBadge(mon)}</span>
             </div>
           ) : (
             <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-xs text-fg-subtle">
               <span>{formatSlotBadge(mon)}</span>
-              {locBadge && <span>· {locBadge}</span>}
+              {locBadge && <span>{locBadge}</span>}
             </div>
           )}
         </div>
@@ -169,7 +166,7 @@ function CompactPokemonRow({
             variant="ghost"
             disabled={disabled}
             title="Mark dead"
-            aria-label={`Mark ${mon.displayName} dead`}
+            aria-label={`Mark ${displayName} dead`}
             onClick={() =>
               void onCorrect({
                 type: "player_correction",
@@ -232,10 +229,10 @@ function TidyAreaCell({
     slot.status === "caught" ? "caught" : slot.status === "open" ? "open" : "blocked";
 
   return (
-    <div className="flex items-center justify-between gap-2 rounded-lg border border-border bg-surface/80 px-3 py-2 text-[13px]">
+    <div className="flex items-center justify-between gap-2 rounded-lg hover:bg-surface-2 px-3 py-3 text-sm">
       <div className="flex min-w-0 items-center gap-2.5">
         <PokeBallGlyph variant={ballVariant} size={16} />
-        <span className="truncate font-medium text-fg">{slot.areaName}</span>
+        <span className="truncate font-medium text-fg">{formatGameName(slot.areaName)}</span>
         {slot.encounterKind !== "wild" && (
           <span className="text-[11px] uppercase tracking-wider text-fg-subtle">
             {slot.encounterKind}
@@ -257,18 +254,18 @@ function TidyAreaCell({
             />
             <span
               className={cn(
-                "max-w-32 truncate text-xs font-medium",
+                "max-w-36 truncate text-xs font-medium",
                 primary.status === "dead" ? "text-danger-fg line-through" : "text-fg-muted",
               )}
             >
-              {primary.displayName}
+              {formatPokemonDisplayName(primary.displayName, primary.currentSpeciesName)}
             </span>
           </div>
         ) : slot.failedEncounter ? (
-          <span className="max-w-36 truncate text-xs text-danger-fg/90">
+          <span className="max-w-44 truncate text-xs text-danger-fg/90">
             {formatFailedEncounterReason(
               slot.failedEncounter.outcome,
-              slot.failedEncounter.speciesName,
+              formatGameName(slot.failedEncounter.speciesName),
             )}
           </span>
         ) : (
@@ -283,9 +280,10 @@ function TidyAreaCell({
               size="icon-xs"
               variant="ghost"
               disabled={disabled}
-              aria-label={`Edit ${slot.areaName} encounter`}
+              title="Correct encounter"
+              aria-label={`Edit ${formatGameName(slot.areaName)} encounter`}
             >
-              <MoreHorizontal className="h-3.5 w-3.5" />
+              <Pencil className="h-3.5 w-3.5" />
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
@@ -414,37 +412,33 @@ export function TrackerPanel({
   );
 
   return (
-    <section
-      className={cn("mx-auto flex w-full max-w-4xl flex-col gap-3 p-4", !embeddedInLive && "bg-bg")}
-    >
-      {!embeddedInLive && (
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5">
-            <h2 className="text-[15px] font-semibold text-fg">{title}</h2>
-            {!view.challengeStarted && (
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={isTargetDisabled("challenge")}
-                onClick={() =>
-                  void runCorrection({
-                    type: "player_correction",
-                    action: "set_challenge_started",
-                    started: true,
-                  })
-                }
-              >
-                Start Challenge
-              </Button>
-            )}
-          </div>
-          {onClose && (
-            <Button size="sm" variant="ghost" onClick={onClose}>
-              Close
+    <section className={cn("workspace-page flex flex-col gap-6", !embeddedInLive && "bg-bg")}>
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2.5">
+          <h2 className="text-2xl font-semibold tracking-tight text-fg">{title}</h2>
+          {!view.challengeStarted && (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={isTargetDisabled("challenge")}
+              onClick={() =>
+                void runCorrection({
+                  type: "player_correction",
+                  action: "set_challenge_started",
+                  started: true,
+                })
+              }
+            >
+              Start Challenge
             </Button>
           )}
         </div>
-      )}
+        {onClose && (
+          <Button size="sm" variant="ghost" onClick={onClose}>
+            Close
+          </Button>
+        )}
+      </div>
 
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-1">
@@ -461,9 +455,9 @@ export function TrackerPanel({
               aria-pressed={tab === item.id}
               onClick={() => setTab(item.id)}
               className={cn(
-                "cursor-pointer rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
+                "cursor-pointer rounded-md px-3 py-2 text-sm font-medium transition-colors",
                 tab === item.id
-                  ? "bg-surface-3 text-fg"
+                  ? "bg-primary/10 text-primary"
                   : "text-fg-muted hover:bg-surface-2 hover:text-fg",
               )}
             >
@@ -507,11 +501,11 @@ export function TrackerPanel({
       {tab === "areas" && (
         <div>
           {view.areaSlots.length === 0 ? (
-            <div className="rounded-lg border border-border bg-surface/50 px-4 py-8 text-center text-[13px] text-fg-subtle">
+            <div className="px-4 py-8 text-center text-[13px] text-fg-subtle">
               No route encounters recorded yet.
             </div>
           ) : (
-            <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
+            <div className="-mx-3 grid grid-cols-1 gap-x-6 gap-y-1 md:grid-cols-2">
               {view.areaSlots.map((slot) => (
                 <TidyAreaCell
                   key={slot.slotKey}
@@ -529,7 +523,7 @@ export function TrackerPanel({
       {tab === "roster" && (
         <div className="space-y-4">
           {resolvedAliveMons.length === 0 && ignoredMons.length === 0 ? (
-            <div className="rounded-lg border border-border bg-surface/50 px-4 py-8 text-center text-[13px] text-fg-subtle">
+            <div className="px-4 py-8 text-center text-[13px] text-fg-subtle">
               No alive Pokémon recorded yet.
             </div>
           ) : (
@@ -623,7 +617,7 @@ export function TrackerPanel({
       {tab === "graveyard" && (
         <div className="space-y-3">
           {resolvedDeadMons.length === 0 ? (
-            <div className="rounded-lg border border-border bg-surface/50 px-4 py-8 text-center text-[13px] text-fg-subtle">
+            <div className="px-4 py-8 text-center text-[13px] text-fg-subtle">
               No deaths recorded in this run.
             </div>
           ) : (
@@ -652,8 +646,8 @@ export function TrackerPanel({
                 {view.wipes.map((wipe) => (
                   <div key={wipe.eventId} className="flex items-center justify-between">
                     <span className={wipe.enforced ? "text-danger-fg" : "text-fg-muted"}>
-                      {wipe.areaName ?? "Unknown location"} ({wipe.faintedPokemonIds.length}{" "}
-                      fainted)
+                      {wipe.areaName ? formatGameName(wipe.areaName) : "Unknown location"} (
+                      {wipe.faintedPokemonIds.length} fainted)
                     </span>
                     <span className="text-fg-subtle">
                       {wipe.enforced ? "Enforced" : "Pre-challenge"}

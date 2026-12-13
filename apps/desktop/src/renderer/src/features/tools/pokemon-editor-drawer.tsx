@@ -7,7 +7,8 @@ import type {
 } from "@lockin/domain";
 import { RefreshCw, Undo2 } from "lucide-react";
 import { memo, useMemo } from "react";
-import { formatGameName, ItemGlyph } from "../../components/item-glyph.tsx";
+import { ItemGlyph } from "../../components/item-glyph.tsx";
+import { formatGameName } from "../../lib/pokemon-display.ts";
 import { PokemonSprite } from "../../components/pokemon-sprite.tsx";
 import { Button } from "../../components/ui/button.tsx";
 import { Checkbox } from "../../components/ui/checkbox.tsx";
@@ -212,7 +213,7 @@ export const PokemonEditorDrawer = memo(function PokemonEditorDrawer({
 
       {editor && editor.supported && (
         <>
-          <div className="flex items-center gap-1 border-b border-border pb-2">
+          <div className="flex items-center gap-1 pb-2">
             <button
               type="button"
               aria-pressed={tab === "spawn"}
@@ -465,7 +466,7 @@ export const PokemonEditorDrawer = memo(function PokemonEditorDrawer({
                 </div>
               )}
 
-              <div className="sticky bottom-0 z-10 -mx-4 -mb-4 flex flex-wrap items-center justify-between gap-2 border-t border-border bg-surface px-4 py-3">
+              <div className="sticky bottom-0 z-10 -mx-4 -mb-4 flex flex-wrap items-center justify-between gap-2 bg-surface px-4 py-3">
                 <div className="flex flex-wrap items-center gap-2">
                   <Select
                     aria-label="Target PC Box"
@@ -529,7 +530,7 @@ export const PokemonEditorDrawer = memo(function PokemonEditorDrawer({
           )}
 
           {editor.debugPokemon.length > 0 && (
-            <div className="space-y-1.5 border-t border-border pt-3">
+            <div className="space-y-1.5 pt-3">
               <div className="text-xs font-medium text-fg-subtle">
                 Debug-Ignored Pokémon ({editor.debugPokemon.length})
               </div>

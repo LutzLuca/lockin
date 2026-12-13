@@ -1,7 +1,7 @@
 import type { EditablePartyPokemon } from "@lockin/domain";
 import { HeartPulse, Sparkles } from "lucide-react";
 import type { Dispatch, SetStateAction } from "react";
-import { formatGameName } from "../../components/item-glyph.tsx";
+import { formatGameName } from "../../lib/pokemon-display.ts";
 import { PokemonSprite } from "../../components/pokemon-sprite.tsx";
 import { Button } from "../../components/ui/button.tsx";
 import { Checkbox } from "../../components/ui/checkbox.tsx";
@@ -138,7 +138,7 @@ export function PartyQuickEditTab({
             )}
 
             {partyDraft !== null && partyDraft.expectedInstanceKey === mon.instanceKey && (
-              <div className="mt-3 space-y-3 border-t border-border pt-3">
+              <div className="mt-3 space-y-3 pt-3">
                 {hasMonChangedSinceBaseline(mon, partyDraft.baseline) && (
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-warn-border bg-warn-surface px-2.5 py-1.5 text-xs text-warn-fg">
                     <span>Changed in-game since opening Edit.</span>

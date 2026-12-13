@@ -139,7 +139,7 @@ function getMemberReadiness(
   return {
     state: "warn",
     label: "Missing Tools",
-    detail: lobby.missingToolsReason ?? "Configure BizHawk & Java in Setup",
+    detail: lobby.missingToolsReason ?? "Configure BizHawk & Java in Settings",
   };
 }
 
@@ -348,11 +348,13 @@ export function SoulLinkLobby({
   };
 
   return (
-    <section className="mx-auto flex w-full max-w-5xl flex-col gap-4 p-4 text-[13px]">
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-surface px-4 py-3">
+    <section className="workspace-page flex flex-col gap-6">
+      <div className="flex flex-wrap items-center justify-between gap-4">
         <div className="flex min-w-0 flex-wrap items-center gap-3">
           <GameCover gameId={snapshot.setup.gameId} size="sm" />
-          <h2 className="truncate text-[15px] font-semibold text-fg">{snapshot.roomName}</h2>
+          <h2 className="truncate text-2xl font-semibold tracking-tight text-fg">
+            {snapshot.roomName}
+          </h2>
           <button
             type="button"
             onClick={handleCopyCode}
@@ -425,12 +427,10 @@ export function SoulLinkLobby({
           This lobby was closed by the host. You can remove it and create or join another lobby.
         </div>
       ) : (
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-          <div className="space-y-4 rounded-lg border border-border bg-surface p-4">
+        <div className="grid grid-cols-1 gap-6 min-[860px]:grid-cols-2">
+          <div className="min-w-0 space-y-6">
             <div className="flex items-center justify-between">
-              <h3 className="text-xs font-semibold uppercase tracking-wider text-fg-subtle">
-                Game &amp; Setup
-              </h3>
+              <h3 className="text-lg font-semibold tracking-tight text-fg">Game &amp; Setup</h3>
               {!isHost && (
                 <span className="text-xs text-fg-subtle">
                   Host: {hostMember?.displayName ?? "Host"}
@@ -441,7 +441,7 @@ export function SoulLinkLobby({
             {sharedGames.length > 0 && (
               <div className="space-y-2">
                 <div className="text-xs text-fg-muted">Shared games (everyone owns)</div>
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,14rem),1fr))] gap-3">
                   {sharedGames.map((opt) => {
                     const selected = snapshot.setup.gameId === opt.gameId;
                     return (
@@ -536,7 +536,7 @@ export function SoulLinkLobby({
               </div>
             )}
 
-            <div className="space-y-3 border-t border-border pt-3">
+            <div className="space-y-3 pt-3">
               <div className="space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="min-w-0">
@@ -647,10 +647,10 @@ export function SoulLinkLobby({
             </div>
           </div>
 
-          <div className="flex flex-col justify-between gap-4 rounded-lg border border-border bg-surface p-4">
+          <div className="flex min-w-0 flex-col gap-6">
             <div>
               <div className="flex items-center justify-between">
-                <h3 className="text-xs font-semibold uppercase tracking-wider text-fg-subtle">
+                <h3 className="text-lg font-semibold tracking-tight text-fg">
                   Players ({activeMembers.length})
                 </h3>
                 <Button
@@ -675,7 +675,7 @@ export function SoulLinkLobby({
                   return (
                     <div
                       key={member.memberId}
-                      className="flex items-center justify-between gap-2 rounded-md bg-bg/70 px-3 py-2.5"
+                      className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-surface px-4 py-3.5"
                     >
                       <div className="min-w-0">
                         <div className="flex items-center gap-1.5">
@@ -725,7 +725,7 @@ export function SoulLinkLobby({
                         )}
                         {member.isLocal && member.lobbyState?.readiness === "missing_tools" && (
                           <Button size="xs" variant="warn" onClick={onOpenSetup}>
-                            Setup
+                            Settings
                           </Button>
                         )}
                         {isHost && !member.isLocal && (
@@ -746,10 +746,10 @@ export function SoulLinkLobby({
               </div>
             </div>
 
-            <div className="space-y-2 border-t border-border pt-3">
+            <div className="space-y-2 pt-3">
               {startGate.blockers.length > 0 && (
                 <div className="rounded-md bg-warn-surface/60 px-3 py-2 text-xs text-warn-fg">
-                  {startGate.blockers.join(" · ")}
+                  {startGate.blockers.join(" ")}
                 </div>
               )}
 
@@ -780,7 +780,7 @@ export function SoulLinkLobby({
         <RulesModal
           key={snapshot.roomId + ":" + editor.openedRevision}
           {...editorProps}
-          title={`Lobby Rules · ${snapshot.roomName}`}
+          title={`Lobby Rules (${snapshot.roomName})`}
           mode="soul_link"
           initialRules={snapshot.projected.rules}
           presets={rulePresets}
@@ -794,7 +794,7 @@ export function SoulLinkLobby({
         <RandomizerModal
           key={snapshot.roomId + ":" + editor.openedRevision}
           {...editorProps}
-          title={`Lobby Randomizer · ${snapshot.roomName}`}
+          title={`Lobby Randomizer (${snapshot.roomName})`}
           gameId={snapshot.setup.gameId}
           initialSettings={decodedSettings ?? DEFAULT_RANDOMIZER_SETTINGS}
           initialProfileName={

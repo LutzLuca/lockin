@@ -158,14 +158,6 @@ function resolveGameCoverMeta(gameId: string | null | undefined): GameCoverMeta 
   return GAME_COVER_MAP.get(gameId) ?? GAME_COVERS.unknown;
 }
 
-export function getGameAccentColor(gameId: string | null | undefined): string {
-  return resolveGameCoverMeta(gameId).stripe;
-}
-
-export function getGameMeta(gameId: string | null | undefined): GameCoverMeta {
-  return resolveGameCoverMeta(gameId);
-}
-
 export const GameCover = memo(function GameCover({
   gameId,
   size = "md",
@@ -175,7 +167,7 @@ export const GameCover = memo(function GameCover({
   readonly size?: "sm" | "md" | "lg";
   readonly className?: string;
 }) {
-  const meta = getGameMeta(gameId);
+  const meta = resolveGameCoverMeta(gameId);
 
   const dims =
     size === "sm"
@@ -210,7 +202,7 @@ export const GameCover = memo(function GameCover({
         size={dims.sprite}
       />
       {dims.showBadge && (
-        <span className="absolute right-0.5 bottom-0.5 rounded-[2px] bg-black/75 px-1 font-mono text-[8px] leading-tight font-semibold tracking-tight text-fg/90">
+        <span className="absolute right-0.5 bottom-0.5 rounded-[2px] bg-black/75 px-1 font-mono text-[8px] leading-tight font-semibold tracking-tight text-white/90">
           {meta.shortCode}
         </span>
       )}

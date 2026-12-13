@@ -2,26 +2,8 @@ import type { BagPocketId } from "@lockin/domain";
 import { Cherry, Disc3, FlaskConical, Package, Shield, Sparkles } from "lucide-react";
 import { useState } from "react";
 import { buildItemSpriteUrl } from "../hooks/sprite-url.ts";
-import { PokeBallGlyph } from "./pokeball-glyph.tsx";
 import { cn } from "./ui/cn.ts";
-
-export function formatGameName(raw: string): string {
-  const trimmed = raw.trim();
-  if (!trimmed) return raw;
-  // Only normalize ALL-CAPS strings from Gen 3/4 ROM tables; leave mixed-case labels untouched.
-  const lettersOnly = trimmed.replace(/[^a-zA-ZäöüÄÖÜß]/g, "");
-  if (lettersOnly.length < 2 || lettersOnly !== lettersOnly.toUpperCase()) {
-    return trimmed;
-  }
-  return trimmed.replace(/[A-Za-zÄÖÜäöüß]+/g, (word) => {
-    if (/^(TM|HM|VM|KP|AP|EP|LP|SP|X)$/i.test(word)) {
-      return word.toUpperCase();
-    }
-    const first = word.charAt(0).toUpperCase();
-    const rest = word.slice(1).toLowerCase();
-    return `${first}${rest}`;
-  });
-}
+import { PokeBallGlyph } from "./pokeball-glyph.tsx";
 
 const ITEM_SPRITE_RULES: readonly (readonly [RegExp, string])[] = [
   [/^(?:hm|vm)\d/i, "hm-normal"],

@@ -50,26 +50,20 @@ export function LevelCapPopover({
                 : "Level Cap"
           }
           className={cn(
-            "flex shrink-0 cursor-pointer items-center gap-2 rounded-md border px-2.5 py-1 text-[13px] whitespace-nowrap transition-colors",
-            hasCapViolation
-              ? "border-warn-border bg-warn-surface text-warn-fg"
-              : "border-border bg-surface text-fg hover:border-border-strong",
+            "flex cursor-pointer items-baseline gap-1.5 whitespace-nowrap text-sm tabular-nums hover:text-fg",
+            hasCapViolation ? "text-warn-fg" : "text-fg-muted",
           )}
         >
-          {levelCap.milestoneLabel && (
-            <span className="max-w-36 truncate text-xs font-medium text-fg-muted">
-              {levelCap.milestoneLabel}
-            </span>
+          {formattedCap ? (
+            <>
+              Level cap{" "}
+              <strong className={cn("text-[15px]", !hasCapViolation && "text-shiny")}>
+                {formattedCap.primaryText}
+              </strong>
+            </>
+          ) : (
+            "Adjust level cap"
           )}
-          <span className="font-mono font-semibold tabular-nums">
-            {formattedCap
-              ? formattedCap.hasSplit
-                ? `Ace ${formattedCap.aceCap} · Rest ${formattedCap.restCap}`
-                : `Lv.${formattedCap.primaryText}`
-              : levelCap.allMilestonesCleared
-                ? "Cleared"
-                : "Cap -"}
-          </span>
           {levelCap.source === "override" && (
             <SlidersHorizontal className="h-3.5 w-3.5 text-info" />
           )}
@@ -79,11 +73,11 @@ export function LevelCapPopover({
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0">
             <div className="text-[13px] font-semibold text-fg">
-              Level Cap{levelCap.milestoneLabel ? ` · ${levelCap.milestoneLabel}` : ""}
+              Level Cap{levelCap.milestoneLabel ? ` / ${levelCap.milestoneLabel}` : ""}
             </div>
             <div className="text-xs text-fg-muted">
               {levelCap.ruleSummary}
-              {levelCap.inBattleGraceActive ? " · Mid-battle grace" : ""}
+              {levelCap.inBattleGraceActive ? " / Mid-battle grace" : ""}
             </div>
           </div>
           {levelCap.source === "override" && onSetLevelCapOverride && (
@@ -107,7 +101,7 @@ export function LevelCapPopover({
         )}
 
         {onSetLevelCapOverride && (
-          <div className="space-y-2.5 border-t border-border pt-2.5">
+          <div className="space-y-2.5 pt-2.5">
             <Select
               aria-label="Level cap boss milestone"
               disabled={busy}
@@ -135,7 +129,7 @@ export function LevelCapPopover({
               {levelCap.milestones.map((m) => (
                 <option key={m.id} value={m.id}>
                   {m.defeated ? "✓ " : ""}
-                  {m.label} (Lv.{m.aceLevel}){m.optional ? " · Optional" : ""}
+                  {m.label} (Lv.{m.aceLevel}){m.optional ? " / Optional" : ""}
                 </option>
               ))}
             </Select>

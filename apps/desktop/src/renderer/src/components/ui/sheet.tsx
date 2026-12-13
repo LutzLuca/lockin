@@ -36,13 +36,7 @@ export function SheetContent({
 
 export function SheetHeader({ className, ...props }: HTMLAttributes<HTMLDivElement>) {
   return (
-    <div
-      className={cn(
-        "flex shrink-0 flex-col gap-0.5 border-b border-border px-4 py-3 pr-11",
-        className,
-      )}
-      {...props}
-    />
+    <div className={cn("flex shrink-0 flex-col gap-0.5 px-4 py-3 pr-11", className)} {...props} />
   );
 }
 

@@ -60,14 +60,16 @@ export function deriveBattleItemAllowance(
   if (mode === "none") {
     if (playerUsed === undefined) {
       return {
-        label: "Battle Items: None",
+        label: "No items allowed",
         title: "In-battle items banned (item usage tracking unavailable for this game)",
         tone: "neutral",
       };
     }
     const violated = playerUsed > 0;
     return {
-      label: violated ? `Battle Items Used: ${playerUsed} (Banned)` : "Battle Items: None",
+      label: violated
+        ? `${playerUsed} banned ${playerUsed === 1 ? "item" : "items"} used`
+        : "No items allowed",
       title: `In-battle items banned, you used ${playerUsed}`,
       tone: violated ? "danger" : "neutral",
     };
@@ -83,7 +85,10 @@ export function deriveBattleItemAllowance(
 
   const remaining = trainerUsed - playerUsed;
   return {
-    label: `Usable Items: ${remaining > 0 ? `+${remaining}` : remaining}`,
+    label:
+      remaining < 0
+        ? `${-remaining} over item limit`
+        : `${remaining} ${remaining === 1 ? "item" : "items"} available`,
     title: `Trainer used ${trainerUsed}, you used ${playerUsed}`,
     tone: remaining > 0 ? "positive" : remaining < 0 ? "danger" : "neutral",
   };

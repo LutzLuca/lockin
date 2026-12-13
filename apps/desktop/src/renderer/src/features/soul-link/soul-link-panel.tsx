@@ -22,7 +22,7 @@ import {
   Copy,
   Link2Off,
   LogOut,
-  MoreHorizontal,
+  ChevronDown,
   Play,
   Plus,
   RotateCw,
@@ -47,6 +47,7 @@ import {
 import { Input, Select } from "../../components/ui/input.tsx";
 import { Popover, PopoverContent, PopoverTrigger } from "../../components/ui/popover.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../../components/ui/tooltip.tsx";
+import { formatGameName, formatPokemonDisplayName } from "../../lib/pokemon-display.ts";
 import { projectSoulLinkNextRunVote } from "../../lib/soul-link-wipe.ts";
 import { RulesModal } from "../challenges/rules-modal.tsx";
 import { SoulLinkLobby } from "./soul-link-lobby.tsx";
@@ -141,8 +142,8 @@ function PairEditPopover({
               <option value="">Choose Pokémon…</option>
               {candidatePokemon.map((mon) => (
                 <option key={mon.pokemonId} value={mon.pokemonId}>
-                  {mon.displayName}
-                  {mon.isShiny ? " ★" : ""} ({mon.currentSpeciesName})
+                  {formatPokemonDisplayName(mon.displayName, mon.currentSpeciesName)}
+                  {mon.isShiny ? " ★" : ""} ({formatGameName(mon.currentSpeciesName)})
                 </option>
               ))}
             </Select>
@@ -159,7 +160,7 @@ function PairEditPopover({
         </div>
 
         {group.members.some((s) => s.pokemonId && s.attemptId) && (
-          <div className="space-y-1.5 border-t border-border pt-2.5">
+          <div className="space-y-1.5 pt-2.5">
             <div className="text-xs text-fg-muted">Unlink member</div>
             <div className="flex flex-wrap gap-1.5">
               {group.members
@@ -186,7 +187,7 @@ function PairEditPopover({
           </div>
         )}
 
-        <div className="flex flex-wrap items-center gap-1.5 border-t border-border pt-2.5">
+        <div className="flex flex-wrap items-center gap-1.5 pt-2.5">
           {group.statusOverride !== null && (
             <Button
               size="xs"
@@ -262,11 +263,11 @@ function StatsPopover({ stats }: { readonly stats: SoulLinkRoomStats }) {
         <div className="flex items-center justify-between">
           <span className="font-semibold text-fg">Run #{currentRun.runNumber} Casualties</span>
           <span className="font-mono text-fg-muted tabular-nums">
-            {currentRun.totalDirectDeaths} direct · {currentRun.totalLinkedLosses} linked
+            {currentRun.totalDirectDeaths} direct / {currentRun.totalLinkedLosses} linked
           </span>
         </div>
 
-        <div className="space-y-1.5 border-y border-border py-2">
+        <div className="space-y-1.5 py-2">
           {currentRun.memberAttribution.map((m) => (
             <div key={m.memberId} className="flex items-center justify-between">
               <span className="font-medium text-fg">{m.displayName}</span>
@@ -285,7 +286,7 @@ function StatsPopover({ stats }: { readonly stats: SoulLinkRoomStats }) {
               <span className="font-mono tabular-nums">
                 {allRunsTotal.totalKilledMons} total
                 {allRunsTotal.bestBadgesReached !== null
-                  ? ` · Best ${allRunsTotal.bestBadgesReached}/8`
+                  ? ` / Best ${allRunsTotal.bestBadgesReached}/8`
                   : ""}
               </span>
             </div>
@@ -298,7 +299,7 @@ function StatsPopover({ stats }: { readonly stats: SoulLinkRoomStats }) {
                   <span className="font-mono text-fg">Run #{r.runNumber}</span>
                   <span className="text-fg-muted capitalize">{r.outcome}</span>
                   <span className="font-mono text-fg-muted tabular-nums">
-                    {r.badgesReached !== null ? `${r.badgesReached}/8` : "-"} · {r.totalKilledMons}{" "}
+                    {r.badgesReached !== null ? `${r.badgesReached}/8` : "-"} / {r.totalKilledMons}{" "}
                     dead
                   </span>
                 </div>
@@ -456,18 +457,12 @@ export function SoulLinkPanel({
   };
 
   return (
-    <section
-      className={cn(
-        "mx-auto flex w-full max-w-4xl flex-col gap-3 p-4 text-[13px]",
-        !embeddedInLive && "bg-bg",
-      )}
-    >
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-surface px-3.5 py-2.5">
+    <section className={cn("workspace-page flex flex-col gap-6", !embeddedInLive && "bg-bg")}>
+      <div className="flex flex-wrap items-center justify-between gap-4">
         <div className="flex min-w-0 flex-wrap items-center gap-2.5">
-          <span className="text-[11px] font-semibold uppercase tracking-wider text-fg-subtle">
-            Shared Room
-          </span>
-          <span className="truncate font-semibold text-fg">{snapshot.roomName}</span>
+          <h1 className="truncate text-2xl font-semibold tracking-tight text-fg">
+            {snapshot.roomName}
+          </h1>
           <button
             type="button"
             onClick={handleCopyCode}
@@ -520,8 +515,8 @@ export function SoulLinkPanel({
 
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button size="icon" variant="ghost" aria-label="Room actions">
-                <MoreHorizontal className="h-4 w-4" />
+              <Button size="sm" variant="ghost" aria-label="Room actions">
+                Manage <ChevronDown className="size-3.5" />
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
@@ -642,9 +637,9 @@ export function SoulLinkPanel({
               aria-pressed={selectedFilter === f.id}
               onClick={() => setPairFilter(f.id)}
               className={cn(
-                "cursor-pointer rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
+                "cursor-pointer rounded-md px-3 py-2 text-[13px] font-medium transition-colors",
                 selectedFilter === f.id
-                  ? "bg-surface-3 text-fg"
+                  ? "bg-primary/10 text-primary"
                   : "text-fg-muted hover:bg-surface-2 hover:text-fg",
               )}
             >
@@ -682,7 +677,8 @@ export function SoulLinkPanel({
                   <option value="">Choose your Pokémon…</option>
                   {localUnignoredMons.map((m) => (
                     <option key={m.pokemonId} value={m.pokemonId}>
-                      {m.displayName} ({m.currentSpeciesName})
+                      {formatPokemonDisplayName(m.displayName, m.currentSpeciesName)} (
+                      {formatGameName(m.currentSpeciesName)})
                     </option>
                   ))}
                 </Select>
@@ -780,7 +776,7 @@ export function SoulLinkPanel({
                             slot.failedSpeciesName
                               ? formatFailedEncounterReason(
                                   slot.failedOutcome,
-                                  slot.failedSpeciesName,
+                                  formatGameName(slot.failedSpeciesName),
                                 )
                               : "Failed encounter"
                           }
@@ -790,7 +786,7 @@ export function SoulLinkPanel({
                             {slot.failedSpeciesName
                               ? formatFailedEncounterReason(
                                   slot.failedOutcome,
-                                  slot.failedSpeciesName,
+                                  formatGameName(slot.failedSpeciesName),
                                 )
                               : "Failed"}
                           </span>
@@ -828,7 +824,11 @@ export function SoulLinkPanel({
                                     : "text-fg",
                               )}
                             >
-                              {slot.displayNameMon}
+                              {slot.displayNameMon
+                                ? formatPokemonDisplayName(slot.displayNameMon, slot.speciesName)
+                                : slot.speciesName
+                                  ? formatGameName(slot.speciesName)
+                                  : null}
                             </span>
                             {slot.isShiny && <Sparkles className="h-3 w-3 shrink-0 text-shiny" />}
                             {isMismatch && slot.inParty === false && (
@@ -840,7 +840,7 @@ export function SoulLinkPanel({
                             {slot.speciesName &&
                             slot.displayNameMon &&
                             slot.speciesName.toLowerCase() !== slot.displayNameMon.toLowerCase()
-                              ? ` · ${slot.speciesName}`
+                              ? ` / ${formatGameName(slot.speciesName)}`
                               : ""}
                           </div>
                         </div>
@@ -865,7 +865,7 @@ export function SoulLinkPanel({
 
       {rulesModalOpen && (
         <RulesModal
-          title={`Room Rules · ${snapshot.roomName}`}
+          title={`Room Rules (${snapshot.roomName})`}
           mode="soul_link"
           initialRules={projected.rules}
           presets={rulePresets}

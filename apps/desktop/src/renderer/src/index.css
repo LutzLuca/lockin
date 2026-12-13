@@ -3,37 +3,37 @@
 :root,
 .dark {
   color-scheme: dark;
-  --bg: #111214;
-  --surface: #17191c;
-  --surface-2: #1e2025;
-  --surface-3: #272a30;
-  --border: #2a2d35;
-  --border-strong: #3b404b;
+  --bg: #19191b;
+  --surface: #222225;
+  --surface-2: #2c2c30;
+  --surface-3: #38383e;
+  --border: #343439;
+  --border-strong: #505057;
 
-  --fg: #edeff3;
-  --fg-muted: #989ea9;
-  --fg-subtle: #666c78;
+  --fg: #f5f4f2;
+  --fg-muted: #bfbfc4;
+  --fg-subtle: #9c9ca5;
 
-  --primary: #e6e9ef;
-  --primary-fg: #111214;
+  --primary: #f1f0ee;
+  --primary-fg: #1b1b1d;
 
-  --ok: #46b873;
-  --ok-fg: #bcebd0;
+  --ok: #66cf8e;
+  --ok-fg: #89e8ac;
   --ok-surface: #15251c;
   --ok-border: #264d36;
 
   --warn: #e0a33b;
-  --warn-fg: #f5d89e;
+  --warn-fg: #ffd081;
   --warn-surface: #272014;
   --warn-border: #55421f;
 
   --danger: #e45668;
-  --danger-fg: #f7c2c9;
+  --danger-fg: #ff9eae;
   --danger-surface: #2a161a;
   --danger-border: #5c2831;
 
-  --info: #5d9ee8;
-  --info-fg: #c2dcf7;
+  --info: #6caffd;
+  --info-fg: #92c7ff;
   --info-surface: #141f2d;
   --info-border: #284669;
 
@@ -45,18 +45,18 @@
 
 .light {
   color-scheme: light;
-  --bg: #f3f4f6;
+  --bg: #f6f7f9;
   --surface: #ffffff;
   --surface-2: #f7f8fa;
   --surface-3: #eceef2;
   --border: #dcdfe6;
   --border-strong: #c2c7d1;
 
-  --fg: #16181d;
-  --fg-muted: #555b66;
-  --fg-subtle: #7c8391;
+  --fg: #20242a;
+  --fg-muted: #59616d;
+  --fg-subtle: #666d78;
 
-  --primary: #1a1d24;
+  --primary: #29292d;
   --primary-fg: #f8f9fb;
 
   --ok: #1f8a4c;
@@ -125,7 +125,7 @@
   --color-shiny-surface: var(--shiny-surface);
   --color-shiny-border: var(--shiny-border);
 
-  --font-sans: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-sans: "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
   --font-mono: "JetBrains Mono", "Cascadia Mono", ui-monospace, SFMono-Regular, monospace;
 }
 
@@ -138,7 +138,6 @@
     background-color: var(--bg);
     color: var(--fg);
     font-family: var(--font-sans);
-    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
   }
 
   ::-webkit-scrollbar {
@@ -160,30 +159,174 @@
   }
 }
 
+.map-layer {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 10px;
+  color: var(--fg-muted);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  border-radius: 6px;
+  background: var(--surface);
+}
+.map-layer:hover {
+  color: var(--fg);
+  background: var(--surface-2);
+}
+.map-layer[aria-pressed="true"] {
+  color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 12%, var(--surface));
+}
+
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }
 
-@keyframes next-badge-breathe {
-  0%,
-  100% {
-    background-color: color-mix(in srgb, var(--info) 16%, var(--surface-2));
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--info) 52%, transparent);
-  }
-  50% {
-    background-color: color-mix(in srgb, var(--info) 30%, var(--surface-2));
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--info) 85%, transparent);
-  }
+html {
+  scrollbar-gutter: stable;
 }
-
-.next-badge-highlight {
-  animation: next-badge-breathe 3.6s ease-in-out infinite;
+/* The root already reserves scrollbar space when Radix locks the body. */
+html body[data-scroll-locked] {
+  margin-right: 0 !important;
+  padding-right: 0 !important;
 }
-
-@media (prefers-reduced-motion: reduce) {
-  .next-badge-highlight {
-    animation: none;
-    background-color: color-mix(in srgb, var(--info) 22%, var(--surface-2));
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--info) 70%, transparent);
+.workspace-page {
+  width: min(100%, 1024px);
+  margin-inline: auto;
+  padding: clamp(24px, 3vw, 36px) clamp(20px, 3.35vw, 34px);
+  font-size: 14px;
+}
+.shell {
+  width: min(100%, 1024px);
+  margin-inline: auto;
+  padding-inline: clamp(20px, 3.35vw, 34px);
+}
+.shell.app-bar {
+  padding-left: clamp(34px, 5vw, 54px);
+  padding-right: clamp(18px, 2.4vw, 28px);
+}
+.run-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  color: var(--fg-muted);
+  font-weight: 500;
+}
+.run-link:not(:disabled):hover,
+.run-link[aria-pressed="true"] {
+  color: var(--primary);
+}
+.run-link svg {
+  width: 17px;
+  height: 17px;
+}
+.run-view {
+  container-type: inline-size;
+  padding-bottom: 16px;
+  font-variant-numeric: tabular-nums;
+}
+.run-view > p {
+  margin-top: 12px;
+}
+.run-scene {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 3.5cqw;
+  align-items: stretch;
+  margin: 2.6cqw 0 3cqw;
+}
+.run-scene.mapped {
+  grid-template-columns: minmax(0, 1fr) 49%;
+  min-height: 38.2cqw;
+}
+.lineup,
+.party-row {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  align-items: center;
+}
+.with-links,
+.party-row {
+  grid-template-columns: 12.5% repeat(6, minmax(0, 1fr));
+}
+.party-row {
+  margin-top: 12px;
+  grid-column: 1/-1;
+}
+.player-name {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  font-size: clamp(15px, 1.9cqw, 19px);
+  font-weight: 600;
+  letter-spacing: -0.03em;
+}
+.player-name small {
+  font-weight: 400;
+  color: var(--fg-muted);
+  font-size: clamp(12px, 1.52cqw, 15px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.run-view .party-art,
+.run-view .foe-art,
+.run-view .partner-art,
+.run-view .bench-art,
+.run-view .catch-art {
+  width: var(--sprite-size, 14cqw) !important;
+  height: var(--sprite-size, 14cqw) !important;
+}
+.party-portrait {
+  margin-block: 10px 6px;
+  height: var(--sprite-size, 14cqw);
+}
+.party-art {
+  position: absolute;
+}
+.run-view :is(.party-art, .foe-art, .partner-art, .bench-art, .catch-art) img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.run-view .partner-art {
+  --sprite-size: 6.4cqw;
+}
+.run-view .bench-art {
+  --sprite-size: 7cqw;
+}
+.run-view .catch-art {
+  --sprite-size: 10cqw;
+  margin-left: -1.3cqw;
+}
+.run-view .foe-art {
+  --sprite-size: 11.4cqw;
+  margin-left: -1.2cqw;
+}
+.run-view .solo-art {
+  --sprite-size: 17cqw;
+}
+.in-battle::before {
+  content: "";
+  display: inline-block;
+  border-block: 0.28em solid transparent;
+  border-left: 0.38em solid currentColor;
+  vertical-align: 0.05em;
+  margin-right: 0.2em;
+}
+@media (max-height: 850px) and (min-width: 840px) {
+  .run-scene.mapped {
+    grid-template-columns: minmax(0, 1fr) 41%;
+    min-height: 32cqw;
+    margin-block: 1cqw;
+  }
+  .run-view .foe-art {
+    --sprite-size: 11cqw;
+  }
+  .run-view .party-portrait {
+    --sprite-size: 12cqw;
   }
 }

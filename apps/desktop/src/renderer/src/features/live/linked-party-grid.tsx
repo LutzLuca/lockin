@@ -1,13 +1,22 @@
 import type { GameId, SpriteStyle } from "@lockin/domain";
-import { AlertTriangle, Link2, Link2Off, Skull, Sparkles } from "lucide-react";
-import { memo } from "react";
+import { AlertTriangle, Sparkles } from "lucide-react";
 import { PokemonSprite } from "../../components/pokemon-sprite.tsx";
 import { StatusTag } from "../../components/status-tag.tsx";
 import { cn } from "../../components/ui/cn.ts";
-import { Popover, PopoverContent, PopoverTrigger } from "../../components/ui/popover.tsx";
-import { Tooltip, TooltipContent, TooltipTrigger } from "../../components/ui/tooltip.tsx";
-import type { LinkedPartnerMonView, LinkedPartySlotView } from "../../lib/linked-party.ts";
-import { genderGlyph, hpBarTone, hpPercent } from "../../lib/pokemon-display.ts";
+import { Tooltip, TooltipTrigger, TooltipContent } from "../../components/ui/tooltip.tsx";
+import type { LinkedPartySlotView, LinkedPartnerMonView } from "../../lib/linked-party.ts";
+import {
+  partnerMessage,
+  partyJournalTab,
+  partyMessage,
+  type projectPartyRows,
+} from "../../lib/run-display.ts";
+import {
+  formatGameName,
+  formatPokemonDisplayName,
+  genderGlyph,
+} from "../../lib/pokemon-display.ts";
+import { HealthBar } from "./health-bar.tsx";
 
 function PartnerSpriteTile({
   partner,
@@ -19,400 +28,217 @@ function PartnerSpriteTile({
   readonly gameId: GameId | null;
 }) {
   const isDead =
+    partner.hp === 0 ||
     partner.status === "dead" ||
     partner.status === "linked_dead" ||
     partner.status === "link_broken" ||
     partner.status === "failed";
   const isGrace = partner.status === "linked_dead_grace";
   const hasHp =
-    partner.hp !== null && partner.maxHp !== null && partner.maxHp > 0 && !partner.isEgg;
-  const pct =
-    partner.hp !== null && partner.maxHp !== null && !partner.isEgg
-      ? hpPercent(partner.hp, partner.maxHp)
-      : 0;
-  const isFainted = hasHp && partner.hp === 0;
-  const hasWarn = Boolean(partner.mismatchReason || partner.overLevelCap || isGrace);
+    partner.connected &&
+    partner.hp !== null &&
+    partner.maxHp !== null &&
+    partner.maxHp > 0 &&
+    !partner.isEgg;
 
-  const tooltipLines = [
-    `${partner.memberName}${partner.connected ? "" : " (offline)"}`,
-    partner.displayName
-      ? `${partner.displayName}${partner.speciesName && partner.speciesName.toLowerCase() !== partner.displayName.toLowerCase() ? ` (${partner.speciesName})` : ""}${partner.level !== null ? ` · Lv.${partner.level}` : ""}`
-      : partner.status === "failed"
-        ? `Failed${partner.failedSpeciesName ? ` (${partner.failedSpeciesName})` : ""}`
-        : "Not caught yet",
-    hasHp
-      ? `HP ${partner.hp}/${partner.maxHp}${partner.statusConditions.length > 0 ? ` · ${partner.statusConditions.join(", ").toUpperCase()}` : ""}`
-      : partner.pokemonId
-        ? partner.inParty
-          ? "In party"
-          : "In PC box"
-        : null,
-    partner.primaryTypeName ? `Type: ${partner.primaryTypeName}` : null,
-    partner.overLevelCap ? "Over level cap" : null,
-    partner.mismatchReason,
-  ].filter((x): x is string => Boolean(x));
-
-  const ownerInitial = partner.memberName.trim().slice(0, 1).toUpperCase();
-
+  const partnerLabel = partner.displayName
+    ? formatPokemonDisplayName(partner.displayName, partner.speciesName)
+    : partner.failedSpeciesName
+      ? formatGameName(partner.failedSpeciesName)
+      : null;
+  const note = partnerMessage(partner);
   return (
     <Tooltip>
       <TooltipTrigger asChild>
         <button
           type="button"
-          aria-label={tooltipLines.join(", ")}
-          className={cn(
-            "relative flex h-[54px] w-[52px] shrink-0 cursor-default flex-col items-center justify-center rounded-md border focus-visible:ring-1 focus-visible:ring-fg-muted focus-visible:outline-none",
-            isDead
-              ? "border-danger-border/80 bg-danger-surface/65"
-              : hasWarn
-                ? "border-warn-border/80 bg-warn-surface/65"
-                : "border-border/80 bg-bg/75",
-            !partner.connected && !isDead && "opacity-70",
-            !partner.inParty && partner.pokemonId && !isDead && !hasWarn && "opacity-75",
-          )}
+          className="relative flex w-full flex-col items-center rounded-md hover:bg-surface-2"
+          aria-label={partner.memberName + " " + (partnerLabel ?? partner.status)}
         >
-          {ownerInitial && (
-            <span className="absolute top-0.5 left-1 font-mono text-[9px] leading-none font-semibold text-fg-subtle select-none">
-              {ownerInitial}
-            </span>
-          )}
-          {partner.speciesId !== null ? (
+          {partner.speciesId !== null && (
             <PokemonSprite
               speciesId={partner.speciesId}
               speciesName={partner.speciesName ?? undefined}
-              isShiny={partner.isShiny}
               isEgg={partner.isEgg}
-              mode="static"
+              isShiny={partner.isShiny}
               spriteStyle={spriteStyle}
               gameId={gameId}
-              size={36}
-              className={isDead || isFainted ? "opacity-45 grayscale" : ""}
+              size={56}
+              className={cn(
+                "partner-art",
+                (isDead || isGrace || !partner.connected) && "opacity-45 grayscale",
+              )}
             />
-          ) : (
-            <span className="font-mono text-xs text-fg-subtle">
-              {partner.status === "failed" ? "x" : "o"}
+          )}
+          {hasHp && !isDead && <HealthBar compact hp={partner.hp} maxHp={partner.maxHp} />}
+          {note ? (
+            <span
+              className={cn(
+                "text-xs",
+                isDead
+                  ? "text-danger-fg"
+                  : partner.status === "ignored"
+                    ? "text-fg-muted"
+                    : "text-warn-fg",
+              )}
+            >
+              {note}
             </span>
-          )}
-
-          {partner.hp !== null && partner.maxHp !== null && partner.maxHp > 0 && !partner.isEgg && (
-            <div className="mt-0.5 h-[3px] w-9 overflow-hidden rounded-[1px] bg-surface-3">
-              <div
-                className={cn("h-full", hpBarTone(partner.hp, partner.maxHp))}
-                style={{ width: `${pct}%` }}
-              />
-            </div>
-          )}
-
-          {isDead && <Skull className="absolute top-1 right-1 h-3 w-3 text-danger" />}
-          {!isDead && hasWarn && (
-            <AlertTriangle className="absolute top-1 right-1 h-3 w-3 text-warn" />
-          )}
-          {!isDead && !hasWarn && partner.statusConditions[0] && (
-            <span className="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-warn" />
-          )}
+          ) : partner.status === "empty" ? (
+            <span className="text-xs text-fg-muted">Waiting</span>
+          ) : null}
         </button>
       </TooltipTrigger>
-      <TooltipContent side="top" className="space-y-0.5">
-        {tooltipLines.map((line, i) => (
-          <div key={line} className={i === 0 ? "font-semibold text-fg" : "text-fg-muted"}>
-            {line}
+      <TooltipContent>
+        <div>
+          {partner.memberName} {partnerLabel} {partner.level !== null && `Lv. ${partner.level}`}
+        </div>
+        {hasHp && (
+          <div>
+            {partner.hp}/{partner.maxHp} HP {partner.statusConditions.join(", ")}
           </div>
-        ))}
+        )}
+        {partner.primaryTypeName} {partner.mismatchReason ?? note} {!partner.connected && "Offline"}
       </TooltipContent>
     </Tooltip>
   );
 }
 
-function PartySlotCell({
-  slot,
-  partnerSlotsCount,
+export function LinkedPartyGrid({
+  slots,
+  rows,
   spriteStyle,
   gameId,
-  borderClassName,
+  onOpenJournal,
 }: {
-  readonly slot: LinkedPartySlotView;
-  readonly partnerSlotsCount: number;
+  readonly slots: readonly LinkedPartySlotView[];
+  readonly rows: ReturnType<typeof projectPartyRows>;
   readonly spriteStyle: SpriteStyle;
   readonly gameId: GameId | null;
-  readonly borderClassName: string;
+  readonly onOpenJournal: ((tab: "roster" | "graveyard") => void) | null;
 }) {
-  const { mon } = slot;
-  const pct = hpPercent(mon.hp, mon.maxHp);
-  const isHardDead =
-    slot.deathState === "dead" ||
-    slot.deathState === "linked_dead" ||
-    slot.deathState === "link_broken";
-  const isFainted = slot.deathState === "fainted";
-  const isWarn =
-    slot.deathState === "retire_after_battle" ||
-    Boolean(slot.capViolation) ||
-    Boolean(slot.mismatchReason) ||
-    Boolean(slot.primaryTypeConflict);
-
-  const showSpeciesSub =
-    !mon.isEgg && mon.displayName.toLowerCase() !== mon.speciesName.toLowerCase();
-
-  const surfaceClass =
-    isHardDead || isFainted
-      ? "bg-danger-surface/30 shadow-[inset_3px_0_0_0_var(--danger)]"
-      : isWarn
-        ? "bg-warn-surface/25 shadow-[inset_3px_0_0_0_var(--warn)]"
-        : slot.isActiveInBattle
-          ? "bg-info-surface/35 shadow-[inset_3px_0_0_0_var(--info)]"
-          : "bg-surface";
-
-  const warningText =
-    slot.deathState === "retire_after_battle"
-      ? (slot.linkedDeathReason ?? "Linked partner fainted: retire after battle")
-      : (slot.mismatchReason ?? slot.primaryTypeConflict ?? null);
-
   return (
-    <div
-      className={cn(
-        "flex min-h-[76px] items-center justify-between gap-3 px-3 py-2",
-        surfaceClass,
-        borderClassName,
+    <div className={cn("lineup", rows.length > 0 && "with-links")}>
+      {rows.length > 0 && (
+        <div className="player-name">
+          You{slots.some((s) => s.isActiveInBattle) && <small>In battle</small>}
+        </div>
       )}
-    >
-      <div className="flex min-w-0 flex-1 items-center gap-3">
-        <PokemonSprite
-          speciesId={mon.speciesId}
-          speciesName={mon.speciesName}
-          isShiny={mon.isShiny}
-          isEgg={mon.isEgg}
-          mode="animated"
-          spriteStyle={spriteStyle}
-          gameId={gameId}
-          size={54}
-          className={isHardDead || isFainted ? "opacity-45 grayscale" : ""}
-        />
-
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex min-w-0 items-center gap-1.5">
-              <span
-                className={cn(
-                  "truncate text-[14px] font-semibold leading-tight",
-                  isHardDead ? "text-danger-fg line-through" : "text-fg",
-                )}
+      {!slots.length && (
+        <p className="col-span-6 py-6 text-fg-muted">No Pokémon in your party yet.</p>
+      )}
+      {slots.map((slot) => {
+        const { mon } = slot;
+        const note = partyMessage(slot);
+        const retired = slot.deathState !== null && slot.deathState !== "retire_after_battle";
+        return (
+          <Tooltip key={mon.instanceKey}>
+            <TooltipTrigger asChild>
+              <button
+                type="button"
+                aria-disabled={!onOpenJournal}
+                onClick={() => onOpenJournal?.(partyJournalTab(slot))}
+                className="relative flex min-w-0 flex-col items-center rounded-lg px-1 pb-3 hover:bg-surface-2"
               >
-                {mon.displayName}
-              </span>
-              {!mon.isEgg && genderGlyph(mon.gender) && (
+                <div className="party-portrait relative grid w-full place-items-center">
+                  <PokemonSprite
+                    speciesId={mon.speciesId}
+                    speciesName={mon.speciesName}
+                    isShiny={mon.isShiny}
+                    isEgg={mon.isEgg}
+                    mode="animated"
+                    spriteStyle={spriteStyle}
+                    gameId={gameId}
+                    size={128}
+                    className={cn("party-art", retired && "opacity-45 grayscale")}
+                  />
+                  <div className="absolute top-2 right-0 flex flex-col gap-1">
+                    {mon.isShiny && <Sparkles className="size-4 text-shiny" aria-label="Shiny" />}
+                    {mon.statusConditions.map((condition) => (
+                      <StatusTag key={condition} condition={condition} className="text-xs" />
+                    ))}
+                    {note && <AlertTriangle className="size-4 text-warn" />}
+                  </div>
+                </div>
                 <span
                   className={cn(
-                    "shrink-0 text-xs",
-                    mon.gender === "male" ? "text-info" : "text-[#e584a7]",
+                    "max-w-full truncate text-[clamp(14px,1.94cqw,19px)] font-semibold tracking-tight",
+                    slot.isActiveInBattle && "in-battle",
+                    slot.deathState && "text-danger-fg",
                   )}
                 >
-                  {genderGlyph(mon.gender)}
+                  {formatPokemonDisplayName(mon.displayName, mon.speciesName)}
                 </span>
-              )}
-              {mon.isShiny && <Sparkles className="h-3.5 w-3.5 shrink-0 text-shiny" />}
-            </div>
-
-            <div className="flex shrink-0 items-center gap-1.5">
-              {isHardDead && (
-                <span className="inline-flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wide text-danger">
-                  <Skull className="h-3.5 w-3.5" />
-                  {slot.deathState === "link_broken" ? "Broken" : "Dead"}
-                </span>
-              )}
-
-              {!isHardDead && warningText && (
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <span className="inline-flex items-center text-warn">
-                      {slot.mismatchReason ? (
-                        <Link2Off className="h-3.5 w-3.5" />
-                      ) : (
-                        <AlertTriangle className="h-3.5 w-3.5" />
-                      )}
-                    </span>
-                  </TooltipTrigger>
-                  <TooltipContent>{warningText}</TooltipContent>
-                </Tooltip>
-              )}
-
-              {!mon.isEgg &&
-                (slot.capViolation ? (
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <span className="font-mono text-[13px] font-semibold text-warn tabular-nums underline decoration-warn/70 underline-offset-2">
-                        Lv.{mon.level}
-                      </span>
-                    </TooltipTrigger>
-                    <TooltipContent>{slot.capViolation.reason}</TooltipContent>
-                  </Tooltip>
-                ) : (
-                  <span className="font-mono text-[13px] text-fg-muted tabular-nums">
-                    Lv.{mon.level}
-                  </span>
-                ))}
-            </div>
-          </div>
-
-          {!mon.isEgg ? (
-            <>
-              <div className="mt-1.5 flex items-center gap-2">
-                <div className="h-1.5 w-full max-w-44 overflow-hidden rounded-[2px] bg-surface-3">
-                  <div
-                    className={cn(
-                      "h-full transition-[width] duration-150",
-                      isHardDead ? "bg-danger/70" : hpBarTone(mon.hp, mon.maxHp),
-                    )}
-                    style={{ width: `${pct}%` }}
-                  />
-                </div>
-                <span className="shrink-0 font-mono text-[11px] text-fg-muted tabular-nums">
-                  {mon.hp}/{mon.maxHp}
-                </span>
-              </div>
-
-              <div className="mt-1 flex items-center gap-1.5 text-[11px] text-fg-subtle">
-                {mon.statusConditions.map((cond) => (
-                  <StatusTag key={cond} condition={cond} />
-                ))}
-                {slot.linkedDeathReason &&
-                (isHardDead || slot.deathState === "retire_after_battle") ? (
-                  <span
-                    className={cn(
-                      "truncate font-medium",
-                      isHardDead ? "text-danger-fg" : "text-warn-fg",
-                    )}
-                  >
-                    {slot.linkedDeathReason}
-                  </span>
-                ) : (
+                {!mon.isEgg && (
                   <>
-                    {showSpeciesSub && <span className="truncate">{mon.speciesName}</span>}
-                    {showSpeciesSub && slot.areaLabel && <span>·</span>}
-                    {slot.areaLabel && <span className="truncate">{slot.areaLabel}</span>}
+                    <span
+                      className={cn(
+                        "text-sm text-fg-muted",
+                        slot.capViolation && "font-semibold text-warn-fg",
+                      )}
+                    >
+                      Lv. {mon.level}
+                    </span>
+                    {mon.maxHp > 0 && (
+                      <div className="mt-2 w-4/5 text-sm font-medium tabular-nums">
+                        <HealthBar hp={mon.hp} maxHp={mon.maxHp} />
+                        <div className="mt-1">
+                          {mon.hp} <span className="text-fg-muted">/ {mon.maxHp}</span>
+                        </div>
+                      </div>
+                    )}
                   </>
                 )}
+              </button>
+            </TooltipTrigger>
+            <TooltipContent>
+              <div>
+                {formatGameName(mon.speciesName)} {genderGlyph(mon.gender)}{" "}
+                {slot.areaLabel ? formatGameName(slot.areaLabel) : null}
               </div>
-            </>
-          ) : (
-            <div className="mt-1.5 text-xs text-fg-subtle">
-              Egg{slot.areaLabel ? ` · ${slot.areaLabel}` : ""}
-            </div>
-          )}
-        </div>
-      </div>
-
-      {slot.isSoulLink && partnerSlotsCount > 0 && (
-        <div
-          className="flex shrink-0 items-center gap-2 border-l border-border/80 pl-2.5"
-          style={{
-            minWidth: partnerSlotsCount >= 2 ? 138 : 78,
-          }}
-        >
-          {slot.mismatchReason || slot.deathState === "link_broken" ? (
-            <Link2Off className="h-3.5 w-3.5 shrink-0 text-warn" />
-          ) : (
-            <Link2 className="h-3.5 w-3.5 shrink-0 text-fg-subtle" />
-          )}
-
-          {slot.visiblePartners.length > 0 ? (
-            <div className="flex items-center gap-1.5">
-              {slot.visiblePartners.map((partner) => (
-                <PartnerSpriteTile
-                  key={partner.memberId}
-                  partner={partner}
-                  spriteStyle={spriteStyle}
-                  gameId={gameId}
-                />
-              ))}
-
-              {slot.overflowPartners.length > 0 && (
-                <Popover>
-                  <PopoverTrigger asChild>
-                    <button
-                      type="button"
-                      title={`${slot.overflowPartners.length} more linked partner${slot.overflowPartners.length === 1 ? "" : "s"}`}
-                      className="inline-flex h-[54px] w-7 shrink-0 cursor-pointer items-center justify-center rounded-md border border-border bg-surface-2 font-mono text-xs font-semibold text-fg-muted hover:bg-surface-3 hover:text-fg"
-                    >
-                      +{slot.overflowPartners.length}
-                    </button>
-                  </PopoverTrigger>
-                  <PopoverContent align="end" className="w-64 p-2.5">
-                    <div className="mb-2 text-xs font-semibold text-fg">
-                      Linked Partners · {slot.areaLabel ?? slot.mon.displayName}
-                    </div>
-                    <div className="flex flex-wrap gap-2">
-                      {[...slot.visiblePartners, ...slot.overflowPartners].map((partner) => (
-                        <div key={partner.memberId} className="flex flex-col items-center gap-0.5">
-                          <PartnerSpriteTile
-                            partner={partner}
-                            spriteStyle={spriteStyle}
-                            gameId={gameId}
-                          />
-                          <span className="max-w-14 truncate text-[11px] text-fg-muted">
-                            {partner.memberName}
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                  </PopoverContent>
-                </Popover>
+              {mon.abilityName && <div>{formatGameName(mon.abilityName)}</div>}
+              {mon.heldItemName && <div>Holding {formatGameName(mon.heldItemName)}</div>}
+              {note && <div className="whitespace-pre-line">{note}</div>}
+              {onOpenJournal && <div>Open Journal</div>}
+            </TooltipContent>
+          </Tooltip>
+        );
+      })}
+      {rows.map((row) => (
+        <div key={row.id} className="party-row">
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <button type="button" className="player-name text-left">
+                <span className="max-w-full truncate">{row.name}</span>
+                <small className="max-w-full">{row.inBattle ? "In battle" : row.location}</small>
+              </button>
+            </TooltipTrigger>
+            <TooltipContent>
+              <div>{row.name}</div>
+              {row.location && <div>{row.location}</div>}
+              {row.badgeCount !== null && row.badgeCount !== undefined && (
+                <div>Badges {row.badgeCount}</div>
+              )}
+              {row.enemies.length > 0 && (
+                <div>
+                  {row.enemies
+                    .map((enemy) => `${formatGameName(enemy.speciesName)} Lv. ${enemy.level}`)
+                    .join(", ")}
+                </div>
+              )}
+            </TooltipContent>
+          </Tooltip>
+          {row.links.map((partner, i) => (
+            <div key={slots[i]?.mon.instanceKey} className="grid min-h-[6.6cqw] place-items-center">
+              {partner ? (
+                <PartnerSpriteTile partner={partner} spriteStyle={spriteStyle} gameId={gameId} />
+              ) : (
+                <span className="text-xs text-fg-muted">Unlinked</span>
               )}
             </div>
-          ) : (
-            <span className="text-xs text-fg-subtle">Unlinked</span>
-          )}
+          ))}
         </div>
-      )}
+      ))}
     </div>
   );
 }
-
-export const LinkedPartyGrid = memo(function LinkedPartyGrid({
-  slots,
-  partnerSlotsCount,
-  spriteStyle,
-  gameId,
-  emptyMessage,
-}: {
-  readonly slots: readonly LinkedPartySlotView[];
-  readonly partnerSlotsCount: number;
-  readonly spriteStyle: SpriteStyle;
-  readonly gameId: GameId | null;
-  readonly emptyMessage: string;
-}) {
-  if (slots.length === 0) {
-    return (
-      <div className="rounded-lg border border-border bg-surface/50 px-4 py-10 text-center text-[13px] text-fg-subtle">
-        {emptyMessage}
-      </div>
-    );
-  }
-
-  const lastRowStartDesktop = slots.length % 2 === 0 ? slots.length - 2 : slots.length - 1;
-
-  return (
-    <div className="overflow-hidden rounded-lg border border-border bg-surface">
-      <div className="grid grid-cols-1 md:grid-cols-2">
-        {slots.map((slot, index) => {
-          const isLastMobile = index === slots.length - 1;
-          const isLastRowDesktop = index >= lastRowStartDesktop;
-          const needsRightBorder = slots.length > 1 && index % 2 === 0;
-          const borderClassName = cn(
-            !isLastMobile && "border-b border-border/70",
-            isLastRowDesktop && "md:border-b-0",
-            needsRightBorder && "md:border-r md:border-border/70",
-          );
-          return (
-            <PartySlotCell
-              key={`${slot.mon.instanceKey}-${slot.mon.slot}`}
-              slot={slot}
-              partnerSlotsCount={partnerSlotsCount}
-              spriteStyle={spriteStyle}
-              gameId={gameId}
-              borderClassName={borderClassName}
-            />
-          );
-        })}
-      </div>
-    </div>
-  );
-});

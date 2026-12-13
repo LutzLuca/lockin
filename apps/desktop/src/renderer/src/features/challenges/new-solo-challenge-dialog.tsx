@@ -15,7 +15,7 @@ import {
   type SaveRandomizerPresetInput,
   type SaveRulePresetInput,
 } from "@lockin/domain";
-import { AlertTriangle, FileUp, FolderPlus, ScrollText, Shuffle } from "lucide-react";
+import { AlertTriangle, FileUp, FolderPlus, ScrollText, Shuffle, Gamepad2 } from "lucide-react";
 import { useState } from "react";
 import { GameCover } from "../../components/game-cover.tsx";
 import { PresetSelect } from "../../components/settings/preset-select.tsx";
@@ -77,7 +77,9 @@ export function NewSoloChallengeDialog({
   const initialPreset = initialRandomizerPresetId
     ? (randomizerPresets.find((p) => p.id === initialRandomizerPresetId) ?? null)
     : null;
-  const [name, setName] = useState(() => (initialSelectedRomId ? "Platinum Hardcore Rando" : ""));
+  const [customName, setCustomName] = useState<string | null>(
+    initialSelectedRomId ? "Platinum Hardcore Rando" : null,
+  );
   const [selectedRomId, setSelectedRomId] = useState(initialSelectedRomId);
   const [randomizerSettings, setRandomizerSettings] = useState<RandomizerSettings | null>(
     () => initialPreset?.settings ?? null,
@@ -101,6 +103,9 @@ export function NewSoloChallengeDialog({
     (initialSelectedRomId ? availableRoms.find((r) => r.id === initialSelectedRomId) : null) ??
     null;
 
+  const name =
+    customName ??
+    (selectedRom ? formatGameDisplayName(selectedRom.gameId, selectedRom.language) : "");
   const linkedProfile = selectedRandomizerProfileId
     ? (randomizerPresets.find(
         (p) =>
@@ -136,19 +141,10 @@ export function NewSoloChallengeDialog({
     (p) => p.id === rulePresetId && rulesEqual(p.rules, rules),
   );
 
-  const handleSelectRom = (id: string) => {
-    setSelectedRomId(id);
-    const entry = availableRoms.find((r) => r.id === id);
-    if (entry) {
-      setName((prev) => (prev.trim() ? prev : formatGameDisplayName(entry.gameId, entry.language)));
-    }
-  };
-
   const handleAddRom = async () => {
     const added = await onAddRomToLibrary();
     if (!added) return;
     setSelectedRomId(added.id);
-    setName((prev) => (prev.trim() ? prev : formatGameDisplayName(added.gameId, added.language)));
   };
 
   const handleSelectRandomizerProfile = (found: RandomizerPresetRecord | null) => {
@@ -194,7 +190,7 @@ export function NewSoloChallengeDialog({
       rules,
     });
     if (ok) {
-      setName("");
+      setCustomName(null);
       setSelectedRomId("");
       setRandomizerSettings(null);
       setSelectedRandomizerProfileId("");
@@ -216,37 +212,35 @@ export function NewSoloChallengeDialog({
   return (
     <>
       <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent className="max-w-lg">
-          <DialogHeader>
-            <DialogTitle className="text-[15px]">New Solo Challenge</DialogTitle>
-            <DialogDescription className="text-xs">
+        <DialogContent className="max-w-[35rem]">
+          <DialogHeader className="px-6 pt-6 pb-2">
+            <DialogTitle className="text-xl">New Solo Challenge</DialogTitle>
+            <DialogDescription className="text-sm">
               Select a ROM from your library and configure optional randomization and rules.
             </DialogDescription>
           </DialogHeader>
-          <div className="space-y-3.5 overflow-y-auto p-4 text-[13px]">
+          <div className="space-y-6 overflow-y-auto px-6 pt-4 pb-6 text-sm">
             <div className="space-y-1.5">
-              <label className="text-xs font-medium text-fg-muted">Challenge Name</label>
-              <Input
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="e.g. Platinum Hardcore"
-                className="text-[13px]"
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <label className="text-xs font-medium text-fg-muted">Base ROM</label>
+              <label htmlFor="solo-rom" className="text-sm font-semibold">
+                Base ROM
+              </label>
               <div className="flex items-center gap-2">
+                {selectedRom ? (
+                  <GameCover gameId={selectedRom.gameId} size="sm" />
+                ) : (
+                  <span className="grid size-9 shrink-0 place-items-center text-fg-subtle">
+                    <Gamepad2 aria-hidden="true" size={22} />
+                  </span>
+                )}
                 <Select
+                  id="solo-rom"
                   aria-label="Select ROM from library"
                   value={selectedRom?.id ?? ""}
-                  onChange={(e) => handleSelectRom(e.target.value)}
-                  className="flex-1 text-[13px]"
+                  onChange={(e) => setSelectedRomId(e.target.value)}
+                  className="h-9 min-w-0 flex-1 text-sm"
                 >
                   <option value="">
-                    {availableRoms.length > 0
-                      ? "Choose ROM from Library..."
-                      : "No ROMs in Library yet"}
+                    {availableRoms.length > 0 ? "Choose a ROM" : "No compatible ROMs in Library"}
                   </option>
                   {availableRoms.map((entry) => (
                     <option key={entry.id} value={entry.id}>
@@ -264,24 +258,22 @@ export function NewSoloChallengeDialog({
                   Add ROM
                 </Button>
               </div>
-              {selectedRom && (
-                <div className="mt-2 flex items-center gap-3 rounded-md border border-border bg-bg/70 px-3 py-2">
-                  <GameCover gameId={selectedRom.gameId} size="sm" />
-                  <div className="min-w-0">
-                    <div className="font-semibold text-fg">
-                      {formatGameDisplayName(selectedRom.gameId, selectedRom.language)}
-                    </div>
-                    <div className="font-mono text-xs text-fg-subtle">
-                      {selectedRom.gameCode} · Rev {selectedRom.revision} ·{" "}
-                      {selectedRom.system.toUpperCase()}
-                    </div>
-                  </div>
-                </div>
-              )}
+            </div>
+            <div className="space-y-1.5">
+              <label htmlFor="solo-name" className="text-sm font-semibold">
+                Challenge name
+              </label>
+              <Input
+                id="solo-name"
+                value={name}
+                onChange={(e) => setCustomName(e.target.value)}
+                placeholder="e.g. Platinum Hardcore"
+                className="h-9 text-sm"
+              />
             </div>
 
-            <div className="space-y-2.5 rounded-md border border-border bg-bg/60 p-3">
-              <div className="text-xs font-medium text-fg-muted">Randomizer</div>
+            <div className="space-y-2.5">
+              <div className="text-sm font-semibold">Randomizer</div>
               <div className="flex flex-wrap items-center gap-2">
                 <PresetSelect
                   label="Select randomizer preset"
@@ -298,7 +290,7 @@ export function NewSoloChallengeDialog({
                   disabled={busy}
                   onClick={() => setRandomizerModalOpen(true)}
                 >
-                  <Shuffle className="h-3.5 w-3.5" />
+                  <Shuffle className="size-4 text-info" />
                   Configure
                 </Button>
                 <Button
@@ -339,15 +331,15 @@ export function NewSoloChallengeDialog({
                   {randomizeFirst && !randomizerReady && (
                     <div className="flex items-center gap-1.5 rounded border border-warn-border bg-warn-surface/60 px-2.5 py-1.5 text-xs text-warn-fg">
                       <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                      Configure PokeRandoZX.jar and Java in Setup before randomizing Run #1.
+                      Configure PokeRandoZX.jar and Java in Settings before randomizing Run #1.
                     </div>
                   )}
                 </div>
               )}
             </div>
 
-            <div className="space-y-2.5 rounded-md border border-border bg-bg/60 p-3">
-              <div className="text-xs font-medium text-fg-muted">Nuzlocke rules</div>
+            <div className="space-y-2.5">
+              <div className="text-sm font-semibold">Nuzlocke rules</div>
               <div className="flex items-center gap-2">
                 <PresetSelect
                   label="Select rule preset"
@@ -371,12 +363,12 @@ export function NewSoloChallengeDialog({
                   disabled={busy}
                   onClick={() => setRulesModalOpen(true)}
                 >
-                  <ScrollText className="h-3.5 w-3.5" /> Configure
+                  <ScrollText className="size-4 text-shiny" /> Configure
                 </Button>
               </div>
             </div>
 
-            <div className="flex justify-end gap-2 border-t border-border pt-3">
+            <div className="flex justify-end gap-3 pt-1">
               <Button variant="ghost" onClick={() => onOpenChange(false)}>
                 Cancel
               </Button>
