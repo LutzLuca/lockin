@@ -20,6 +20,7 @@ import {
   type MemberLobbyState,
   type MemberPresence,
   type MemberTelemetry,
+  type MemoryProfileId,
   type PromoteSyncRoomInput,
   type RomLibraryEntry,
   type RoomJoinResponse,
@@ -63,6 +64,7 @@ import {
 export interface ActiveLiveContext {
   readonly attemptId: string | null;
   readonly liveState: LiveGameState | null;
+  readonly memoryProfile?: MemoryProfileId | null;
   readonly romProfile: GameRomProfile | null;
   readonly activeBattleId: string | null;
   readonly overLevelCapInstanceKeys?: readonly string[];
@@ -78,6 +80,7 @@ export interface LocalLobbyEnvironment {
 
 interface CachedRoomHistory {
   readonly historyVersion: number;
+  readonly profileId: MemoryProfileId | null;
   readonly romProfile: GameRomProfile | null;
   readonly room: SyncRoomRecord;
   readonly members: readonly RoomMemberInfo[];
@@ -1290,10 +1293,12 @@ export class SoulLinkManager {
     runtime: ManagedRoomRuntime,
     liveCtx: ActiveLiveContext,
   ): Promise<CachedRoomHistory | null> {
+    const profileId = liveCtx.romProfile?.profileId ?? liveCtx.memoryProfile ?? null;
     const cached = runtime.cachedHistory;
     if (
       cached &&
       cached.historyVersion === runtime.historyVersion &&
+      cached.profileId === profileId &&
       cached.romProfile === liveCtx.romProfile
     ) {
       return cached;
@@ -1357,9 +1362,8 @@ export class SoulLinkManager {
 
     const roomSummary = toRoomSummary(room);
     const localRoomKey = makeSyncRoomKey(room.serverUrl, room.roomCode);
-    const areaKeyNamespace = getAreaKeyNamespace(liveCtx.romProfile?.profileId ?? null);
-    const checkTrackableLocation = (locId: number) =>
-      isTrackableLocationId(locId, liveCtx.romProfile?.profileId ?? null);
+    const areaKeyNamespace = getAreaKeyNamespace(profileId);
+    const checkTrackableLocation = (locId: number) => isTrackableLocationId(locId, profileId);
 
     const prepared = prepareSoulLinkHistory({
       room: roomSummary,
@@ -1424,6 +1428,7 @@ export class SoulLinkManager {
 
     const nextCache: CachedRoomHistory = {
       historyVersion: targetVersion,
+      profileId,
       romProfile: liveCtx.romProfile,
       room,
       members,

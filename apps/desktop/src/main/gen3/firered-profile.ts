@@ -29,7 +29,31 @@ const TM_HM_COUNT = 58;
 const MAP_SECTION_OFFSET = 0x14;
 const TRAINER_COUNT = 743;
 const TRAINER_STRUCT_SIZE = 40;
-const TRAINERS_PTR_OFFSET = 0x0fb84;
+
+const BPRD_REV0_LAYOUT = {
+  profileId: "bprd_rev0",
+  gameCode: "BPRD",
+  revision: 0,
+  gameFreakVersion: 4,
+  gameFreakLanguage: 5,
+  // ROM offsets storing 32-bit GBA pointers (0x08xxxxxx) to the underlying tables.
+  pointerOffsets: {
+    speciesNames: 0x144,
+    moveNames: 0x148,
+    speciesInfo: 0x1bc,
+    abilityNames: 0x1c0,
+    items: 0x1c8,
+    battleMoves: 0x1cc,
+    nationalDex: 0x0431b0,
+    tmHmMoves: 0x125adc,
+    mapGroups: 0x05526c,
+    trainers: 0x0fb84,
+  },
+  // Direct ROM table offsets (not indirected through a ROM pointer).
+  tableOffsets: {
+    mapNamePointers: 0x3f1504,
+  },
+} as const;
 
 const MAP_GROUP_COUNTS = [
   5, 123, 60, 66, 4, 6, 8, 10, 6, 8, 20, 10, 8, 2, 10, 4, 2, 2, 2, 1, 1, 2, 2, 3, 2, 3, 2, 1, 1, 1,
@@ -77,29 +101,39 @@ function readNames(table: Buffer, stride: number, nameLength = stride): string[]
 }
 
 export function deriveFireRedRomProfile(rom: Buffer): FireRedRomProfile {
+  const layout = BPRD_REV0_LAYOUT;
   const header = parseGbaHeader(rom);
-  if (header?.gameCode !== "BPRD" || header.revision !== 0) {
+  if (header?.gameCode !== layout.gameCode || header.revision !== layout.revision) {
     throw new FireRedProfileError({ message: "Expected German FireRed (BPRD rev 0) GBA header." });
   }
-  if (rom.length < 0x108 || rom.readUInt32LE(0x100) !== 4 || rom.readUInt32LE(0x104) !== 5) {
+  if (
+    rom.length < 0x108 ||
+    rom.readUInt32LE(0x100) !== layout.gameFreakVersion ||
+    rom.readUInt32LE(0x104) !== layout.gameFreakLanguage
+  ) {
     throw new FireRedProfileError({ message: "Invalid German FireRed Game Freak header." });
   }
 
+  const { pointerOffsets, tableOffsets } = layout;
   const readTable = (pointer: number, size: number, label: string): Buffer => {
     const start = readRomOffset(rom, pointer, size, label);
     return rom.subarray(start, start + size);
   };
   const speciesNamesTable = readTable(
-    0x144,
+    pointerOffsets.speciesNames,
     (FIRERED_MAX_INTERNAL_SPECIES + 1) * SPECIES_NAME_LENGTH,
     "species names",
   );
   const speciesInfo = readTable(
-    0x1bc,
+    pointerOffsets.speciesInfo,
     (FIRERED_MAX_INTERNAL_SPECIES + 1) * SPECIES_INFO_SIZE,
     "species info",
   );
-  const nationalDex = readTable(0x0431b0, FIRERED_MAX_INTERNAL_SPECIES * 2, "National Pokédex");
+  const nationalDex = readTable(
+    pointerOffsets.nationalDex,
+    FIRERED_MAX_INTERNAL_SPECIES * 2,
+    "National Pokédex",
+  );
 
   const nationalCount = FIRERED_MAX_NATIONAL_SPECIES + 1;
   const internalToNationalSpecies = Array.from(
@@ -148,12 +182,12 @@ export function deriveFireRedRomProfile(rom: Buffer): FireRedRomProfile {
   }
 
   const moves = readNames(
-    readTable(0x148, (FIRERED_MAX_MOVE + 1) * MOVE_NAME_LENGTH, "move names"),
+    readTable(pointerOffsets.moveNames, (FIRERED_MAX_MOVE + 1) * MOVE_NAME_LENGTH, "move names"),
     MOVE_NAME_LENGTH,
   );
   const movePps = Array.from({ length: FIRERED_MAX_MOVE + 1 }, () => 0);
-  if (0x1cc + 4 <= rom.length) {
-    const battleMovesOffset = rom.readUInt32LE(0x1cc) - ROM_BASE_ADDRESS;
+  if (pointerOffsets.battleMoves + 4 <= rom.length) {
+    const battleMovesOffset = rom.readUInt32LE(pointerOffsets.battleMoves) - ROM_BASE_ADDRESS;
     const battleMovesSize = (FIRERED_MAX_MOVE + 1) * BATTLE_MOVE_SIZE;
     if (battleMovesOffset >= 0 && battleMovesOffset + battleMovesSize <= rom.length) {
       for (let moveId = 1; moveId <= FIRERED_MAX_MOVE; moveId++) {
@@ -162,18 +196,22 @@ export function deriveFireRedRomProfile(rom: Buffer): FireRedRomProfile {
     }
   }
   const abilities = readNames(
-    readTable(0x1c0, (FIRERED_MAX_ABILITY + 1) * ABILITY_NAME_LENGTH, "ability names"),
+    readTable(
+      pointerOffsets.abilityNames,
+      (FIRERED_MAX_ABILITY + 1) * ABILITY_NAME_LENGTH,
+      "ability names",
+    ),
     ABILITY_NAME_LENGTH,
   );
   const items = readNames(
-    readTable(0x1c8, (FIRERED_MAX_ITEM + 1) * ITEM_SIZE, "items"),
+    readTable(pointerOffsets.items, (FIRERED_MAX_ITEM + 1) * ITEM_SIZE, "items"),
     ITEM_SIZE,
     ITEM_NAME_LENGTH,
   );
-  const tmHm = readTable(0x125adc, TM_HM_COUNT * 2, "TM/HM moves");
+  const tmHm = readTable(pointerOffsets.tmHmMoves, TM_HM_COUNT * 2, "TM/HM moves");
   const tmHmMoves = Array.from({ length: TM_HM_COUNT }, (_, index) => tmHm.readUInt16LE(index * 2));
 
-  const mapNamePointers = 0x3f1504;
+  const mapNamePointers = tableOffsets.mapNamePointers;
   const locations = Array.from({ length: FIRERED_MAPSEC_END + 1 }, () => "");
   for (let section = FIRERED_MAPSEC_START; section <= FIRERED_MAPSEC_END; section++) {
     const offset = readRomOffset(
@@ -190,7 +228,12 @@ export function deriveFireRedRomProfile(rom: Buffer): FireRedRomProfile {
   }
 
   const mapLocations: Record<number, number> = {};
-  const mapGroups = readRomOffset(rom, 0x05526c, MAP_GROUP_COUNTS.length * 4, "map groups");
+  const mapGroups = readRomOffset(
+    rom,
+    pointerOffsets.mapGroups,
+    MAP_GROUP_COUNTS.length * 4,
+    "map groups",
+  );
   for (const [group, count] of MAP_GROUP_COUNTS.entries()) {
     const groupMaps = readRomOffset(rom, mapGroups + group * 4, count * 4, "map group");
     for (let map = 0; map < count; map++) {
@@ -208,8 +251,8 @@ export function deriveFireRedRomProfile(rom: Buffer): FireRedRomProfile {
   }
 
   const trainerMaxLevels: number[] = [];
-  if (TRAINERS_PTR_OFFSET + 4 <= rom.length) {
-    const trainersBase = rom.readUInt32LE(TRAINERS_PTR_OFFSET) - ROM_BASE_ADDRESS;
+  if (pointerOffsets.trainers + 4 <= rom.length) {
+    const trainersBase = rom.readUInt32LE(pointerOffsets.trainers) - ROM_BASE_ADDRESS;
     if (trainersBase >= 0 && trainersBase + TRAINER_COUNT * TRAINER_STRUCT_SIZE <= rom.length) {
       for (let id = 0; id < TRAINER_COUNT; id++) {
         const entry = trainersBase + id * TRAINER_STRUCT_SIZE;
@@ -235,9 +278,9 @@ export function deriveFireRedRomProfile(rom: Buffer): FireRedRomProfile {
   }
 
   return {
-    profileId: "bprd_rev0",
-    gameCode: "BPRD",
-    revision: 0,
+    profileId: layout.profileId,
+    gameCode: layout.gameCode,
+    revision: layout.revision,
     speciesNames,
     internalToNationalSpecies,
     speciesPrimaryTypes,

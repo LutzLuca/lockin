@@ -13,7 +13,8 @@
     "lint:fix": "oxlint --type-aware --fix",
     "fmt": "oxfmt",
     "fmt:check": "oxfmt --check",
-    "check": "pnpm fmt:check && pnpm lint && pnpm typecheck && pnpm test"
+    "check": "pnpm fmt:check && pnpm lint && pnpm typecheck && pnpm test",
+    "bench:bridge": "node apps/desktop/bench/bridge/cli.ts"
   },
   "devDependencies": {
     "@types/node": "catalog:",

@@ -241,7 +241,8 @@ export class LiveObservationDetector {
   #challengeStarted = false;
   #challengeStartManuallySet = false;
   #activeEpoch: number | null = null;
-  #awaitingEpochBaseline = false;
+  #awaitingPartyEpochBaseline = false;
+  #awaitingPcEpochBaseline = false;
   #activeBattle: PendingBattle | null = null;
   #recentCapturedBattles: RecentCapturedBattle[] = [];
   #historicalPendingCaptures: {
@@ -553,7 +554,8 @@ export class LiveObservationDetector {
 
   #resetLiveStateForEpoch(epoch: number): void {
     this.#activeEpoch = epoch;
-    this.#awaitingEpochBaseline = true;
+    this.#awaitingPartyEpochBaseline = true;
+    this.#awaitingPcEpochBaseline = true;
     this.#activeBattle = null;
     this.#recentCapturedBattles = [];
     this.#lastHpByPokemonId.clear();
@@ -969,7 +971,13 @@ export class LiveObservationDetector {
       this.#activeBattle = null;
       // Platinum's Bag menu clears fieldActive (scene="title") while saveValid + e4HealingItemCount stay live.
       if (state.scene === "title" && typeof state.e4HealingItemCount === "number") {
-        this.#observeE4HealingItems(state, areaKey, areaName, this.#awaitingEpochBaseline, emitted);
+        this.#observeE4HealingItems(
+          state,
+          areaKey,
+          areaName,
+          this.#awaitingPartyEpochBaseline,
+          emitted,
+        );
       } else {
         this.#lastE4HealingItemCount = null;
       }
@@ -1005,8 +1013,13 @@ export class LiveObservationDetector {
       });
     }
 
+    const partyConfirmed =
+      state.partyUnsettled !== undefined ? !state.partyUnsettled : state.warning === null;
+    const pcConfirmed =
+      state.pcUnsettled !== undefined ? !state.pcUnsettled : state.warning === null;
+
     if (
-      state.warning === null &&
+      partyConfirmed &&
       state.trainer !== null &&
       state.trainer.badgeCount > 0 &&
       state.trainer.badgeCount <= 8 &&
@@ -1096,14 +1109,15 @@ export class LiveObservationDetector {
       this.#activeBattle = null;
     }
 
-    const partyConfirmed = state.warning === null;
     if (partyConfirmed) {
-      const isEpochBaseline = this.#awaitingEpochBaseline;
-      this.#awaitingEpochBaseline = false;
+      const isPartyEpochBaseline = this.#awaitingPartyEpochBaseline;
+      this.#awaitingPartyEpochBaseline = false;
+      const isPcEpochBaseline = this.#awaitingPcEpochBaseline;
 
       const currentInstanceKeys = new Set<string>();
       for (const mon of state.party) currentInstanceKeys.add(mon.instanceKey);
-      if (state.currentBox !== null) {
+      if (pcConfirmed && state.currentBox !== null) {
+        this.#awaitingPcEpochBaseline = false;
         for (const mon of state.boxedPokemon) currentInstanceKeys.add(mon.instanceKey);
       }
 
@@ -1117,7 +1131,7 @@ export class LiveObservationDetector {
         const known = this.#processObservedMon(
           mon,
           state,
-          isEpochBaseline,
+          isPartyEpochBaseline,
           currentInstanceKeys,
           areaKey,
           areaName,
@@ -1126,13 +1140,13 @@ export class LiveObservationDetector {
         currentPartyRefs.push({ known, hp: mon.hp, level: mon.level });
       }
 
-      if (state.currentBox !== null) {
+      if (pcConfirmed && state.currentBox !== null) {
         for (const mon of state.boxedPokemon) {
           if (this.isDebugIgnored(mon)) continue;
           this.#processObservedMon(
             mon,
             state,
-            isEpochBaseline,
+            isPcEpochBaseline,
             currentInstanceKeys,
             areaKey,
             areaName,
@@ -1147,7 +1161,7 @@ export class LiveObservationDetector {
       );
       for (const { known, hp, level } of nonEggParty) {
         const prevHp = this.#lastHpByPokemonId.get(known.pokemonId);
-        if (!isEpochBaseline && prevHp !== undefined && prevHp > 0 && hp === 0) {
+        if (!isPartyEpochBaseline && prevHp !== undefined && prevHp > 0 && hp === 0) {
           faintedThisFrame = true;
           const activeEnemy = state.battle ? pickPrimaryEnemy(state.battle) : null;
           emitted.push({
@@ -1176,7 +1190,7 @@ export class LiveObservationDetector {
 
       if (nonEggParty.length > 0 && nonEggParty.every((item) => item.hp === 0)) {
         if (
-          !isEpochBaseline &&
+          !isPartyEpochBaseline &&
           !this.#partyWipedInCurrentStreak &&
           (faintedThisFrame || battleLostThisFrame)
         ) {
@@ -1199,9 +1213,15 @@ export class LiveObservationDetector {
       } else if (nonEggParty.some((item) => item.hp > 0)) {
         this.#partyWipedInCurrentStreak = false;
       }
-      this.#observeE4HealingItems(state, areaKey, areaName, isEpochBaseline, emitted);
+      this.#observeE4HealingItems(state, areaKey, areaName, isPartyEpochBaseline, emitted);
     } else {
-      this.#observeE4HealingItems(state, areaKey, areaName, this.#awaitingEpochBaseline, emitted);
+      this.#observeE4HealingItems(
+        state,
+        areaKey,
+        areaName,
+        this.#awaitingPartyEpochBaseline,
+        emitted,
+      );
     }
 
     return emitted;

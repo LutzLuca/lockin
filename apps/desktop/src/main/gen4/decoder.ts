@@ -999,6 +999,8 @@ export class PlatinumLiveAssembler implements LiveStateAssembler {
       e4HealingItemCount: snap.e4HealingItemCount,
       repelSteps: snap.repelSteps,
       warning,
+      partyUnsettled: !usedBattleParty && warning !== null,
+      pcUnsettled: this.#pcBoxes.hasUnsettledState,
     };
     this.#lastState = state;
     this.#traceObserver?.onRamDecision?.(

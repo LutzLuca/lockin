@@ -2,7 +2,6 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { createServer, type Server, type Socket } from "node:net";
 import { dirname, join } from "node:path";
-import { inflateRawSync } from "node:zlib";
 import {
   EMPTY_SESSION_CAPABILITIES,
   type CheckpointKind,
@@ -14,7 +13,15 @@ import {
 } from "@lockin/domain";
 import { Duration, Effect, Option, Schema } from "effect";
 import {
-  BizHawkBridgeMessage,
+  applyPathOverrides,
+  clonePathEntries,
+  decodeRecordOption,
+  readCheckpointSyncSettings,
+  withPathEntries,
+} from "./bizhawk-config.ts";
+import {
+  BizHawkFrameParser,
+  type BizHawkBridgeMessage,
   type BizHawkMemoryProfile,
   type BizHawkPcBoxesDelta,
   type BizHawkRamSnapshot,
@@ -44,6 +51,7 @@ import { closeMainWindowGracefully, hideOwnedWindowByTitle } from "./win32-windo
 
 export {
   BizHawkBridgeMessage,
+  BizHawkFrameParser,
   BridgeBprdRamSnapshot,
   BridgeCpudRamSnapshot,
   BridgePcBoxesDelta,
@@ -53,9 +61,11 @@ export {
   type BizHawkMemoryProfile,
   type BizHawkPcBoxesDelta,
   type BizHawkRamSnapshot,
+  type FrameParseResult,
 } from "./bridge-contracts.ts";
 
 export { BizHawkError } from "./errors.ts";
+export { readCheckpointSyncSettings, type CheckpointCoreSyncSettings } from "./bizhawk-config.ts";
 
 function awaitTimedBridgeReply<A, E>(options: {
   readonly timeoutMs: number;
@@ -95,18 +105,6 @@ function awaitTimedBridgeReply<A, E>(options: {
       orElse: () => Effect.fail(options.onTimeout()),
     }),
   );
-}
-
-const MAX_MESSAGE_BYTES = 192 * 1024;
-const MAX_SOCKET_BUFFER_BYTES = 256 * 1024;
-
-const decodeBridgeMessage = Schema.decodeUnknownOption(Schema.fromJsonString(BizHawkBridgeMessage));
-
-export interface FrameParseResult {
-  readonly messages: readonly BizHawkBridgeMessage[];
-  readonly overflow: boolean;
-  readonly protocolError: string | null;
-  readonly droppedFrames: number;
 }
 
 export type BizHawkBridgeDiagnosticEvent =
@@ -196,142 +194,9 @@ export function classifyLuaErrorCode(message: string): string {
   return "bridge_error";
 }
 
-/** Incremental binary framing parser for BizHawk SocketServer `<utf8ByteLen> <payload>` streams. */
-export class BizHawkFrameParser {
-  #buf: Buffer = Buffer.alloc(0);
-
-  reset(): void {
-    this.#buf = Buffer.alloc(0);
-  }
-
-  push(chunk: Buffer): FrameParseResult {
-    // Reject single hostile chunks far beyond any coalesced burst before concatenating.
-    if (chunk.length > MAX_SOCKET_BUFFER_BYTES * 8) {
-      this.reset();
-      return { messages: [], overflow: true, protocolError: null, droppedFrames: 1 };
-    }
-    this.#buf = this.#buf.length === 0 ? chunk : Buffer.concat([this.#buf, chunk]);
-
-    const messages: BizHawkBridgeMessage[] = [];
-    let droppedFrames = 0;
-    let offset = 0;
-
-    while (offset < this.#buf.length) {
-      while (
-        offset < this.#buf.length &&
-        (this.#buf[offset] === 0x0a || this.#buf[offset] === 0x0d)
-      ) {
-        offset++;
-      }
-      if (offset >= this.#buf.length) break;
-
-      const firstByte = this.#buf[offset] ?? 0;
-
-      // Length-prefixed BizHawk wire frame: `<decimalByteLen> <exact utf8 bytes>`
-      if (firstByte >= 0x30 && firstByte <= 0x39) {
-        const spaceIdx = this.#buf.indexOf(0x20, offset);
-        if (spaceIdx === -1) {
-          if (this.#buf.length - offset > 10) {
-            this.reset();
-            return {
-              messages,
-              overflow: false,
-              protocolError: "Malformed length prefix from BizHawk bridge.",
-              droppedFrames: droppedFrames + 1,
-            };
-          }
-          break;
-        }
-        const lenStr = this.#buf.subarray(offset, spaceIdx).toString("ascii");
-        if (!/^\d{1,7}$/.test(lenStr)) {
-          this.reset();
-          return {
-            messages,
-            overflow: false,
-            protocolError: "Non-numeric length prefix from BizHawk bridge.",
-            droppedFrames: droppedFrames + 1,
-          };
-        }
-        const declaredLen = Number(lenStr);
-        if (declaredLen <= 0 || declaredLen > MAX_MESSAGE_BYTES) {
-          this.reset();
-          return {
-            messages,
-            overflow: true,
-            protocolError: `BizHawk bridge frame size ${declaredLen} exceeds limit.`,
-            droppedFrames: droppedFrames + 1,
-          };
-        }
-        const payloadStart = spaceIdx + 1;
-        const payloadEnd = payloadStart + declaredLen;
-        if (payloadEnd > this.#buf.length) {
-          break;
-        }
-        const payload = this.#buf.subarray(payloadStart, payloadEnd).toString("utf8").trim();
-        const parsed = decodeBridgeMessage(payload);
-        if (Option.isNone(parsed)) {
-          this.reset();
-          return {
-            messages,
-            overflow: false,
-            protocolError: "Corrupted or invalid frame payload from BizHawk bridge.",
-            droppedFrames: droppedFrames + 1,
-          };
-        }
-        messages.push(parsed.value);
-        offset = payloadEnd;
-        continue;
-      }
-
-      // Unexpected byte; resync at next newline if present, otherwise discard.
-      const nextNl = this.#buf.indexOf(0x0a, offset);
-      if (nextNl === -1) {
-        this.reset();
-        return {
-          messages,
-          overflow: false,
-          protocolError: "Unexpected framing byte from BizHawk bridge.",
-          droppedFrames: droppedFrames + 1,
-        };
-      }
-      droppedFrames += 1;
-      offset = nextNl + 1;
-    }
-
-    if (offset > 0) {
-      this.#buf = offset >= this.#buf.length ? Buffer.alloc(0) : this.#buf.subarray(offset);
-    }
-
-    if (this.#buf.length > MAX_SOCKET_BUFFER_BYTES) {
-      this.reset();
-      return { messages, overflow: true, protocolError: null, droppedFrames: droppedFrames + 1 };
-    }
-
-    return { messages, overflow: false, protocolError: null, droppedFrames };
-  }
-}
-
 const JsonObjectSchema = Schema.Record(Schema.String, Schema.Unknown);
 const JsonObjectFromString = Schema.fromJsonString(JsonObjectSchema);
 const decodeJsonObject = Schema.decodeUnknownEffect(JsonObjectFromString);
-
-const PathEntrySchema = Schema.Struct({
-  Type: Schema.optional(Schema.String),
-  Path: Schema.optional(Schema.String),
-  System: Schema.optional(Schema.String),
-});
-
-const PathEntriesSectionSchema = Schema.Struct({
-  Paths: Schema.Array(PathEntrySchema),
-});
-
-const decodePathEntries = Schema.decodeUnknownOption(PathEntriesSectionSchema);
-
-type MutablePathEntry = {
-  Type?: string;
-  Path?: string;
-  System?: string;
-};
 
 interface OverriddenPathBackup {
   readonly system: string;
@@ -417,123 +282,6 @@ function writeJsonAtomic(
   });
 }
 
-function clonePathEntries(source: Record<string, unknown>): MutablePathEntry[] {
-  const decoded = decodePathEntries(source["PathEntries"]);
-  if (Option.isNone(decoded)) return [];
-  return decoded.value.Paths.map((p) => {
-    const copy: MutablePathEntry = {};
-    if (p.Type !== undefined) copy.Type = p.Type;
-    if (p.Path !== undefined) copy.Path = p.Path;
-    if (p.System !== undefined) copy.System = p.System;
-    return copy;
-  });
-}
-
-function withPathEntries(
-  source: Record<string, unknown>,
-  paths: readonly MutablePathEntry[],
-): Record<string, unknown> {
-  const existingSection = source["PathEntries"];
-  const baseSection =
-    typeof existingSection === "object" &&
-    existingSection !== null &&
-    !Array.isArray(existingSection)
-      ? existingSection
-      : {};
-  return {
-    ...source,
-    PathEntries: {
-      ...baseSection,
-      Paths: paths,
-    },
-  };
-}
-
-const decodeRecord = Schema.decodeUnknownOption(Schema.Record(Schema.String, Schema.Unknown));
-const decodeCheckpointSyncEnvelope = Schema.decodeUnknownOption(
-  Schema.fromJsonString(
-    Schema.Struct({
-      o: Schema.Record(Schema.String, Schema.Unknown),
-    }),
-  ),
-);
-
-function extractZipEntryFromBuffer(zip: Buffer, entryName: string): Buffer | null {
-  if (zip.length < 22) return null;
-  const minEocdOffset = Math.max(0, zip.length - 65_557);
-  let eocdOffset = -1;
-  for (let i = zip.length - 22; i >= minEocdOffset; i--) {
-    if (zip.readUInt32LE(i) === 0x06054b50) {
-      eocdOffset = i;
-      break;
-    }
-  }
-  if (eocdOffset < 0) return null;
-
-  const cdSize = zip.readUInt32LE(eocdOffset + 12);
-  const cdOffset = zip.readUInt32LE(eocdOffset + 16);
-  const cdEnd = cdOffset + cdSize;
-  if (cdEnd > zip.length) return null;
-
-  let pos = cdOffset;
-  while (pos + 46 <= cdEnd) {
-    if (zip.readUInt32LE(pos) !== 0x02014b50) break;
-    const method = zip.readUInt16LE(pos + 10);
-    const compressedSize = zip.readUInt32LE(pos + 20);
-    const nameLen = zip.readUInt16LE(pos + 28);
-    const extraLen = zip.readUInt16LE(pos + 30);
-    const commentLen = zip.readUInt16LE(pos + 32);
-    const localHeaderOffset = zip.readUInt32LE(pos + 42);
-    const entryEnd = pos + 46 + nameLen + extraLen + commentLen;
-    if (entryEnd > cdEnd) break;
-
-    const name = zip.subarray(pos + 46, pos + 46 + nameLen).toString("utf8");
-    if (name === entryName) {
-      if (localHeaderOffset + 30 > zip.length) return null;
-      if (zip.readUInt32LE(localHeaderOffset) !== 0x04034b50) return null;
-      const lhNameLen = zip.readUInt16LE(localHeaderOffset + 26);
-      const lhExtraLen = zip.readUInt16LE(localHeaderOffset + 28);
-      const dataStart = localHeaderOffset + 30 + lhNameLen + lhExtraLen;
-      const dataEnd = dataStart + compressedSize;
-      if (dataEnd > zip.length) return null;
-      const raw = zip.subarray(dataStart, dataEnd);
-      if (method === 0) return raw;
-      if (method === 8) return inflateRawSync(raw);
-      return null;
-    }
-    pos = entryEnd;
-  }
-  return null;
-}
-
-export interface CheckpointCoreSyncSettings {
-  readonly coreKey: string;
-  readonly syncSettings: Record<string, unknown>;
-}
-
-/** Reads `SyncSettings.json` from a BizHawk `.state` zip so restored sessions match the saved core settings. */
-export async function readCheckpointSyncSettings(
-  checkpointPath: string,
-): Promise<CheckpointCoreSyncSettings | null> {
-  try {
-    const zip = await readFile(checkpointPath);
-    const entry = extractZipEntryFromBuffer(zip, "SyncSettings.json");
-    if (!entry) return null;
-    const decoded = decodeCheckpointSyncEnvelope(entry.toString("utf8"));
-    if (Option.isNone(decoded)) return null;
-    const obj = decoded.value.o;
-    const typeField = obj["$type"];
-    if (typeof typeField !== "string") return null;
-    const plusIdx = typeField.indexOf("+");
-    if (plusIdx <= 0) return null;
-    const coreKey = typeField.slice(0, plusIdx).trim();
-    if (coreKey.length === 0) return null;
-    return { coreKey, syncSettings: { ...obj } };
-  } catch {
-    return null;
-  }
-}
-
 function jsonValuesEqual(a: unknown, b: unknown): boolean {
   if (Object.is(a, b)) return true;
   if (typeof a !== typeof b || a === null || b === null) return false;
@@ -542,8 +290,8 @@ function jsonValuesEqual(a: unknown, b: unknown): boolean {
     return a.every((item, idx) => jsonValuesEqual(item, b[idx]));
   }
   if (typeof a === "object" && typeof b === "object") {
-    const recA = decodeRecord(a);
-    const recB = decodeRecord(b);
+    const recA = decodeRecordOption(a);
+    const recB = decodeRecordOption(b);
     if (Option.isNone(recA) || Option.isNone(recB)) return false;
     const keysA = Object.keys(recA.value);
     const keysB = Object.keys(recB.value);
@@ -596,23 +344,10 @@ export function prepareAttemptBizHawkConfig(
       { system: "NDS", type: "Savestates", path: checkpointsDir },
     ] as const;
 
-    const paths = clonePathEntries(basePrefs);
-    const overriddenPaths: OverriddenPathBackup[] = [];
-    for (const ov of overrides) {
-      const existing = paths.find((p) => p.System === ov.system && p.Type === ov.type);
-      overriddenPaths.push({
-        system: ov.system,
-        type: ov.type,
-        originalPath: existing?.Path ?? null,
-      });
-      if (existing) {
-        existing.Path = ov.path;
-      } else {
-        paths.push({ System: ov.system, Type: ov.type, Path: ov.path });
-      }
-    }
-
-    const attemptConfig = withPathEntries(basePrefs, paths);
+    const { config: attemptConfig, backups: overriddenPaths } = applyPathOverrides(
+      basePrefs,
+      overrides,
+    );
 
     // Align the restored core's SyncSettings to the attempt checkpoint so changing settings in
     // another attempt cannot trigger BizHawk sync-settings or Waterbox MemoryBlock mismatches.
@@ -623,7 +358,7 @@ export function prepareAttemptBizHawkConfig(
       );
       if (checkpointSync) {
         const hadCoreSyncSettings = "CoreSyncSettings" in basePrefs;
-        const existingSyncOpt = decodeRecord(basePrefs["CoreSyncSettings"]);
+        const existingSyncOpt = decodeRecordOption(basePrefs["CoreSyncSettings"]);
         const baseSyncMap = Option.isSome(existingSyncOpt) ? existingSyncOpt.value : {};
         const hadOriginalEntry = checkpointSync.coreKey in baseSyncMap;
         const originalEntry = baseSyncMap[checkpointSync.coreKey];
@@ -732,7 +467,7 @@ export function syncBackBizHawkPreferences(
 
     if (snapshot.checkpointSyncBackup) {
       const backup = snapshot.checkpointSyncBackup;
-      const updatedSyncOpt = decodeRecord(sanitized["CoreSyncSettings"]);
+      const updatedSyncOpt = decodeRecordOption(sanitized["CoreSyncSettings"]);
       if (Option.isSome(updatedSyncOpt)) {
         const currentEntry = updatedSyncOpt.value[backup.coreKey];
         if (jsonValuesEqual(currentEntry, backup.appliedEntry)) {

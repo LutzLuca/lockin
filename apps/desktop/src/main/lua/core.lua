@@ -14,6 +14,9 @@ local profileFile = config.profileFile
 local restored = false
 local sentHello = false
 local lastHeartbeatFrame = -100
+local lastHeartbeatClock = nil
+local lastCommandPollFrame = -100
+local lastCommandPollClock = nil
 local lastFrame = nil
 local epoch = 0
 local seq = 0
@@ -217,13 +220,70 @@ local function readBinU16(bin, offset0)
   return b1 + b2 * 256
 end
 
+local function readBinS16(bin, offset0)
+  local v = readBinU16(bin, offset0)
+  return v >= 32768 and (v - 65536) or v
+end
+
 local function readBinU32(bin, offset0)
   local b1, b2, b3, b4 = string.byte(bin, offset0 + 1, offset0 + 4)
   return b1 + b2 * 256 + b3 * 65536 + b4 * 16777216
 end
 
+local function readBinS32(bin, offset0)
+  local v = readBinU32(bin, offset0)
+  return v >= 2147483648 and (v - 4294967296) or v
+end
+
+local function isWallIntervalDue(lastClock, lastFrameNum, frame, minSec, maxFrames)
+  if lastClock == nil or lastFrameNum == nil or frame < lastFrameNum then
+    return true
+  end
+  local elapsed = os.clock() - lastClock
+  if elapsed < 0 or elapsed >= minSec then
+    return true
+  end
+  return (frame - lastFrameNum) >= maxFrames
+end
+
+local function createCachedPartyBuffer()
+  local lastBin = nil
+  local version = 0
+  local cachedB64Bin = nil
+  local cachedB64Json = "null"
+  return {
+    observe = function(bin)
+      if bin ~= lastBin then
+        lastBin = bin
+        version = version + 1
+      end
+      return version
+    end,
+    encodeJson = function(bin)
+      if bin == nil then
+        return "null"
+      end
+      if bin == cachedB64Bin then
+        return cachedB64Json
+      end
+      cachedB64Bin = bin
+      cachedB64Json = '"' .. base64Encode(bin) .. '"'
+      return cachedB64Json
+    end,
+    reset = function()
+      lastBin = nil
+      version = 0
+      cachedB64Bin = nil
+      cachedB64Json = "null"
+    end,
+  }
+end
+
 local function createPcDeltaTracker(spec)
   local lastCheckFrame = -100
+  local lastCheckClock = nil
+  local captureUntilFrame = nil
+  local lastFollowUpFrame = -100
   local forceBaseline = true
   local lastPcAddr = nil
   local lastBoxHashes = {}
@@ -234,6 +294,10 @@ local function createPcDeltaTracker(spec)
 
   local function resetState()
     forceBaseline = true
+    lastCheckFrame = -100
+    lastCheckClock = nil
+    captureUntilFrame = nil
+    lastFollowUpFrame = -100
     lastPcAddr = nil
     lastBoxHashes = {}
     lastBoxNamesHash = nil
@@ -244,19 +308,40 @@ local function createPcDeltaTracker(spec)
     needsBaseline = function()
       return forceBaseline
     end,
+    armCaptureFollowUp = function(frame)
+      -- Keep follow-up checks strictly inside the detector's 180-frame recent capture window.
+      captureUntilFrame = frame + 175
+      lastFollowUpFrame = frame
+    end,
     reset = resetState,
     sendIfNeeded = function(pcAddr, frame, forceCheck)
       if lastPcAddr ~= nil and pcAddr ~= lastPcAddr then
         resetState()
       end
-      if not forceCheck and not forceBaseline and (frame - lastCheckFrame) < 60 and frame >= lastCheckFrame then
-        return
+      if captureUntilFrame ~= nil then
+        if frame < lastFollowUpFrame or frame > captureUntilFrame then
+          captureUntilFrame = nil
+        elseif frame == captureUntilFrame or (frame - lastFollowUpFrame) >= 15 then
+          forceCheck = true
+          lastFollowUpFrame = frame
+          if frame >= captureUntilFrame then
+            captureUntilFrame = nil
+          end
+        end
+      end
+      if
+        not forceCheck
+        and not forceBaseline
+        and not isWallIntervalDue(lastCheckClock, lastCheckFrame, frame, 0.75, 300)
+      then
+        return false
       end
       lastCheckFrame = frame
+      lastCheckClock = os.clock()
 
       local currentBox = spec.readCurrentBox(pcAddr) or 0
       if currentBox < 0 or currentBox >= spec.boxCount then
-        return
+        return false
       end
       local namesHash = spec.hashRegion(pcAddr + spec.boxNamesOffset, spec.boxNamesSize)
       local newHashes = {}
@@ -273,7 +358,7 @@ local function createPcDeltaTracker(spec)
       local namesChanged = forceBaseline or namesHash ~= lastBoxNamesHash
       local curBoxChanged = forceBaseline or currentBox ~= lastCurrentBox
       if not forceBaseline and #changedBoxes == 0 and not namesChanged and not curBoxChanged then
-        return
+        return false
       end
 
       local boxItems = {}
@@ -281,7 +366,7 @@ local function createPcDeltaTracker(spec)
         local box = changedBoxes[i]
         local bin = spec.readBytes(pcAddr + boxesOffset + box * boxStride, spec.boxSize)
         if not bin then
-          return
+          return false
         end
         boxItems[#boxItems + 1] = '{"index":' .. tostring(box) .. ',"dataB64":"' .. base64Encode(bin) .. '"}'
       end
@@ -290,7 +375,7 @@ local function createPcDeltaTracker(spec)
       if namesChanged then
         local namesBin = spec.readBytes(pcAddr + spec.boxNamesOffset, spec.boxNamesSize)
         if not namesBin then
-          return
+          return false
         end
         boxNamesJson = '"' .. base64Encode(namesBin) .. '"'
       end
@@ -320,7 +405,9 @@ local function createPcDeltaTracker(spec)
         lastBoxHashes = newHashes
         lastBoxNamesHash = namesHash
         lastCurrentBox = currentBox
+        return #changedBoxes > 0
       end
+      return false
     end,
   }
 end
@@ -330,7 +417,11 @@ local host = {
   base64Decode = base64Decode,
   bxor16 = bxor16,
   readBinU16 = readBinU16,
+  readBinS16 = readBinS16,
   readBinU32 = readBinU32,
+  readBinS32 = readBinS32,
+  isWallIntervalDue = isWallIntervalDue,
+  createCachedPartyBuffer = createCachedPartyBuffer,
   createPcDeltaTracker = createPcDeltaTracker,
   escapeJson = escapeJson,
   jsonStrOrNull = jsonStrOrNull,
@@ -922,8 +1013,10 @@ event.onframeend(function()
       sendJson('{"type":"error","message":"' .. escapeJson(profileLoadError) .. '"}')
     end
     lastHeartbeatFrame = frame
-  elseif frame - lastHeartbeatFrame >= 60 or frame < lastHeartbeatFrame then
+    lastHeartbeatClock = os.clock()
+  elseif isWallIntervalDue(lastHeartbeatClock, lastHeartbeatFrame, frame, 1.0, 600) then
     lastHeartbeatFrame = frame
+    lastHeartbeatClock = os.clock()
     sendJson('{"type":"heartbeat","frame":' .. tostring(frame) .. "}")
   end
 
@@ -981,7 +1074,9 @@ event.onframeend(function()
     pcall(syncSteadyRepel, frame, false)
   end
 
-  if frame % 10 == 0 then
+  if isWallIntervalDue(lastCommandPollClock, lastCommandPollFrame, frame, 0.08, 120) then
+    lastCommandPollFrame = frame
+    lastCommandPollClock = os.clock()
     local ok, cmd = pcall(function()
       return comm.socketServerResponse()
     end)

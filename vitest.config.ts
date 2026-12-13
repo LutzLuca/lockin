@@ -5,6 +5,7 @@ export default defineConfig({
     include: [
       "packages/*/src/**/*.test.ts",
       "apps/*/src/**/*.test.ts",
+      "apps/*/bench/**/*.test.ts",
       "oxlint-plugin-lockin/**/*.test.ts",
     ],
   },

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { BizHawkBprdRamSnapshot, BizHawkPcBoxesDelta } from "../bizhawk.ts";
+import { LiveObservationDetector } from "../tracker/detector.ts";
 import { encodeGen3String } from "./charmap.ts";
 import {
   FireRedLiveAssembler,
@@ -89,6 +90,14 @@ function makeTestProfile(): FireRedRomProfile {
     },
     trainerMaxLevels: [],
   };
+}
+
+function buildGen3PartyB64(mons: readonly Uint8Array[]): string {
+  const buf = new Uint8Array(GEN3_PARTY_BUFFER_SIZE);
+  for (const [idx, mon] of mons.entries()) {
+    buf.set(mon, idx * GEN3_PARTY_MON_SIZE);
+  }
+  return Buffer.from(buf).toString("base64");
 }
 
 function buildSyntheticGen3Mon(opts: {
@@ -694,5 +703,166 @@ describe("Gen III PK3 decoder & FireRed live assembler", () => {
     );
     expect(s2?.battle?.trainerItemsUsed).toBe(0);
     expect(s2?.battle?.playerItemsUsed).toBe(0);
+  });
+
+  it("replays faint -> replacement -> victory and capture -> party addition through FireRedLiveAssembler and detector", () => {
+    const profile = makeTestProfile();
+    const assembler = new FireRedLiveAssembler(profile);
+    const detector = new LiveObservationDetector([]);
+    const leadOpts = {
+      pid: 0x10101010,
+      otId: 0x00010002,
+      internalSpeciesId: 4,
+      nickname: "GLUMANDA",
+      metLocationId: 0x58,
+      level: 8,
+      maxHp: 24,
+    };
+    const leadAlive = buildSyntheticGen3Mon({ ...leadOpts, hp: 24 });
+    const leadFainted = buildSyntheticGen3Mon({ ...leadOpts, hp: 0 });
+    const backup = buildSyntheticGen3Mon({
+      pid: 0x20202020,
+      otId: 0x00010002,
+      internalSpeciesId: 25,
+      nickname: "PIKACHU",
+      metLocationId: 0x65,
+      level: 7,
+      hp: 20,
+      maxHp: 20,
+    });
+    // Treecko's Gen III internal species ID is 277 (maps to National Dex 252).
+    const enemyOpts = {
+      pid: 0x30303030,
+      otId: 0,
+      internalSpeciesId: 277,
+      nickname: "GECKARBOR",
+      level: 7,
+      maxHp: 22,
+    };
+    const enemyAlive = buildSyntheticGen3Mon({ ...enemyOpts, hp: 22 });
+    const enemyFainted = buildSyntheticGen3Mon({ ...enemyOpts, hp: 0 });
+    const wildOpts = {
+      pid: 0x40404040,
+      internalSpeciesId: 277,
+      nickname: "GECKARBOR",
+      level: 4,
+      hp: 15,
+      maxHp: 15,
+    };
+    const wildTreecko = buildSyntheticGen3Mon({ ...wildOpts, otId: 0 });
+    const caughtTreecko = buildSyntheticGen3Mon({
+      ...wildOpts,
+      otId: 0x00010002,
+      metLocationId: 0x65,
+      metLevel: 4,
+    });
+
+    let seq = 0;
+    let frame = 80;
+    const step = (
+      party: readonly Uint8Array[],
+      battle: BizHawkBprdRamSnapshot["battle"] = null,
+      reason: BizHawkBprdRamSnapshot["reason"] = "edge",
+    ) => {
+      seq += 1;
+      frame += 20;
+      const state = assembler.applyRamSnapshot(
+        {
+          type: "ram_snapshot",
+          profile: "bprd_rev0",
+          epoch: 1,
+          seq,
+          frame,
+          reason,
+          saveValid: true,
+          fieldActive: true,
+          inOverworld: battle === null,
+          trainer: { tid: 2, sid: 1, badges: 0, bossProgressMask: 0 },
+          location: { mapGroup: 3, mapNum: 19, x: 5, y: 5 },
+          hasPokeballs: true,
+          e4HealingItemCount: null,
+          repelSteps: 0,
+          partyCount: party.length,
+          partyB64: buildGen3PartyB64(party),
+          battle,
+        },
+        1000 + seq * 100,
+      );
+      expect(state).not.toBeNull();
+      return { state, events: state ? detector.observe(state) : [] };
+    };
+    const trainerBattle = (
+      overrides: Partial<NonNullable<BizHawkBprdRamSnapshot["battle"]>>,
+    ): NonNullable<BizHawkBprdRamSnapshot["battle"]> => ({
+      battleInstanceId: 1,
+      inLiveLoop: true,
+      battleType: 0x08,
+      outcome: 0,
+      mapGroup: 3,
+      mapNum: 19,
+      battlersCount: 2,
+      activeSlots: [0, 0, 6, 6],
+      caughtBattlerIdx: 0,
+      trainerId: 100,
+      trainerItemsUsed: 0,
+      playerBagConsumableCount: 3,
+      enemyPartyCount: 1,
+      enemyPartyB64: buildGen3PartyB64([enemyAlive]),
+      ...overrides,
+    });
+
+    step([leadAlive, backup], null, "init");
+
+    // Trainer battle: enemy decodes, lead faints, backup replaces, player wins without wipe.
+    const start = step([leadAlive, backup], trainerBattle({}));
+    expect(start.state?.battle?.enemies[0]?.speciesId).toBe(252);
+
+    const faint = step([leadFainted, backup], trainerBattle({ activeSlots: [1, 0, 6, 6] }));
+    expect(faint.state?.battle?.activeSlots?.[0]).toBe(1);
+    expect(faint.events.some((e) => e.payload.type === "pokemon_fainted")).toBe(true);
+    expect(faint.events.some((e) => e.payload.type === "party_wipe_detected")).toBe(false);
+
+    const win = step(
+      [leadFainted, backup],
+      trainerBattle({
+        activeSlots: [1, 0, 6, 6],
+        outcome: 1,
+        enemyPartyB64: buildGen3PartyB64([enemyFainted]),
+      }),
+    );
+    expect(win.state?.battle?.outcome).toBe("win");
+    expect(
+      step([leadFainted, backup]).events.some((e) => e.payload.type === "party_wipe_detected"),
+    ).toBe(false);
+
+    // Wild capture -> party addition on Route 1.
+    const wildBattle = (outcome: number, caughtBattlerIdx: number) =>
+      trainerBattle({
+        battleInstanceId: 2,
+        battleType: 0,
+        outcome,
+        activeSlots: [1, 0, 6, 6],
+        caughtBattlerIdx,
+        trainerId: null,
+        trainerItemsUsed: null,
+        playerBagConsumableCount: null,
+        enemyPartyB64: buildGen3PartyB64([wildTreecko]),
+      });
+    step([leadFainted, backup], wildBattle(0, 0));
+    step([leadFainted, backup], wildBattle(7, 1));
+    const cap = step([leadFainted, backup, caughtTreecko]);
+    const resolved = cap.events.find((e) => e.payload.type === "encounter_resolved");
+    const obtained = cap.events.find((e) => e.payload.type === "pokemon_obtained");
+    expect(resolved?.payload.type).toBe("encounter_resolved");
+    expect(obtained?.payload.type).toBe("pokemon_obtained");
+    if (
+      resolved?.payload.type === "encounter_resolved" &&
+      obtained?.payload.type === "pokemon_obtained"
+    ) {
+      expect(resolved.payload.outcome).toBe("captured");
+      expect(obtained.payload.originKind).toBe("wild_capture");
+      expect(obtained.payload.speciesId).toBe(252);
+      expect(obtained.payload.linkedEncounterEventId).toBe(resolved.id);
+    }
   });
 });

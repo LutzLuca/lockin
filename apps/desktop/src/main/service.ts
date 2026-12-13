@@ -303,6 +303,7 @@ export class LockinService {
       getActiveLiveContext: () => ({
         attemptId: this.#activeAttemptId,
         liveState: this.#lastStatus.state === "connected" ? this.#lastGameState : null,
+        memoryProfile: this.#lastStatus.memoryProfile,
         romProfile: this.#activeRomProfile,
         activeBattleId:
           this.#lastStatus.state === "connected"
@@ -963,14 +964,15 @@ export class LockinService {
       return nextView;
     }
     const profile = this.#activeRomProfile;
+    const profileId = profile?.profileId ?? this.#lastStatus.memoryProfile;
     const view: AttemptTrackerView = {
       ...projectAttemptState(this.#activeAttemptId, this.#activeEffectiveEvents, {
         rules: this.#activeAttemptInitialRules,
         liveState: this.#lastGameState,
         debugIgnoredInstanceKeys: this.#pokemonEditor.debugIgnoredInstanceKeys,
         resolveAreaName: (areaKey) => resolveProfileAreaName(profile, areaKey),
-        areaKeyNamespace: getAreaKeyNamespace(profile?.profileId ?? null),
-        isTrackableLocationId: (locId) => isTrackableLocationId(locId, profile?.profileId ?? null),
+        areaKeyNamespace: getAreaKeyNamespace(profileId),
+        isTrackableLocationId: (locId) => isTrackableLocationId(locId, profileId),
         knownAreas: buildProfileKnownAreas(profile),
       }),
       levelCap,

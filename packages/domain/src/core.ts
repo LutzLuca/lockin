@@ -771,6 +771,8 @@ export interface LiveGameState {
   readonly e4HealingItemCount: number | null;
   readonly repelSteps: number | null;
   readonly warning: string | null;
+  readonly partyUnsettled?: boolean;
+  readonly pcUnsettled?: boolean;
 }
 
 export const BattleKindSchema = Schema.Literals([

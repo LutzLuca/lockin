@@ -148,6 +148,11 @@ const CONFIRMED_NON_CAPTURE_OUTCOMES: Readonly<Record<BattleOutcome, boolean>> =
   enemy_fled: true,
 };
 
+const AREA_NAME_COLLATOR = new Intl.Collator(undefined, {
+  numeric: true,
+  sensitivity: "base",
+});
+
 function formatAreaSlotKey(areaKey: string, encounterKind: EncounterTrackKind): string {
   return `${areaKey}:${encounterKind}:0`;
 }
@@ -1597,9 +1602,7 @@ export function projectAttemptState(
   }
   const availableAreas: AreaChoice[] = [...areaChoicesMap.entries()]
     .map(([areaKey, areaName]) => ({ areaKey, areaName }))
-    .toSorted((a, b) =>
-      a.areaName.localeCompare(b.areaName, undefined, { numeric: true, sensitivity: "base" }),
-    );
+    .toSorted((a, b) => AREA_NAME_COLLATOR.compare(a.areaName, b.areaName));
 
   let liveEncounterHint: LiveEncounterHint | null = null;
   if (liveState?.battle && liveState.battle.outcome === "in_progress") {

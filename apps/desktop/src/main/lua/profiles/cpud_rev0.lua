@@ -3,8 +3,10 @@ return function(host)
   local bxor16 = host.bxor16
   local readBinU16 = host.readBinU16
   local readBinU32 = host.readBinU32
+  local readBinS32 = host.readBinS32
+  local isWallIntervalDue = host.isWallIntervalDue
+  local createCachedPartyBuffer = host.createCachedPartyBuffer
   local createPcDeltaTracker = host.createPcDeltaTracker
-  local jsonStrOrNull = host.jsonStrOrNull
   local sendJson = host.sendJson
   local flushPendingEdgePayloads = host.flushPendingEdgePayloads
   local enqueueEdgePayload = host.enqueueEdgePayload
@@ -79,10 +81,34 @@ return function(host)
 
   local domainReady = false
   local lastSnapshotFrame = -100
-  local lastSentinel = nil
+  local lastSnapshotClock = nil
   local lastInBattle = false
+  local lastBattleCaptured = false
   local latchedBattleDto = nil
   local latchedBattleLiveResult = nil
+
+  local cachedSaveAddr = nil
+  local cachedPageBin = nil
+  local cachedSaveLayout = nil
+  local lastLayoutVerifyFrame = -100
+  local lastSlowSavePollFrame = -100
+  local lastSlowSavePollClock = nil
+  local cachedVfBin = nil
+  local cachedBossMask = 0
+  local cachedSaveBagAddr = nil
+  local cachedSaveBagSlice = nil
+  local cachedSaveHasPokeballs = false
+  local cachedSaveE4Healing = nil
+  local cachedBattleBagAddr = nil
+  local cachedBattleBagSlice = nil
+  local cachedBattleConsumables = nil
+  local lastMapHeaderId = nil
+  local lastEdgeKey = nil
+
+  local savePartyCache = createCachedPartyBuffer()
+  local battlePlayerPartyCache = createCachedPartyBuffer()
+  local battleEnemyPartyCache = createCachedPartyBuffer()
+  local battleEnemy2PartyCache = createCachedPartyBuffer()
 
   local function ensureMainRam()
     if domainReady then
@@ -112,13 +138,6 @@ return function(host)
       return nil
     end
     return memory.read_u32_le(busAddr - RAM_START)
-  end
-
-  local function rs32(busAddr)
-    if not isRamPtr(busAddr, 4) then
-      return nil
-    end
-    return memory.read_s32_le(busAddr - RAM_START)
   end
 
   local function r16(busAddr)
@@ -168,42 +187,79 @@ return function(host)
     return ""
   end
 
-  local function validateSaveData(saveAddr)
+  local function invalidateSaveLayoutCache()
+    cachedSaveAddr = nil
+    cachedPageBin = nil
+    cachedSaveLayout = nil
+    lastLayoutVerifyFrame = -100
+  end
+
+  local function validateSaveData(saveAddr, useCache, frame, forceVerify)
     if not isRamPtr(saveAddr, 0x20300) then
+      if useCache then
+        invalidateSaveLayoutCache()
+      end
       return nil
+    end
+    if
+      useCache
+      and not forceVerify
+      and saveAddr == cachedSaveAddr
+      and cachedSaveLayout ~= nil
+      and frame ~= nil
+      and frame >= lastLayoutVerifyFrame
+      and (frame - lastLayoutVerifyFrame) < 60
+    then
+      return cachedSaveLayout
     end
     local pages = saveAddr + 0x20024
-    if r32(pages) ~= 0 or r32(pages + 4) ~= 0x64 or r32(pages + 16) ~= 1 or r32(pages + 32) ~= 2 then
+    local pageBin = readBytes(pages, 38 * 16)
+    if not pageBin then
+      if useCache then
+        invalidateSaveLayoutCache()
+      end
       return nil
     end
-    local p1Size = r32(pages + 1 * 16 + 4)
-    local p1Off = r32(pages + 1 * 16 + 8)
-    local p2Size = r32(pages + 2 * 16 + 4)
-    local p2Off = r32(pages + 2 * 16 + 8)
-    local p3Size = r32(pages + 3 * 16 + 4)
-    local p3Off = r32(pages + 3 * 16 + 8)
-    local p4Id = r32(pages + 4 * 16)
-    local p4Size = r32(pages + 4 * 16 + 4)
-    local p4Off = r32(pages + 4 * 16 + 8)
-    local p6Size = r32(pages + 6 * 16 + 4)
-    local p6Off = r32(pages + 6 * 16 + 8)
-    local p20Size = r32(pages + 20 * 16 + 4)
-    local p20Off = r32(pages + 20 * 16 + 8)
-    local p25Id = r32(pages + CPUD_ENCOUNTERS_PAGE_ID * 16)
-    local p25Size = r32(pages + CPUD_ENCOUNTERS_PAGE_ID * 16 + 4)
-    local p25Off = r32(pages + CPUD_ENCOUNTERS_PAGE_ID * 16 + 8)
-    local p37Size = r32(pages + 37 * 16 + 4)
-    local p37Off = r32(pages + 37 * 16 + 8)
-    local p37Block = r16(pages + 37 * 16 + 14)
+    if useCache and saveAddr == cachedSaveAddr and pageBin == cachedPageBin and cachedSaveLayout ~= nil then
+      lastLayoutVerifyFrame = frame or lastLayoutVerifyFrame
+      return cachedSaveLayout
+    end
+    if
+      readBinU32(pageBin, 0) ~= 0
+      or readBinU32(pageBin, 4) ~= 0x64
+      or readBinU32(pageBin, 16) ~= 1
+      or readBinU32(pageBin, 32) ~= 2
+    then
+      if useCache then
+        invalidateSaveLayoutCache()
+      end
+      return nil
+    end
+    local p1Size = readBinU32(pageBin, 1 * 16 + 4)
+    local p1Off = readBinU32(pageBin, 1 * 16 + 8)
+    local p2Size = readBinU32(pageBin, 2 * 16 + 4)
+    local p2Off = readBinU32(pageBin, 2 * 16 + 8)
+    local p3Size = readBinU32(pageBin, 3 * 16 + 4)
+    local p3Off = readBinU32(pageBin, 3 * 16 + 8)
+    local p4Id = readBinU32(pageBin, 4 * 16)
+    local p4Size = readBinU32(pageBin, 4 * 16 + 4)
+    local p4Off = readBinU32(pageBin, 4 * 16 + 8)
+    local p6Size = readBinU32(pageBin, 6 * 16 + 4)
+    local p6Off = readBinU32(pageBin, 6 * 16 + 8)
+    local p20Size = readBinU32(pageBin, 20 * 16 + 4)
+    local p20Off = readBinU32(pageBin, 20 * 16 + 8)
+    local p25Id = readBinU32(pageBin, CPUD_ENCOUNTERS_PAGE_ID * 16)
+    local p25Size = readBinU32(pageBin, CPUD_ENCOUNTERS_PAGE_ID * 16 + 4)
+    local p25Off = readBinU32(pageBin, CPUD_ENCOUNTERS_PAGE_ID * 16 + 8)
+    local p37Size = readBinU32(pageBin, 37 * 16 + 4)
+    local p37Off = readBinU32(pageBin, 37 * 16 + 8)
+    local p37Block = readBinU16(pageBin, 37 * 16 + 14)
 
     if
-      p1Size == nil
-      or p1Size < 0x2C
+      p1Size < 0x2C
       or p2Size ~= PARTY_PAGE_SIZE
-      or p3Size == nil
       or p3Size < CPUD_BAG_BYTE_SIZE
       or p4Id ~= 4
-      or p4Size == nil
       or p4Size < 0x3AC
       or p6Size ~= 0xA8
       or p20Size ~= 0x1C4
@@ -215,15 +271,7 @@ return function(host)
       return nil
     end
     if
-      p1Off == nil
-      or p2Off == nil
-      or p3Off == nil
-      or p4Off == nil
-      or p6Off == nil
-      or p20Off == nil
-      or p25Off == nil
-      or p37Off == nil
-      or (p1Off + p1Size) > SAVE_BODY_SIZE
+      (p1Off + p1Size) > SAVE_BODY_SIZE
       or (p2Off + p2Size) > SAVE_BODY_SIZE
       or (p3Off + p3Size) > SAVE_BODY_SIZE
       or (p4Off + p4Size) > SAVE_BODY_SIZE
@@ -256,7 +304,7 @@ return function(host)
       return nil
     end
 
-    return {
+    local layout = {
       save = saveAddr,
       options = optionsAddr,
       party = partyAddr,
@@ -268,16 +316,30 @@ return function(host)
       repel = encountersAddr + CPUD_REPEL_ENCOUNTERS_OFFSET,
       pc = pcAddr,
     }
+    if useCache then
+      cachedSaveAddr = saveAddr
+      cachedPageBin = pageBin
+      cachedSaveLayout = layout
+      lastLayoutVerifyFrame = frame or 0
+    end
+    return layout
   end
 
   -- Verified against pret/pokeplatinum generated/vars_flags.txt & CPUD rev 0:
   -- VarsFlags = u16 vars[0x120] (0x000..0x23F) + u8 flags[0x16C] (0x240..0x3AB), total 0x3AC bytes.
   local function readBossProgressMask(vf)
+    local vfBin = readBytes(vf, 0x3AC)
+    if not vfBin then
+      return 0
+    end
+    if vfBin == cachedVfBin and cachedBossMask ~= nil then
+      return cachedBossMask
+    end
     local function varGe(byteOff, minVal)
-      return (r16(vf + byteOff) or 0) >= minVal
+      return readBinU16(vfBin, byteOff) >= minVal
     end
     local function flagSet(byteOff, bit)
-      local b = r8(vf + byteOff) or 0
+      local b = string.byte(vfBin, byteOff + 1) or 0
       return (math.floor(b / (2 ^ bit)) % 2) == 1
     end
     -- FLAG_GAME_COMPLETED (0x964 -> 0x240 + 0x12C = 0x36C bit 4) persists after Hall of Fame;
@@ -303,27 +365,73 @@ return function(host)
     if gameClear or flagSet(0x256, 2) then mask = mask + 65536 end  -- bit 16: Flint (0x0B2)
     if gameClear or flagSet(0x256, 3) then mask = mask + 131072 end -- bit 17: Lucian (0x0B3)
     if gameClear or flagSet(0x256, 4) then mask = mask + 262144 end -- bit 18: Cynthia (0x0B4)
+    cachedVfBin = vfBin
+    cachedBossMask = mask
     return mask
   end
 
-  local function readHasPokeballs(bagAddr)
-    local pocket = bagAddr + BAG_POKEBALLS_OFFSET
+  local BAG_TAIL_SLICE_SIZE = CPUD_BAG_BYTE_SIZE - BAG_MEDICINE_OFFSET
+
+  local function readSaveBagMetrics(bagAddr)
+    local slice = readBytes(bagAddr + BAG_MEDICINE_OFFSET, BAG_TAIL_SLICE_SIZE)
+    if not slice then
+      return nil, nil
+    end
+    if bagAddr == cachedSaveBagAddr and slice == cachedSaveBagSlice then
+      return cachedSaveHasPokeballs, cachedSaveE4Healing
+    end
+
+    local hasBalls = false
+    local ballsBase = BAG_POKEBALLS_OFFSET - BAG_MEDICINE_OFFSET
     for i = 0, BAG_POKEBALLS_SLOTS - 1 do
-      local itemId = r16(pocket + i * 4) or 0
-      local qty = r16(pocket + i * 4 + 2) or 0
-      if itemId >= 1 and itemId <= 16 and qty >= 1 and qty <= 999 then
-        return true
+      local off = ballsBase + i * 4
+      local itemId = readBinU16(slice, off)
+      if itemId >= 1 and itemId <= 16 then
+        local qty = readBinU16(slice, off + 2)
+        if qty >= 1 and qty <= 999 then
+          hasBalls = true
+          break
+        end
       end
     end
-    return false
+
+    -- Out-of-battle healing/status/PP medicine (17..44, 54 Old Gateau) and healing berries (149..163).
+    local e4Total = 0
+    for i = 0, BAG_MEDICINE_SLOTS - 1 do
+      local off = i * 4
+      local itemId = readBinU16(slice, off)
+      if (itemId >= 17 and itemId <= 44) or itemId == 54 then
+        local qty = readBinU16(slice, off + 2)
+        if qty >= 1 and qty <= 999 then
+          e4Total = e4Total + qty
+        end
+      end
+    end
+    local berriesBase = BAG_BERRIES_OFFSET - BAG_MEDICINE_OFFSET
+    for i = 0, BAG_BERRIES_SLOTS - 1 do
+      local off = berriesBase + i * 4
+      local itemId = readBinU16(slice, off)
+      if itemId >= 149 and itemId <= 163 then
+        local qty = readBinU16(slice, off + 2)
+        if qty >= 1 and qty <= 999 then
+          e4Total = e4Total + qty
+        end
+      end
+    end
+
+    cachedSaveBagAddr = bagAddr
+    cachedSaveBagSlice = slice
+    cachedSaveHasPokeballs = hasBalls
+    cachedSaveE4Healing = e4Total
+    return hasBalls, e4Total
   end
 
-  local function readBagPocketTotal(bagAddr, offset, slots)
-    local pocket = bagAddr + offset
+  local function readBagPocketTotalFromSlice(slice, baseOff, slots)
     local total = 0
     for i = 0, slots - 1 do
-      local itemId = r16(pocket + i * 4) or 0
-      local qty = r16(pocket + i * 4 + 2) or 0
+      local off = baseOff + i * 4
+      local itemId = readBinU16(slice, off)
+      local qty = readBinU16(slice, off + 2)
       if itemId >= 1 and itemId <= 512 and qty >= 1 and qty <= 999 then
         total = total + qty
       end
@@ -335,44 +443,25 @@ return function(host)
     if not isRamPtr(bagAddr, CPUD_BAG_BYTE_SIZE) then
       return nil
     end
-    return readBagPocketTotal(bagAddr, BAG_MEDICINE_OFFSET, BAG_MEDICINE_SLOTS)
-      + readBagPocketTotal(bagAddr, BAG_BERRIES_OFFSET, BAG_BERRIES_SLOTS)
-      + readBagPocketTotal(bagAddr, BAG_BATTLE_ITEMS_OFFSET, BAG_BATTLE_ITEMS_SLOTS)
+    local slice = readBytes(bagAddr + BAG_MEDICINE_OFFSET, BAG_TAIL_SLICE_SIZE)
+    if not slice then
+      return nil
+    end
+    if bagAddr == cachedBattleBagAddr and slice == cachedBattleBagSlice then
+      return cachedBattleConsumables
+    end
+    local total = readBagPocketTotalFromSlice(slice, 0, BAG_MEDICINE_SLOTS)
+      + readBagPocketTotalFromSlice(slice, BAG_BERRIES_OFFSET - BAG_MEDICINE_OFFSET, BAG_BERRIES_SLOTS)
+      + readBagPocketTotalFromSlice(slice, BAG_BATTLE_ITEMS_OFFSET - BAG_MEDICINE_OFFSET, BAG_BATTLE_ITEMS_SLOTS)
+    cachedBattleBagAddr = bagAddr
+    cachedBattleBagSlice = slice
+    cachedBattleConsumables = total
+    return total
   end
 
   local function isE4GauntletActive(bossProgressMask)
     return math.floor(bossProgressMask / 16384) % 2 == 1
       and math.floor(bossProgressMask / 262144) % 2 == 0
-  end
-
-  -- Counts out-of-battle healing/status/PP medicine (17..44, 54 Old Gateau) and healing berries (149..163);
-  -- explicitly excludes Rare Candy (50), vitamins (45..49, 52), PP Up/Max (51, 53), TMs, and Poké Balls.
-  local function readE4HealingItemCount(bagAddr)
-    if not isRamPtr(bagAddr, CPUD_BAG_BYTE_SIZE) then
-      return nil
-    end
-    local total = 0
-    local medPocket = bagAddr + BAG_MEDICINE_OFFSET
-    for i = 0, BAG_MEDICINE_SLOTS - 1 do
-      local itemId = r16(medPocket + i * 4) or 0
-      if (itemId >= 17 and itemId <= 44) or itemId == 54 then
-        local qty = r16(medPocket + i * 4 + 2) or 0
-        if qty >= 1 and qty <= 999 then
-          total = total + qty
-        end
-      end
-    end
-    local berryPocket = bagAddr + BAG_BERRIES_OFFSET
-    for i = 0, BAG_BERRIES_SLOTS - 1 do
-      local itemId = r16(berryPocket + i * 4) or 0
-      if itemId >= 149 and itemId <= 163 then
-        local qty = r16(berryPocket + i * 4 + 2) or 0
-        if qty >= 1 and qty <= 999 then
-          total = total + qty
-        end
-      end
-    end
-    return total
   end
 
   local function inspectBattle(saveLayout, fieldAddr)
@@ -496,7 +585,6 @@ return function(host)
 
     local playerPartyPtr = inLiveLoop and r32(childData + 0x68) or r32(dto + 0x04)
     local enemyPartyPtr = inLiveLoop and r32(childData + 0x6C) or r32(dto + 0x08)
-    local partnerPartyPtr = inLiveLoop and r32(childData + 0x70) or r32(dto + 0x0C)
     local enemy2PartyPtr = inLiveLoop and r32(childData + 0x74) or r32(dto + 0x10)
 
     local activeSlots = nil
@@ -530,9 +618,10 @@ return function(host)
       end
     end
 
-    local battleBagPtr = inLiveLoop and r32(childData + 0x58) or nil
+    local isTrainerBattle = (battleType % 2) == 1
+    local battleBagPtr = (inLiveLoop and isTrainerBattle) and r32(childData + 0x58) or nil
     local activeBagPtr = isRamPtr(battleBagPtr, CPUD_BAG_BYTE_SIZE) and battleBagPtr or saveLayout.bag
-    local playerBagConsumableCount = readBagBattleConsumableCount(activeBagPtr)
+    local playerBagConsumableCount = isTrainerBattle and readBagBattleConsumableCount(activeBagPtr) or nil
     local rawTrainerId = r32(dto + 0x1C) or 0
     local trainerId = (rawTrainerId > 0 and rawTrainerId < 2000) and rawTrainerId or nil
     local rawTrainerId2 = r32(dto + 0x24) or 0
@@ -562,7 +651,6 @@ return function(host)
       playerBagConsumableCount = playerBagConsumableCount,
       playerPartyPtr = isRamPtr(playerPartyPtr, PARTY_STRUCT_SIZE) and playerPartyPtr or nil,
       enemyPartyPtr = isRamPtr(enemyPartyPtr, PARTY_STRUCT_SIZE) and enemyPartyPtr or nil,
-      partnerPartyPtr = isRamPtr(partnerPartyPtr, PARTY_STRUCT_SIZE) and partnerPartyPtr or nil,
       enemy2PartyPtr = isRamPtr(enemy2PartyPtr, PARTY_STRUCT_SIZE) and enemy2PartyPtr or nil,
     }
   end
@@ -580,7 +668,7 @@ return function(host)
   })
 
   local function sendPcBoxesIfNeeded(saveLayout, frame, forceCheck)
-    pcDelta.sendIfNeeded(saveLayout.pc, frame, forceCheck)
+    return pcDelta.sendIfNeeded(saveLayout.pc, frame, forceCheck)
   end
 
   local function pollFrame(frame, overrideReason)
@@ -591,7 +679,7 @@ return function(host)
     local saveAddr = r32(CPUD_SAVE_PTR)
     local fieldAddr = r32(CPUD_FIELD_PTR)
     local topApp = r32(CPUD_TOP_APP_PTR)
-    local saveLayout = validateSaveData(saveAddr)
+    local saveLayout = validateSaveData(saveAddr, true, frame, overrideReason ~= nil)
     local fieldActive = saveLayout ~= nil
       and isRamPtr(topApp, 0x24)
       and isRamPtr(fieldAddr, 0xC4)
@@ -605,23 +693,27 @@ return function(host)
     local e4HealingItemCount = nil
     local repelSteps = nil
     local mapHeaderId, warpId, posX, posZ, facing = 0, 0, 0, 0, 0
-    local partyHash = ""
+    local partyBin = nil
+    local partyVer = 0
     local battle = nil
+    local battlePBin, battleEBin, battleE2Bin = nil, nil, nil
     local battleKey = "none"
 
     if saveLayout then
-      tid = r16(saveLayout.save + 0x8C) or 0
-      sid = r16(saveLayout.save + 0x8E) or 0
-      badges = r8(saveLayout.save + 0x96) or 0
-      bossProgressMask = readBossProgressMask(saveLayout.varsFlags)
-      hasPokeballs = readHasPokeballs(saveLayout.bag)
-      repelSteps = r8(saveLayout.repel)
-      mapHeaderId = r32(saveLayout.loc) or 0
-      warpId = rs32(saveLayout.loc + 4) or 0
-      posX = rs32(saveLayout.loc + 8) or 0
-      posZ = rs32(saveLayout.loc + 12) or 0
-      facing = rs32(saveLayout.loc + 16) or 0
-      partyHash = hashRegion(saveLayout.party, PARTY_STRUCT_SIZE)
+      local trBin = readBytes(saveLayout.save + 0x8C, 12)
+      if trBin then
+        tid = readBinU16(trBin, 0)
+        sid = readBinU16(trBin, 2)
+        badges = string.byte(trBin, 11) or 0
+      end
+      local locBin = readBytes(saveLayout.loc, 20)
+      if locBin then
+        mapHeaderId = readBinU32(locBin, 0)
+        warpId = readBinS32(locBin, 4)
+        posX = readBinS32(locBin, 8)
+        posZ = readBinS32(locBin, 12)
+        facing = readBinS32(locBin, 16)
+      end
 
       if fieldActive then
         battle = inspectBattle(saveLayout, fieldAddr)
@@ -637,10 +729,12 @@ return function(host)
             battle.liveResult = latchedBattleLiveResult
           end
           local activeKey = battle.activeSlots and table.concat(battle.activeSlots, ",") or ""
-          local pHash = battle.playerPartyPtr and hashRegion(battle.playerPartyPtr, PARTY_STRUCT_SIZE) or ""
-          local eHash = battle.enemyPartyPtr and hashRegion(battle.enemyPartyPtr, PARTY_STRUCT_SIZE) or ""
-          local paHash = battle.partnerPartyPtr and hashRegion(battle.partnerPartyPtr, PARTY_STRUCT_SIZE) or ""
-          local e2Hash = battle.enemy2PartyPtr and hashRegion(battle.enemy2PartyPtr, PARTY_STRUCT_SIZE) or ""
+          battlePBin = battle.playerPartyPtr and readBytes(battle.playerPartyPtr, PARTY_STRUCT_SIZE) or nil
+          battleEBin = battle.enemyPartyPtr and readBytes(battle.enemyPartyPtr, PARTY_STRUCT_SIZE) or nil
+          battleE2Bin = battle.enemy2PartyPtr and readBytes(battle.enemy2PartyPtr, PARTY_STRUCT_SIZE) or nil
+          local pVer = battlePlayerPartyCache.observe(battlePBin)
+          local eVer = battleEnemyPartyCache.observe(battleEBin)
+          local e2Ver = battleEnemy2PartyCache.observe(battleE2Bin)
           battleKey = table.concat({
             tostring(battle.dtoAddr),
             tostring(battle.taskFunc),
@@ -648,6 +742,7 @@ return function(host)
             tostring(battle.procState),
             battle.inLiveLoop and "1" or "0",
             tostring(battle.battleType),
+            tostring(battle.battleStatusFlags),
             tostring(battle.liveResult),
             tostring(battle.dtoResult),
             tostring(battle.caughtBattlerIdx),
@@ -656,44 +751,80 @@ return function(host)
             tostring(battle.trainerItemsUsed),
             tostring(battle.playerBagConsumableCount),
             activeKey,
-            pHash,
-            eHash,
-            paHash,
-            e2Hash,
+            tostring(pVer),
+            tostring(eVer),
+            tostring(e2Ver),
           }, ":")
         else
           latchedBattleDto = nil
           latchedBattleLiveResult = nil
         end
       end
-      if battle == nil and isE4GauntletActive(bossProgressMask) then
-        e4HealingItemCount = readE4HealingItemCount(saveLayout.bag)
+
+      local mapChanged = mapHeaderId ~= lastMapHeaderId
+      local battleTransition = (battle ~= nil) ~= lastInBattle
+      local slowDue = overrideReason ~= nil
+        or lastEdgeKey == nil
+        or mapChanged
+        or battleTransition
+        or isWallIntervalDue(lastSlowSavePollClock, lastSlowSavePollFrame, frame, 0.25, 30)
+      if slowDue then
+        lastSlowSavePollFrame = frame
+        lastSlowSavePollClock = os.clock()
+        bossProgressMask = readBossProgressMask(saveLayout.varsFlags)
+      else
+        bossProgressMask = cachedBossMask
+      end
+      local e4Active = battle == nil and isE4GauntletActive(bossProgressMask)
+      -- During the E4 gauntlet, keep Bag reads in lockstep with per-frame party reads so equipping berries never skews counts.
+      if slowDue or e4Active then
+        local bagHasBalls, bagE4Healing = readSaveBagMetrics(saveLayout.bag)
+        if bagHasBalls ~= nil then
+          hasPokeballs = bagHasBalls
+        else
+          hasPokeballs = nil
+        end
+        if e4Active then
+          e4HealingItemCount = bagE4Healing
+        end
+      else
+        hasPokeballs = cachedSaveHasPokeballs
+      end
+      lastMapHeaderId = mapHeaderId
+
+      repelSteps = r8(saveLayout.repel)
+      if not (battle and battle.inLiveLoop and battlePBin ~= nil) then
+        partyBin = readBytes(saveLayout.party, PARTY_STRUCT_SIZE)
+        partyVer = savePartyCache.observe(partyBin)
+      else
+        partyVer = savePartyCache.observe(nil)
       end
     end
 
     flushPendingEdgePayloads()
 
-    local sentinel = table.concat({
-      saveLayout and "1" or "0",
-      fieldActive and "1" or "0",
-      tostring(runningFieldMap),
-      tostring(mapHeaderId),
-      tostring(tid),
-      tostring(sid),
-      tostring(badges),
-      tostring(bossProgressMask),
-      hasPokeballs and "1" or "0",
-      e4HealingItemCount == nil and "n" or tostring(e4HealingItemCount),
-      repelSteps == nil and "n" or (repelSteps > 0 and "1" or "0"),
-      partyHash,
-      battleKey,
-    }, "|")
+    local ballsFlag = hasPokeballs == nil and -1 or (hasPokeballs and 1 or 0)
+    local repelFlag = repelSteps == nil and -1 or (repelSteps > 0 and 1 or 0)
+    local e4Key = e4HealingItemCount == nil and -1 or e4HealingItemCount
+    local edgeChanged = lastEdgeKey == nil
+      or lastEdgeKey.hasSave ~= (saveLayout ~= nil)
+      or lastEdgeKey.fieldActive ~= fieldActive
+      or lastEdgeKey.runningFieldMap ~= runningFieldMap
+      or lastEdgeKey.mapHeaderId ~= mapHeaderId
+      or lastEdgeKey.tid ~= tid
+      or lastEdgeKey.sid ~= sid
+      or lastEdgeKey.badges ~= badges
+      or lastEdgeKey.bossProgressMask ~= bossProgressMask
+      or lastEdgeKey.ballsFlag ~= ballsFlag
+      or lastEdgeKey.e4Key ~= e4Key
+      or lastEdgeKey.repelFlag ~= repelFlag
+      or lastEdgeKey.partyVer ~= partyVer
+      or lastEdgeKey.battleKey ~= battleKey
 
-    local edgeChanged = sentinel ~= lastSentinel
-    local heartbeatDue = (frame - lastSnapshotFrame) >= 180 or frame < lastSnapshotFrame
+    local heartbeatDue = isWallIntervalDue(lastSnapshotClock, lastSnapshotFrame, frame, 3.0, 900)
     local reason = overrideReason
     if not reason then
-      if lastSentinel == nil then
+      if lastEdgeKey == nil then
         reason = "init"
       elseif edgeChanged then
         reason = "edge"
@@ -704,19 +835,26 @@ return function(host)
 
     local nowInBattle = battle ~= nil
     local battleJustEnded = lastInBattle and not nowInBattle
+    local battleCaptured = battle ~= nil
+      and (
+        (battle.liveResult ~= nil and (battle.liveResult % 64) == 4)
+        or (battle.dtoResult % 64) == 4
+      )
+    if (battleCaptured and not lastBattleCaptured) or (battleJustEnded and lastBattleCaptured) then
+      pcDelta.armCaptureFollowUp(frame)
+    end
+    lastBattleCaptured = battleCaptured
 
     if saveLayout and fieldActive and pcDelta.needsBaseline() then
       sendPcBoxesIfNeeded(saveLayout, frame, true)
     end
 
     if reason then
-      local partyBin = saveLayout and readBytes(saveLayout.party, PARTY_STRUCT_SIZE) or nil
+      if saveLayout and partyBin == nil then
+        partyBin = readBytes(saveLayout.party, PARTY_STRUCT_SIZE)
+      end
       local battleJson = "null"
       if battle then
-        local pBin = battle.playerPartyPtr and readBytes(battle.playerPartyPtr, PARTY_STRUCT_SIZE) or nil
-        local eBin = battle.enemyPartyPtr and readBytes(battle.enemyPartyPtr, PARTY_STRUCT_SIZE) or nil
-        local paBin = battle.partnerPartyPtr and readBytes(battle.partnerPartyPtr, PARTY_STRUCT_SIZE) or nil
-        local e2Bin = battle.enemy2PartyPtr and readBytes(battle.enemy2PartyPtr, PARTY_STRUCT_SIZE) or nil
         local activeJson = battle.activeSlots and ("[" .. table.concat(battle.activeSlots, ",") .. "]") or "null"
         battleJson = '{"dtoAddr":'
           .. tostring(battle.dtoAddr)
@@ -761,13 +899,11 @@ return function(host)
           .. ',"playerBagConsumableCount":'
           .. (battle.playerBagConsumableCount ~= nil and tostring(battle.playerBagConsumableCount) or "null")
           .. ',"playerPartyB64":'
-          .. jsonStrOrNull(pBin)
+          .. battlePlayerPartyCache.encodeJson(battlePBin)
           .. ',"enemyPartyB64":'
-          .. jsonStrOrNull(eBin)
-          .. ',"partnerPartyB64":'
-          .. jsonStrOrNull(paBin)
-          .. ',"enemy2PartyB64":'
-          .. jsonStrOrNull(e2Bin)
+          .. battleEnemyPartyCache.encodeJson(battleEBin)
+          .. ',"partnerPartyB64":null,"enemy2PartyB64":'
+          .. battleEnemy2PartyCache.encodeJson(battleE2Bin)
           .. "}"
       end
 
@@ -819,27 +955,43 @@ return function(host)
         .. ',"location":'
         .. locJson
         .. ',"hasPokeballs":'
-        .. (saveLayout and (hasPokeballs and "true" or "false") or "null")
+        .. (hasPokeballs == nil and "null" or (hasPokeballs and "true" or "false"))
         .. ',"e4HealingItemCount":'
         .. (e4HealingItemCount ~= nil and tostring(e4HealingItemCount) or "null")
         .. ',"repelSteps":'
         .. (repelSteps ~= nil and tostring(repelSteps) or "null")
         .. ',"partyB64":'
-        .. jsonStrOrNull(partyBin)
+        .. savePartyCache.encodeJson(partyBin)
         .. ',"battle":'
         .. battleJson
         .. "}"
 
       local delivered = reason == "heartbeat" and sendJson(payload) or enqueueEdgePayload(payload)
       if delivered or reason ~= "heartbeat" then
-        lastSentinel = sentinel
+        lastEdgeKey = {
+          hasSave = saveLayout ~= nil,
+          fieldActive = fieldActive,
+          runningFieldMap = runningFieldMap,
+          mapHeaderId = mapHeaderId,
+          tid = tid,
+          sid = sid,
+          badges = badges,
+          bossProgressMask = bossProgressMask,
+          ballsFlag = ballsFlag,
+          e4Key = e4Key,
+          repelFlag = repelFlag,
+          partyVer = partyVer,
+          battleKey = battleKey,
+        }
         lastSnapshotFrame = frame
+        lastSnapshotClock = os.clock()
         lastInBattle = nowInBattle
       end
     end
 
     if saveLayout and fieldActive then
-      sendPcBoxesIfNeeded(saveLayout, frame, edgeChanged or battleJustEnded or overrideReason ~= nil)
+      local forcePc = battleJustEnded or overrideReason ~= nil or (edgeChanged and battleCaptured)
+      sendPcBoxesIfNeeded(saveLayout, frame, forcePc)
     end
   end
 
@@ -1121,15 +1273,34 @@ return function(host)
     errorPrefix = "CPUD RAM probe error",
     pollFrame = pollFrame,
     resetState = function()
-      lastSentinel = nil
+      lastEdgeKey = nil
+      lastSnapshotClock = nil
       lastInBattle = false
+      lastBattleCaptured = false
       latchedBattleDto = nil
       latchedBattleLiveResult = nil
+      invalidateSaveLayoutCache()
+      lastSlowSavePollFrame = -100
+      lastSlowSavePollClock = nil
+      lastMapHeaderId = nil
+      cachedVfBin = nil
+      cachedBossMask = 0
+      cachedSaveBagAddr = nil
+      cachedSaveBagSlice = nil
+      cachedSaveE4Healing = nil
+      cachedBattleBagAddr = nil
+      cachedBattleBagSlice = nil
+      cachedBattleConsumables = nil
+      savePartyCache.reset()
+      battlePlayerPartyCache.reset()
+      battleEnemyPartyCache.reset()
+      battleEnemy2PartyCache.reset()
       pcDelta.reset()
     end,
     resyncState = function()
       -- Preserve active battle identity and outcome latches across PC/parser resyncs.
-      lastSentinel = nil
+      lastEdgeKey = nil
+      lastSnapshotClock = nil
       pcDelta.reset()
     end,
     resolveSafeWriteContext = resolveSafeWriteContext,

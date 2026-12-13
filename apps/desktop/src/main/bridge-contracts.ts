@@ -1,5 +1,5 @@
 import { MemoryProfileIdSchema, type MemoryProfileId } from "@lockin/domain";
-import { Schema } from "effect";
+import { Option, Schema } from "effect";
 import { SafeRamErrorCodeSchema, SafeRamRegionNameSchema } from "./safe-ram.ts";
 
 export type BizHawkMemoryProfile = MemoryProfileId;
@@ -242,3 +242,129 @@ export const BizHawkBridgeMessage = Schema.Union([
   BridgeSteadyRepelState,
 ]);
 export type BizHawkBridgeMessage = Schema.Schema.Type<typeof BizHawkBridgeMessage>;
+
+const MAX_MESSAGE_BYTES = 192 * 1024;
+const MAX_SOCKET_BUFFER_BYTES = 256 * 1024;
+const decodeBridgeMessage = Schema.decodeUnknownOption(Schema.fromJsonString(BizHawkBridgeMessage));
+
+export interface FrameParseResult {
+  readonly messages: readonly BizHawkBridgeMessage[];
+  readonly overflow: boolean;
+  readonly protocolError: string | null;
+  readonly droppedFrames: number;
+}
+
+/** Incremental binary framing parser for BizHawk SocketServer `<utf8ByteLen> <payload>` streams. */
+export class BizHawkFrameParser {
+  #buf: Buffer = Buffer.alloc(0);
+
+  reset(): void {
+    this.#buf = Buffer.alloc(0);
+  }
+
+  push(chunk: Buffer): FrameParseResult {
+    // Reject single hostile chunks far beyond any coalesced burst before concatenating.
+    if (chunk.length > MAX_SOCKET_BUFFER_BYTES * 8) {
+      this.reset();
+      return { messages: [], overflow: true, protocolError: null, droppedFrames: 1 };
+    }
+    this.#buf = this.#buf.length === 0 ? chunk : Buffer.concat([this.#buf, chunk]);
+
+    const messages: BizHawkBridgeMessage[] = [];
+    let droppedFrames = 0;
+    let offset = 0;
+
+    while (offset < this.#buf.length) {
+      while (
+        offset < this.#buf.length &&
+        (this.#buf[offset] === 0x0a || this.#buf[offset] === 0x0d)
+      ) {
+        offset++;
+      }
+      if (offset >= this.#buf.length) break;
+
+      const firstByte = this.#buf[offset] ?? 0;
+
+      // Length-prefixed BizHawk wire frame: `<decimalByteLen> <exact utf8 bytes>`
+      if (firstByte >= 0x30 && firstByte <= 0x39) {
+        const spaceIdx = this.#buf.indexOf(0x20, offset);
+        if (spaceIdx === -1) {
+          if (this.#buf.length - offset > 10) {
+            this.reset();
+            return {
+              messages,
+              overflow: false,
+              protocolError: "Malformed length prefix from BizHawk bridge.",
+              droppedFrames: droppedFrames + 1,
+            };
+          }
+          break;
+        }
+        const lenStr = this.#buf.subarray(offset, spaceIdx).toString("ascii");
+        if (!/^\d{1,7}$/.test(lenStr)) {
+          this.reset();
+          return {
+            messages,
+            overflow: false,
+            protocolError: "Non-numeric length prefix from BizHawk bridge.",
+            droppedFrames: droppedFrames + 1,
+          };
+        }
+        const declaredLen = Number(lenStr);
+        if (declaredLen <= 0 || declaredLen > MAX_MESSAGE_BYTES) {
+          this.reset();
+          return {
+            messages,
+            overflow: true,
+            protocolError: `BizHawk bridge frame size ${declaredLen} exceeds limit.`,
+            droppedFrames: droppedFrames + 1,
+          };
+        }
+        const payloadStart = spaceIdx + 1;
+        const payloadEnd = payloadStart + declaredLen;
+        if (payloadEnd > this.#buf.length) {
+          break;
+        }
+        const payload = this.#buf.subarray(payloadStart, payloadEnd).toString("utf8").trim();
+        const parsed = decodeBridgeMessage(payload);
+        if (Option.isNone(parsed)) {
+          this.reset();
+          return {
+            messages,
+            overflow: false,
+            protocolError: "Corrupted or invalid frame payload from BizHawk bridge.",
+            droppedFrames: droppedFrames + 1,
+          };
+        }
+        messages.push(parsed.value);
+        offset = payloadEnd;
+        continue;
+      }
+
+      // Unexpected byte; resync at next newline if present, otherwise discard.
+      const nextNl = this.#buf.indexOf(0x0a, offset);
+      if (nextNl === -1) {
+        this.reset();
+        return {
+          messages,
+          overflow: false,
+          protocolError: "Unexpected framing byte from BizHawk bridge.",
+          droppedFrames: droppedFrames + 1,
+        };
+      }
+      droppedFrames += 1;
+      offset = nextNl + 1;
+    }
+
+    if (offset > 0) {
+      this.#buf = offset >= this.#buf.length ? Buffer.alloc(0) : this.#buf.subarray(offset);
+    }
+
+    if (this.#buf.length > MAX_SOCKET_BUFFER_BYTES) {
+      this.reset();
+      return { messages, overflow: true, protocolError: null, droppedFrames: droppedFrames + 1 };
+    }
+
+    return { messages, overflow: false, protocolError: null, droppedFrames };
+  }
+}

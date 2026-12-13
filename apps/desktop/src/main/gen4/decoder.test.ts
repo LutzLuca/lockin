@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import type { BizHawkPcBoxesDelta, BizHawkRamSnapshot } from "../bizhawk.ts";
+import type {
+  BizHawkCpudRamSnapshot,
+  BizHawkPcBoxesDelta,
+  BizHawkRamSnapshot,
+} from "../bizhawk.ts";
+import { LiveObservationDetector } from "../tracker/detector.ts";
 import {
   GEN4_BLOCK_POSITIONS,
   GEN4_PARTY_MON_SIZE,
@@ -45,6 +50,10 @@ const LIVE_CPUD_EMPTY_PC_SLOT_HEX =
 // Real German "BOX 1" string bytes captured live from CPUD rev 0 PCStorage.
 const LIVE_CPUD_BOX0_NAME_HEX =
   "2c0139014201de012201ffff00000000000000000000000000000000000000000000000000000000";
+
+function buildGen4PartyB64(mons: readonly Uint8Array[]): string {
+  return Buffer.from(buildPartyBuffer(mons)).toString("base64");
+}
 
 function makeTestProfile(): PlatinumRomProfile {
   const speciesNames = Array.from({ length: 496 }, (_, i) => `Spec#${i}`);
@@ -718,5 +727,167 @@ describe("Gen IV PK4/EK4 decoder & Platinum live assembler", () => {
       "stale_epoch",
     ]);
     expect(pcOutcomes).toEqual(["accepted", "stale_seq", "accepted"]);
+  });
+
+  it("replays faint -> replacement -> victory and capture -> party addition through PlatinumLiveAssembler and detector", () => {
+    const assembler = new PlatinumLiveAssembler(profile);
+    const detector = new LiveObservationDetector([]);
+
+    const leadOpts = {
+      pid: 0x50505050,
+      otId: 0x11112222,
+      speciesId: 393,
+      dpMet: 1,
+      level: 8,
+      maxHp: 25,
+    };
+    const leadAlive = buildSyntheticGen4Mon({ ...leadOpts, hp: 25 });
+    const leadFainted = buildSyntheticGen4Mon({ ...leadOpts, hp: 0 });
+    const backup = buildSyntheticGen4Mon({
+      pid: 0x60606060,
+      otId: 0x11112222,
+      speciesId: 396,
+      dpMet: 16,
+      level: 7,
+      hp: 20,
+      maxHp: 20,
+    });
+    const enemyOpts = { pid: 0x70707070, otId: 0, speciesId: 166, level: 7, maxHp: 22 };
+    const enemyAlive = buildSyntheticGen4Mon({ ...enemyOpts, hp: 22 });
+    const enemyFainted = buildSyntheticGen4Mon({ ...enemyOpts, hp: 0 });
+    const wildOpts = { pid: 0x80808080, speciesId: 166, level: 4, hp: 14, maxHp: 14 };
+    const wildLedian = buildSyntheticGen4Mon({ ...wildOpts, otId: 0 });
+    const caughtLedian = buildSyntheticGen4Mon({ ...wildOpts, otId: 0x11112222, dpMet: 16 });
+
+    let seq = 0;
+    let frame = 80;
+    const step = (
+      party: readonly Uint8Array[],
+      battle: BizHawkCpudRamSnapshot["battle"] = null,
+      reason: BizHawkCpudRamSnapshot["reason"] = "edge",
+    ) => {
+      seq += 1;
+      frame += 20;
+      const state = assembler.applyRamSnapshot(
+        {
+          type: "ram_snapshot",
+          profile: "cpud_rev0",
+          epoch: 1,
+          seq,
+          frame,
+          reason,
+          saveValid: true,
+          fieldActive: true,
+          runningFieldMap: battle === null ? 1 : 0,
+          trainer: { tid: 0x2222, sid: 0x1111, badges: 0, bossProgressMask: 0 },
+          location: { mapHeaderId: 356, warpId: 0, x: 10, z: 20, facing: 0 },
+          hasPokeballs: true,
+          e4HealingItemCount: null,
+          repelSteps: 0,
+          partyB64: buildGen4PartyB64(party),
+          battle,
+        },
+        1000 + seq * 100,
+      );
+      expect(state).not.toBeNull();
+      return { state, events: state ? detector.observe(state) : [] };
+    };
+    const trainerBattle = (
+      overrides: Partial<NonNullable<BizHawkCpudRamSnapshot["battle"]>>,
+    ): NonNullable<BizHawkCpudRamSnapshot["battle"]> => ({
+      dtoAddr: 0x02200000,
+      taskFunc: 0,
+      isWildTask: false,
+      isSafariTask: false,
+      isScriptedTask: true,
+      execState: 2,
+      procState: 9,
+      inLiveLoop: true,
+      battleType: 0x01,
+      liveResult: 0,
+      dtoResult: 0,
+      terrain: 0,
+      mapLabel: 16,
+      mapHeaderId: 356,
+      caughtBattlerIdx: 0,
+      battleStatusFlags: 0,
+      activeSlots: [0, 0, 6, 6],
+      trainerId: 25,
+      trainerId2: null,
+      trainerItemsUsed: 0,
+      playerBagConsumableCount: 4,
+      playerPartyB64: buildGen4PartyB64([leadAlive, backup]),
+      enemyPartyB64: buildGen4PartyB64([enemyAlive]),
+      partnerPartyB64: null,
+      enemy2PartyB64: null,
+      ...overrides,
+    });
+
+    step([leadAlive, backup], null, "init");
+
+    // Trainer battle: lead faints -> replacement finishes -> victory without wipe.
+    const start = step([leadAlive, backup], trainerBattle({}));
+    expect(start.state?.battle?.enemies[0]?.speciesId).toBe(166);
+
+    const faint = step(
+      [leadAlive, backup],
+      trainerBattle({
+        activeSlots: [1, 0, 6, 6],
+        playerPartyB64: buildGen4PartyB64([leadFainted, backup]),
+      }),
+    );
+    expect(faint.state?.battle?.activeSlots?.[0]).toBe(1);
+    expect(faint.events.some((e) => e.payload.type === "pokemon_fainted")).toBe(true);
+    expect(faint.events.some((e) => e.payload.type === "party_wipe_detected")).toBe(false);
+
+    const win = step(
+      [leadFainted, backup],
+      trainerBattle({
+        activeSlots: [1, 0, 6, 6],
+        liveResult: 1,
+        dtoResult: 1,
+        playerPartyB64: buildGen4PartyB64([leadFainted, backup]),
+        enemyPartyB64: buildGen4PartyB64([enemyFainted]),
+      }),
+    );
+    expect(win.state?.battle?.outcome).toBe("win");
+    expect(
+      step([leadFainted, backup]).events.some((e) => e.payload.type === "party_wipe_detected"),
+    ).toBe(false);
+
+    // Wild capture -> party addition on Route 201 (wild battles omit playerBagConsumableCount).
+    const wildBattle = (result: number, caughtBattlerIdx: number) =>
+      trainerBattle({
+        dtoAddr: 0x02210000,
+        taskFunc: 0x02050f85,
+        isWildTask: true,
+        isScriptedTask: false,
+        battleType: 0,
+        liveResult: result,
+        dtoResult: result,
+        caughtBattlerIdx,
+        activeSlots: [1, 0, 6, 6],
+        trainerId: null,
+        trainerItemsUsed: null,
+        playerBagConsumableCount: null,
+        playerPartyB64: buildGen4PartyB64([leadFainted, backup]),
+        enemyPartyB64: buildGen4PartyB64([wildLedian]),
+      });
+    step([leadFainted, backup], wildBattle(0, 0));
+    step([leadFainted, backup], wildBattle(4, 1));
+    const cap = step([leadFainted, backup, caughtLedian]);
+    const resolved = cap.events.find((e) => e.payload.type === "encounter_resolved");
+    const obtained = cap.events.find((e) => e.payload.type === "pokemon_obtained");
+    expect(resolved?.payload.type).toBe("encounter_resolved");
+    expect(obtained?.payload.type).toBe("pokemon_obtained");
+    if (
+      resolved?.payload.type === "encounter_resolved" &&
+      obtained?.payload.type === "pokemon_obtained"
+    ) {
+      expect(resolved.payload.outcome).toBe("captured");
+      expect(obtained.payload.originKind).toBe("wild_capture");
+      expect(obtained.payload.speciesId).toBe(166);
+      expect(obtained.payload.linkedEncounterEventId).toBe(resolved.id);
+    }
   });
 });

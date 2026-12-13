@@ -1301,4 +1301,88 @@ describe("LiveObservationDetector", () => {
       expect(obtained.payload.areaKey).toBe("loc:16");
     }
   });
+
+  it("detects party faints under PC warnings and avoids fake backwards evolutions on PC recovery", () => {
+    const detector = new LiveObservationDetector([]);
+    const lead = makePartyMon({ slot: 0, pid: 0x33330001, speciesId: 393, hp: 20, maxHp: 20 });
+    const backup = makePartyMon({ slot: 1, pid: 0x33330002, speciesId: 396, hp: 18, maxHp: 18 });
+    const makeBoxed = (speciesId: number, speciesName: string) => {
+      const m = makePartyMon({ slot: 0, pid: 0x33330003, speciesId, speciesName });
+      return {
+        box: 0,
+        boxName: "Box 1",
+        slot: 0,
+        identityKey: m.identityKey,
+        instanceKey: m.instanceKey,
+        pid: m.pid,
+        otId: m.otId,
+        speciesId: m.speciesId,
+        speciesName: m.speciesName,
+        nickname: m.nickname,
+        displayName: m.displayName,
+        isNicknamed: false,
+        isEgg: false,
+        isShiny: false,
+        gender: "male" as const,
+        form: 0,
+        abilityId: 0,
+        abilityName: null,
+        heldItemId: 0,
+        heldItemName: null,
+        metLocationId: 16,
+        metLocationName: "Route 201",
+        eggLocationId: 0,
+        eggLocationName: null,
+        metLevel: 5,
+        originGameId: 12,
+      };
+    };
+
+    detector.observe(
+      makeState({
+        epoch: 1,
+        frame: 100,
+        party: [lead, backup],
+        boxedPokemon: [makeBoxed(25, "PIKACHU")],
+        partyUnsettled: false,
+        pcUnsettled: false,
+      }),
+    );
+
+    const faintEmitted = detector.observe(
+      makeState({
+        epoch: 1,
+        frame: 120,
+        scene: "battle",
+        party: [{ ...lead, hp: 0 }, backup],
+        warning: "A PC box was read mid-update; requesting fresh PC sync.",
+        partyUnsettled: false,
+        pcUnsettled: true,
+      }),
+    );
+    expect(faintEmitted.some((e) => e.payload.type === "pokemon_fainted")).toBe(true);
+
+    // Restoring to epoch 2 with settled party + unsettled PC must still baseline PC on recovery.
+    detector.observe(
+      makeState({
+        epoch: 2,
+        frame: 50,
+        party: [lead, backup],
+        boxedPokemon: [],
+        partyUnsettled: false,
+        pcUnsettled: true,
+      }),
+    );
+    const recoveredEmitted = detector.observe(
+      makeState({
+        epoch: 2,
+        frame: 60,
+        party: [lead, backup],
+        boxedPokemon: [makeBoxed(172, "PICHU")],
+        partyUnsettled: false,
+        pcUnsettled: false,
+      }),
+    );
+    expect(recoveredEmitted.some((e) => e.payload.type === "pokemon_updated")).toBe(false);
+  });
 });

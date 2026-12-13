@@ -277,6 +277,8 @@ describe("PcBoxCache", () => {
     const mergedTorn = mergePcBoxesIntoLiveState(merged, tornDelta, cache, tornRes, 3000);
     expect(mergedTorn.boxedCount).toBe(1);
     expect(mergedTorn.warning).toContain("PC box was read mid-update");
+    expect(mergedTorn.pcUnsettled).toBe(true);
+    expect(cache.hasUnsettledState).toBe(true);
 
     // Once the torn box recovers cleanly, the PC mid-update warning clears.
     const recoveredDelta = makeDelta({
@@ -284,6 +286,7 @@ describe("PcBoxCache", () => {
       frame: 270,
       full: false,
       currentBox: 1,
+      boxNamesB64: Buffer.from("BAD_NAMES").toString("base64"),
       boxes: [{ index: 0, dataB64: Buffer.from("ok").toString("base64") }],
     });
     const recoveredRes = cache.applyDelta(recoveredDelta);
@@ -295,5 +298,8 @@ describe("PcBoxCache", () => {
       4000,
     );
     expect(mergedRecovered.warning).toBeNull();
+    // Invalid box names do not mark PC unsettled unless resyncOnBadBoxNames is enabled.
+    expect(cache.hasUnsettledState).toBe(false);
+    expect(mergedRecovered.pcUnsettled).toBe(false);
   });
 });

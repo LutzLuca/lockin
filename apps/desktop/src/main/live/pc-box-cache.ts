@@ -46,6 +46,13 @@ export class PcBoxCache {
     return this.#currentBox;
   }
 
+  get hasUnsettledState(): boolean {
+    return (
+      this.#invalidBoxes.size > 0 ||
+      (Boolean(this.#config.resyncOnBadBoxNames) && this.#hasInvalidBoxNames)
+    );
+  }
+
   reset(): void {
     this.#boxNames = Array.from({ length: this.#config.boxCount }, (_, i) => `BOX ${i + 1}`);
     this.#boxes = Array.from({ length: this.#config.boxCount }, () => null);
@@ -165,5 +172,7 @@ export function mergePcBoxesIntoLiveState(
       : !result.needsResync && prevState.warning === PC_BOX_MID_UPDATE_WARNING
         ? null
         : prevState.warning,
+    partyUnsettled: prevState.partyUnsettled ?? false,
+    pcUnsettled: cache.hasUnsettledState,
   };
 }

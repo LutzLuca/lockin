@@ -992,6 +992,8 @@ export class FireRedLiveAssembler implements LiveStateAssembler {
       e4HealingItemCount: snap.e4HealingItemCount,
       repelSteps: snap.repelSteps,
       warning,
+      partyUnsettled: warning !== null,
+      pcUnsettled: this.#pcBoxes.hasUnsettledState,
     };
     this.#lastState = state;
     this.#traceObserver?.onRamDecision?.(
