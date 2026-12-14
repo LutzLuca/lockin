@@ -63,7 +63,6 @@ describe("AutoBattleStyleController", () => {
 
       await controller.prepareAttemptSession({
         attemptId,
-        isFreshAttempt: true,
         defaultEnabled: true,
       });
 
@@ -142,7 +141,6 @@ describe("AutoBattleStyleController", () => {
 
       await controller.prepareAttemptSession({
         attemptId,
-        isFreshAttempt: true,
         defaultEnabled: true,
       });
       await runFrame(makeLiveState(profile), true);
@@ -159,10 +157,8 @@ describe("AutoBattleStyleController", () => {
 
     await controller.prepareAttemptSession({
       attemptId,
-      isFreshAttempt: true,
       defaultEnabled: true,
     });
-
     const runFrame = () =>
       controller.maybeApply({
         attemptId,
@@ -211,15 +207,87 @@ describe("AutoBattleStyleController", () => {
 
     await controller.prepareAttemptSession({
       attemptId,
-      isFreshAttempt: true,
       defaultEnabled: true,
     });
     await runFrame();
     expect(writeCalls).toBe(3);
   });
 
-  it("never touches existing runs, disabled settings, or runs already in Set mode", async () => {
-    const { controller } = createHarness();
+  it("recovers after early checkpoints or restores before Set mode was persisted, without fighting persisted runs", async () => {
+    const { persisted, controller } = createHarness();
+    const attemptId = "att-recover";
+    let ramOptions = 0x0001;
+    let writeCalls = 0;
+
+    const runFrame = (canEdit = true) =>
+      controller.maybeApply({
+        attemptId,
+        state: makeLiveState("cpud_rev0"),
+        profileId: "cpud_rev0",
+        isSessionActive: () => true,
+        ramClient: {
+          readRegion: (region) =>
+            Promise.resolve({
+              region,
+              epoch: 1,
+              regionHash: `h_${ramOptions}`,
+              auxKey: null,
+              canEdit,
+              reason: canEdit ? null : "Close menus first.",
+              bytes: u16Buf(ramOptions),
+            }),
+          writeRegion: (params) => {
+            writeCalls += 1;
+            const patchBytes = params.patches[0]?.bytes;
+            if (patchBytes && patchBytes.length === 2) {
+              ramOptions = (patchBytes[0] ?? 0) | ((patchBytes[1] ?? 0) << 8);
+            }
+            return Promise.resolve({
+              region: params.region,
+              epoch: 1,
+              regionHash: `h_${ramOptions}`,
+              auxKey: null,
+              canEdit: true,
+              reason: null,
+              bytes: u16Buf(ramOptions),
+            });
+          },
+        },
+      });
+
+    // Launch 1: checkpoint saved while intro/menu blocked RAM writes -> marker stays unpersisted.
+    await controller.prepareAttemptSession({ attemptId, defaultEnabled: true });
+    await runFrame(false);
+    await controller.onCheckpointSaved(attemptId, 1_700_000_005_000);
+    expect(persisted.has(attemptId)).toBe(false);
+    expect(writeCalls).toBe(0);
+    controller.onSessionEnded();
+
+    // Launch 2 (even after an existing checkpoint): recovers and applies Set mode once.
+    await controller.prepareAttemptSession({ attemptId, defaultEnabled: true });
+    await runFrame(true);
+    expect(writeCalls).toBe(1);
+    expect(ramOptions).toBe(0x0041);
+
+    // Restoring an earlier savestate before checkpoint persistence clears in-session marker and re-applies.
+    ramOptions = 0x0001;
+    controller.onEpochRestored(attemptId);
+    await runFrame(true);
+    expect(writeCalls).toBe(2);
+    expect(ramOptions).toBe(0x0041);
+
+    // Once saved in a checkpoint, restoring does NOT overwrite a later manual switch back to Shift.
+    await controller.onCheckpointSaved(attemptId, 1_700_000_010_000);
+    expect(persisted.has(attemptId)).toBe(true);
+    ramOptions = 0x0001;
+    controller.onEpochRestored(attemptId);
+    await runFrame(true);
+    expect(writeCalls).toBe(2);
+    expect(ramOptions).toBe(0x0001);
+  });
+
+  it("never touches already-persisted runs, disabled settings, or runs already in Set mode", async () => {
+    const { persisted, controller } = createHarness();
     let reads = 0;
     let writes = 0;
 
@@ -257,20 +325,19 @@ describe("AutoBattleStyleController", () => {
         },
       });
 
-    // Existing run (already has checkpoint or recorded events) -> untouched.
+    // Already persisted attempt -> untouched.
+    persisted.add("att-persisted");
     await controller.prepareAttemptSession({
-      attemptId: "att-existing",
-      isFreshAttempt: false,
+      attemptId: "att-persisted",
       defaultEnabled: true,
     });
-    await invoke("att-existing", 0x0000);
+    await invoke("att-persisted", 0x0000);
     expect(reads).toBe(0);
     expect(writes).toBe(0);
 
     // Setting disabled -> untouched.
     await controller.prepareAttemptSession({
       attemptId: "att-disabled",
-      isFreshAttempt: true,
       defaultEnabled: false,
     });
     await invoke("att-disabled", 0x0000);
@@ -280,7 +347,6 @@ describe("AutoBattleStyleController", () => {
     // Fresh run already in Set mode -> reads once, performs zero writes, stops polling.
     await controller.prepareAttemptSession({
       attemptId: "att-already-set",
-      isFreshAttempt: true,
       defaultEnabled: true,
     });
     await invoke("att-already-set", 0x0200);

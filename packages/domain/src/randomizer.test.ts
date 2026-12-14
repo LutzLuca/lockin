@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  DEFAULT_NEW_RANDOMIZER_SETTINGS,
   DEFAULT_RANDOMIZER_SETTINGS,
   MISC_TWEAK_BITS,
   activeRandomizerCategories,
@@ -7,6 +8,7 @@ import {
   decodeRandomizerPostOptions,
   extractRandomizerPostOptions,
   getRomRandomizerCapabilities,
+  hasMiscTweak,
   isRandomizerSettingsModified,
   randomizerSettingsEqual,
   toggleMiscTweak,
@@ -573,5 +575,17 @@ describe("PokeRandoZX .rnqs codec", () => {
     expect(reconstructed.settings).toEqual(applyRandomizerPostOptions(equivalentZx, postOptions));
     expect(reconstructed.settings.tmsHmsCompatibilityMod).toBe("vanilla_by_move");
     expect(reconstructed.settings.tmsFollowEvolutions).toBe(false);
+  });
+
+  it("enables fastestText by default for new randomizer drafts while keeping vanilla defaults clean", () => {
+    expect(
+      hasMiscTweak(DEFAULT_RANDOMIZER_SETTINGS.miscTweaksMask, MISC_TWEAK_BITS.fastestText),
+    ).toBe(false);
+    expect(isRandomizerSettingsModified(DEFAULT_RANDOMIZER_SETTINGS)).toBe(false);
+    expect(
+      hasMiscTweak(DEFAULT_NEW_RANDOMIZER_SETTINGS.miscTweaksMask, MISC_TWEAK_BITS.fastestText),
+    ).toBe(true);
+    expect(isRandomizerSettingsModified(DEFAULT_NEW_RANDOMIZER_SETTINGS)).toBe(true);
+    expect(activeRandomizerCategories(DEFAULT_NEW_RANDOMIZER_SETTINGS).items_tweaks).toBe(true);
   });
 });

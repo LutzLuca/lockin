@@ -1,5 +1,5 @@
 import {
-  DEFAULT_RANDOMIZER_SETTINGS,
+  DEFAULT_NEW_RANDOMIZER_SETTINGS,
   DEFAULT_RUN_RULES,
   formatGameDisplayName,
   randomizerSettingsEqual,
@@ -424,7 +424,7 @@ export function NewSoloChallengeDialog({
           title="Randomizer"
           gameId={selectedRom?.gameId ?? null}
           supportsAttackBasedTmCompat={supportsAttackBasedTmCompat}
-          initialSettings={randomizerSettings ?? DEFAULT_RANDOMIZER_SETTINGS}
+          initialSettings={randomizerSettings ?? DEFAULT_NEW_RANDOMIZER_SETTINGS}
           initialProfileId={effectiveProfileId}
           initialProfileName={hasExternalPreset ? "" : (effectiveRandomizerLabel ?? "")}
           presets={randomizerPresets}

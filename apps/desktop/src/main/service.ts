@@ -2481,6 +2481,7 @@ export class LockinService {
         if (snapshot.reason === "restore") {
           this.#starterCandyGrantedInSession.delete(attemptId);
           this.#starterCandyFailedAttempts.delete(attemptId);
+          this.#autoBattleStyle.onEpochRestored(attemptId);
           this.#pokemonEditor.onEpochRestored(snapshot.epoch);
         }
         this.#autoCheckpointTracker.observeLiveState(decoded, snapshot.reason === "restore");
@@ -2728,8 +2729,6 @@ export class LockinService {
             this.#runDb((db) => db.getAttemptLevelCapOverride(attempt.id)),
             this.#autoBattleStyle.prepareAttemptSession({
               attemptId: attempt.id,
-              isFreshAttempt:
-                validCheckpoint.checkpointPath === null && effectiveEvents.length === 0,
               defaultEnabled: launchRules.battleStyleSet,
             }),
           ]);

@@ -556,6 +556,11 @@ export const DEFAULT_RANDOMIZER_SETTINGS: RandomizerSettings = {
   miscTweaksMask: 0,
 };
 
+export const DEFAULT_NEW_RANDOMIZER_SETTINGS: RandomizerSettings = {
+  ...DEFAULT_RANDOMIZER_SETTINGS,
+  miscTweaksMask: MISC_TWEAK_BITS.fastestText,
+};
+
 export const RandomizerPresetRecordSchema = Schema.Struct({
   id: NonEmptyStringSchema,
   name: NonEmptyStringSchema.check(Schema.isMaxLength(80)),

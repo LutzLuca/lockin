@@ -34,15 +34,11 @@ export class AutoBattleStyleController {
 
   async prepareAttemptSession(params: {
     readonly attemptId: string;
-    readonly isFreshAttempt: boolean;
     readonly defaultEnabled: boolean;
   }): Promise<void> {
     this.#defaultEnabled = params.defaultEnabled;
     this.#eligibleAttempts.clear();
     this.#appliedInSession.clear();
-    if (!params.isFreshAttempt) {
-      return;
-    }
     if (this.#persistedAttempts.has(params.attemptId)) {
       return;
     }
@@ -122,6 +118,10 @@ export class AutoBattleStyleController {
     await this.#deps.markPersisted(attemptId, atMs);
     this.#persistedAttempts.add(attemptId);
     this.#eligibleAttempts.delete(attemptId);
+  }
+
+  onEpochRestored(attemptId: string): void {
+    this.#appliedInSession.delete(attemptId);
   }
 
   onSessionEnded(): void {

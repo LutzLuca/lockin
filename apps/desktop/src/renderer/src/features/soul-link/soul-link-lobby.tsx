@@ -1,4 +1,5 @@
 import {
+  DEFAULT_NEW_RANDOMIZER_SETTINGS,
   DEFAULT_RANDOMIZER_SETTINGS,
   WireRandomizerPostOptionsSchema,
   decodeEffectivePresetSettings,
@@ -826,7 +827,10 @@ export function SoulLinkLobby({
           title={`Lobby Randomizer (${snapshot.roomName})`}
           gameId={snapshot.setup.gameId}
           supportsAttackBasedTmCompat={supportsAttackBasedTmCompat}
-          initialSettings={decodedSettings ?? DEFAULT_RANDOMIZER_SETTINGS}
+          initialSettings={
+            decodedSettings ??
+            (isHost ? DEFAULT_NEW_RANDOMIZER_SETTINGS : DEFAULT_RANDOMIZER_SETTINGS)
+          }
           initialProfileName={
             decodedSettings ? (snapshot.setup.preset?.fileName.replace(/\.rnqs$/i, "") ?? "") : ""
           }
