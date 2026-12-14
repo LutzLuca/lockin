@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { copyFile, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,7 +10,7 @@ import {
   encodeRnqsBytes,
   type RandomizerSettings,
 } from "@lockin/domain";
-import { Effect } from "effect";
+import { Effect, Exit } from "effect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type * as RandomizerModule from "./randomizer.ts";
 import { RandomizerError, type RandomizeSpec } from "./randomizer.ts";
@@ -58,6 +59,12 @@ function createPatchableFireRedRom(tm01MoveId = 144): Buffer {
   writePtr(BPRD_REV0_LAYOUT.pointerOffsets.tmHmMoves, tmHmMovesTable);
   for (let internal = 1; internal <= 251; internal++) {
     rom.writeUInt16LE(internal, nationalDexTable + (internal - 1) * 2);
+  }
+  for (let internal = 252; internal <= 276; internal++) {
+    rom.writeUInt16LE(387 + (internal - 252), nationalDexTable + (internal - 1) * 2);
+  }
+  for (let i = 0; i < 135; i++) {
+    rom.writeUInt16LE(252 + i, nationalDexTable + (277 + i - 1) * 2);
   }
   for (let i = 0; i < 50; i++) {
     rom.writeUInt16LE(i === 0 ? tm01MoveId : i + 1, tmHmMovesTable + i * 2);
@@ -448,7 +455,8 @@ describe("LockinService randomizer profile generation, reuse, and validation", (
       expect(mockRunRandomizer).toHaveBeenCalledTimes(1);
 
       const patchedBytes = await readFile(run2.romPath);
-      // Patched ROM SHA-256 differs from base/unpatched ROM and matches the written file.
+      const actualPatchedSha = createHash("sha256").update(patchedBytes).digest("hex");
+      expect(run2.romSha256).toBe(actualPatchedSha);
       expect(run2.romSha256).not.toBe(vanillaFirst.challenge.baseRomSha256);
       const charizardCompat = patchedBytes.subarray(
         BPRD_REV0_LAYOUT.tableOffsets.tmHmCompat + 6 * 8,
@@ -483,9 +491,63 @@ describe("LockinService randomizer profile generation, reuse, and validation", (
       });
       const raceFiles = await readdir(raceChallenge.attempt.attemptDir);
       expect(raceFiles.some((f) => f.endsWith(".log"))).toBe(false);
+
+      // Base ROM replaced mid-randomization is rejected by SHA-256 verification before patching.
+      mockRunRandomizer.mockImplementationOnce((spec) =>
+        Effect.promise(async () => {
+          const stagedRomPath = `${spec.outputRomPath}.staged`;
+          await writeFile(stagedRomPath, unpatchedRom);
+          // Mutate base ROM bytes while "Java" runs.
+          const tamperedBase = createPatchableFireRedRom(99);
+          await writeFile(romPath, tamperedBase);
+          if (spec.postProcessRom) {
+            await spec.postProcessRom({ stagedRomPath, stagedLogPath: null });
+          }
+          await copyFile(stagedRomPath, spec.outputRomPath);
+          return { outputRomPath: spec.outputRomPath, logPath: null, seed: "TAMPER" };
+        }),
+      );
+      await expect(
+        svc.createChallenge({
+          name: "Tampered Base",
+          mode: "solo",
+          romPath,
+          presetPath: null,
+          randomizerSettings: tmSettings,
+          randomizeFirstAttempt: true,
+          rules: DEFAULT_RUN_RULES,
+        }),
+      ).rejects.toThrow(/changed during randomization/i);
     } finally {
       await svc.dispose();
       await rm(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it("cleans up .staging directory in production runRandomizer when execution fails", async () => {
+    const actualRandomizer = await vi.importActual<typeof RandomizerModule>("./randomizer.ts");
+    const workDir = await mkdtemp(join(tmpdir(), "lockin-rando-staging-"));
+    try {
+      const inputRom = join(workDir, "base.gba");
+      const outputRom = join(workDir, "out", "game.gba");
+      await writeFile(inputRom, "FAKE-ROM-BYTES");
+
+      const exit = await Effect.runPromiseExit(
+        actualRandomizer.runRandomizer({
+          javaPath: process.execPath,
+          randomizerJarPath: join(workDir, "missing.jar"),
+          inputRomPath: inputRom,
+          outputRomPath: outputRom,
+          presetPath: join(workDir, "preset.rnqs"),
+          saveLog: false,
+        }),
+      );
+      expect(Exit.isFailure(exit)).toBe(true);
+      const outEntries = await readdir(join(workDir, "out")).catch(() => []);
+      expect(outEntries).not.toContain(".staging");
+      expect(outEntries).not.toContain("game.gba");
+    } finally {
+      await rm(workDir, { recursive: true, force: true });
     }
   });
 });

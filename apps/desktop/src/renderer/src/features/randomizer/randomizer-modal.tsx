@@ -61,11 +61,9 @@ export function RandomizerModal({
   const active = activeRandomizerCategories(settings);
   const hasChanges = Object.values(active).some(Boolean);
 
-  const validationError =
-    validateRandomizerSettings(settings, gameId)[0] ??
-    (settings.tmsHmsCompatibilityMod === "vanilla_by_move" && !supportsAttackBasedTmCompat
-      ? "Attack-based TM compatibility is not supported for this ROM build."
-      : undefined);
+  const validationError = validateRandomizerSettings(settings, gameId, {
+    supportsAttackBasedTmCompat,
+  })[0];
 
   return (
     <SettingsDialog

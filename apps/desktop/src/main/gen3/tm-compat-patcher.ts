@@ -3,7 +3,6 @@ import type {
   TmCompatPatchOptions,
   TmCompatPatchResult,
 } from "../game-contracts.ts";
-import { parseGbaHeader } from "../rom.ts";
 import { computeTmHmBitmaskBytes, decodeVanillaLearnsetSets } from "../tm-compat-core.ts";
 import {
   BPRD_REV0_LAYOUT,
@@ -13,53 +12,59 @@ import {
   FIRERED_MAX_NATIONAL_SPECIES,
   FIRERED_TM_COUNT,
   FireRedProfileError,
+  assertFireRedBprdRev0Rom,
+  readFireRedRomPointer,
 } from "./firered-profile.ts";
 import { GEN3_VANILLA_LEARNSETS } from "./vanilla-learnsets.ts";
 
-const ROM_BASE_ADDRESS = 0x08000000;
 const TM_HM_ENTRY_BYTES = 8;
 const MAX_LEARNSET_ENTRIES = 256;
 const UNIVERSAL_TM_SPECIES = new Set<number>(GEN3_VANILLA_LEARNSETS.universalTmSpecies);
 
-function assertBprdRev0Rom(rom: Buffer, label: string): void {
-  const layout = BPRD_REV0_LAYOUT;
-  const header = parseGbaHeader(rom);
-  if (header?.gameCode !== layout.gameCode || header.revision !== layout.revision) {
-    throw new FireRedProfileError({
-      message: `Expected German FireRed (BPRD rev 0) GBA header for ${label}.`,
-    });
-  }
-  if (
-    rom.length < 0x108 ||
-    rom.readUInt32LE(0x100) !== layout.gameFreakVersion ||
-    rom.readUInt32LE(0x104) !== layout.gameFreakLanguage
-  ) {
-    throw new FireRedProfileError({
-      message: `Invalid German FireRed Game Freak header for ${label}.`,
-    });
-  }
+interface FireRedSpeciesSlot {
+  readonly internalSpecies: number;
+  readonly nationalSpecies: number;
 }
 
-function readGbaPointer(
-  rom: Buffer,
-  pointerOffset: number,
-  minSize: number,
-  label: string,
-): number {
-  if (pointerOffset + 4 > rom.length) {
-    throw new FireRedProfileError({ message: `Missing FireRed ${label} pointer.` });
+function readPlayableSpeciesSlots(baseRom: Buffer): readonly FireRedSpeciesSlot[] {
+  const natDexOffset = readFireRedRomPointer(
+    baseRom,
+    BPRD_REV0_LAYOUT.pointerOffsets.nationalDex,
+    FIRERED_MAX_INTERNAL_SPECIES * 2,
+    "National Pokédex",
+  );
+
+  const slots: FireRedSpeciesSlot[] = [];
+  const seenNational = new Set<number>();
+
+  for (let internal = 1; internal <= FIRERED_MAX_INTERNAL_SPECIES; internal++) {
+    // Legitimate unused internal slots (252..276) map to 0 or >386 (unused Unown forms).
+    const national = baseRom.readUInt16LE(natDexOffset + (internal - 1) * 2);
+    if (national < 1 || national > FIRERED_MAX_NATIONAL_SPECIES) {
+      continue;
+    }
+    if (seenNational.has(national)) {
+      throw new FireRedProfileError({
+        message: `Duplicate FireRed National Pokédex mapping for species #${national}.`,
+      });
+    }
+    seenNational.add(national);
+    slots.push({ internalSpecies: internal, nationalSpecies: national });
   }
-  const offset = rom.readUInt32LE(pointerOffset) - ROM_BASE_ADDRESS;
-  if (offset < 0 || offset + minSize > rom.length) {
-    throw new FireRedProfileError({ message: `Invalid FireRed ${label} pointer or bounds.` });
+
+  if (seenNational.size !== FIRERED_MAX_NATIONAL_SPECIES) {
+    throw new FireRedProfileError({
+      message: `Incomplete FireRed National Pokédex table (expected ${FIRERED_MAX_NATIONAL_SPECIES} unique species, found ${seenNational.size}).`,
+    });
   }
-  return offset;
+
+  return slots;
 }
 
 function readRandomizedLevelUpMoves(rom: Buffer, internalSpecies: number): ReadonlySet<number> {
   const tableOffset = BPRD_REV0_LAYOUT.tableOffsets.levelUpLearnsets;
   const pointerOffset = tableOffset + internalSpecies * 4;
-  const dataOffset = readGbaPointer(rom, pointerOffset, 2, "level-up learnset");
+  const dataOffset = readFireRedRomPointer(rom, pointerOffset, 2, "level-up learnset");
 
   const moves = new Set<number>();
   let pos = dataOffset;
@@ -87,12 +92,12 @@ export function patchFireRedAttackBasedTmCompat(params: {
   readonly options: TmCompatPatchOptions;
 }): TmCompatPatchResult {
   const { baseRom, randomizedRom, options } = params;
-  assertBprdRev0Rom(baseRom, "base ROM");
-  assertBprdRev0Rom(randomizedRom, "randomized ROM");
+  assertFireRedBprdRev0Rom(baseRom, "base ROM");
+  assertFireRedBprdRev0Rom(randomizedRom, "randomized ROM");
 
   const { pointerOffsets, tableOffsets } = BPRD_REV0_LAYOUT;
   const tmHmCount = FIRERED_TM_COUNT + FIRERED_HM_COUNT;
-  const tmHmOffset = readGbaPointer(
+  const tmHmOffset = readFireRedRomPointer(
     randomizedRom,
     pointerOffsets.tmHmMoves,
     tmHmCount * 2,
@@ -109,12 +114,7 @@ export function patchFireRedAttackBasedTmCompat(params: {
     randomizedTmMoves.push(moveId);
   }
 
-  const natDexOffset = readGbaPointer(
-    baseRom,
-    pointerOffsets.nationalDex,
-    FIRERED_MAX_INTERNAL_SPECIES * 2,
-    "National Pokédex",
-  );
+  const playableSlots = readPlayableSpeciesSlots(baseRom);
 
   const compatTableSize = (FIRERED_MAX_INTERNAL_SPECIES + 1) * TM_HM_ENTRY_BYTES;
   if (
@@ -138,18 +138,12 @@ export function patchFireRedAttackBasedTmCompat(params: {
   const vanillaSets = decodeVanillaLearnsetSets(GEN3_VANILLA_LEARNSETS);
   const patchedRom = Buffer.from(randomizedRom);
 
-  let speciesPatched = 0;
   let tmBitsSet = 0;
 
-  for (let internal = 1; internal <= FIRERED_MAX_INTERNAL_SPECIES; internal++) {
-    const national = baseRom.readUInt16LE(natDexOffset + (internal - 1) * 2);
-    if (national < 1 || national > FIRERED_MAX_NATIONAL_SPECIES) {
-      continue;
-    }
-
-    const compatOffset = tableOffsets.tmHmCompat + internal * TM_HM_ENTRY_BYTES;
+  for (const { internalSpecies, nationalSpecies } of playableSlots) {
+    const compatOffset = tableOffsets.tmHmCompat + internalSpecies * TM_HM_ENTRY_BYTES;
     const randomizedLevelUpMoves = options.includeRandomizedLevelUpSanity
-      ? readRandomizedLevelUpMoves(randomizedRom, internal)
+      ? readRandomizedLevelUpMoves(randomizedRom, internalSpecies)
       : undefined;
 
     const result = computeTmHmBitmaskBytes({
@@ -158,21 +152,20 @@ export function patchFireRedAttackBasedTmCompat(params: {
       tmCount: FIRERED_TM_COUNT,
       hmCount: FIRERED_HM_COUNT,
       randomizedTmMoves,
-      vanillaMoves: vanillaSets.get(national),
+      vanillaMoves: vanillaSets.get(nationalSpecies),
       randomizedLevelUpMoves,
-      isUniversalTmLearner: UNIVERSAL_TM_SPECIES.has(national),
+      isUniversalTmLearner: UNIVERSAL_TM_SPECIES.has(nationalSpecies),
       fullHMCompat: options.fullHMCompat,
     });
 
     patchedRom.set(result.bytes, compatOffset);
-    speciesPatched++;
     tmBitsSet += result.tmBitsSet;
   }
 
   return {
     patchedRom,
     stats: {
-      speciesPatched,
+      speciesPatched: playableSlots.length,
       tmCount: FIRERED_TM_COUNT,
       hmCount: FIRERED_HM_COUNT,
       tmBitsSet,

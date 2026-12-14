@@ -1,7 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { readdir, stat } from "node:fs/promises";
 import { extname, join, resolve } from "node:path";
-import type { RomIdentity, RomLibraryEntry, ScanRomFolderResult } from "@lockin/domain";
+import {
+  matchRomLibraryEntry,
+  type RomIdentity,
+  type RomLibraryEntry,
+  type ScanRomFolderResult,
+} from "@lockin/domain";
 import { Effect } from "effect";
 import type { StoredRomLibraryRow } from "./db.ts";
 import { RomLibraryError, formatUnknownError } from "./errors.ts";
@@ -366,23 +371,5 @@ export function matchRomInLibrary(
     readonly preferredRevision?: number | null;
   },
 ): RomLibraryEntry | null {
-  const eligible = entries.filter(
-    (entry) => entry.available && entry.memoryProfile !== null && entry.gameId === target.gameId,
-  );
-  if (eligible.length === 0) return null;
-  if (target.preferredSha256) {
-    const exactHash = eligible.find((e) => e.sha256 === target.preferredSha256);
-    if (exactHash) return exactHash;
-  }
-  if (target.preferredGameCode) {
-    const exactBuild = eligible.find(
-      (e) =>
-        e.gameCode === target.preferredGameCode &&
-        (target.preferredRevision === null ||
-          target.preferredRevision === undefined ||
-          e.revision === target.preferredRevision),
-    );
-    if (exactBuild) return exactBuild;
-  }
-  return eligible[0] ?? null;
+  return matchRomLibraryEntry(entries, target);
 }

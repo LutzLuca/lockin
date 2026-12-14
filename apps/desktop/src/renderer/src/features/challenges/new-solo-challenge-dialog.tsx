@@ -138,11 +138,9 @@ export function NewSoloChallengeDialog({
     : true;
 
   const randomizerValidationError = activeBuiltInSettings
-    ? (validateRandomizerSettings(activeBuiltInSettings, selectedGameId)[0] ??
-      (activeBuiltInSettings.tmsHmsCompatibilityMod === "vanilla_by_move" &&
-      !supportsAttackBasedTmCompat
-        ? "Attack-based TM compatibility is not supported for the selected ROM build."
-        : null))
+    ? (validateRandomizerSettings(activeBuiltInSettings, selectedGameId, {
+        supportsAttackBasedTmCompat,
+      })[0] ?? null)
     : null;
   const selectedRules = rulePresets.find(
     (p) => p.id === rulePresetId && rulesEqual(p.rules, rules),

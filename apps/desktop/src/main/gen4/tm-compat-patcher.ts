@@ -6,57 +6,45 @@ import type {
 import { computeTmHmBitmaskBytes, decodeVanillaLearnsetSets } from "../tm-compat-core.ts";
 import { PLATINUM_MAX_MOVE, PLATINUM_MAX_SPECIES } from "./decoder.ts";
 import {
+  PLATINUM_ALT_FORM_PERSONAL_INDICES,
+  PLATINUM_HM_COUNT,
+  PLATINUM_TM_COUNT,
   PlatinumProfileError,
+  assertPlatinumCpudRev0Rom,
   extractPlatinumTmHmMoves,
   parseNarcMembers,
   parseNitroFiles,
+  readPlatinumArm9Binary,
 } from "./platinum-profile.ts";
 import { GEN4_VANILLA_LEARNSETS } from "./vanilla-learnsets.ts";
 
-export const PLATINUM_TM_COUNT = 92;
-export const PLATINUM_HM_COUNT = 8;
 const PERSONAL_RECORD_BYTES = 44;
 const PERSONAL_TM_HM_OFFSET = 0x1c;
 const PERSONAL_TM_HM_BYTES = 16;
-const ALT_FORM_START_INDEX = 496;
-const ALT_FORM_END_INDEX = 507;
 const MAX_LEARNSET_ENTRIES = 256;
 const UNIVERSAL_TM_SPECIES = new Set<number>(GEN4_VANILLA_LEARNSETS.universalTmSpecies);
 
-function assertCpudRev0Rom(rom: Buffer, label: string): void {
-  if (rom.length < 0x200 || rom.toString("ascii", 12, 16) !== "CPUD" || rom[0x1e] !== 0) {
+const PLAYABLE_PERSONAL_INDICES: readonly number[] = [
+  ...Array.from({ length: PLATINUM_MAX_SPECIES }, (_, i) => i + 1),
+  ...PLATINUM_ALT_FORM_PERSONAL_INDICES,
+];
+const PLAYABLE_PERSONAL_INDEX_SET = new Set<number>(PLAYABLE_PERSONAL_INDICES);
+const REQUIRED_PERSONAL_COUNT =
+  (PLAYABLE_PERSONAL_INDICES[PLAYABLE_PERSONAL_INDICES.length - 1] ?? PLATINUM_MAX_SPECIES) + 1;
+
+function assertValidPersonalArchive(members: readonly Buffer[], label: string): void {
+  if (members.length < REQUIRED_PERSONAL_COUNT) {
     throw new PlatinumProfileError({
-      message: `Expected German Pokemon Platinum (CPUD rev 0) NDS header for ${label}.`,
+      message: `Incomplete poketool/personal/pl_personal.narc in ${label} (expected at least ${REQUIRED_PERSONAL_COUNT} entries, got ${members.length}).`,
     });
   }
-}
-
-function readArm9Binary(rom: Buffer): Buffer {
-  const armOffset = rom.readUInt32LE(0x20);
-  const armSize = rom.readUInt32LE(0x2c);
-  if (armOffset + armSize > rom.length) {
-    throw new PlatinumProfileError({
-      message: "Invalid ARM9 binary extent in Platinum ROM.",
-    });
-  }
-  return rom.subarray(armOffset, armOffset + armSize);
-}
-
-function isPlayablePersonalIndex(index: number): boolean {
-  return (
-    (index >= 1 && index <= PLATINUM_MAX_SPECIES) ||
-    (index >= ALT_FORM_START_INDEX && index <= ALT_FORM_END_INDEX)
-  );
-}
-
-function assertNonOverlappingPersonalMembers(members: readonly Buffer[]): void {
   const ranges: { readonly start: number; readonly end: number; readonly index: number }[] = [];
   for (let i = 0; i < members.length; i++) {
     const member = members[i];
     if (!member) continue;
-    if (isPlayablePersonalIndex(i) && member.length !== PERSONAL_RECORD_BYTES) {
+    if (PLAYABLE_PERSONAL_INDEX_SET.has(i) && member.length !== PERSONAL_RECORD_BYTES) {
       throw new PlatinumProfileError({
-        message: `Unexpected pl_personal.narc record size at index ${i} (expected ${PERSONAL_RECORD_BYTES}, got ${member.length}).`,
+        message: `Unexpected pl_personal.narc record size in ${label} at index ${i} (expected ${PERSONAL_RECORD_BYTES}, got ${member.length}).`,
       });
     }
     if (member.length > 0) {
@@ -67,19 +55,24 @@ function assertNonOverlappingPersonalMembers(members: readonly Buffer[]): void {
       });
     }
   }
-  ranges.sort((a, b) => a.start - b.start);
-  for (let i = 1; i < ranges.length; i++) {
-    const prev = ranges[i - 1];
-    const curr = ranges[i];
+  const sorted = ranges.toSorted((a, b) => a.start - b.start);
+  for (let i = 1; i < sorted.length; i++) {
+    const prev = sorted[i - 1];
+    const curr = sorted[i];
     if (prev && curr && curr.start < prev.end) {
       throw new PlatinumProfileError({
-        message: `Overlapping pl_personal.narc member extents between indices ${prev.index} and ${curr.index}.`,
+        message: `Overlapping pl_personal.narc member extents in ${label} between indices ${prev.index} and ${curr.index}.`,
       });
     }
   }
 }
 
 function parseGen4LevelUpMember(data: Buffer, index: number): ReadonlySet<number> {
+  if (data.length < 2) {
+    throw new PlatinumProfileError({
+      message: `Empty or truncated Platinum level-up learnset in wotbl.narc at index ${index}.`,
+    });
+  }
   const moves = new Set<number>();
   let count = 0;
   for (let pos = 0; pos + 2 <= data.length && count < MAX_LEARNSET_ENTRIES; pos += 2) {
@@ -104,10 +97,10 @@ export function patchPlatinumAttackBasedTmCompat(params: {
   readonly options: TmCompatPatchOptions;
 }): TmCompatPatchResult {
   const { baseRom, randomizedRom, options } = params;
-  assertCpudRev0Rom(baseRom, "base ROM");
-  assertCpudRev0Rom(randomizedRom, "randomized ROM");
+  assertPlatinumCpudRev0Rom(baseRom, "base ROM");
+  assertPlatinumCpudRev0Rom(randomizedRom, "randomized ROM");
 
-  const randomizedTmHmMoves = extractPlatinumTmHmMoves(readArm9Binary(randomizedRom));
+  const randomizedTmHmMoves = extractPlatinumTmHmMoves(readPlatinumArm9Binary(randomizedRom).arm);
   if (randomizedTmHmMoves.length < PLATINUM_TM_COUNT) {
     throw new PlatinumProfileError({
       message: "Could not extract randomized TM/HM move table from Platinum ARM9 binary.",
@@ -122,6 +115,7 @@ export function patchPlatinumAttackBasedTmCompat(params: {
     });
   }
   const basePersonalMembers = parseNarcMembers(basePersonalNarc);
+  assertValidPersonalArchive(basePersonalMembers, "base Platinum ROM");
 
   const patchedRom = Buffer.from(randomizedRom);
   const patchedFiles = parseNitroFiles(patchedRom);
@@ -132,16 +126,7 @@ export function patchPlatinumAttackBasedTmCompat(params: {
     });
   }
   const patchedPersonalMembers = parseNarcMembers(patchedPersonalNarc);
-
-  if (
-    basePersonalMembers.length <= PLATINUM_MAX_SPECIES ||
-    patchedPersonalMembers.length <= PLATINUM_MAX_SPECIES
-  ) {
-    throw new PlatinumProfileError({
-      message: "Incomplete poketool/personal/pl_personal.narc member count.",
-    });
-  }
-  assertNonOverlappingPersonalMembers(patchedPersonalMembers);
+  assertValidPersonalArchive(patchedPersonalMembers, "randomized Platinum ROM");
 
   let randomizedWotblMembers: readonly Buffer[] | null = null;
   if (options.includeRandomizedLevelUpSanity) {
@@ -152,17 +137,17 @@ export function patchPlatinumAttackBasedTmCompat(params: {
       });
     }
     randomizedWotblMembers = parseNarcMembers(wotblNarc);
+    if (randomizedWotblMembers.length < REQUIRED_PERSONAL_COUNT) {
+      throw new PlatinumProfileError({
+        message: `Incomplete poketool/personal/wotbl.narc in randomized Platinum ROM (expected at least ${REQUIRED_PERSONAL_COUNT} entries, got ${randomizedWotblMembers.length}).`,
+      });
+    }
   }
 
   const vanillaSets = decodeVanillaLearnsetSets(GEN4_VANILLA_LEARNSETS);
-  const maxIndex = Math.min(basePersonalMembers.length, patchedPersonalMembers.length);
-
-  let speciesPatched = 0;
   let tmBitsSet = 0;
 
-  for (let index = 1; index < maxIndex; index++) {
-    if (!isPlayablePersonalIndex(index)) continue;
-
+  for (const index of PLAYABLE_PERSONAL_INDICES) {
     const baseMember = basePersonalMembers[index];
     const patchedMember = patchedPersonalMembers[index];
     if (
@@ -179,9 +164,12 @@ export function patchPlatinumAttackBasedTmCompat(params: {
     let randomizedLevelUpMoves: ReadonlySet<number> | undefined;
     if (randomizedWotblMembers) {
       const wotblMember = randomizedWotblMembers[index];
-      if (wotblMember && wotblMember.length >= 2) {
-        randomizedLevelUpMoves = parseGen4LevelUpMember(wotblMember, index);
+      if (!wotblMember) {
+        throw new PlatinumProfileError({
+          message: `Missing poketool/personal/wotbl.narc entry at index ${index}.`,
+        });
       }
+      randomizedLevelUpMoves = parseGen4LevelUpMember(wotblMember, index);
     }
 
     const result = computeTmHmBitmaskBytes({
@@ -203,14 +191,13 @@ export function patchPlatinumAttackBasedTmCompat(params: {
     });
 
     patchedMember.set(result.bytes, PERSONAL_TM_HM_OFFSET);
-    speciesPatched++;
     tmBitsSet += result.tmBitsSet;
   }
 
   return {
     patchedRom,
     stats: {
-      speciesPatched,
+      speciesPatched: PLAYABLE_PERSONAL_INDICES.length,
       tmCount: PLATINUM_TM_COUNT,
       hmCount: PLATINUM_HM_COUNT,
       tmBitsSet,

@@ -54,8 +54,11 @@ function buildNarc(members: readonly Buffer[]): Buffer {
 function makeSyntheticPlatinumRom(options?: {
   readonly tmMoves?: readonly number[];
   readonly omitTmPrefix?: boolean;
+  readonly personalCount?: number;
+  readonly wotblCount?: number;
   readonly personalMutator?: (members: Buffer[]) => void;
   readonly wotblMovesByIndex?: Readonly<Record<number, readonly number[]>>;
+  readonly emptyWotblIndex?: number;
 }): Buffer {
   // Build ARM9 with DPP_TM_DATA_PREFIX + 92 TMs + 8 HMs.
   const arm9 = Buffer.alloc(512);
@@ -71,11 +74,16 @@ function makeSyntheticPlatinumRom(options?: {
     }
   }
 
-  const personalMembers = Array.from({ length: PERSONAL_COUNT }, () => Buffer.alloc(PERSONAL_SIZE));
+  const personalMembers = Array.from({ length: options?.personalCount ?? PERSONAL_COUNT }, () =>
+    Buffer.alloc(PERSONAL_SIZE),
+  );
   options?.personalMutator?.(personalMembers);
   const personalNarc = buildNarc(personalMembers);
 
-  const wotblMembers = Array.from({ length: PERSONAL_COUNT }, (_, idx) => {
+  const wotblMembers = Array.from({ length: options?.wotblCount ?? PERSONAL_COUNT }, (_, idx) => {
+    if (idx === options?.emptyWotblIndex) {
+      return Buffer.alloc(0);
+    }
     const moves = options?.wotblMovesByIndex?.[idx] ?? [33];
     const buf = Buffer.alloc((moves.length + 1) * 2);
     for (let i = 0; i < moves.length; i++) {
@@ -330,5 +338,56 @@ describe("Platinum (CPUD rev 0) attack-based TM compatibility patcher", () => {
         options: { fullHMCompat: false, includeRandomizedLevelUpSanity: false },
       }),
     ).toThrow(PlatinumProfileError);
+  });
+
+  it("rejects truncated personal/wotbl archives, empty wotbl entries, and overlapping NARC members", () => {
+    const baseRom = makeSyntheticPlatinumRom();
+
+    // Missing alternate forms (only 496 members instead of 508).
+    const truncatedPersonal = makeSyntheticPlatinumRom({ personalCount: 496 });
+    expect(() =>
+      patchPlatinumAttackBasedTmCompat({
+        baseRom,
+        randomizedRom: truncatedPersonal,
+        options: { fullHMCompat: true, includeRandomizedLevelUpSanity: false },
+      }),
+    ).toThrow(/Incomplete poketool\/personal\/pl_personal\.narc/);
+
+    // Truncated wotbl.narc when level-up sanity is enabled.
+    const truncatedWotbl = makeSyntheticPlatinumRom({ wotblCount: 494 });
+    expect(() =>
+      patchPlatinumAttackBasedTmCompat({
+        baseRom,
+        randomizedRom: truncatedWotbl,
+        options: { fullHMCompat: false, includeRandomizedLevelUpSanity: true },
+      }),
+    ).toThrow(/Incomplete poketool\/personal\/wotbl\.narc/);
+
+    // Empty wotbl member for a playable species when level-up sanity is enabled.
+    const emptyWotblEntry = makeSyntheticPlatinumRom({ emptyWotblIndex: 504 });
+    expect(() =>
+      patchPlatinumAttackBasedTmCompat({
+        baseRom,
+        randomizedRom: emptyWotblEntry,
+        options: { fullHMCompat: false, includeRandomizedLevelUpSanity: true },
+      }),
+    ).toThrow(/Empty or truncated Platinum level-up learnset/);
+
+    // Overlapping BTAF offsets in pl_personal.narc (point index 2 at index 1's extent).
+    const overlapping = Buffer.from(baseRom);
+    const fatOffset = overlapping.readUInt32LE(0x48);
+    const personalStart = overlapping.readUInt32LE(fatOffset);
+    const btafPos = personalStart + 16;
+    const entry1Start = overlapping.readUInt32LE(btafPos + 12 + 1 * 8);
+    const entry1End = overlapping.readUInt32LE(btafPos + 16 + 1 * 8);
+    overlapping.writeUInt32LE(entry1Start, btafPos + 12 + 2 * 8);
+    overlapping.writeUInt32LE(entry1End, btafPos + 16 + 2 * 8);
+    expect(() =>
+      patchPlatinumAttackBasedTmCompat({
+        baseRom,
+        randomizedRom: overlapping,
+        options: { fullHMCompat: true, includeRandomizedLevelUpSanity: false },
+      }),
+    ).toThrow(/Overlapping pl_personal\.narc/);
   });
 });

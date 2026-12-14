@@ -9,6 +9,11 @@ export class RandomizerError extends Data.TaggedError("RandomizerError")<{
   readonly cause?: unknown;
 }> {}
 
+export type RandomizerPostProcessHook = (context: {
+  readonly stagedRomPath: string;
+  readonly stagedLogPath: string | null;
+}) => Promise<void>;
+
 export interface RandomizeSpec {
   readonly javaPath: string;
   readonly randomizerJarPath: string;
@@ -17,10 +22,7 @@ export interface RandomizeSpec {
   readonly presetPath: string;
   readonly saveLog?: boolean;
   readonly timeoutMs?: number;
-  readonly postProcessRom?: (context: {
-    readonly stagedRomPath: string;
-    readonly stagedLogPath: string | null;
-  }) => Promise<void>;
+  readonly postProcessRom?: RandomizerPostProcessHook;
 }
 
 export interface RandomizeResult {
@@ -89,74 +91,69 @@ export function runRandomizer(
       await rm(stagingDir, { recursive: true, force: true });
       await mkdir(stagingDir, { recursive: true });
 
-      const stagingRomPath = join(stagingDir, basename(spec.outputRomPath));
-      const stagingLogPath = `${stagingRomPath}.log`;
-      const finalLogPath = `${spec.outputRomPath}.log`;
+      try {
+        const stagingRomPath = join(stagingDir, basename(spec.outputRomPath));
+        const stagingLogPath = `${stagingRomPath}.log`;
+        const finalLogPath = `${spec.outputRomPath}.log`;
 
-      const args = [
-        "-jar",
-        spec.randomizerJarPath,
-        "cli",
-        "-s",
-        spec.presetPath,
-        "-i",
-        spec.inputRomPath,
-        "-o",
-        stagingRomPath,
-        ...(spec.saveLog !== false ? ["-l"] : []),
-      ];
+        const args = [
+          "-jar",
+          spec.randomizerJarPath,
+          "cli",
+          "-s",
+          spec.presetPath,
+          "-i",
+          spec.inputRomPath,
+          "-o",
+          stagingRomPath,
+          ...(spec.saveLog !== false ? ["-l"] : []),
+        ];
 
-      const { code, output } = await runCommand(spec.javaPath, args, spec.timeoutMs ?? 90_000);
+        const { code, output } = await runCommand(spec.javaPath, args, spec.timeoutMs ?? 90_000);
 
-      if (code !== 0) {
-        await rm(stagingDir, { recursive: true, force: true });
-        throw Object.assign(new Error(`Randomizer exited with code ${code}: ${output.trim()}`), {
-          output,
-        });
-      }
+        if (code !== 0) {
+          throw Object.assign(new Error(`Randomizer exited with code ${code}: ${output.trim()}`), {
+            output,
+          });
+        }
 
-      const romInfo = await stat(stagingRomPath).catch(() => null);
-      if (!romInfo?.isFile() || romInfo.size === 0) {
-        await rm(stagingDir, { recursive: true, force: true });
-        throw Object.assign(
-          new Error(`Randomizer did not produce expected output ROM. Output: ${output.trim()}`),
-          { output },
-        );
-      }
+        const romInfo = await stat(stagingRomPath).catch(() => null);
+        if (!romInfo?.isFile() || romInfo.size === 0) {
+          throw Object.assign(
+            new Error(`Randomizer did not produce expected output ROM. Output: ${output.trim()}`),
+            { output },
+          );
+        }
 
-      const logStat = await stat(stagingLogPath).catch(() => null);
-      const hasStagedLog = Boolean(logStat?.isFile());
+        const logStat = await stat(stagingLogPath).catch(() => null);
+        const hasStagedLog = Boolean(logStat?.isFile());
 
-      if (spec.postProcessRom) {
-        try {
+        if (spec.postProcessRom) {
           await spec.postProcessRom({
             stagedRomPath: stagingRomPath,
             stagedLogPath: hasStagedLog ? stagingLogPath : null,
           });
-        } catch (err) {
-          await rm(stagingDir, { recursive: true, force: true });
-          throw err;
         }
+
+        await rename(stagingRomPath, spec.outputRomPath);
+
+        let seed: string | null = null;
+        let logPath: string | null = null;
+        if (hasStagedLog) {
+          await rename(stagingLogPath, finalLogPath);
+          logPath = finalLogPath;
+          const logHead = (await readFile(finalLogPath, "utf8")).slice(0, 4096);
+          seed = parseSeedFromLog(logHead);
+        }
+
+        return {
+          outputRomPath: spec.outputRomPath,
+          logPath,
+          seed,
+        };
+      } finally {
+        await rm(stagingDir, { recursive: true, force: true }).catch(() => undefined);
       }
-
-      await rename(stagingRomPath, spec.outputRomPath);
-
-      let seed: string | null = null;
-      let logPath: string | null = null;
-      if (hasStagedLog) {
-        await rename(stagingLogPath, finalLogPath);
-        logPath = finalLogPath;
-        const logHead = (await readFile(finalLogPath, "utf8")).slice(0, 4096);
-        seed = parseSeedFromLog(logHead);
-      }
-
-      await rm(stagingDir, { recursive: true, force: true });
-
-      return {
-        outputRomPath: spec.outputRomPath,
-        logPath,
-        seed,
-      };
     },
     catch: (cause) => {
       const output =

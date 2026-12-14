@@ -616,6 +616,37 @@ export const RomLibraryEntrySchema = Schema.Struct({
 });
 export type RomLibraryEntry = Schema.Schema.Type<typeof RomLibraryEntrySchema>;
 
+export function matchRomLibraryEntry(
+  entries: readonly RomLibraryEntry[],
+  target: {
+    readonly gameId: string;
+    readonly preferredSha256?: string | null;
+    readonly preferredGameCode?: string | null;
+    readonly preferredRevision?: number | null;
+  },
+): RomLibraryEntry | null {
+  const eligible = entries.filter(
+    (entry) => entry.available && entry.memoryProfile !== null && entry.gameId === target.gameId,
+  );
+  if (eligible.length === 0) return null;
+  if (target.preferredSha256) {
+    const targetSha = target.preferredSha256.toLowerCase();
+    const exactHash = eligible.find((entry) => entry.sha256.toLowerCase() === targetSha);
+    if (exactHash) return exactHash;
+  }
+  if (target.preferredGameCode) {
+    const exactBuild = eligible.find(
+      (entry) =>
+        entry.gameCode === target.preferredGameCode &&
+        (target.preferredRevision === null ||
+          target.preferredRevision === undefined ||
+          entry.revision === target.preferredRevision),
+    );
+    if (exactBuild) return exactBuild;
+  }
+  return eligible[0] ?? null;
+}
+
 export const ScanRomFolderResultSchema = Schema.Struct({
   added: Schema.Int,
   updated: Schema.Int,

@@ -137,10 +137,6 @@ export const RandomizerPostOptionsSchema = Schema.Struct({
 });
 export type RandomizerPostOptions = Schema.Schema.Type<typeof RandomizerPostOptionsSchema>;
 
-export const DEFAULT_RANDOMIZER_POST_OPTIONS: RandomizerPostOptions = {
-  tmCompatByVanillaLearnset: false,
-};
-
 export const InGameTradesModSchema = Schema.Literals([
   "unchanged",
   "randomize_given",
@@ -696,9 +692,14 @@ export function getRomRandomizerCapabilities(
   };
 }
 
+export interface ValidateRandomizerOptions {
+  readonly supportsAttackBasedTmCompat?: boolean;
+}
+
 export function validateRandomizerSettings(
   settings: RandomizerSettings,
   gameId?: string | null,
+  options?: ValidateRandomizerOptions,
 ): readonly string[] {
   const errors: string[] = [];
   const caps = getRomRandomizerCapabilities(gameId);
@@ -753,6 +754,8 @@ export function validateRandomizerSettings(
       errors.push("Attack-based TM compatibility cannot be used with Metronome only.");
     } else if (settings.tmsMod !== "random") {
       errors.push("Attack-based TM compatibility requires TM moves to be set to Random.");
+    } else if (options?.supportsAttackBasedTmCompat === false) {
+      errors.push("Attack-based TM compatibility is not supported for this ROM build.");
     }
   }
 
@@ -760,7 +763,7 @@ export function validateRandomizerSettings(
 }
 
 const decodeRandomizerPostOptionsSync = Schema.decodeUnknownSync(RandomizerPostOptionsSchema);
-const KNOWN_POST_OPTION_KEYS = new Set<string>(["tmCompatByVanillaLearnset"]);
+const KNOWN_POST_OPTION_KEYS = new Set<string>(Object.keys(RandomizerPostOptionsSchema.fields));
 
 export function extractRandomizerPostOptions(
   settings: RandomizerSettings,
