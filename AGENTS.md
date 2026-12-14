@@ -69,6 +69,14 @@ For fast iteration during development, run targeted Vitest files directly (e.g. 
 - Use concise conventional commits in plain language describing what changed (e.g. `feat(bag): ...`, `fix(soul-link): ...`, `refactor(ui): ...`).
 - Never commit research or scratch notes (such as `tmp/` or `TODOS.md`).
 
+## Pull requests
+
+- Use a Conventional Commit title describing the player-facing or technical outcome.
+- Keep descriptions proportional to the change; skip dev history, abandoned ideas, file-by-file inventories, boilerplate footers, and local harness/tool details.
+- **Features & bug fixes:** use `## Problem`, `## Change`, and `## Verification` (with `### Checks` for commands actually run and a brief `Not checked:` note only when a meaningful gap remains). Call out changed defaults, DB migrations, or `SYNC_PROTOCOL_VERSION` / worker redeploy requirements under `## Change`.
+- **Small refactors, cleanup, or docs** (no behavior/schema/protocol change): use `## Change` and `## Checks` only.
+- **Evidence:** describe what you actually exercised and observed (e.g., game profile, BizHawk/in-game behavior, or live sync), not just "tests passed." For UI changes, attach screenshots or short recordings as native GitHub attachments.
+
 ## Taste
 
 - Complexity belongs at the adapter boundary; projectors, codecs, and UI stay straightforward.
