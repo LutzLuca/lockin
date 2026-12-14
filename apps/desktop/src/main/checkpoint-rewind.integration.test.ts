@@ -147,6 +147,7 @@ class FakeBizHawkSession implements BizHawkSessionLike {
   postRestoreSnapshotOnNextLoad: BizHawkBprdRamSnapshot | null = null;
   postSaveSnapshotDuringStat: BizHawkBprdRamSnapshot | null = null;
   saveFinalizationGate: Promise<void> | null = null;
+  onSaveFinalizationQueued: (() => void) | null = null;
   failNextLoadWithTimeout = false;
   loadedCheckpointPaths: string[] = [];
 
@@ -240,6 +241,9 @@ class FakeBizHawkSession implements BizHawkSessionLike {
       this.options.onStatusChange(this.status);
     })();
     this.options.onCheckpointSaveQueued?.(finalize);
+    const onQueued = this.onSaveFinalizationQueued;
+    this.onSaveFinalizationQueued = null;
+    onQueued?.();
     await finalize;
     return targetPath;
   }
@@ -796,12 +800,14 @@ describe("LockinService checkpoint ↔ attempt_events rewind synchronization", (
         }),
       );
       const saveGate = Promise.withResolvers<void>();
+      const saveQueued = Promise.withResolvers<void>();
       s2.saveFinalizationGate = saveGate.promise;
+      s2.onSaveFinalizationQueued = () => saveQueued.resolve();
       const saveC2Promise = svc.saveCheckpoint();
-      // Let saveCheckpoint reach checkpoint_saved + queue finalizePromise, then Alt+F4 BEFORE DB commits C2!
-      await new Promise((r) => setTimeout(r, 20));
+      // Wait deterministically until checkpoint_saved + onCheckpointSaveQueued have run, then Alt+F4 BEFORE DB commits C2.
+      await saveQueued.promise;
       s2.simulateAltF4();
-      await new Promise((r) => setTimeout(r, 20));
+      await Promise.resolve();
       saveGate.resolve();
       await saveC2Promise;
 
