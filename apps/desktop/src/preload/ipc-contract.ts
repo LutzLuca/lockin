@@ -1,4 +1,5 @@
 import type {
+  AppInfo,
   ApplyBagEditsInput,
   ApplyPlayerCorrectionInput,
   ApplySoulLinkOverrideInput,
@@ -46,12 +47,19 @@ import type {
   ToolStatus,
   UndoPokemonEditResult,
   UpdateChallengeRulesInput,
+  UpdateCheckResult,
   UpdateRoomSetupInput,
   UpdateSyncRulesInput,
   VoteNextRunInput,
 } from "@lockin/domain";
 
 export interface IpcInvokeContract {
+  readonly "lockin:getAppInfo": { readonly input: undefined; readonly output: AppInfo };
+  readonly "lockin:checkForUpdates": {
+    readonly input: undefined;
+    readonly output: UpdateCheckResult;
+  };
+  readonly "lockin:openReleaseUrl": { readonly input: string; readonly output: void };
   readonly "lockin:pickFile": { readonly input: FilePickerKind; readonly output: string | null };
   readonly "lockin:getSettings": { readonly input: undefined; readonly output: ToolSettings };
   readonly "lockin:saveSettings": { readonly input: ToolSettings; readonly output: ToolSettings };

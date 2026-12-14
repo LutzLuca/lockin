@@ -17,6 +17,7 @@ import {
   RunRulesSchema,
   SpriteStyleSchema,
   isValidRewindTargetSeq,
+  normalizeRoomCode,
   resolveAttemptTimeline,
   resolveAttemptTimelineAtSeq,
   type AttemptCheckpointRecord,
@@ -47,7 +48,9 @@ import {
 import { Context, Effect, Layer, Option, Schema } from "effect";
 import { SqlClient, SqlSchema } from "effect/sql";
 import { DEFAULT_AUTO_CHECKPOINT_POLICY } from "./checkpoints.ts";
-import { EntityNotFoundError } from "./errors.ts";
+import { EntityNotFoundError, InvalidOperationError } from "./errors.ts";
+
+const DB_SCHEMA_VERSION = 1;
 
 const SettingRowSchema = Schema.Struct({
   key: Schema.String,
@@ -200,7 +203,6 @@ const SyncRoomRowSchema = Schema.Struct({
   localMemberId: Schema.String,
   localMemberToken: Schema.String,
   localDisplayName: Schema.String,
-  createRequestId: Schema.NullOr(Schema.String),
   appliedServerSeq: Schema.Number,
   createdAtMs: Schema.Number,
   updatedAtMs: Schema.Number,
@@ -218,7 +220,6 @@ const SyncBindingRowSchema = Schema.Struct({
   runNumber: Schema.Number,
   memberId: Schema.String,
   attemptId: Schema.String,
-  ackedClientSeq: Schema.Number,
   updatedAtMs: Schema.Number,
 });
 export type SyncRoomBindingRecord = Schema.Schema.Type<typeof SyncBindingRowSchema>;
@@ -760,7 +761,6 @@ const makeLockinDb = Effect.gen(function* () {
         local_member_id AS localMemberId,
         local_member_token AS localMemberToken,
         local_display_name AS localDisplayName,
-        create_request_id AS createRequestId,
         applied_server_seq AS appliedServerSeq,
         created_at_ms AS createdAtMs,
         updated_at_ms AS updatedAtMs
@@ -788,7 +788,6 @@ const makeLockinDb = Effect.gen(function* () {
         local_member_id AS localMemberId,
         local_member_token AS localMemberToken,
         local_display_name AS localDisplayName,
-        create_request_id AS createRequestId,
         applied_server_seq AS appliedServerSeq,
         created_at_ms AS createdAtMs,
         updated_at_ms AS updatedAtMs
@@ -816,7 +815,6 @@ const makeLockinDb = Effect.gen(function* () {
         local_member_id AS localMemberId,
         local_member_token AS localMemberToken,
         local_display_name AS localDisplayName,
-        create_request_id AS createRequestId,
         applied_server_seq AS appliedServerSeq,
         created_at_ms AS createdAtMs,
         updated_at_ms AS updatedAtMs
@@ -848,7 +846,6 @@ const makeLockinDb = Effect.gen(function* () {
         run_number AS runNumber,
         member_id AS memberId,
         attempt_id AS attemptId,
-        acked_client_seq AS ackedClientSeq,
         updated_at_ms AS updatedAtMs
       FROM sync_room_bindings
       WHERE room_id = ${roomId}
@@ -876,20 +873,28 @@ const makeLockinDb = Effect.gen(function* () {
     `,
   });
 
-  const PragmaColumnRowSchema = Schema.Struct({
-    name: Schema.String,
+  const UserVersionRowSchema = Schema.Struct({
+    user_version: Schema.Number,
   });
 
-  const selectAttemptsTableColumns = SqlSchema.findAll({
-    Request: Schema.Void,
-    Result: PragmaColumnRowSchema,
-    execute: () => sql`PRAGMA table_info(attempts)`,
+  const TableCountRowSchema = Schema.Struct({
+    count: Schema.Number,
   });
 
-  const selectAttemptCheckpointsTableColumns = SqlSchema.findAll({
+  const selectUserVersion = SqlSchema.findAll({
     Request: Schema.Void,
-    Result: PragmaColumnRowSchema,
-    execute: () => sql`PRAGMA table_info(attempt_checkpoints)`,
+    Result: UserVersionRowSchema,
+    execute: () => sql`PRAGMA user_version`,
+  });
+
+  const selectUserTableCount = SqlSchema.findAll({
+    Request: Schema.Void,
+    Result: TableCountRowSchema,
+    execute: () => sql`
+      SELECT COUNT(*) AS count
+      FROM sqlite_master
+      WHERE type = 'table' AND name NOT LIKE 'sqlite_%'
+    `,
   });
 
   const selectSyncRoomLog = SqlSchema.findAll({
@@ -999,6 +1004,19 @@ const makeLockinDb = Effect.gen(function* () {
   const initSchema = Effect.gen(function* () {
     yield* sql`PRAGMA foreign_keys = ON`;
     yield* sql`PRAGMA busy_timeout = 5000`;
+
+    const versionRows = yield* selectUserVersion(undefined);
+    const currentVersion = versionRows[0]?.user_version ?? 0;
+    const tableCountRows = yield* selectUserTableCount(undefined);
+    const existingTables = tableCountRows[0]?.count ?? 0;
+    if (existingTables > 0 && currentVersion !== DB_SCHEMA_VERSION) {
+      yield* Effect.fail(
+        new InvalidOperationError({
+          message: `Unsupported local database schema version (${currentVersion}; expected v${DB_SCHEMA_VERSION}).`,
+        }),
+      );
+    }
+
     yield* sql`
       CREATE TABLE IF NOT EXISTS settings (
         key TEXT PRIMARY KEY,
@@ -1114,7 +1132,6 @@ const makeLockinDb = Effect.gen(function* () {
         local_member_id TEXT NOT NULL,
         local_member_token TEXT NOT NULL,
         local_display_name TEXT NOT NULL,
-        create_request_id TEXT,
         applied_server_seq INTEGER NOT NULL DEFAULT 0,
         created_at_ms INTEGER NOT NULL,
         updated_at_ms INTEGER NOT NULL
@@ -1136,7 +1153,6 @@ const makeLockinDb = Effect.gen(function* () {
         run_number INTEGER NOT NULL,
         member_id TEXT NOT NULL,
         attempt_id TEXT NOT NULL,
-        acked_client_seq INTEGER NOT NULL DEFAULT 0,
         updated_at_ms INTEGER NOT NULL,
         PRIMARY KEY (room_id, run_number, member_id)
       )
@@ -1151,13 +1167,6 @@ const makeLockinDb = Effect.gen(function* () {
         updated_at_ms INTEGER NOT NULL,
         PRIMARY KEY (room_id, run_number, member_id, attempt_id)
       )
-    `;
-    yield* sql`
-      INSERT OR IGNORE INTO sync_room_attempt_acks (
-        room_id, run_number, member_id, attempt_id, acked_client_seq, updated_at_ms
-      )
-      SELECT room_id, run_number, member_id, attempt_id, acked_client_seq, updated_at_ms
-      FROM sync_room_bindings
     `;
     yield* sql`
       CREATE TABLE IF NOT EXISTS sync_room_log (
@@ -1221,55 +1230,7 @@ const makeLockinDb = Effect.gen(function* () {
       ON attempt_checkpoints(attempt_id, created_at_ms DESC)
     `;
 
-    const attemptCols = new Set((yield* selectAttemptsTableColumns(undefined)).map((c) => c.name));
-    if (!attemptCols.has("latest_checkpoint_event_seq")) {
-      yield* sql`
-        ALTER TABLE attempts
-        ADD COLUMN latest_checkpoint_event_seq INTEGER NOT NULL DEFAULT 0
-      `;
-      yield* sql`
-        UPDATE attempts
-        SET latest_checkpoint_event_seq = COALESCE(
-          (SELECT MAX(seq) FROM attempt_events WHERE attempt_events.attempt_id = attempts.id),
-          0
-        )
-        WHERE latest_checkpoint_path IS NOT NULL
-      `;
-    }
-
-    const checkpointCols = new Set(
-      (yield* selectAttemptCheckpointsTableColumns(undefined)).map((c) => c.name),
-    );
-    if (!checkpointCols.has("event_seq")) {
-      yield* sql`
-        ALTER TABLE attempt_checkpoints
-        ADD COLUMN event_seq INTEGER NOT NULL DEFAULT 0
-      `;
-      yield* sql`
-        UPDATE attempt_checkpoints
-        SET event_seq = COALESCE(
-          (
-            SELECT MAX(seq)
-            FROM attempt_events
-            WHERE attempt_events.attempt_id = attempt_checkpoints.attempt_id
-              AND attempt_events.created_at_ms <= attempt_checkpoints.created_at_ms
-          ),
-          0
-        )
-      `;
-      yield* sql`
-        UPDATE attempt_checkpoints
-        SET event_seq = COALESCE(
-          (
-            SELECT attempts.latest_checkpoint_event_seq
-            FROM attempts
-            WHERE attempts.id = attempt_checkpoints.attempt_id
-              AND attempts.latest_checkpoint_path = attempt_checkpoints.file_path
-          ),
-          event_seq
-        )
-      `;
-    }
+    yield* sql`PRAGMA user_version = 1`;
   });
 
   const getToolSettings = selectToolSettings(undefined).pipe(
@@ -1791,16 +1752,12 @@ const makeLockinDb = Effect.gen(function* () {
     Effect.gen(function* () {
       yield* sql`
         INSERT INTO sync_room_bindings (
-          room_id, run_number, member_id, attempt_id, acked_client_seq, updated_at_ms
+          room_id, run_number, member_id, attempt_id, updated_at_ms
         ) VALUES (
-          ${roomId}, ${binding.runNumber}, ${binding.memberId}, ${binding.attemptId}, 0, ${binding.updatedAtMs}
+          ${roomId}, ${binding.runNumber}, ${binding.memberId}, ${binding.attemptId}, ${binding.updatedAtMs}
         )
         ON CONFLICT(room_id, run_number, member_id) DO UPDATE SET
           attempt_id = excluded.attempt_id,
-          acked_client_seq = CASE
-            WHEN sync_room_bindings.attempt_id = excluded.attempt_id THEN sync_room_bindings.acked_client_seq
-            ELSE 0
-          END,
           updated_at_ms = excluded.updated_at_ms
       `;
       yield* sql`
@@ -1830,12 +1787,12 @@ const makeLockinDb = Effect.gen(function* () {
             id, challenge_id, server_url, room_code, room_name, host_member_id,
             phase, setup_json, rules_json, active_run_number, next_run_votes_json,
             local_member_id, local_member_token, local_display_name,
-            create_request_id, applied_server_seq, created_at_ms, updated_at_ms
+            applied_server_seq, created_at_ms, updated_at_ms
           ) VALUES (
             ${r.id}, ${r.challengeId}, ${r.serverUrl}, ${r.roomCode}, ${r.roomName},
             ${r.hostMemberId}, ${r.phase}, ${setupJson}, ${rulesJson}, ${r.activeRunNumber},
             ${nextRunVotesJson}, ${r.localMemberId}, ${r.localMemberToken},
-            ${r.localDisplayName}, ${r.createRequestId}, ${r.appliedServerSeq},
+            ${r.localDisplayName}, ${r.appliedServerSeq},
             ${r.createdAtMs}, ${r.updatedAtMs}
           )
           ON CONFLICT(id) DO UPDATE SET
@@ -1855,9 +1812,11 @@ const makeLockinDb = Effect.gen(function* () {
         for (const b of params.bindings) {
           yield* upsertSyncBindingRow(r.id, b);
         }
+        const normalizedRoomCode = normalizeRoomCode(r.roomCode) ?? r.roomCode;
         yield* sql`
           DELETE FROM sync_pending_joins
-          WHERE server_url = ${r.serverUrl} AND room_code = ${r.roomCode}
+          WHERE server_url = ${r.serverUrl}
+            AND (room_code = ${r.roomCode} OR room_code = ${normalizedRoomCode})
         `;
       }),
     );
@@ -2004,28 +1963,16 @@ const makeLockinDb = Effect.gen(function* () {
     attemptId: string,
     ackedClientSeq: number,
   ) =>
-    sql.withTransaction(
-      Effect.gen(function* () {
-        yield* sql`
-          UPDATE sync_room_bindings
-          SET acked_client_seq = MAX(acked_client_seq, ${ackedClientSeq})
-          WHERE room_id = ${roomId}
-            AND run_number = ${runNumber}
-            AND member_id = ${memberId}
-            AND attempt_id = ${attemptId}
-        `;
-        yield* sql`
-          INSERT INTO sync_room_attempt_acks (
-            room_id, run_number, member_id, attempt_id, acked_client_seq, updated_at_ms
-          ) VALUES (
-            ${roomId}, ${runNumber}, ${memberId}, ${attemptId}, ${ackedClientSeq}, ${Date.now()}
-          )
-          ON CONFLICT(room_id, run_number, member_id, attempt_id) DO UPDATE SET
-            acked_client_seq = MAX(sync_room_attempt_acks.acked_client_seq, excluded.acked_client_seq),
-            updated_at_ms = excluded.updated_at_ms
-        `;
-      }),
-    );
+    sql`
+      INSERT INTO sync_room_attempt_acks (
+        room_id, run_number, member_id, attempt_id, acked_client_seq, updated_at_ms
+      ) VALUES (
+        ${roomId}, ${runNumber}, ${memberId}, ${attemptId}, ${ackedClientSeq}, ${Date.now()}
+      )
+      ON CONFLICT(room_id, run_number, member_id, attempt_id) DO UPDATE SET
+        acked_client_seq = MAX(sync_room_attempt_acks.acked_client_seq, excluded.acked_client_seq),
+        updated_at_ms = excluded.updated_at_ms
+    `.pipe(Effect.asVoid);
 
   const recordSyncBattleGrace = (
     roomId: string,

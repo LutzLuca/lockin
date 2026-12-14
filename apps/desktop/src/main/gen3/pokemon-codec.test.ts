@@ -240,6 +240,7 @@ describe("gen3 pokemon-codec (.pk3 spawner & party editor)", () => {
       partyCount: 1,
       edit: {
         slot: 0,
+        expectedInstanceKey: origSummary.instanceKey,
         level: 100,
         heal: true,
         moves: [53, 89, 85],
@@ -294,7 +295,7 @@ describe("gen3 pokemon-codec (.pk3 spawner & party editor)", () => {
     const levelOnly = patchGen3PartySlot({
       partyBytes: faintedBuf,
       partyCount: 1,
-      edit: { slot: 0, level: 40 },
+      edit: { slot: 0, expectedInstanceKey: origSummary.instanceKey, level: 40 },
       profile,
     });
     const levelPatch = levelOnly.patches[0];
@@ -360,11 +361,14 @@ describe("gen3 pokemon-codec (.pk3 spawner & party editor)", () => {
     const partyBuf = new Uint8Array(GEN3_PARTY_BUFFER_SIZE);
     partyBuf.set(eggParty, 0);
 
+    const eggDecoded = decodeGen3PartyMon(partyBuf.subarray(0, GEN3_PARTY_MON_SIZE), 0, profile);
+    if (!eggDecoded) throw new Error("Expected decoded egg");
+
     expect(() =>
       patchGen3PartySlot({
         partyBytes: partyBuf,
         partyCount: 1,
-        edit: { slot: 0, heal: true },
+        edit: { slot: 0, expectedInstanceKey: eggDecoded.instanceKey, heal: true },
         profile,
       }),
     ).toThrow(/Egg/);
@@ -397,6 +401,7 @@ describe("gen3 pokemon-codec (.pk3 spawner & party editor)", () => {
       partyCount: 1,
       edit: {
         slot: 0,
+        expectedInstanceKey: before.instanceKey,
         level: before.level,
         heldItemId: 200,
         moves: [33],
@@ -428,6 +433,7 @@ describe("gen3 pokemon-codec (.pk3 spawner & party editor)", () => {
       partyCount: 1,
       edit: {
         slot: 0,
+        expectedInstanceKey: before.instanceKey,
         level: before.level,
         heldItemId: 200,
         moves: [33],

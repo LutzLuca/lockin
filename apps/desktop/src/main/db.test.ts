@@ -662,135 +662,22 @@ describe("LockinDb (Effect SqlSchema)", () => {
   );
 
   it.effect(
-    "upgrades legacy pre-anchor SQLite schemas while preserving existing checkpoint anchors and tracks historical Soul Link binding acks",
+    "sets user_version v1 on fresh schema, rejects unexpected schema versions, and tracks historical Soul Link binding acks",
     () =>
       Effect.gen(function* () {
         const sql = yield* SqliteClient.SqliteClient;
         const db = yield* LockinDb;
         const now = 1_700_000_000_000;
 
-        // Create legacy pre-patch tables WITHOUT latest_checkpoint_event_seq or event_seq.
-        yield* sql`
-          CREATE TABLE challenges (
-            id TEXT PRIMARY KEY,
-            name TEXT NOT NULL,
-            mode TEXT NOT NULL,
-            game_id TEXT NOT NULL,
-            game_code TEXT NOT NULL,
-            system TEXT NOT NULL,
-            language TEXT NOT NULL,
-            base_rom_path TEXT NOT NULL,
-            base_rom_sha256 TEXT NOT NULL,
-            preset_path TEXT,
-            rules_json TEXT NOT NULL,
-            created_at_ms INTEGER NOT NULL,
-            updated_at_ms INTEGER NOT NULL
-          )
-        `;
-        yield* sql`
-          CREATE TABLE attempts (
-            id TEXT PRIMARY KEY,
-            challenge_id TEXT NOT NULL REFERENCES challenges(id) ON DELETE CASCADE,
-            attempt_number INTEGER NOT NULL,
-            status TEXT NOT NULL,
-            attempt_dir TEXT NOT NULL,
-            rom_path TEXT NOT NULL,
-            rom_sha256 TEXT NOT NULL,
-            randomized INTEGER NOT NULL,
-            randomizer_seed TEXT,
-            latest_checkpoint_path TEXT,
-            latest_checkpoint_at_ms INTEGER,
-            initial_rules_json TEXT NOT NULL,
-            created_at_ms INTEGER NOT NULL,
-            updated_at_ms INTEGER NOT NULL,
-            UNIQUE(challenge_id, attempt_number)
-          )
-        `;
-        yield* sql`
-          CREATE TABLE attempt_events (
-            id TEXT PRIMARY KEY,
-            attempt_id TEXT NOT NULL REFERENCES attempts(id) ON DELETE CASCADE,
-            seq INTEGER NOT NULL,
-            source TEXT NOT NULL,
-            event_type TEXT NOT NULL,
-            epoch INTEGER,
-            frame INTEGER,
-            observed_server_seq INTEGER NOT NULL DEFAULT 0,
-            observed_room_key TEXT,
-            payload_json TEXT NOT NULL,
-            created_at_ms INTEGER NOT NULL,
-            UNIQUE(attempt_id, seq)
-          )
-        `;
-        yield* sql`
-          CREATE TABLE attempt_checkpoints (
-            id TEXT PRIMARY KEY,
-            attempt_id TEXT NOT NULL REFERENCES attempts(id) ON DELETE CASCADE,
-            kind TEXT NOT NULL,
-            reason TEXT NOT NULL,
-            label TEXT,
-            file_path TEXT NOT NULL,
-            file_size_bytes INTEGER NOT NULL,
-            created_at_ms INTEGER NOT NULL
-          )
-        `;
-
-        const rulesJson = JSON.stringify(DEFAULT_RUN_RULES);
-        yield* sql`
-          INSERT INTO challenges VALUES (
-            'ch-legacy', 'Legacy', 'solo', 'pokemon-firered', 'BPRD', 'gba', 'DE',
-            '/roms/fr.gba', 'hash-fr', NULL, ${rulesJson}, ${now}, ${now}
-          )
-        `;
-        yield* sql`
-          INSERT INTO attempts VALUES (
-            'att-saved', 'ch-legacy', 1, 'active', '/tmp/a1', '/tmp/a1/rom.gba', 'hash-fr', 0, NULL,
-            '/tmp/a1/cp2.state', ${now + 200}, ${rulesJson}, ${now}, ${now + 200}
-          )
-        `;
-        yield* sql`
-          INSERT INTO attempts VALUES (
-            'att-unsaved', 'ch-legacy', 2, 'active', '/tmp/a2', '/tmp/a2/rom.gba', 'hash-fr', 0, NULL,
-            NULL, NULL, ${rulesJson}, ${now}, ${now}
-          )
-        `;
-        const ev1Json = JSON.stringify({
-          type: "challenge_started",
-          trigger: "pokeballs_obtained",
-          areaKey: null,
-          areaName: null,
-        });
-        const ev2Json = JSON.stringify({
-          type: "badges_updated",
-          badgeCount: 1,
-          badgesMask: 1,
-          areaKey: null,
-          areaName: null,
-        });
-        yield* sql`
-          INSERT INTO attempt_events VALUES
-            ('e1', 'att-saved', 1, 'auto', 'challenge_started', 1, 10, 0, NULL, ${ev1Json}, ${now + 50}),
-            ('e2', 'att-saved', 2, 'auto', 'badges_updated', 1, 20, 0, NULL, ${ev2Json}, ${now + 150})
-        `;
-        yield* sql`
-          INSERT INTO attempt_checkpoints VALUES
-            ('cp-old', 'att-saved', 'auto', 'periodic', 'Early', '/tmp/a1/cp1.state', 64, ${now + 100}),
-            ('cp-cur', 'att-saved', 'manual', 'close', 'Save & Close', '/tmp/a1/cp2.state', 64, ${now + 200})
-        `;
-
-        // Running initSchema upgrades existing tables cleanly without wiping history.
         yield* db.initSchema;
-        expect((yield* db.getAttemptById("att-saved"))?.latestCheckpointEventSeq).toBe(2);
-        expect((yield* db.getAttemptById("att-unsaved"))?.latestCheckpointEventSeq).toBe(0);
-        const upgradedCps = yield* db.listAttemptCheckpoints("att-saved");
-        expect(upgradedCps.find((c) => c.id === "cp-old")?.eventSeq).toBe(1);
-        expect(upgradedCps.find((c) => c.id === "cp-cur")?.eventSeq).toBe(2);
+        const versionRows = yield* sql<{ readonly user_version: number }>`PRAGMA user_version`;
+        expect(versionRows[0]?.user_version).toBe(1);
 
         // Historical Soul Link bindings preserve ack cursors across rebinds in the same run.
         yield* db.upsertSyncRoom({
           room: {
             id: "room-hist",
-            challengeId: "ch-legacy",
+            challengeId: null,
             serverUrl: "http://127.0.0.1:8787",
             roomCode: "ABCDEF",
             roomName: "Duo",
@@ -798,7 +685,7 @@ describe("LockinDb (Effect SqlSchema)", () => {
             phase: "active",
             setup: {
               setupRevision: 1,
-              gameId: "pokemon-firered",
+              gameId: "firered",
               gameLabel: "FireRed",
               preferredRomSha256: null,
               preset: null,
@@ -809,7 +696,6 @@ describe("LockinDb (Effect SqlSchema)", () => {
             localMemberId: "m-alice",
             localMemberToken: "tok",
             localDisplayName: "Alice",
-            createRequestId: null,
             appliedServerSeq: 0,
             createdAtMs: now,
             updatedAtMs: now,
@@ -836,6 +722,11 @@ describe("LockinDb (Effect SqlSchema)", () => {
             { runNumber: 1, attemptId: "att-unsaved", ackedClientSeq: 0 },
           ]),
         );
+
+        // Existing tables with a mismatched user_version fail cleanly rather than running migrations.
+        yield* sql`PRAGMA user_version = 0`;
+        const exit = yield* Effect.exit(db.initSchema);
+        expect(Exit.isFailure(exit)).toBe(true);
       }).pipe(Effect.provide(TestDbLayer)),
   );
 });

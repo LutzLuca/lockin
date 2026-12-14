@@ -51,11 +51,27 @@ export type AttemptStatus = Schema.Schema.Type<typeof AttemptStatusSchema>;
 export const FilePickerKindSchema = Schema.Literals([
   "bizhawk",
   "randomizer",
+  "java",
   "rom",
   "rom_folder",
   "preset",
 ]);
 export type FilePickerKind = Schema.Schema.Type<typeof FilePickerKindSchema>;
+
+export interface AppInfo {
+  readonly version: string;
+  readonly isPackaged: boolean;
+}
+
+export interface UpdateCheckResult {
+  readonly status: "up_to_date" | "update_available" | "unavailable";
+  readonly currentVersion: string;
+  readonly latestVersion: string | null;
+  readonly releaseUrl: string | null;
+  readonly publishedAt: string | null;
+  readonly checkedAtMs: number;
+  readonly errorMessage: string | null;
+}
 
 export const LevelCapOverrideSchema = Schema.Union([
   Schema.Struct({
@@ -290,7 +306,7 @@ export type SpawnPokemonInput = Schema.Schema.Type<typeof SpawnPokemonInputSchem
 
 export const EditPartyPokemonInputSchema = Schema.Struct({
   slot: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(5)),
-  expectedInstanceKey: Schema.optionalKey(NonEmptyStringSchema.check(Schema.isMaxLength(128))),
+  expectedInstanceKey: NonEmptyStringSchema.check(Schema.isMaxLength(128)),
   heal: Schema.optionalKey(Schema.Boolean),
   level: Schema.optionalKey(
     Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(100)),

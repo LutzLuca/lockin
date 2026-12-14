@@ -5,6 +5,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
+  DEFAULT_RUN_RULES,
   RoomJoinResponseSchema,
   SYNC_PROTOCOL_VERSION,
   SyncServerMessageSchema,
@@ -233,21 +234,41 @@ class TestPeerSocket {
   }
 }
 
-describe("Cloudflare Worker + Durable Object Protocol v2 local integration", () => {
+describe("Cloudflare Worker + Durable Object local integration", () => {
   it("runs room-first lobby, kick, promote gate, event sync, unanimous next-run vote, and durable replay after restart", async () => {
     const persistDir = await mkdtemp(join(tmpdir(), "lockin-sync-test-"));
     let worker = await startLocalWrangler(persistDir);
     try {
+      // 0. Mismatched protocolVersion gets explicit 426 protocol_mismatch error.
+      const mismatchRes = await fetch(`${worker.baseUrl}/api/rooms`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          protocolVersion: SYNC_PROTOCOL_VERSION + 99,
+          requestId: "req-mismatch",
+          roomCode: "ABCDE-FGHJK",
+          roomName: "Local Duo",
+          displayName: "Alice",
+          memberId: "alice",
+          memberToken: "alice-secret-token",
+          rules: DEFAULT_RUN_RULES,
+        }),
+      });
+      expect(mismatchRes.status).toBe(426);
+
       // 1. Alice creates a blank lobby.
       const createRes = await fetch(`${worker.baseUrl}/api/rooms`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
+          protocolVersion: SYNC_PROTOCOL_VERSION,
           requestId: "req-create-1",
+          roomCode: "ABCDE-FGHJK",
           roomName: "Local Duo",
           displayName: "Alice",
           memberId: "alice",
           memberToken: "alice-secret-token",
+          rules: DEFAULT_RUN_RULES,
         }),
       });
       expect(createRes.status).toBe(201);
@@ -261,6 +282,7 @@ describe("Cloudflare Worker + Durable Object Protocol v2 local integration", () 
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
+          protocolVersion: SYNC_PROTOCOL_VERSION,
           displayName: "Bob",
           memberId: "bob",
           memberToken: "bob-secret-token",
@@ -271,6 +293,7 @@ describe("Cloudflare Worker + Durable Object Protocol v2 local integration", () 
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
+          protocolVersion: SYNC_PROTOCOL_VERSION,
           displayName: "Charlie",
           memberId: "charlie",
           memberToken: "charlie-secret-token",
@@ -424,6 +447,7 @@ describe("Cloudflare Worker + Durable Object Protocol v2 local integration", () 
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
+          protocolVersion: SYNC_PROTOCOL_VERSION,
           displayName: "Dana",
           memberId: "dana",
           memberToken: "dana-secret-token",

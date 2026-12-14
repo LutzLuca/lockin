@@ -2014,18 +2014,11 @@ export class LockinService {
             message: "Cannot randomize attempt: PokeRandoZX.jar path is not configured.",
           });
         }
-        let saveLog = true;
-        try {
-          const presetPayload = await this.#readPresetFileForSetup(params.presetPath);
-          const decoded = decodeRnqsBytes(
-            new Uint8Array(Buffer.from(presetPayload.bytesBase64, "base64")),
-          );
-          if (decoded.settings.raceMode) {
-            saveLog = false;
-          }
-        } catch {
-          // Legacy pre-v4.0 .rnqs files that PokeRandoZX upgrades internally still save logs by default.
-        }
+        const presetPayload = await this.#readPresetFileForSetup(params.presetPath);
+        const decoded = decodeRnqsBytes(
+          new Uint8Array(Buffer.from(presetPayload.bytesBase64, "base64")),
+        );
+        const saveLog = !decoded.settings.raceMode;
         const result = await this.#runtime.runPromise(
           runRandomizer({
             javaPath: settings.javaPath,
@@ -2100,19 +2093,19 @@ export class LockinService {
     } else if (input.presetPath !== null) {
       const payload = await this.#readPresetFileForSetup(input.presetPath);
       const rawBytes = new Uint8Array(Buffer.from(payload.bytesBase64, "base64"));
-      let decodedSettings = null;
+      let decodedSettings;
       try {
         decodedSettings = decodeRnqsBytes(rawBytes).settings;
-      } catch {
-        // Allow older pre-v4.0 .rnqs files through verbatim so PokeRandoZX can upgrade them itself.
+      } catch (err) {
+        throw new InvalidOperationError({
+          message: err instanceof Error ? err.message : "Invalid or unsupported .rnqs preset file.",
+        });
       }
-      if (decodedSettings) {
-        const validationErrors = validateRandomizerSettings(decodedSettings, rom.gameId);
-        if (validationErrors.length > 0) {
-          throw new InvalidOperationError({
-            message: validationErrors[0] ?? "Randomizer preset is invalid for this ROM.",
-          });
-        }
+      const validationErrors = validateRandomizerSettings(decodedSettings, rom.gameId);
+      if (validationErrors.length > 0) {
+        throw new InvalidOperationError({
+          message: validationErrors[0] ?? "Randomizer preset is invalid for this ROM.",
+        });
       }
       managedPresetBytes = rawBytes;
     }

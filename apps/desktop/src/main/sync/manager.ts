@@ -665,7 +665,6 @@ export class SoulLinkManager {
           localMemberId: memberId,
           localMemberToken: memberToken,
           localDisplayName: displayName,
-          createRequestId: requestId,
           appliedServerSeq: 0,
           createdAtMs: joined.room.createdAtMs,
           updatedAtMs: joined.room.updatedAtMs,
@@ -729,7 +728,13 @@ export class SoulLinkManager {
           memberToken,
         });
       } catch (err) {
-        if (err instanceof SyncHttpError && err.statusCode >= 400 && err.statusCode < 500) {
+        if (
+          err instanceof SyncHttpError &&
+          err.statusCode >= 400 &&
+          err.statusCode < 500 &&
+          err.statusCode !== 426 &&
+          err.statusCode !== 429
+        ) {
           await this.#runDb((db) => db.deletePendingSyncJoin(serverUrl, normalizedCode));
         }
         throw err;
@@ -751,7 +756,6 @@ export class SoulLinkManager {
           localMemberId: memberId,
           localMemberToken: memberToken,
           localDisplayName: displayName,
-          createRequestId: null,
           appliedServerSeq: 0,
           createdAtMs: joined.room.createdAtMs,
           updatedAtMs: joined.room.updatedAtMs,
@@ -864,20 +868,13 @@ export class SoulLinkManager {
   promoteRoom(input: PromoteSyncRoomInput): Promise<SoulLinkRoomSnapshot> {
     return this.#mutateRoom(input.roomId, async (rt, room) => {
       if (room.setup.preset && room.setup.gameId) {
-        let decodedSettings = null;
-        try {
-          decodedSettings = decodeRnqsFromBase64(room.setup.preset.bytesBase64).settings;
-        } catch {
-          // Allow legacy pre-v4.0 .rnqs files through verbatim.
-        }
-        if (decodedSettings) {
-          const validationErrors = validateRandomizerSettings(decodedSettings, room.setup.gameId);
-          if (validationErrors.length > 0) {
-            throw new Error(
-              validationErrors[0] ??
-                "Attached randomizer preset is incompatible with the selected game.",
-            );
-          }
+        const decodedSettings = decodeRnqsFromBase64(room.setup.preset.bytesBase64).settings;
+        const validationErrors = validateRandomizerSettings(decodedSettings, room.setup.gameId);
+        if (validationErrors.length > 0) {
+          throw new Error(
+            validationErrors[0] ??
+              "Attached randomizer preset is incompatible with the selected game.",
+          );
         }
       }
       await this.#refreshLobbyEnvironmentCache(true);
@@ -969,50 +966,8 @@ export class SoulLinkManager {
             const fresh = await this.#runDb((db) => db.getSyncRoomById(room.id));
             return fresh?.appliedServerSeq ?? 0;
           },
-          getLocalBindings: async () => {
-            const [outboxBindings, currentBindings, logEntries] = await Promise.all([
-              this.#runDb((db) => db.listLocalSyncOutboxBindings(room.id, room.localMemberId)),
-              this.#runDb((db) => db.listSyncRoomBindings(room.id)),
-              this.#runDb((db) => db.listSyncRoomLog(room.id)),
-            ]);
-            const byKey = new Map<
-              string,
-              {
-                readonly runNumber: number;
-                readonly attemptId: string;
-                readonly ackedClientSeq: number;
-              }
-            >();
-            for (const b of outboxBindings) {
-              byKey.set(`${b.runNumber}:${b.attemptId}`, b);
-            }
-            for (const b of currentBindings) {
-              if (b.memberId !== room.localMemberId) continue;
-              const key = `${b.runNumber}:${b.attemptId}`;
-              const prevEntry = byKey.get(key);
-              byKey.set(key, {
-                runNumber: b.runNumber,
-                attemptId: b.attemptId,
-                ackedClientSeq: Math.max(prevEntry?.ackedClientSeq ?? 0, b.ackedClientSeq),
-              });
-            }
-            for (const entry of logEntries) {
-              if (
-                entry.payload.kind === "member_binding" &&
-                entry.payload.memberId === room.localMemberId
-              ) {
-                const key = `${entry.payload.runNumber}:${entry.payload.attemptId}`;
-                if (!byKey.has(key)) {
-                  byKey.set(key, {
-                    runNumber: entry.payload.runNumber,
-                    attemptId: entry.payload.attemptId,
-                    ackedClientSeq: 0,
-                  });
-                }
-              }
-            }
-            return [...byKey.values()];
-          },
+          getLocalBindings: () =>
+            this.#runDb((db) => db.listLocalSyncOutboxBindings(room.id, room.localMemberId)),
           readAttemptEventsAfterSeq: (attemptId, afterSeq, limit) =>
             this.#runDb((db) => db.listAttemptEventsAfterSeq(attemptId, afterSeq, limit)),
           onApplyWelcome: async (welcome) => {

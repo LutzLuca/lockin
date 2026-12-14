@@ -1,6 +1,6 @@
 import { MAX_HTTP_BODY_BYTES, SYNC_PROTOCOL_VERSION } from "@lockin/domain";
 import { Result, Schema } from "effect";
-import { formatRoomCode, generateRoomCode, normalizeRoomCode } from "./room-code.ts";
+import { formatRoomCode, normalizeRoomCode } from "./room-code.ts";
 import { SoulLinkRoom } from "./room-do.ts";
 
 const decodeUnknownJson = Schema.decodeUnknownResult(Schema.fromJsonString(Schema.Unknown));
@@ -10,8 +10,6 @@ export { SoulLinkRoom };
 export interface SyncWorkerEnv {
   readonly SOUL_LINK_ROOM: DurableObjectNamespace<SoulLinkRoom>;
 }
-
-const MAX_CREATE_COLLISION_RETRIES = 5;
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -92,37 +90,6 @@ function getRoomStub(env: SyncWorkerEnv, normalizedCode: string): DurableObjectS
   return env.SOUL_LINK_ROOM.get(id);
 }
 
-async function createRoomWithRetry(
-  env: SyncWorkerEnv,
-  bodyText: string,
-  attemptsLeft: number,
-): Promise<Response> {
-  if (attemptsLeft <= 0) {
-    return jsonResponse(
-      { code: "internal_error", message: "Failed to allocate a unique room code." },
-      503,
-    );
-  }
-  const formattedCode = generateRoomCode();
-  const normalizedCode = normalizeRoomCode(formattedCode);
-  if (!normalizedCode) {
-    return createRoomWithRetry(env, bodyText, attemptsLeft - 1);
-  }
-  const stub = getRoomStub(env, normalizedCode);
-  const res = await stub.fetch(
-    `https://room.internal/internal/create?roomCode=${encodeURIComponent(formattedCode)}`,
-    {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: bodyText,
-    },
-  );
-  if (res.status === 409) {
-    return createRoomWithRetry(env, bodyText, attemptsLeft - 1);
-  }
-  return res;
-}
-
 const worker: ExportedHandler<SyncWorkerEnv> = {
   async fetch(request: Request, env: SyncWorkerEnv): Promise<Response> {
     const url = new URL(request.url);
@@ -136,41 +103,35 @@ const worker: ExportedHandler<SyncWorkerEnv> = {
       const bodyResult = await readBoundedBodyText(request);
       if (!bodyResult.ok) return bodyResult.response;
       const bodyText = bodyResult.text;
-      let requestedCode: string | null = null;
       const parsedBody = decodeUnknownJson(bodyText);
       if (Result.isFailure(parsedBody)) {
         return jsonResponse({ code: "invalid_message", message: "Invalid JSON body." }, 400);
       }
       const raw = parsedBody.success;
-      if (
+      const requestedCode =
         typeof raw === "object" &&
         raw !== null &&
         "roomCode" in raw &&
         typeof raw.roomCode === "string"
-      ) {
-        requestedCode = normalizeRoomCode(raw.roomCode);
-        if (!requestedCode) {
-          return jsonResponse(
-            { code: "invalid_message", message: "Invalid requested roomCode format." },
-            400,
-          );
-        }
-      }
-
-      if (requestedCode) {
-        const formatted = formatRoomCode(requestedCode);
-        const stub = getRoomStub(env, requestedCode);
-        return stub.fetch(
-          `https://room.internal/internal/create?roomCode=${encodeURIComponent(formatted)}`,
-          {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: bodyText,
-          },
+          ? normalizeRoomCode(raw.roomCode)
+          : null;
+      if (!requestedCode) {
+        return jsonResponse(
+          { code: "invalid_message", message: "Missing or invalid roomCode format." },
+          400,
         );
       }
 
-      return createRoomWithRetry(env, bodyText, MAX_CREATE_COLLISION_RETRIES);
+      const formatted = formatRoomCode(requestedCode);
+      const stub = getRoomStub(env, requestedCode);
+      return stub.fetch(
+        `https://room.internal/internal/create?roomCode=${encodeURIComponent(formatted)}`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: bodyText,
+        },
+      );
     }
 
     const joinMatch = /^\/api\/rooms\/([^/]+)\/join$/.exec(pathname);

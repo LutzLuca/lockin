@@ -1,4 +1,5 @@
 import type {
+  AppInfo,
   ApplyBagEditsInput,
   ApplySoulLinkOverrideInput,
   AttemptCheckpointRecord,
@@ -36,6 +37,7 @@ import type {
   ToolStatus,
   UndoPokemonEditResult,
   UpdateChallengeRulesInput,
+  UpdateCheckResult,
   UpdateRoomSetupInput,
   UpdateSyncRulesInput,
   VoteNextRunInput,
@@ -43,6 +45,9 @@ import type {
 
 export interface LockinDesktopApi {
   readonly platform: string;
+  readonly getAppInfo: () => Promise<AppInfo>;
+  readonly checkForUpdates: () => Promise<UpdateCheckResult>;
+  readonly openReleaseUrl: (url: string) => Promise<void>;
   readonly pickFile: (kind: FilePickerKind) => Promise<string | null>;
   readonly getSettings: () => Promise<ToolSettings>;
   readonly saveSettings: (settings: ToolSettings) => Promise<ToolSettings>;

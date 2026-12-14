@@ -1,4 +1,6 @@
+import { ExternalLink, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { Button } from "./components/ui/button.tsx";
 import {
   Sheet,
   SheetContent,
@@ -26,6 +28,10 @@ import { projectSoulLinkRunMismatch } from "./lib/soul-link-wipe.ts";
 export function App() {
   const {
     bridgeAvailable,
+    appInfo,
+    updateInfo,
+    checkingUpdates,
+    showUpdateBanner,
     settings,
     toolStatus,
     romLibrary,
@@ -81,6 +87,9 @@ export function App() {
     handleEditPartyPokemon,
     handleUndoLastPokemonEdit,
     handleSetDebugPokemonIgnored,
+    handleCheckForUpdates,
+    handleOpenReleaseUrl,
+    handleDismissUpdateBanner,
     handlePickTool,
     handleSaveSettingsPatch,
     handleAddRomToLibrary,
@@ -286,6 +295,37 @@ export function App() {
           }}
         />
 
+        {showUpdateBanner && updateInfo?.latestVersion && updateInfo.releaseUrl && (
+          <div className="border-b border-border bg-surface/80 px-4 py-2 text-xs text-fg">
+            <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-2">
+              <span>
+                Lockin <span className="font-semibold">v{updateInfo.latestVersion}</span> is
+                available on GitHub Releases.
+              </span>
+              <div className="flex items-center gap-2">
+                <Button
+                  size="xs"
+                  variant="default"
+                  onClick={() => {
+                    if (updateInfo.releaseUrl) void handleOpenReleaseUrl(updateInfo.releaseUrl);
+                  }}
+                >
+                  <ExternalLink className="h-3 w-3" />
+                  Download
+                </Button>
+                <button
+                  type="button"
+                  aria-label="Dismiss update notification"
+                  className="cursor-pointer rounded p-1 text-fg-muted hover:text-fg"
+                  onClick={handleDismissUpdateBanner}
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
         <main className="flex flex-1 flex-col">
           {currentWorkspace === "live" && activeRunning && session && (
             <div className="flex flex-1 flex-col">
@@ -448,6 +488,7 @@ export function App() {
               session={session}
               activeRunning={activeRunning}
               canLaunchBizhawk={Boolean(toolStatus?.bizhawkOk)}
+              appInfo={appInfo}
               randomizerReady={Boolean(toolStatus?.randomizerOk && toolStatus.javaOk)}
               initialSoloDialogOpen={previewReadyForRandomizer}
               initialSoloRomId={previewReadyForRandomizer ? (romLibrary[0]?.id ?? "") : ""}
@@ -457,6 +498,8 @@ export function App() {
               }
               settings={settings}
               busy={Boolean(busy)}
+              onOpenSetup={() => selectWorkspace("setup")}
+              onOpenLibrary={() => selectWorkspace("library")}
               onAddRomToLibrary={handleAddRomToLibrary}
               onPickPreset={handlePickPreset}
               onSaveRulePreset={handleSaveRulePreset}
@@ -487,11 +530,18 @@ export function App() {
 
           {currentWorkspace === "setup" && (
             <SetupView
+              appInfo={appInfo}
+              updateInfo={updateInfo}
+              checkingUpdates={checkingUpdates}
               settings={settings}
               toolStatus={toolStatus}
+              hasTrace={hasTrace}
               busy={Boolean(busy)}
               onPickTool={handlePickTool}
               onSaveSettingsPatch={handleSaveSettingsPatch}
+              onCheckForUpdates={handleCheckForUpdates}
+              onOpenReleaseUrl={handleOpenReleaseUrl}
+              onExportTrace={handleExportTrace}
             />
           )}
           {currentWorkspace === "library" && (

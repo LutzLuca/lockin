@@ -7,6 +7,7 @@
     "dev:ui": "pnpm --filter @lockin/desktop dev:ui",
     "dev:sync": "pnpm --filter @lockin/sync-worker dev",
     "build": "pnpm --filter @lockin/desktop build",
+    "package:win": "pnpm build && node apps/desktop/scripts/package-win.ts",
     "typecheck": "pnpm -r run typecheck && tsc -p oxlint-plugin-lockin/tsconfig.json --noEmit",
     "test": "vitest run",
     "lint": "oxlint --type-aware --deny-warnings --report-unused-disable-directives",

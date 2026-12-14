@@ -1,6 +1,12 @@
 import { setLightTheme } from "../../lib/theme.ts";
-import { DEFAULT_SYNC_SERVER_URL, type ToolSettings, type ToolStatus } from "@lockin/domain";
-import { Check } from "lucide-react";
+import {
+  DEFAULT_SYNC_SERVER_URL,
+  type AppInfo,
+  type ToolSettings,
+  type ToolStatus,
+  type UpdateCheckResult,
+} from "@lockin/domain";
+import { Check, Download, ExternalLink, RefreshCw } from "lucide-react";
 import { useMemo, useState, type ReactNode } from "react";
 import { Button } from "../../components/ui/button.tsx";
 import { cn } from "../../components/ui/cn.ts";
@@ -43,14 +49,25 @@ function PreferenceGroup({
   );
 }
 
+function isLoopbackUrl(raw: string): boolean {
+  try {
+    const { hostname } = new URL(raw);
+    return hostname === "127.0.0.1" || hostname === "localhost" || hostname === "::1";
+  } catch {
+    return false;
+  }
+}
+
 function ToolRow({
   item,
   busy,
   onPickTool,
+  onResetJavaPath,
 }: {
   readonly item: ToolStatusItemView;
   readonly busy: boolean;
-  readonly onPickTool: (field: "bizhawkPath" | "randomizerJarPath") => void;
+  readonly onPickTool: (field: "bizhawkPath" | "randomizerJarPath" | "javaPath") => void;
+  readonly onResetJavaPath: () => void;
 }) {
   return (
     <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
@@ -85,16 +102,23 @@ function ToolRow({
       </div>
 
       {item.pickerField && item.actionLabel && (
-        <Button
-          size="sm"
-          variant="secondary"
-          disabled={busy}
-          onClick={() => {
-            if (item.pickerField) onPickTool(item.pickerField);
-          }}
-        >
-          {item.actionLabel}
-        </Button>
+        <div className="flex items-center gap-1.5">
+          {item.resetActionLabel && item.pickerField === "javaPath" && (
+            <Button size="sm" variant="ghost" disabled={busy} onClick={onResetJavaPath}>
+              {item.resetActionLabel}
+            </Button>
+          )}
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={busy}
+            onClick={() => {
+              if (item.pickerField) onPickTool(item.pickerField);
+            }}
+          >
+            {item.actionLabel}
+          </Button>
+        </div>
       )}
     </div>
   );
@@ -102,11 +126,13 @@ function ToolRow({
 
 function SyncServerRow({
   initialUrl,
+  isPackaged,
   disabled,
   saving,
   onSave,
 }: {
   readonly initialUrl: string;
+  readonly isPackaged: boolean;
   readonly disabled: boolean;
   readonly saving: boolean;
   readonly onSave: (url: string) => void;
@@ -115,6 +141,7 @@ function SyncServerRow({
   const resolved = resolveSyncServerDraft(draft);
   const isDirty = resolved !== initialUrl;
   const isCustom = initialUrl !== DEFAULT_SYNC_SERVER_URL;
+  const showLocalhostHint = isPackaged && isLoopbackUrl(initialUrl);
 
   return (
     <form
@@ -131,7 +158,8 @@ function SyncServerRow({
             Sync server
           </label>
           <p className="mt-1 text-[13px] leading-relaxed text-fg-muted">
-            Default hosted server works out of the box. Change only if self-hosting.
+            Paste your group&apos;s Cloudflare Worker URL for online Soul Link play. Existing rooms
+            keep their own server URL, and you can also override it per lobby.
           </p>
         </div>
         {isCustom && (
@@ -152,7 +180,7 @@ function SyncServerRow({
           value={draft}
           disabled={disabled || saving}
           onChange={(event) => setDraft(event.target.value)}
-          placeholder={DEFAULT_SYNC_SERVER_URL}
+          placeholder="https://lockin-sync.<account>.workers.dev"
           className="font-mono text-xs"
         />
         <Button
@@ -164,6 +192,12 @@ function SyncServerRow({
           {saving ? "Saving..." : "Save"}
         </Button>
       </div>
+      {showLocalhostHint && (
+        <p className="text-xs text-warn-fg">
+          Currently set to localhost. Paste your group&apos;s deployed Cloudflare Worker URL to play
+          online with friends.
+        </p>
+      )}
     </form>
   );
 }
@@ -190,17 +224,31 @@ function ThemePreference() {
 }
 
 export function SetupView({
+  appInfo = null,
+  updateInfo = null,
+  checkingUpdates = false,
   settings,
   toolStatus,
+  hasTrace = false,
   busy,
   onPickTool,
   onSaveSettingsPatch,
+  onCheckForUpdates,
+  onOpenReleaseUrl,
+  onExportTrace,
 }: {
+  readonly appInfo?: AppInfo | null;
+  readonly updateInfo?: UpdateCheckResult | null;
+  readonly checkingUpdates?: boolean;
   readonly settings: ToolSettings;
   readonly toolStatus: ToolStatus | null;
+  readonly hasTrace?: boolean;
   readonly busy: boolean;
-  readonly onPickTool: (field: "bizhawkPath" | "randomizerJarPath") => Promise<void>;
+  readonly onPickTool: (field: "bizhawkPath" | "randomizerJarPath" | "javaPath") => Promise<void>;
   readonly onSaveSettingsPatch: (label: string, patch: Partial<ToolSettings>) => Promise<boolean>;
+  readonly onCheckForUpdates?: () => Promise<void>;
+  readonly onOpenReleaseUrl?: (url: string) => Promise<void>;
+  readonly onExportTrace?: () => Promise<void>;
 }) {
   const [savingKey, setSavingKey] = useState<string | null>(null);
 
@@ -239,6 +287,11 @@ export function SetupView({
               item={item}
               busy={busy}
               onPickTool={(field) => void onPickTool(field)}
+              onResetJavaPath={() =>
+                void saveSetting("javaPath", "Resetting Java path to PATH...", {
+                  javaPath: "java",
+                })
+              }
             />
           ))}
         </PreferenceGroup>
@@ -413,12 +466,94 @@ export function SetupView({
           <SyncServerRow
             key={settings.syncServerUrl}
             initialUrl={settings.syncServerUrl}
+            isPackaged={appInfo?.isPackaged ?? false}
             disabled={busy}
             saving={savingKey === "syncServerUrl"}
             onSave={(syncServerUrl) =>
               void saveSetting("syncServerUrl", "Saving sync server URL...", { syncServerUrl })
             }
           />
+        </PreferenceGroup>
+
+        <PreferenceGroup
+          id="setup-about-heading"
+          title="About"
+          description="Version, updates, and diagnostics."
+        >
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-medium text-fg">
+                  Lockin {appInfo ? `v${appInfo.version}` : ""}
+                </span>
+                {updateInfo?.status === "update_available" && updateInfo.latestVersion && (
+                  <span className="text-xs font-medium text-primary">
+                    v{updateInfo.latestVersion} available
+                  </span>
+                )}
+                {updateInfo?.status === "up_to_date" && (
+                  <span className="inline-flex items-center gap-1 text-xs text-ok-fg">
+                    <Check className="h-3.5 w-3.5 text-ok" />
+                    Up to date
+                  </span>
+                )}
+              </div>
+              <p className="mt-1 text-[13px] leading-relaxed text-fg-muted">
+                {updateInfo?.status === "unavailable" && updateInfo.errorMessage
+                  ? updateInfo.errorMessage
+                  : "Local-first Nuzlocke and Soul Link companion for Windows."}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {updateInfo?.status === "update_available" &&
+                updateInfo.releaseUrl &&
+                onOpenReleaseUrl && (
+                  <Button
+                    size="sm"
+                    variant="default"
+                    disabled={busy}
+                    onClick={() => {
+                      if (updateInfo.releaseUrl) void onOpenReleaseUrl(updateInfo.releaseUrl);
+                    }}
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                    Download v{updateInfo.latestVersion}
+                  </Button>
+                )}
+              {onCheckForUpdates && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={busy || checkingUpdates}
+                  onClick={() => void onCheckForUpdates()}
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  {checkingUpdates ? "Checking..." : "Check for updates"}
+                </Button>
+              )}
+            </div>
+          </div>
+
+          {onExportTrace && (
+            <div className="flex flex-wrap items-start justify-between gap-4">
+              <div className="min-w-0 flex-1">
+                <div className="font-medium text-fg">Session diagnostics</div>
+                <p className="mt-1 text-[13px] leading-relaxed text-fg-muted">
+                  Export recent emulator state snapshots for bug reports. Includes your in-game
+                  trainer name and trainer ID.
+                </p>
+              </div>
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={busy || !hasTrace}
+                onClick={() => void onExportTrace()}
+              >
+                <Download className="h-3.5 w-3.5" />
+                Export Trace
+              </Button>
+            </div>
+          )}
         </PreferenceGroup>
       </div>
     </div>

@@ -1,0 +1,82 @@
+name: Release Windows
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build Windows Installer
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Verify tag matches desktop package version
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $pkg = Get-Content -Raw apps/desktop/package.json | ConvertFrom-Json
+          $expectedTag = "v$($pkg.version)"
+          if ($env:GITHUB_REF_NAME -ne $expectedTag) {
+            Write-Error "Git tag '$($env:GITHUB_REF_NAME)' does not match apps/desktop/package.json version '$($pkg.version)' (expected '$expectedTag')."
+            exit 1
+          }
+
+      - name: Run full verification
+        run: pnpm check
+
+      - name: Package Windows NSIS installer
+        run: pnpm package:win
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: lockin-windows-release
+          path: |
+            apps/desktop/dist/release/Lockin-Setup-*-x64.exe
+            apps/desktop/dist/release/SHA256SUMS.txt
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: lockin-windows-release
+          path: release-artifacts
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $files = Get-ChildItem release-artifacts -File | ForEach-Object { $_.FullName }
+          gh release create $env:GITHUB_REF_NAME `
+            --repo $env:GITHUB_REPOSITORY `
+            --verify-tag `
+            --generate-notes `
+            @files

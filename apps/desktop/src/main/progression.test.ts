@@ -7,10 +7,8 @@ import { FIRERED_BOSS_MILESTONES } from "./gen3/progression.ts";
 import { loadPlatinumRomProfile } from "./gen4/platinum-profile.ts";
 import { PLATINUM_BOSS_MILESTONES } from "./gen4/progression.ts";
 
-const LOCAL_FR_ROM =
-  "C:\\Users\\LutzL\\Desktop\\Pokemon\\ROMs\\Originals\\FireRed-DE\\1678 - Pokemon Feuerrote (G)(Rising Sun).gba";
-const LOCAL_PT_ROM =
-  "C:\\Users\\LutzL\\Desktop\\Pokemon\\ROMs\\Originals\\Platinum-DE\\3783 - Pokemon - Platin Edition (DE)(PYRiDiA).nds";
+const LOCAL_FR_ROM = process.env["LOCKIN_TEST_FIRERED_ROM"] ?? "";
+const LOCAL_PT_ROM = process.env["LOCKIN_TEST_PLATINUM_ROM"] ?? "";
 
 describe("Boss milestone tables & ROM trainer ace level extraction", () => {
   it("defines unique milestone IDs and completion predicates for FireRed and Platinum", () => {
@@ -73,7 +71,7 @@ describe("Boss milestone tables & ROM trainer ace level extraction", () => {
     "matches every FireRed boss ace level against the real BPRD rev 0 ROM when present",
     () =>
       Effect.gen(function* () {
-        if (!existsSync(LOCAL_FR_ROM)) return;
+        if (!LOCAL_FR_ROM || !existsSync(LOCAL_FR_ROM)) return;
         const profile = yield* loadFireRedRomProfile(LOCAL_FR_ROM);
         expect(profile.trainerMaxLevels.length).toBe(743);
         for (const spec of FIRERED_BOSS_MILESTONES) {
@@ -89,7 +87,7 @@ describe("Boss milestone tables & ROM trainer ace level extraction", () => {
     "matches every Platinum boss ace level against the real CPUD rev 0 ROM when present",
     () =>
       Effect.gen(function* () {
-        if (!existsSync(LOCAL_PT_ROM)) return;
+        if (!LOCAL_PT_ROM || !existsSync(LOCAL_PT_ROM)) return;
         const profile = yield* loadPlatinumRomProfile(LOCAL_PT_ROM);
         expect(profile.trainerMaxLevels.length).toBeGreaterThan(920);
         for (const spec of PLATINUM_BOSS_MILESTONES) {

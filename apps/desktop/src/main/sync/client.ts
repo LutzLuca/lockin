@@ -94,6 +94,8 @@ async function parseErrorMessage(response: Response): Promise<string> {
   return `Sync server error (${response.status})`;
 }
 
+const HTTP_REQUEST_TIMEOUT_MS = 15_000;
+
 export async function createRemoteRoom(params: {
   readonly serverUrl: string;
   readonly roomCode: string;
@@ -102,20 +104,22 @@ export async function createRemoteRoom(params: {
   readonly displayName: string;
   readonly memberId: string;
   readonly memberToken: string;
-  readonly rules?: RunRules;
+  readonly rules: RunRules;
 }): Promise<RoomJoinResponse> {
   const baseUrl = normalizeSyncServerUrl(params.serverUrl);
   const response = await fetch(`${baseUrl}/api/rooms`, {
     method: "POST",
     headers: { "content-type": "application/json" },
+    signal: AbortSignal.timeout(HTTP_REQUEST_TIMEOUT_MS),
     body: JSON.stringify({
+      protocolVersion: SYNC_PROTOCOL_VERSION,
       requestId: params.requestId,
       roomCode: params.roomCode,
       roomName: params.roomName,
       displayName: params.displayName,
       memberId: params.memberId,
       memberToken: params.memberToken,
-      ...(params.rules !== undefined ? { rules: params.rules } : {}),
+      rules: params.rules,
     }),
   });
   if (!response.ok) {
@@ -137,7 +141,9 @@ export async function joinRemoteRoom(params: {
     {
       method: "POST",
       headers: { "content-type": "application/json" },
+      signal: AbortSignal.timeout(HTTP_REQUEST_TIMEOUT_MS),
       body: JSON.stringify({
+        protocolVersion: SYNC_PROTOCOL_VERSION,
         displayName: params.displayName,
         memberId: params.memberId,
         memberToken: params.memberToken,
@@ -551,8 +557,8 @@ export class SoulLinkRoomConnection {
       this.#rejectAllPendingMutations(new Error("Disconnected from sync server."));
       if (this.#disposed) return;
 
-      if (ev.code === 4001 || ev.code === 4003 || ev.code === 4004) {
-        this.#setState("error", ev.reason || "Rejected by sync server.");
+      if (ev.code === 4001 || ev.code === 4002 || ev.code === 4003 || ev.code === 4004) {
+        this.#setState("error", this.#lastError || ev.reason || "Rejected by sync server.");
         return;
       }
       this.#setState("disconnected", this.#lastError);

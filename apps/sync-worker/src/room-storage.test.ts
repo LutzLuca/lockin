@@ -80,7 +80,7 @@ describe("room-code helpers", () => {
   });
 });
 
-describe("RoomEngine Protocol v2 state machine", () => {
+describe("RoomEngine state machine", () => {
   it("starts in lobby phase, supports idempotent create/join, enforces member cap, and closes when host leaves lobby", async () => {
     const engine = new RoomEngine(createNodeSqlAdapter());
     const tokenA = await hashMemberToken("tok-a");

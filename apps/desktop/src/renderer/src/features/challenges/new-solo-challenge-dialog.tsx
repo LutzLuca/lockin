@@ -258,6 +258,12 @@ export function NewSoloChallengeDialog({
                   Add ROM
                 </Button>
               </div>
+              {availableRoms.length === 0 && (
+                <p className="text-xs text-fg-muted">
+                  Live tracking supports German FireRed (BPRD rev 0) and German Platinum (CPUD rev
+                  0).
+                </p>
+              )}
             </div>
             <div className="space-y-1.5">
               <label htmlFor="solo-name" className="text-sm font-semibold">

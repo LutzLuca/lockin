@@ -225,6 +225,7 @@ describe("gen4 pokemon-codec (.pk4 spawner & party editor)", () => {
       partyBytes: partyBuf,
       edit: {
         slot: 0,
+        expectedInstanceKey: orig.instanceKey,
         level: 50,
         heal: true,
         moves: [89, 58, 85],
@@ -354,9 +355,12 @@ describe("gen4 pokemon-codec (.pk4 spawner & party editor)", () => {
       spd: 70,
     });
 
+    const firstEditable = editable[0];
+    if (!firstEditable) throw new Error("Expected editable party mon");
+
     const healed = patchGen4PartySlot({
       partyBytes: partyBuf,
-      edit: { slot: 0, heal: true },
+      edit: { slot: 0, expectedInstanceKey: firstEditable.instanceKey, heal: true },
       profile,
     });
     const healPatch = healed.patches[0];
@@ -395,6 +399,7 @@ describe("gen4 pokemon-codec (.pk4 spawner & party editor)", () => {
       partyBytes: partyBuf,
       edit: {
         slot: 0,
+        expectedInstanceKey: before.instanceKey,
         level: before.level,
         heldItemId: 234,
         moves: origMoves,
@@ -423,6 +428,7 @@ describe("gen4 pokemon-codec (.pk4 spawner & party editor)", () => {
       partyBytes: updated,
       edit: {
         slot: 0,
+        expectedInstanceKey: before.instanceKey,
         level: before.level,
         heldItemId: 234,
         moves: origMoves,

@@ -206,13 +206,14 @@ export function SoulLinkLobby({
 
   const decodedSettings = decodedRoomPreset.kind === "decoded" ? decodedRoomPreset.settings : null;
 
-  const presetCompatibilityError = useMemo(
-    () =>
-      decodedSettings
-        ? (validateRandomizerSettings(decodedSettings, snapshot.setup.gameId)[0] ?? null)
-        : null,
-    [decodedSettings, snapshot.setup.gameId],
-  );
+  const presetCompatibilityError = useMemo(() => {
+    if (decodedRoomPreset.kind === "undecodable") {
+      return `${decodedRoomPreset.reason} Replace or clear this .rnqs file before starting.`;
+    }
+    return decodedSettings
+      ? (validateRandomizerSettings(decodedSettings, snapshot.setup.gameId)[0] ?? null)
+      : null;
+  }, [decodedRoomPreset, decodedSettings, snapshot.setup.gameId]);
 
   const isClosed = snapshot.phase === "closed";
   const isOffline = snapshot.connectionState !== "connected";
@@ -604,12 +605,6 @@ export function SoulLinkLobby({
                         });
                     }}
                   />
-                )}
-
-                {decodedRoomPreset.kind === "undecodable" && (
-                  <div className="rounded border border-border bg-bg/80 px-2.5 py-1.5 text-xs text-fg-muted">
-                    Lockin can’t edit this .rnqs file. All players will use it as supplied.
-                  </div>
                 )}
 
                 {presetCompatibilityError && (

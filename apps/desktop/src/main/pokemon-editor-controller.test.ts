@@ -113,10 +113,7 @@ function makeFakeAdapter(): GamePokemonAdapter {
       ];
     },
     patchPartySlot: ({ partyBytes, edit }) => {
-      if (
-        edit.expectedInstanceKey !== undefined &&
-        edit.expectedInstanceKey !== "aaaa0001:00010002:std"
-      ) {
+      if (edit.expectedInstanceKey !== "aaaa0001:00010002:std") {
         throw new Error("Party slot 1 changed in-game before edit applied.");
       }
       const maxHp = partyBytes[1] ?? 100;
@@ -410,7 +407,11 @@ describe("PokemonEditorController", () => {
       },
     });
 
-    await h.controller.editPartyPokemon({ slot: 0, heal: true });
+    await h.controller.editPartyPokemon({
+      slot: 0,
+      expectedInstanceKey: "aaaa0001:00010002:std",
+      heal: true,
+    });
 
     // Transient uneditable keeps the Undo entry so the user can retry once safe
     blockWithUneditable = true;

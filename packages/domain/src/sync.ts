@@ -19,7 +19,7 @@ import {
   type RunRules,
 } from "./rules.ts";
 
-export const SYNC_PROTOCOL_VERSION = 5 as const;
+export const SYNC_PROTOCOL_VERSION = 1 as const;
 export const DEFAULT_SYNC_SERVER_URL = "http://127.0.0.1:8787";
 export const MAX_ROOM_MEMBERS = 8;
 export const MAX_PUSH_EVENTS_PER_BATCH = 100;
@@ -309,17 +309,19 @@ export const MemberPresenceSchema = Schema.Struct({
 export type MemberPresence = Schema.Schema.Type<typeof MemberPresenceSchema>;
 
 export const CreateRoomRequestSchema = Schema.Struct({
+  protocolVersion: Schema.Literal(SYNC_PROTOCOL_VERSION),
   requestId: BoundedIdSchema,
-  roomCode: Schema.optionalKey(BoundedIdSchema),
+  roomCode: BoundedIdSchema,
   roomName: BoundedNameSchema,
   displayName: BoundedNameSchema,
   memberId: BoundedIdSchema,
   memberToken: BoundedTokenSchema,
-  rules: Schema.optionalKey(WireRunRulesSchema),
+  rules: WireRunRulesSchema,
 });
 export type CreateRoomRequest = Schema.Schema.Type<typeof CreateRoomRequestSchema>;
 
 export const JoinRoomRequestSchema = Schema.Struct({
+  protocolVersion: Schema.Literal(SYNC_PROTOCOL_VERSION),
   displayName: BoundedNameSchema,
   memberId: BoundedIdSchema,
   memberToken: BoundedTokenSchema,
@@ -447,6 +449,7 @@ export const SyncErrorCodeSchema = Schema.Literals([
   "conflict",
   "stale_setup",
   "stale_run",
+  "protocol_mismatch",
   "payload_too_large",
   "internal_error",
 ]);

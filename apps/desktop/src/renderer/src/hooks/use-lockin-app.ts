@@ -1,6 +1,7 @@
 import {
   DEFAULT_SYNC_SERVER_URL,
   formatGameDisplayName,
+  type AppInfo,
   type AttemptCheckpointRecord,
   type AttemptStatus,
   type AttemptTrackerView,
@@ -26,6 +27,7 @@ import {
   type SpawnPokemonInput,
   type ToolSettings,
   type ToolStatus,
+  type UpdateCheckResult,
   type UpdateRoomSetupInput,
 } from "@lockin/domain";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -54,6 +56,12 @@ export function useLockinApp() {
     autoCheckpointOnMilestones: true,
     autoCheckpointMaxCount: 5,
   });
+  const [appInfo, setAppInfo] = useState<AppInfo | null>(null);
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const [updateBannerDismissedVersion, setUpdateBannerDismissedVersion] = useState<string | null>(
+    null,
+  );
   const [toolStatus, setToolStatus] = useState<ToolStatus | null>(null);
   const [romLibrary, setRomLibrary] = useState<readonly RomLibraryEntry[]>([]);
   const [challenges, setChallenges] = useState<readonly ChallengeWithAttempts[]>([]);
@@ -294,6 +302,7 @@ export function useLockinApp() {
     });
 
     void Promise.all([
+      api.getAppInfo(),
       api.getSettings(),
       api.checkToolStatus(),
       api.listRomLibrary(),
@@ -301,16 +310,32 @@ export function useLockinApp() {
       api.listRulePresets(),
       api.listRandomizerPresets(),
       api.hasDebugTrace(),
-    ]).then(([s, ts, roms, ch, presets, randoPresets, traceAvailable]) => {
-      if (cancelled) return;
-      setSettings(s);
-      setToolStatus(ts);
-      setRomLibrary(roms);
-      setChallenges(ch);
-      setRulePresets(presets);
-      setRandomizerPresets(randoPresets);
-      setHasTrace((prev) => prev || traceAvailable);
-    });
+    ])
+      .then(([info, s, ts, roms, ch, presets, randoPresets, traceAvailable]) => {
+        if (cancelled) return;
+        setAppInfo(info);
+        setSettings(s);
+        setToolStatus(ts);
+        setRomLibrary(roms);
+        setChallenges(ch);
+        setRulePresets(presets);
+        setRandomizerPresets(randoPresets);
+        setHasTrace((prev) => prev || traceAvailable);
+        if (info.isPackaged) {
+          void api
+            .checkForUpdates()
+            .then((result) => {
+              if (!cancelled && result.status !== "unavailable") {
+                setUpdateInfo(result);
+              }
+            })
+            .catch(() => undefined);
+        }
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        setError(err instanceof Error ? err.message : String(err));
+      });
 
     return () => {
       cancelled = true;
@@ -572,10 +597,44 @@ export function useLockinApp() {
     [api],
   );
 
-  const handlePickTool = useCallback(
-    async (field: "bizhawkPath" | "randomizerJarPath") => {
+  const handleCheckForUpdates = useCallback(async () => {
+    if (!api) return;
+    setCheckingUpdates(true);
+    try {
+      const result = await api.checkForUpdates();
+      setUpdateInfo(result);
+      if (result.status === "update_available") {
+        setUpdateBannerDismissedVersion(null);
+      }
+    } finally {
+      setCheckingUpdates(false);
+    }
+  }, [api]);
+
+  const handleOpenReleaseUrl = useCallback(
+    async (url: string) => {
       if (!api) return;
-      const picked = await api.pickFile(field === "bizhawkPath" ? "bizhawk" : "randomizer");
+      try {
+        await api.openReleaseUrl(url);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [api],
+  );
+
+  const handleDismissUpdateBanner = useCallback(() => {
+    if (updateInfo?.latestVersion) {
+      setUpdateBannerDismissedVersion(updateInfo.latestVersion);
+    }
+  }, [updateInfo]);
+
+  const handlePickTool = useCallback(
+    async (field: "bizhawkPath" | "randomizerJarPath" | "javaPath") => {
+      if (!api) return;
+      const pickerKind =
+        field === "bizhawkPath" ? "bizhawk" : field === "randomizerJarPath" ? "randomizer" : "java";
+      const picked = await api.pickFile(pickerKind);
       if (!picked) return;
       await runAction("Saving tool path...", async () => {
         await api.saveSettings({ ...settings, [field]: picked });
@@ -1084,6 +1143,13 @@ export function useLockinApp() {
 
   return {
     bridgeAvailable: Boolean(api),
+    appInfo,
+    updateInfo,
+    checkingUpdates,
+    showUpdateBanner:
+      updateInfo?.status === "update_available" &&
+      Boolean(updateInfo.latestVersion && updateInfo.releaseUrl) &&
+      updateBannerDismissedVersion !== updateInfo.latestVersion,
     settings,
     toolStatus,
     romLibrary,
@@ -1139,6 +1205,9 @@ export function useLockinApp() {
     handleEditPartyPokemon,
     handleUndoLastPokemonEdit,
     handleSetDebugPokemonIgnored,
+    handleCheckForUpdates,
+    handleOpenReleaseUrl,
+    handleDismissUpdateBanner,
     handlePickTool,
     handleSaveSettingsPatch,
     handleAddRomToLibrary,

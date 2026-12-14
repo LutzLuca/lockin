@@ -1,28 +1,78 @@
 # Lockin
 
-Local-first desktop launcher and live tracker for Pokémon **Nuzlocke** and **Soul Link** challenges. Lockin isolates challenges, attempts, randomized ROMs, and checkpoints, tracks gameplay automatically, and optionally syncs Soul Link rooms in real time.
-
-## Features
-
-- **Isolated Challenges & Attempts:** Manage multiple Solo and Soul Link challenges with separate ROMs, seeds, saves, and BizHawk checkpoints.
-- **PokeRandoZX Integration:** Generate fresh randomized attempts directly from an exported `.rnqs` preset.
-- **Automatic Nuzlocke Tracking:** Live party, PC box, location, badge, battle, and trainer item-usage tracking, automatic Poké Ball rule activation, duplicate-family hints, inline corrections (`Roster`, `Area Encounters`, `Graveyard`), and replayable debug trace export.
-- **Real-Time Soul Link Sync (`apps/sync-worker`):** Cloudflare Worker + SQLite Durable Object sync with live player presence, automatic Starter and route/encounter pairing, shared dupes clause, linked-death propagation with mid-battle grace, broken-link warnings, manual overrides, and multi-run support.
-- **Overworld Bag & QoL Editor:** Edit Bag items safely in the overworld with quick top-ups (including `999×` Rare Candies), randomized TM move names, and an optional starter Rare Candies Soul Link rule.
+Local-first Windows desktop launcher and live companion for Pokémon **Nuzlocke** and **Soul Link** challenges. Lockin isolates challenges, attempts, randomized ROMs, and checkpoints, tracks gameplay automatically from BizHawk, and syncs Soul Link rooms in real time over your group's Cloudflare Worker.
 
 ## Supported Games
+
+Live memory tracking, Bag/Pokémon editing, level caps, and region maps currently support:
 
 - **Pokémon FireRed (German, `BPRD` rev 0)** via BizHawk (mGBA core)
 - **Pokémon Platinum (German, `CPUD` rev 0)** via BizHawk (melonDS core)
 
-## Prerequisites
+## Player Quickstart (Windows)
 
-- **Node.js** `>= 24` and **pnpm** (`12.x`)
+Players do **not** need Node.js, pnpm, Git, or a Cloudflare account to play.
+
+1. **Install Lockin:** Download `Lockin-Setup-<version>-x64.exe` from the [GitHub Releases](https://github.com/LutzLuca/lockin/releases) page and run it (per-user installer, no admin prompt required).
+   - _Note on Windows SmartScreen:_ Release builds are currently unsigned, so Windows may show _"Windows protected your PC"_. Click **More info → Run anyway**, and optionally verify the installer hash against `SHA256SUMS.txt`.
+2. **Install BizHawk (`2.11.1+`):** Install [BizHawk](https://tasvideos.org/BizHawk) and its prerequisites. Open `EmuHawk.exe` once to configure your controls and audio — Lockin shares your BizHawk preferences across runs.
+3. **Configure Tools:** Open **Lockin → Settings → Tools** and select your `EmuHawk.exe`.
+   - _Optional (for randomized runs):_ Install a Java Runtime and select your `PokeRandoZX.jar` (plus `java.exe` if Java is not on your `PATH`).
+4. **Add Your ROMs:** Open **Library** and click **Add ROM** or **Scan Folder** to index your legally obtained clean ROMs.
+5. **Start Playing:**
+   - **Solo:** Click **New Solo**, choose a ROM, customize rules or randomizer settings, and launch.
+   - **Soul Link:** Paste your group's Cloudflare Worker URL in **Settings → Soul Link** (or directly inside the Create/Join dialog if you play with multiple groups), then click **Create Soul Link** or **Join Code**.
+6. **Save & Close Safely:** Use **Save & Close** (or close the Lockin window normally — Lockin saves a checkpoint before closing BizHawk). Closing BizHawk via `Alt+F4` or **Close Without Saving** intentionally rewinds tracker history to your last saved checkpoint.
+
+### Updating Lockin
+
+Lockin checks [GitHub Releases](https://github.com/LutzLuca/lockin/releases) automatically on startup (or manually in **Settings → About → Check for updates**) and shows a banner when a newer version is available. Download the newer `Lockin-Setup-<version>-x64.exe` and run it — it replaces the app cleanly while preserving your database, attempts, checkpoints, and Soul Link rooms in `%APPDATA%\Lockin\data`.
+
+---
+
+## Features
+
+- **Isolated Challenges & Attempts:** Separate saves, randomized ROMs, and BizHawk checkpoints per attempt while preserving your single shared BizHawk install and keybindings.
+- **ROM Library & Folder Scanner:** Automatically identifies game, region, revision, and live-tracking compatibility.
+- **Configurable Rules & Saved Presets:** Dupes clause (`family` / `branch` / `off`), encounter caps, shiny clause (`joker` / `route_alternative`), level caps (`all_major` / `gyms_and_league`), E4 healing cap, battle style Set, and whole-run or prospective rule changes.
+- **Built-in Randomizer Editor & `.rnqs` Support:** Configure PokeRandoZX settings directly in Lockin, save reusable presets, or import existing `.rnqs` files.
+- **Automatic Live Tracking & Inline Corrections:** Live party, PC box, location, badge, battle, level cap, region map, and trainer item-usage tracking, plus inline corrections across `Roster`, `Area Encounters`, and `Graveyard`.
+- **Rolling Auto-Checkpoints & Timeline Rewind:** Manual and milestone/interval checkpoints anchored to event history, with safe restore and wipe-rollback confirmation.
+- **Overworld Bag, Steady Repel & Pokémon Editor:** Safe overworld RAM edits (e.g. `999×` Rare Candies, randomized TM names, Steady Repel, party quick-edit/spawn with undo).
+- **Real-Time Soul Link Sync (`apps/sync-worker`):** Live lobby readiness, automatic starter & route pairing, shared dupes, linked-death propagation with mid-battle grace, broken-link warnings, inline overrides, and unanimous next-run voting.
+
+---
+
+## Setting Up a Free Cloudflare Sync Worker (For Your Group)
+
+Lockin has no central global server. One person in a Soul Link group deploys `apps/sync-worker` once to their own **free Cloudflare account** (Workers Free Plan includes SQLite Durable Objects — plenty for friend groups at $0):
+
+```powershell
+# 1. Install dependencies (requires Node.js >= 24 and pnpm 12)
+pnpm install
+
+# 2. Authenticate with your free Cloudflare account
+pnpm --filter @lockin/sync-worker exec wrangler login
+
+# 3. Deploy the sync worker
+pnpm --filter @lockin/sync-worker run deploy
+```
+
+Wrangler prints your Worker URL (for example `https://lockin-sync-worker.<your-subdomain>.workers.dev`). Share that URL with your group — everyone pastes it into **Lockin → Settings → Soul Link** (or into the Create/Join dialog). Multiple rooms and multiple groups can share one Worker URL, or each group can run its own.
+
+> You only ever need to re-deploy the Worker if `apps/sync-worker` or the sync protocol version changes; adding new games or rules does not require re-deploying.
+
+---
+
+## Developer Setup
+
+### Prerequisites
+
+- **Node.js** `>= 24` and **pnpm** (`12.23.0`)
 - **BizHawk** `2.11.1+` (`EmuHawk.exe`)
 - **Java Runtime** + **PokeRandoZX.jar** _(optional, for in-app attempt randomization)_
-- Clean legally obtained Pokémon ROMs
 
-## Quickstart
+### Local Development
 
 ```powershell
 pnpm install
@@ -49,19 +99,34 @@ pnpm dev
 pnpm --filter @lockin/desktop dev -- --profile=p2
 ```
 
-## Scripts
+### Scripts
 
 ```powershell
-pnpm check      # Format check, type-aware lint, typecheck across all packages, and tests
-pnpm fmt        # Format repository with oxfmt
-pnpm lint       # Run oxlint --type-aware
-pnpm typecheck  # Typecheck all workspace packages
-pnpm test       # Run Vitest unit & integration suites
-pnpm build      # Production Electron build (main, preload, renderer)
+pnpm check        # Format check, type-aware lint, typecheck across all packages, and tests
+pnpm fmt          # Format repository with oxfmt
+pnpm lint         # Run oxlint --type-aware
+pnpm typecheck    # Typecheck all workspace packages
+pnpm test         # Run Vitest unit & integration suites
+pnpm build        # Production Electron build (main, preload, renderer)
+pnpm package:win  # Build self-contained Windows x64 NSIS installer + SHA256SUMS.txt
 ```
 
-## Monorepo Layout
+### Releasing a New Windows Build
 
-- `packages/domain`: Effect `Schema` contracts and shared pure domain types/helpers for tracker, bag, and Soul Link sync.
-- `apps/desktop`: Electron main process (`src/main`), preload bridge (`src/preload`), and React + Tailwind renderer (`src/renderer`).
+1. Bump `"version"` in `apps/desktop/package.json` (for example `"0.1.0"`) and merge to `master`.
+2. Push a matching version tag:
+   ```powershell
+   git tag -a v0.1.0 -m "v0.1.0"
+   git push origin v0.1.0
+   ```
+3. GitHub Actions (`.github/workflows/release.yml`) verifies `pnpm check`, packages `Lockin-Setup-<version>-x64.exe` + `SHA256SUMS.txt`, and publishes them to the repository's GitHub Releases tab.
+
+### Monorepo Layout
+
+- `packages/domain`: Effect `Schema` contracts and shared pure domain types/helpers for tracker, bag, progression, randomizer presets, and Soul Link sync.
+- `apps/desktop`: Electron main process (`src/main`), preload bridge (`src/preload`), React + Tailwind renderer (`src/renderer`), and Windows packaging script (`scripts/package-win.ts`).
 - `apps/sync-worker`: Cloudflare Worker + SQLite Durable Object Soul Link sync server (`wrangler`).
+
+## License
+
+[MIT](LICENSE)

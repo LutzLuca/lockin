@@ -1975,6 +1975,17 @@ export function createPreviewApi(scenario: PreviewScenario): LockinDesktopApi {
 
   return {
     platform: "browser-preview",
+    getAppInfo: async () => ({ version: "0.1.0-preview", isPackaged: false }),
+    checkForUpdates: async () => ({
+      status: "up_to_date",
+      currentVersion: "0.1.0-preview",
+      latestVersion: "0.1.0",
+      releaseUrl: "https://github.com/LutzLuca/lockin/releases/tag/v0.1.0",
+      publishedAt: null,
+      checkedAtMs: Date.now(),
+      errorMessage: null,
+    }),
+    openReleaseUrl: async () => undefined,
     pickFile: async (kind) => (kind === "preset" ? "C:\\Presets\\platinum-duo.rnqs" : null),
     getSettings: async () => settings,
     saveSettings: async (next) => {

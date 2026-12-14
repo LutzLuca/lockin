@@ -207,7 +207,7 @@ function createGate(): DeferredGate {
   };
 }
 
-describe("Two-player desktop LockinService Protocol v2 sync integration", () => {
+describe("Two-player desktop LockinService sync integration", () => {
   it("runs room-first lobby, ROM readiness gating, auto-provisioning, live sync, and unanimous next-run vote", async () => {
     const rootDir = await mkdtemp(join(tmpdir(), "lockin-2p-e2e-"));
     const persistDir = join(rootDir, "wrangler-state");

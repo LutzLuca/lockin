@@ -118,7 +118,8 @@ export interface ToolStatusItemView {
   readonly locationLabel: string | null;
   readonly locationTitle: string | null;
   readonly actionLabel: string | null;
-  readonly pickerField: "bizhawkPath" | "randomizerJarPath" | null;
+  readonly pickerField: "bizhawkPath" | "randomizerJarPath" | "javaPath" | null;
+  readonly resetActionLabel?: string | null;
 }
 
 export interface SelectOption<T extends string | number> {
@@ -416,10 +417,16 @@ export function buildToolsView(
       statusLabel: javaStatus.label,
       statusTone: javaStatus.tone,
       locationLabel:
-        toolStatus?.javaVersion ?? (hasRandomizerConfigured ? settings.javaPath : null),
+        toolStatus?.javaVersion ??
+        (settings.javaPath !== "java"
+          ? settings.javaPath
+          : hasRandomizerConfigured
+            ? settings.javaPath
+            : null),
       locationTitle: toolStatus?.javaVersion ?? settings.javaPath,
-      actionLabel: null,
-      pickerField: null,
+      actionLabel: settings.javaPath !== "java" ? "Change" : "Select java.exe",
+      pickerField: "javaPath",
+      resetActionLabel: settings.javaPath !== "java" ? "Use PATH" : null,
     },
   ];
 }

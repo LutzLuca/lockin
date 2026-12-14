@@ -1,5 +1,6 @@
 import { writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   ApplyBagEditsInputSchema,
   ApplyPlayerCorrectionInputSchema,
@@ -37,7 +38,15 @@ import {
   type FilePickerKind,
 } from "@lockin/domain";
 import { Schema } from "effect";
-import { app, BrowserWindow, dialog, ipcMain, protocol, type IpcMainInvokeEvent } from "electron";
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  ipcMain,
+  protocol,
+  shell,
+  type IpcMainInvokeEvent,
+} from "electron";
 import type {
   IpcEventChannel,
   IpcEventContract,
@@ -53,6 +62,7 @@ import {
 } from "./errors.ts";
 import { LockinService } from "./service.ts";
 import { LOCKIN_SPRITE_SCHEME, SpriteCache } from "./sprite-cache.ts";
+import { checkForGitHubUpdate, validateReleaseUrl } from "./updates.ts";
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -69,7 +79,12 @@ protocol.registerSchemesAsPrivileged([
 let mainWindow: BrowserWindow | null = null;
 let service: LockinService | null = null;
 let isQuitting = false;
+let allowWindowClose = false;
+let isHandlingWindowClose = false;
 let disposePromise: Promise<void> | null = null;
+
+const devServerUrl = app.isPackaged ? undefined : process.env["ELECTRON_RENDERER_URL"];
+const rendererIndexPath = resolve(import.meta.dirname, "../renderer/index.html");
 
 function resolveInstanceProfile(): string | null {
   const envProfile = process.env["LOCKIN_PROFILE"]?.trim();
@@ -88,7 +103,6 @@ function resolveInstanceProfile(): string | null {
 
   // When running multiple `pnpm dev` sessions side-by-side, Vite auto-increments past port 5173.
   // Keep the primary 5173 instance on default userData and isolate extra dev instances automatically.
-  const devServerUrl = process.env["ELECTRON_RENDERER_URL"];
   if (devServerUrl && !process.env["LOCKIN_DATA_DIR"]) {
     try {
       const port = Number.parseInt(new URL(devServerUrl).port, 10);
@@ -102,10 +116,30 @@ function resolveInstanceProfile(): string | null {
   return null;
 }
 
+if (app.isPackaged) {
+  app.setName("Lockin");
+}
+
 const instanceProfile = resolveInstanceProfile();
 if (instanceProfile) {
   const safeProfile = instanceProfile.replaceAll(/[^a-zA-Z0-9_-]/g, "_");
   app.setPath("userData", join(app.getPath("userData"), "profiles", safeProfile));
+}
+
+// Single-instance lock is scoped per userData directory so explicit --profile instances still run side-by-side.
+const hasSingleInstanceLock = process.env["LOCKIN_DATA_DIR"]
+  ? true
+  : app.requestSingleInstanceLock();
+if (!hasSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on("second-instance", () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (mainWindow.isMinimized()) {
+      mainWindow.restore();
+    }
+    mainWindow.focus();
+  });
 }
 
 function getService(): LockinService {
@@ -113,6 +147,20 @@ function getService(): LockinService {
     throw new ServiceDisposedError("LockinService is not initialized yet.");
   }
   return service;
+}
+
+function isTrustedRendererUrl(rawUrl: string): boolean {
+  if (!rawUrl) return false;
+  try {
+    const parsed = new URL(rawUrl);
+    if (devServerUrl) {
+      return parsed.origin === new URL(devServerUrl).origin;
+    }
+    if (parsed.protocol !== "file:") return false;
+    return resolve(fileURLToPath(parsed)).toLowerCase() === rendererIndexPath.toLowerCase();
+  } catch {
+    return false;
+  }
 }
 
 function assertTrustedSender(event: IpcMainInvokeEvent): void {
@@ -124,18 +172,9 @@ function assertTrustedSender(event: IpcMainInvokeEvent): void {
   ) {
     throw new IpcAuthorizationError({ message: "Rejected IPC call from untrusted sender." });
   }
-  const frameUrl = event.senderFrame.url;
-  const devServerUrl = process.env["ELECTRON_RENDERER_URL"];
-  if (devServerUrl) {
-    const expectedOrigin = new URL(devServerUrl).origin;
-    if (!frameUrl || new URL(frameUrl).origin !== expectedOrigin) {
-      throw new IpcAuthorizationError({
-        message: "Rejected IPC call from untrusted renderer origin.",
-      });
-    }
-  } else if (!frameUrl.startsWith("file://")) {
+  if (!isTrustedRendererUrl(event.senderFrame.url)) {
     throw new IpcAuthorizationError({
-      message: "Rejected IPC call from non-local renderer frame.",
+      message: "Rejected IPC call from untrusted renderer frame.",
     });
   }
 }
@@ -209,6 +248,23 @@ function sendIpcEvent<K extends IpcEventChannel>(channel: K, payload: IpcEventCo
 const approvedPresetPaths = new Set<string>();
 
 function registerIpcHandlers(): void {
+  handleIpcVoid("lockin:getAppInfo", () => ({
+    version: app.getVersion(),
+    isPackaged: app.isPackaged,
+  }));
+
+  handleIpcVoid("lockin:checkForUpdates", () => checkForGitHubUpdate(app.getVersion()));
+
+  handleIpc("lockin:openReleaseUrl", decodeNonEmptyString, async (rawUrl) => {
+    const verified = validateReleaseUrl(rawUrl);
+    if (!verified) {
+      throw new IpcAuthorizationError({
+        message: "Only official Lockin GitHub release URLs can be opened.",
+      });
+    }
+    await shell.openExternal(verified);
+  });
+
   handleIpc("lockin:pickFile", decodeFilePickerKind, async (kind) => {
     if (kind === "rom_folder") {
       const result = mainWindow
@@ -227,6 +283,7 @@ function registerIpcHandlers(): void {
     > = {
       bizhawk: [{ name: "BizHawk Executable", extensions: ["exe"] }],
       randomizer: [{ name: "Randomizer JAR", extensions: ["jar"] }],
+      java: [{ name: "Java Executable", extensions: ["exe"] }],
       rom: [{ name: "Pokemon ROMs (GBA / NDS)", extensions: ["gba", "nds"] }],
       preset: [{ name: "Randomizer Presets", extensions: ["rnqs"] }],
     };
@@ -450,6 +507,52 @@ function registerIpcHandlers(): void {
   });
 }
 
+async function ensureSessionSafelyClosed(window: BrowserWindow | null): Promise<boolean> {
+  const activeService = service;
+  if (!activeService || activeService.getSessionStatus().state === "idle") {
+    return true;
+  }
+
+  try {
+    await activeService.closeSession(true);
+    return true;
+  } catch (err: unknown) {
+    const detail = err instanceof Error ? err.message : String(err);
+    const boxOptions = {
+      type: "warning" as const,
+      title: "Could Not Save Checkpoint",
+      message: "Lockin could not save your active emulator session before closing.",
+      detail,
+      buttons: ["Keep Playing", "Retry Save & Close", "Discard Progress & Quit"],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true,
+    };
+    const response =
+      window && !window.isDestroyed()
+        ? await dialog.showMessageBox(window, boxOptions)
+        : await dialog.showMessageBox(boxOptions);
+    if (response.response === 1) {
+      return ensureSessionSafelyClosed(window);
+    }
+    if (response.response === 2) {
+      await activeService.closeSession(false).catch(() => undefined);
+      return true;
+    }
+    return false;
+  }
+}
+
+async function handleGuardedWindowClose(window: BrowserWindow): Promise<void> {
+  const canClose = await ensureSessionSafelyClosed(window);
+  if (canClose) {
+    allowWindowClose = true;
+    if (!window.isDestroyed()) {
+      window.close();
+    }
+  }
+}
+
 function createMainWindow(): BrowserWindow {
   const window = new BrowserWindow({
     title: instanceProfile ? `Lockin (${instanceProfile})` : "Lockin",
@@ -467,6 +570,41 @@ function createMainWindow(): BrowserWindow {
     },
   });
 
+  window.webContents.setWindowOpenHandler(({ url }) => {
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol === "https:") {
+        void shell.openExternal(parsed.toString());
+      }
+    } catch {
+      // Ignore malformed external URL.
+    }
+    return { action: "deny" };
+  });
+
+  window.webContents.on("will-navigate", (event, targetUrl) => {
+    if (!isTrustedRendererUrl(targetUrl)) {
+      event.preventDefault();
+    }
+  });
+
+  window.on("close", (event) => {
+    if (allowWindowClose || isQuitting || !service) {
+      return;
+    }
+    if (service.getSessionStatus().state === "idle") {
+      return;
+    }
+    event.preventDefault();
+    if (isHandlingWindowClose) {
+      return;
+    }
+    isHandlingWindowClose = true;
+    void handleGuardedWindowClose(window).finally(() => {
+      isHandlingWindowClose = false;
+    });
+  });
+
   window.once("ready-to-show", () => {
     window.show();
   });
@@ -477,71 +615,84 @@ function createMainWindow(): BrowserWindow {
     }
   });
 
-  const devServerUrl = process.env["ELECTRON_RENDERER_URL"];
   if (devServerUrl) {
     void window.loadURL(devServerUrl);
   } else {
-    void window.loadFile(join(import.meta.dirname, "../renderer/index.html"));
+    void window.loadFile(rendererIndexPath);
   }
 
   return window;
 }
 
-void app
-  .whenReady()
-  .then(async () => {
-    const dataDir = process.env["LOCKIN_DATA_DIR"] ?? join(app.getPath("userData"), "data");
-    const spriteCache = new SpriteCache(join(dataDir, "sprite-cache"));
-    protocol.handle(LOCKIN_SPRITE_SCHEME, (request) => spriteCache.handleRequest(request));
-    service = new LockinService(dataDir);
-    await service.init();
+if (hasSingleInstanceLock) {
+  void app
+    .whenReady()
+    .then(async () => {
+      const dataDir = process.env["LOCKIN_DATA_DIR"] ?? join(app.getPath("userData"), "data");
+      const spriteCache = new SpriteCache(join(dataDir, "sprite-cache"));
+      protocol.handle(LOCKIN_SPRITE_SCHEME, (request) => spriteCache.handleRequest(request));
+      service = new LockinService(dataDir);
+      await service.init();
 
-    service.subscribeSession((status) => {
-      sendIpcEvent("lockin:sessionStatus", status);
+      service.subscribeSession((status) => {
+        sendIpcEvent("lockin:sessionStatus", status);
+      });
+
+      service.subscribeGameState((liveState) => {
+        sendIpcEvent("lockin:liveGameState", liveState);
+      });
+
+      service.subscribeTrackerView((trackerView) => {
+        sendIpcEvent("lockin:trackerView", trackerView);
+      });
+
+      service.subscribeSyncRooms((rooms) => {
+        sendIpcEvent("lockin:syncRooms", rooms);
+      });
+
+      registerIpcHandlers();
+      mainWindow = createMainWindow();
+
+      app.on("activate", () => {
+        if (BrowserWindow.getAllWindows().length === 0) {
+          mainWindow = createMainWindow();
+        }
+      });
+    })
+    .catch((err: unknown) => {
+      const message = err instanceof Error ? err.message : String(err);
+      dialog.showErrorBox("Lockin Failed to Start", message);
+      app.exit(1);
     });
-
-    service.subscribeGameState((liveState) => {
-      sendIpcEvent("lockin:liveGameState", liveState);
-    });
-
-    service.subscribeTrackerView((trackerView) => {
-      sendIpcEvent("lockin:trackerView", trackerView);
-    });
-
-    service.subscribeSyncRooms((rooms) => {
-      sendIpcEvent("lockin:syncRooms", rooms);
-    });
-
-    registerIpcHandlers();
-    mainWindow = createMainWindow();
-
-    app.on("activate", () => {
-      if (BrowserWindow.getAllWindows().length === 0) {
-        mainWindow = createMainWindow();
-      }
-    });
-  })
-  .catch((err: unknown) => {
-    const message = err instanceof Error ? err.message : String(err);
-    dialog.showErrorBox("Lockin Failed to Start", message);
-    app.exit(1);
-  });
+}
 
 app.on("before-quit", (event) => {
   if (isQuitting || !service) {
     return;
   }
   event.preventDefault();
-  if (!disposePromise) {
-    const activeService = service;
-    disposePromise = activeService
-      .dispose()
-      .catch(() => undefined)
-      .finally(() => {
-        isQuitting = true;
-        app.quit();
-      });
+  if (disposePromise || isHandlingWindowClose) {
+    return;
   }
+  const activeService = service;
+  isHandlingWindowClose = true;
+  void ensureSessionSafelyClosed(mainWindow)
+    .then((canQuit) => {
+      if (!canQuit) {
+        return;
+      }
+      allowWindowClose = true;
+      disposePromise = activeService
+        .dispose()
+        .catch(() => undefined)
+        .finally(() => {
+          isQuitting = true;
+          app.quit();
+        });
+    })
+    .finally(() => {
+      isHandlingWindowClose = false;
+    });
 });
 
 app.on("window-all-closed", () => {

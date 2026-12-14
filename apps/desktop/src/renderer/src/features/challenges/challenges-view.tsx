@@ -1,19 +1,22 @@
-import type {
-  AttemptCheckpointRecord,
-  AttemptStatus,
-  ChallengeWithAttempts,
-  CreateChallengeInput,
-  ImportedRnqsPreset,
-  LiveSessionStatus,
-  RandomizerPresetRecord,
-  RomLibraryEntry,
-  RulePresetRecord,
-  SaveRandomizerPresetInput,
-  SaveRulePresetInput,
-  SoulLinkRoomSnapshot,
-  ToolSettings,
+import {
+  formatRoomCode,
+  normalizeRoomCode,
+  type AppInfo,
+  type AttemptCheckpointRecord,
+  type AttemptStatus,
+  type ChallengeWithAttempts,
+  type CreateChallengeInput,
+  type ImportedRnqsPreset,
+  type LiveSessionStatus,
+  type RandomizerPresetRecord,
+  type RomLibraryEntry,
+  type RulePresetRecord,
+  type SaveRandomizerPresetInput,
+  type SaveRulePresetInput,
+  type SoulLinkRoomSnapshot,
+  type ToolSettings,
 } from "@lockin/domain";
-import { ArrowUpRight, Link2, Plus, Users } from "lucide-react";
+import { ArrowUpRight, Check, Link2, Plus, Users } from "lucide-react";
 import { useMemo, useState } from "react";
 import { GameCover } from "../../components/game-cover.tsx";
 import { Button } from "../../components/ui/button.tsx";
@@ -39,6 +42,7 @@ export function ChallengesView({
   session,
   activeRunning,
   canLaunchBizhawk,
+  appInfo = null,
   randomizerReady = true,
   initialSoloDialogOpen = false,
   initialSoloRomId = "",
@@ -46,6 +50,8 @@ export function ChallengesView({
   initialRandomizerPresetId = "",
   settings,
   busy,
+  onOpenSetup,
+  onOpenLibrary,
   onAddRomToLibrary,
   onPickPreset,
   onSaveRulePreset,
@@ -78,6 +84,7 @@ export function ChallengesView({
   readonly session: LiveSessionStatus | null;
   readonly activeRunning: boolean;
   readonly canLaunchBizhawk: boolean;
+  readonly appInfo?: AppInfo | null;
   readonly randomizerReady?: boolean;
   readonly initialSoloDialogOpen?: boolean;
   readonly initialSoloRomId?: string;
@@ -85,6 +92,8 @@ export function ChallengesView({
   readonly initialRandomizerPresetId?: string;
   readonly settings: ToolSettings;
   readonly busy: boolean;
+  readonly onOpenSetup?: () => void;
+  readonly onOpenLibrary?: () => void;
   readonly onAddRomToLibrary: () => Promise<RomLibraryEntry | null>;
   readonly onPickPreset: () => Promise<string | null>;
   readonly onSaveRulePreset: (input: SaveRulePresetInput) => Promise<RulePresetRecord | null>;
@@ -104,10 +113,12 @@ export function ChallengesView({
   readonly onCreateSyncRoom: (input: {
     readonly roomName: string;
     readonly displayName: string;
+    readonly serverUrl?: string;
   }) => Promise<boolean>;
   readonly onJoinSyncRoom: (input: {
     readonly roomCode: string;
     readonly displayName: string;
+    readonly serverUrl?: string;
   }) => Promise<boolean>;
   readonly onOpenRoom: (room: SoulLinkRoomSnapshot) => void;
   readonly onReturnToLive?: () => void;
@@ -135,7 +146,30 @@ export function ChallengesView({
   const [lobbyDisplayName, setLobbyDisplayName] = useState("");
   const [lobbyRoomName, setLobbyRoomName] = useState("");
   const [lobbyRoomCode, setLobbyRoomCode] = useState("");
+  const [lobbyServerUrl, setLobbyServerUrl] = useState("");
+  const [showLobbyServerInput, setShowLobbyServerInput] = useState(false);
   const hasReturnHandler = Boolean(onReturnToLive);
+
+  const isDefaultServerLoopback = useMemo(() => {
+    try {
+      const { hostname } = new URL(settings.syncServerUrl);
+      return hostname === "127.0.0.1" || hostname === "localhost" || hostname === "::1";
+    } catch {
+      return false;
+    }
+  }, [settings.syncServerUrl]);
+
+  const openLobbyDialog = (mode: "create" | "join") => {
+    setLobbyServerUrl(settings.syncServerUrl);
+    setShowLobbyServerInput(Boolean(appInfo?.isPackaged && isDefaultServerLoopback));
+    setLobbyDialog(mode);
+  };
+
+  const normalizedJoinCode = useMemo(() => normalizeRoomCode(lobbyRoomCode), [lobbyRoomCode]);
+  const hasCompatibleRom = useMemo(
+    () => romLibrary.some((entry) => entry.available && entry.memoryProfile !== null),
+    [romLibrary],
+  );
 
   const openLobbies = useMemo(
     () => unlinkedRooms.map((room) => projectOpenLobbyRow(room)),
@@ -160,21 +194,28 @@ export function ChallengesView({
   const handleSubmitLobby = async () => {
     const trimmedName = lobbyDisplayName.trim();
     if (!trimmedName) return;
+    const trimmedServerUrl = lobbyServerUrl.trim();
+    const serverOverride =
+      trimmedServerUrl && trimmedServerUrl !== settings.syncServerUrl
+        ? { serverUrl: trimmedServerUrl }
+        : {};
     if (lobbyDialog === "create") {
       if (!lobbyRoomName.trim()) return;
       const ok = await onCreateSyncRoom({
         roomName: lobbyRoomName.trim(),
         displayName: trimmedName,
+        ...serverOverride,
       });
       if (ok) {
         setLobbyRoomName("");
         setLobbyDialog("closed");
       }
     } else if (lobbyDialog === "join") {
-      if (!lobbyRoomCode.trim()) return;
+      if (!normalizedJoinCode) return;
       const ok = await onJoinSyncRoom({
-        roomCode: lobbyRoomCode.trim(),
+        roomCode: formatRoomCode(normalizedJoinCode),
         displayName: trimmedName,
+        ...serverOverride,
       });
       if (ok) {
         setLobbyRoomCode("");
@@ -195,11 +236,11 @@ export function ChallengesView({
               <Plus className="size-4" />
               New Solo
             </Button>
-            <Button variant="ghost" onClick={() => setLobbyDialog("create")}>
+            <Button variant="ghost" onClick={() => openLobbyDialog("create")}>
               <Users className="size-4 text-info" />
               Create Soul Link
             </Button>
-            <Button variant="ghost" onClick={() => setLobbyDialog("join")}>
+            <Button variant="ghost" onClick={() => openLobbyDialog("join")}>
               <Link2 className="size-4 text-primary" />
               Join Code
             </Button>
@@ -237,7 +278,54 @@ export function ChallengesView({
       )}
 
       {isEmpty ? (
-        <div className="flex flex-col items-center py-16 text-center">
+        <div className="flex flex-col items-center py-12 text-center">
+          {(!canLaunchBizhawk || !hasCompatibleRom) && (
+            <div className="mb-8 w-full max-w-md rounded-xl border border-border bg-surface/65 p-4 text-left">
+              <div className="text-xs font-semibold tracking-wide text-fg-subtle uppercase">
+                First-time setup
+              </div>
+              <div className="mt-3 space-y-2.5 text-[13px]">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 font-medium text-fg">
+                      {canLaunchBizhawk && <Check className="h-3.5 w-3.5 text-ok" />}
+                      <span>1. Select BizHawk (EmuHawk.exe)</span>
+                    </div>
+                    <p className="text-xs text-fg-muted">
+                      {canLaunchBizhawk ? "Ready" : "Required to launch and track runs."}
+                    </p>
+                  </div>
+                  {!canLaunchBizhawk && onOpenSetup && (
+                    <Button size="xs" variant="secondary" onClick={onOpenSetup}>
+                      Open Settings
+                    </Button>
+                  )}
+                </div>
+
+                <div className="flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 font-medium text-fg">
+                      {hasCompatibleRom && <Check className="h-3.5 w-3.5 text-ok" />}
+                      <span>2. Add a supported ROM</span>
+                    </div>
+                    <p className="text-xs text-fg-muted">
+                      {hasCompatibleRom
+                        ? "Ready"
+                        : "Supports German FireRed (BPRD rev 0) and German Platinum (CPUD rev 0)."}
+                    </p>
+                  </div>
+                  {!hasCompatibleRom && onOpenLibrary && (
+                    <Button size="xs" variant="secondary" onClick={onOpenLibrary}>
+                      Open Library
+                    </Button>
+                  )}
+                </div>
+              </div>
+              <p className="mt-3 text-xs text-fg-subtle">
+                Optional: configure Java and PokeRandoZX in Settings for randomized runs.
+              </p>
+            </div>
+          )}
           <p className="text-[15px] font-medium text-fg">No challenges yet</p>
           <p className="mt-1.5 max-w-sm text-[13px] text-fg-muted">
             Start a solo Nuzlocke, create a Soul Link lobby, or join one with an invite code.
@@ -247,11 +335,11 @@ export function ChallengesView({
               <Plus className="size-4" />
               New Solo
             </Button>
-            <Button size="default" variant="secondary" onClick={() => setLobbyDialog("create")}>
+            <Button size="default" variant="secondary" onClick={() => openLobbyDialog("create")}>
               <Users className="size-4 text-info" />
               Create Soul Link
             </Button>
-            <Button size="default" variant="ghost" onClick={() => setLobbyDialog("join")}>
+            <Button size="default" variant="ghost" onClick={() => openLobbyDialog("join")}>
               <Link2 className="size-4 text-primary" />
               Join Code
             </Button>
@@ -348,8 +436,47 @@ export function ChallengesView({
                   placeholder="K7P9M-2XQ4V"
                   className="h-9 font-mono text-sm uppercase"
                 />
+                {lobbyRoomCode.trim().length > 0 && !normalizedJoinCode && (
+                  <p className="text-xs text-warn-fg">
+                    Enter the 10-character invite code (for example K7P9M-2XQ4V).
+                  </p>
+                )}
               </div>
             )}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <label htmlFor="lobby-server-url" className="text-xs font-medium text-fg-subtle">
+                  Sync Server
+                </label>
+                {!showLobbyServerInput && (
+                  <button
+                    type="button"
+                    className="cursor-pointer text-xs text-primary hover:underline"
+                    onClick={() => setShowLobbyServerInput(true)}
+                  >
+                    Change server
+                  </button>
+                )}
+              </div>
+              {showLobbyServerInput ? (
+                <>
+                  <Input
+                    id="lobby-server-url"
+                    value={lobbyServerUrl}
+                    onChange={(e) => setLobbyServerUrl(e.target.value)}
+                    placeholder="https://lockin-sync.<account>.workers.dev"
+                    className="h-9 font-mono text-xs"
+                  />
+                  <p className="text-xs text-fg-subtle">
+                    Paste your group&apos;s Cloudflare Worker URL (saved for this room only).
+                  </p>
+                </>
+              ) : (
+                <div className="truncate font-mono text-xs text-fg-muted">
+                  {lobbyServerUrl || settings.syncServerUrl}
+                </div>
+              )}
+            </div>
             <div className="flex justify-end gap-2 pt-2">
               <Button variant="ghost" onClick={() => setLobbyDialog("closed")}>
                 Cancel
@@ -360,7 +487,7 @@ export function ChallengesView({
                 disabled={
                   busy ||
                   !lobbyDisplayName.trim() ||
-                  (lobbyDialog === "create" ? !lobbyRoomName.trim() : !lobbyRoomCode.trim())
+                  (lobbyDialog === "create" ? !lobbyRoomName.trim() : !normalizedJoinCode)
                 }
               >
                 {lobbyDialog === "create" ? "Create Lobby" : "Join Lobby"}

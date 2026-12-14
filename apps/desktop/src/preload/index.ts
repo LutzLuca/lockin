@@ -34,6 +34,9 @@ function subscribeEvent<K extends IpcEventChannel>(
 
 const api: LockinDesktopApi = {
   platform: process.platform,
+  getAppInfo: () => invokeVoid("lockin:getAppInfo"),
+  checkForUpdates: () => invokeVoid("lockin:checkForUpdates"),
+  openReleaseUrl: (url) => invokeWith("lockin:openReleaseUrl", url),
   pickFile: (kind) => invokeWith("lockin:pickFile", kind),
   getSettings: () => invokeVoid("lockin:getSettings"),
   saveSettings: (settings) => invokeWith("lockin:saveSettings", settings),

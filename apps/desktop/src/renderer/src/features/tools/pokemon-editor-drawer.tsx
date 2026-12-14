@@ -532,7 +532,7 @@ export const PokemonEditorDrawer = memo(function PokemonEditorDrawer({
           {editor.debugPokemon.length > 0 && (
             <div className="space-y-1.5 pt-3">
               <div className="text-xs font-medium text-fg-subtle">
-                Debug-Ignored Pokémon ({editor.debugPokemon.length})
+                Excluded from tracking ({editor.debugPokemon.length})
               </div>
               <div className="flex flex-wrap gap-1.5">
                 {editor.debugPokemon.map((rec) => (

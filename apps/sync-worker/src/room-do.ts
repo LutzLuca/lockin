@@ -213,6 +213,20 @@ export class SoulLinkRoom extends DurableObject<unknown> {
       } catch {
         return jsonResponse({ code: "invalid_message", message: "Invalid JSON body." }, 400);
       }
+      if (
+        typeof rawBody === "object" &&
+        rawBody !== null &&
+        "protocolVersion" in rawBody &&
+        rawBody.protocolVersion !== SYNC_PROTOCOL_VERSION
+      ) {
+        return jsonResponse(
+          {
+            code: "protocol_mismatch",
+            message: `Sync protocol mismatch (server v${SYNC_PROTOCOL_VERSION}). Update Lockin to create this room.`,
+          },
+          426,
+        );
+      }
       let parsed: Schema.Schema.Type<typeof CreateRoomRequestSchema>;
       try {
         parsed = decodeCreateRoomRequest(rawBody);
@@ -227,7 +241,7 @@ export class SoulLinkRoom extends DurableObject<unknown> {
         displayName: parsed.displayName,
         memberId: parsed.memberId,
         tokenHash,
-        ...(parsed.rules !== undefined ? { rules: parsed.rules } : {}),
+        rules: parsed.rules,
         nowMs: Date.now(),
       });
       if (!result.ok) {
@@ -251,6 +265,20 @@ export class SoulLinkRoom extends DurableObject<unknown> {
         rawBody = await request.json();
       } catch {
         return jsonResponse({ code: "invalid_message", message: "Invalid JSON body." }, 400);
+      }
+      if (
+        typeof rawBody === "object" &&
+        rawBody !== null &&
+        "protocolVersion" in rawBody &&
+        rawBody.protocolVersion !== SYNC_PROTOCOL_VERSION
+      ) {
+        return jsonResponse(
+          {
+            code: "protocol_mismatch",
+            message: `Sync protocol mismatch (server v${SYNC_PROTOCOL_VERSION}). Update Lockin to join this room.`,
+          },
+          426,
+        );
       }
       let parsed: Schema.Schema.Type<typeof JoinRoomRequestSchema>;
       try {
@@ -395,6 +423,23 @@ export class SoulLinkRoom extends DurableObject<unknown> {
 
     const decodedMessage = decodeClientMessage(parsedJson.success);
     if (Result.isFailure(decodedMessage)) {
+      const rawObj = parsedJson.success;
+      if (
+        typeof rawObj === "object" &&
+        rawObj !== null &&
+        "type" in rawObj &&
+        rawObj.type === "hello" &&
+        "protocolVersion" in rawObj &&
+        rawObj.protocolVersion !== SYNC_PROTOCOL_VERSION
+      ) {
+        this.#send(ws, {
+          type: "error",
+          code: "protocol_mismatch",
+          message: `Sync protocol mismatch (server v${SYNC_PROTOCOL_VERSION}). Update Lockin to connect to this room.`,
+        });
+        ws.close(4002, "Protocol mismatch");
+        return;
+      }
       this.#send(ws, {
         type: "error",
         code: "invalid_message",
