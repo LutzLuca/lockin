@@ -3,6 +3,9 @@ import {
   DEFAULT_RANDOMIZER_SETTINGS,
   MISC_TWEAK_BITS,
   activeRandomizerCategories,
+  applyRandomizerPostOptions,
+  decodeRandomizerPostOptions,
+  extractRandomizerPostOptions,
   getRomRandomizerCapabilities,
   isRandomizerSettingsModified,
   randomizerSettingsEqual,
@@ -14,6 +17,7 @@ import {
 import {
   RNQS_ENCODE_VERSION,
   decodeBase64Bytes,
+  decodeEffectivePresetSettings,
   decodeRnqsBytes,
   decodeRnqsFromBase64,
   decodeRnqsString,
@@ -508,5 +512,66 @@ describe("PokeRandoZX .rnqs codec", () => {
 
     mask = toggleMiscTweak(mask, MISC_TWEAK_BITS.fastestText, false);
     expect(mask).toBe(MISC_TWEAK_BITS.fastDistortionWorld);
+  });
+
+  it("normalizes Lockin vanilla_by_move into ZX unchanged bytes, validates dependencies, and round-trips post-options", () => {
+    const attackBased: RandomizerSettings = {
+      ...DEFAULT_RANDOMIZER_SETTINGS,
+      tmsMod: "random",
+      tmsHmsCompatibilityMod: "vanilla_by_move",
+      fullHMCompat: true,
+      tmLevelUpMoveSanity: true,
+      tmsFollowEvolutions: true,
+    };
+
+    expect(validateRandomizerSettings(attackBased, "platinum")).toEqual([]);
+    expect(activeRandomizerCategories(attackBased).moves_tms).toBe(true);
+
+    // Invalid combinations rejected.
+    expect(
+      validateRandomizerSettings({
+        ...DEFAULT_RANDOMIZER_SETTINGS,
+        tmsMod: "unchanged",
+        tmsHmsCompatibilityMod: "vanilla_by_move",
+      })[0],
+    ).toMatch(/TM moves to be set to Random/i);
+    expect(
+      validateRandomizerSettings({
+        ...attackBased,
+        movesetsMod: "metronome_only",
+      })[0],
+    ).toMatch(/Metronome only/i);
+
+    // Encoded .rnqs bytes match ZX unchanged + tmsFollowEvolutions=false verbatim.
+    const equivalentZx: RandomizerSettings = {
+      ...attackBased,
+      tmsHmsCompatibilityMod: "unchanged",
+      tmsFollowEvolutions: false,
+    };
+    const encodedAttackBased = encodeRnqsBytes(attackBased);
+    const encodedZx = encodeRnqsBytes(equivalentZx);
+    expect(encodedAttackBased).toEqual(encodedZx);
+    expect(decodeRnqsBytes(encodedAttackBased).settings.tmsHmsCompatibilityMod).toBe("unchanged");
+    expect(decodeRnqsBytes(encodedAttackBased).settings.fullHMCompat).toBe(true);
+    expect(decodeRnqsBytes(encodedAttackBased).settings.tmLevelUpMoveSanity).toBe(true);
+
+    // Post-options extraction, decoding, and reconstruction.
+    const postOptions = extractRandomizerPostOptions(attackBased);
+    expect(postOptions).toEqual({ tmCompatByVanillaLearnset: true });
+    expect(extractRandomizerPostOptions(equivalentZx)).toBeNull();
+    expect(decodeRandomizerPostOptions(null)).toBeNull();
+    expect(decodeRandomizerPostOptions({ tmCompatByVanillaLearnset: false })).toBeNull();
+    expect(decodeRandomizerPostOptions(postOptions)).toEqual({ tmCompatByVanillaLearnset: true });
+    expect(() => decodeRandomizerPostOptions({ unknownFutureFlag: true })).toThrow(
+      /Unsupported Lockin randomizer post-option/,
+    );
+
+    const reconstructed = decodeEffectivePresetSettings({
+      bytesBase64: encodeBase64Bytes(encodedAttackBased),
+      postOptions,
+    });
+    expect(reconstructed.settings).toEqual(applyRandomizerPostOptions(equivalentZx, postOptions));
+    expect(reconstructed.settings.tmsHmsCompatibilityMod).toBe("vanilla_by_move");
+    expect(reconstructed.settings.tmsFollowEvolutions).toBe(false);
   });
 });

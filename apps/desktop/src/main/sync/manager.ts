@@ -2,8 +2,9 @@ import { createHash, randomUUID } from "node:crypto";
 import {
   DEFAULT_RUN_RULES,
   MAX_PRESET_DECODED_BYTES,
-  decodeRnqsFromBase64,
+  decodeEffectivePresetSettings,
   encodeRnqsBytes,
+  extractRandomizerPostOptions,
   formatCanonicalAreaKey,
   normalizeRoomCode,
   validateRandomizerSettings,
@@ -225,6 +226,38 @@ export function evaluateLocalLobbyState(
           readiness: "missing_tools",
           matchedRomLabel: formatRomEntryLabel(matched),
           missingToolsReason: "Attached .rnqs preset checksum is invalid; ask host to re-attach it",
+        },
+        matchedRomPath: matched.filePath,
+      };
+    }
+    let decodedPreset: ReturnType<typeof decodeEffectivePresetSettings>;
+    try {
+      decodedPreset = decodeEffectivePresetSettings(room.setup.preset);
+    } catch (err) {
+      return {
+        lobbyState: {
+          availableGames,
+          readySetupRevision: room.setup.setupRevision,
+          readiness: "missing_tools",
+          matchedRomLabel: formatRomEntryLabel(matched),
+          missingToolsReason:
+            err instanceof Error ? err.message : "Unsupported or invalid randomizer preset",
+        },
+        matchedRomPath: matched.filePath,
+      };
+    }
+    if (
+      decodedPreset.postOptions?.tmCompatByVanillaLearnset &&
+      !matched.postPatchCapabilities.attackBasedTmCompat
+    ) {
+      return {
+        lobbyState: {
+          availableGames,
+          readySetupRevision: room.setup.setupRevision,
+          readiness: "missing_tools",
+          matchedRomLabel: formatRomEntryLabel(matched),
+          missingToolsReason:
+            "Matched ROM build does not support Lockin attack-based TM compatibility",
         },
         matchedRomPath: matched.filePath,
       };
@@ -837,6 +870,7 @@ export class SoulLinkManager {
         }
         const bytes = encodeRnqsBytes(input.randomizerSettings);
         const sha256 = createHash("sha256").update(bytes).digest("hex");
+        const postOptions = extractRandomizerPostOptions(input.randomizerSettings);
         const rawName = (input.randomizerPresetName ?? "lockin-randomizer").trim();
         const safeStem = rawName
           .replace(/\.rnqs$/i, "")
@@ -847,6 +881,7 @@ export class SoulLinkManager {
           fileName: `${safeStem || "lockin-randomizer"}.rnqs`,
           sha256,
           bytesBase64: Buffer.from(bytes).toString("base64"),
+          ...(postOptions ? { postOptions } : {}),
         };
       } else if (input.presetPath === null) {
         preset = null;
@@ -868,7 +903,7 @@ export class SoulLinkManager {
   promoteRoom(input: PromoteSyncRoomInput): Promise<SoulLinkRoomSnapshot> {
     return this.#mutateRoom(input.roomId, async (rt, room) => {
       if (room.setup.preset && room.setup.gameId) {
-        const decodedSettings = decodeRnqsFromBase64(room.setup.preset.bytesBase64).settings;
+        const decodedSettings = decodeEffectivePresetSettings(room.setup.preset).settings;
         const validationErrors = validateRandomizerSettings(decodedSettings, room.setup.gameId);
         if (validationErrors.length > 0) {
           throw new Error(

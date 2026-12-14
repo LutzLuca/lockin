@@ -133,9 +133,16 @@ export function NewSoloChallengeDialog({
   const hasBuiltInRandomizer = activeBuiltInSettings !== null;
   const isRandomizedActive = hasExternalPreset || hasBuiltInRandomizer;
   const selectedGameId = selectedRom?.gameId ?? null;
+  const supportsAttackBasedTmCompat = selectedRom
+    ? selectedRom.postPatchCapabilities.attackBasedTmCompat
+    : true;
 
   const randomizerValidationError = activeBuiltInSettings
-    ? (validateRandomizerSettings(activeBuiltInSettings, selectedGameId)[0] ?? null)
+    ? (validateRandomizerSettings(activeBuiltInSettings, selectedGameId)[0] ??
+      (activeBuiltInSettings.tmsHmsCompatibilityMod === "vanilla_by_move" &&
+      !supportsAttackBasedTmCompat
+        ? "Attack-based TM compatibility is not supported for the selected ROM build."
+        : null))
     : null;
   const selectedRules = rulePresets.find(
     (p) => p.id === rulePresetId && rulesEqual(p.rules, rules),
@@ -418,6 +425,7 @@ export function NewSoloChallengeDialog({
         <RandomizerModal
           title="Randomizer"
           gameId={selectedRom?.gameId ?? null}
+          supportsAttackBasedTmCompat={supportsAttackBasedTmCompat}
           initialSettings={randomizerSettings ?? DEFAULT_RANDOMIZER_SETTINGS}
           initialProfileId={effectiveProfileId}
           initialProfileName={hasExternalPreset ? "" : (effectiveRandomizerLabel ?? "")}

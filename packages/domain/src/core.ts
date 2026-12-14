@@ -478,6 +478,7 @@ export interface ChallengeRecord {
   readonly baseRomPath: string;
   readonly baseRomSha256: string;
   readonly presetPath: string | null;
+  readonly tmCompatByMove: boolean;
   readonly rules: RunRules;
   readonly createdAtMs: number;
   readonly updatedAtMs: number;
@@ -585,6 +586,15 @@ export const EMPTY_SESSION_CAPABILITIES: SessionCapabilities = {
   autoBattleStyle: false,
 };
 
+export const RomPostPatchCapabilitiesSchema = Schema.Struct({
+  attackBasedTmCompat: Schema.Boolean,
+});
+export type RomPostPatchCapabilities = Schema.Schema.Type<typeof RomPostPatchCapabilitiesSchema>;
+
+export const EMPTY_ROM_POST_PATCH_CAPABILITIES: RomPostPatchCapabilities = {
+  attackBasedTmCompat: false,
+};
+
 export const RomLibraryEntrySchema = Schema.Struct({
   id: NonEmptyStringSchema,
   filePath: NonEmptyStringSchema,
@@ -599,6 +609,7 @@ export const RomLibraryEntrySchema = Schema.Struct({
   revision: Schema.Int,
   language: RomLanguageSchema,
   memoryProfile: Schema.NullOr(MemoryProfileIdSchema),
+  postPatchCapabilities: RomPostPatchCapabilitiesSchema,
   available: Schema.Boolean,
   createdAtMs: Schema.Number,
   updatedAtMs: Schema.Number,

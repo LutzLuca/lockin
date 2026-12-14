@@ -8,6 +8,7 @@ import {
   DEFAULT_RANDOMIZER_SETTINGS,
   DEFAULT_RUN_RULES,
   EMPTY_SESSION_CAPABILITIES,
+  decodeEffectivePresetSettings,
   decodeRnqsFromBase64,
   type LiveSessionStatus,
   type RandomizerSettings,
@@ -1301,9 +1302,12 @@ describe("Two-player desktop LockinService sync integration", () => {
         trainersMod: "type_themed_elite4_gyms",
         trainersLevelModified: true,
         trainersLevelModifier: 15,
+        tmsMod: "random",
+        tmsHmsCompatibilityMod: "vanilla_by_move",
+        fullHMCompat: true,
       };
 
-      // Apply structured randomizerSettings (rev 1 -> 2).
+      // Apply structured randomizerSettings with Lockin post-options (rev 1 -> 2).
       await alice.updateRoomSetup({
         roomId: aliceRoom.roomId,
         expectedSetupRevision: 1,
@@ -1320,7 +1324,37 @@ describe("Two-player desktop LockinService sync integration", () => {
       expect(receivedPreset?.fileName).toBe("Platinum-Hardcore.rnqs");
       const rawBytes = Buffer.from(receivedPreset?.bytesBase64 ?? "", "base64");
       expect(createHash("sha256").update(rawBytes).digest("hex")).toBe(receivedPreset?.sha256);
-      expect(decodeRnqsFromBase64(receivedPreset?.bytesBase64 ?? "").settings).toEqual(structured);
+      // Underlying .rnqs encodes ZX "unchanged", while effective settings reconstruct "vanilla_by_move".
+      expect(
+        decodeRnqsFromBase64(receivedPreset?.bytesBase64 ?? "").settings.tmsHmsCompatibilityMod,
+      ).toBe("unchanged");
+      expect(receivedPreset?.postOptions).toEqual({ tmCompatByVanillaLearnset: true });
+      if (receivedPreset) {
+        expect(decodeEffectivePresetSettings(receivedPreset).settings).toEqual(structured);
+      }
+
+      // Metadata-only toggle off (identical .rnqs bytes, postOptions removed, rev 2 -> 3).
+      const withoutPostOpt: RandomizerSettings = {
+        ...structured,
+        tmsHmsCompatibilityMod: "unchanged",
+      };
+      await alice.updateRoomSetup({
+        roomId: aliceRoom.roomId,
+        expectedSetupRevision: 2,
+        randomizerSettings: withoutPostOpt,
+        randomizerPresetName: "Platinum Hardcore!!",
+      });
+      const bobToggledOff = await waitForRoomCondition(
+        bob,
+        bobRoom.roomId,
+        (s) => s.setup.setupRevision === 3 && s.setup.preset?.postOptions === undefined,
+      );
+      expect(bobToggledOff.setup.preset?.bytesBase64).toBe(receivedPreset?.bytesBase64);
+      if (bobToggledOff.setup.preset) {
+        expect(
+          decodeEffectivePresetSettings(bobToggledOff.setup.preset).settings.tmsHmsCompatibilityMod,
+        ).toBe("unchanged");
+      }
 
       // Stale expectedSetupRevision is rejected by the Durable Object.
       await expect(
@@ -1331,17 +1365,17 @@ describe("Two-player desktop LockinService sync integration", () => {
         }),
       ).rejects.toThrow();
 
-      // Clear preset with current revision (rev 2 -> 3).
+      // Clear preset with current revision (rev 3 -> 4).
       await alice.updateRoomSetup({
         roomId: aliceRoom.roomId,
-        expectedSetupRevision: 2,
+        expectedSetupRevision: 3,
         randomizerSettings: null,
       });
 
       await waitForRoomCondition(
         bob,
         bobRoom.roomId,
-        (s) => s.setup.setupRevision === 3 && s.setup.preset === null,
+        (s) => s.setup.setupRevision === 4 && s.setup.preset === null,
       );
     } finally {
       await Promise.all([alice.dispose(), bob.dispose()]);

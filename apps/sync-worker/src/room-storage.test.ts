@@ -279,6 +279,28 @@ describe("RoomEngine state machine", () => {
     expect(oversizedSetup.ok).toBe(false);
     if (!oversizedSetup.ok) expect(oversizedSetup.code).toBe("payload_too_large");
 
+    // Oversized opaque postOptions (> 4 KiB JSON) is rejected while valid postOptions pass through.
+    const smallPresetBytes = Buffer.from("RNQS-POST-OPTS");
+    const smallPresetSha = createHash("sha256").update(smallPresetBytes).digest("hex");
+    const oversizedPostOpts = engine.updateSetup({
+      entryId: "setup-big-post-opts",
+      memberId: "mem-a",
+      expectedSetupRevision: 0,
+      gameId: "pokemon-platinum",
+      gameLabel: "Pokémon Platinum (DE)",
+      preferredRomSha256: "deadbeef",
+      preset: {
+        fileName: "opts.rnqs",
+        sha256: smallPresetSha,
+        bytesBase64: smallPresetBytes.toString("base64"),
+        postOptions: { blob: "x".repeat(5000) },
+      },
+      verifiedPresetSha256: smallPresetSha,
+      nowMs: 1026,
+    });
+    expect(oversizedPostOpts.ok).toBe(false);
+    if (!oversizedPostOpts.ok) expect(oversizedPostOpts.code).toBe("payload_too_large");
+
     // Corrupt preset checksum is rejected before storing.
     const presetBytes = Buffer.from("RNQS-TEST-PRESET");
     const presetSha = createHash("sha256").update(presetBytes).digest("hex");
@@ -309,6 +331,7 @@ describe("RoomEngine state machine", () => {
         fileName: "duo.rnqs",
         sha256: presetSha,
         bytesBase64: presetBase64,
+        postOptions: { tmCompatByVanillaLearnset: true },
       },
       verifiedPresetSha256: presetSha,
       rules: { ...DEFAULT_RUN_RULES, primaryTypeClause: true },
@@ -318,6 +341,7 @@ describe("RoomEngine state machine", () => {
     if (!setupOk.ok) return;
     expect(setupOk.room.setup.setupRevision).toBe(1);
     expect(setupOk.room.setup.preset?.fileName).toBe("duo.rnqs");
+    expect(setupOk.room.setup.preset?.postOptions).toEqual({ tmCompatByVanillaLearnset: true });
     expect(setupOk.room.rules.primaryTypeClause).toBe(true);
     // Preset is never written to room_log (only member_joined entries exist so far).
     expect(engine.readLogPage(0).entries).toHaveLength(2);

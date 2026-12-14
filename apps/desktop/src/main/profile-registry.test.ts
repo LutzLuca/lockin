@@ -1,5 +1,6 @@
 import {
   ALL_LEAGUE_TRAINER_SPRITE_SLUGS,
+  EMPTY_ROM_POST_PATCH_CAPABILITIES,
   EMPTY_SESSION_CAPABILITIES,
   LEAGUE_SPECS_BY_GAME,
   MEMORY_PROFILE_IDS,
@@ -20,6 +21,8 @@ import {
   formatSupportedGamesForCapability,
   getAreaKeyNamespace,
   getGameBossMilestones,
+  getGameRomPatchAdapter,
+  getRomPostPatchCapabilities,
   getSessionCapabilities,
   isE4GauntletActive,
   isHealingBerryItem,
@@ -170,6 +173,12 @@ describe("game profile registration and policies", () => {
       steadyRepel: true,
       autoBattleStyle: true,
     });
+    expect(getRomPostPatchCapabilities(null)).toEqual(EMPTY_ROM_POST_PATCH_CAPABILITIES);
+    expect(getRomPostPatchCapabilities("cpud_rev0")).toEqual({ attackBasedTmCompat: true });
+    expect(getRomPostPatchCapabilities("bprd_rev0")).toEqual({ attackBasedTmCompat: true });
+    expect(getGameRomPatchAdapter("cpud_rev0")).not.toBeNull();
+    expect(getGameRomPatchAdapter("bprd_rev0")).not.toBeNull();
+    expect(getGameRomPatchAdapter(null)).toBeNull();
     expect(formatSupportedGamesForCapability("bagEditor")).toContain("CPUD rev 0");
     expect(formatSupportedGamesForCapability("bagEditor")).toContain("BPRD rev 0");
 

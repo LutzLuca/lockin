@@ -2,9 +2,12 @@ import {
   getRomRandomizerCapabilities,
   hasMiscTweak,
   toggleMiscTweak,
+  type MovesetsMod,
   type RandomizerCategoryId,
   type RandomizerSettings,
   type RandomizerSettingKey,
+  type TMsMod,
+  type TmCompatMod,
   type WildPokemonMod,
 } from "@lockin/domain";
 import { Checkbox } from "../../components/ui/checkbox.tsx";
@@ -28,6 +31,7 @@ export interface RandomizerSectionProps {
   readonly category: RandomizerCategoryId;
   readonly draft: RandomizerSettings;
   readonly gameId?: string | null;
+  readonly supportsAttackBasedTmCompat?: boolean;
   readonly readOnly?: boolean;
   readonly onUpdate: <K extends keyof RandomizerSettings>(
     key: K,
@@ -44,6 +48,7 @@ export function RandomizerSectionContent({
   category,
   draft,
   gameId,
+  supportsAttackBasedTmCompat = true,
   readOnly = false,
   onUpdate,
   onPatch,
@@ -1030,6 +1035,46 @@ export function RandomizerSectionContent({
   if (category === "moves_tms") {
     const moveGenChoices = [4, 5, 6, 7, 8, 9].filter((g) => gen === null || g > gen);
     const isMetronome = draft.movesetsMod === "metronome_only";
+    const attackBasedTmUnavailable = isMetronome
+      ? "Unavailable when Metronome only is enabled."
+      : draft.tmsMod !== "random"
+        ? "Set TM moves to Random to use attack-based compatibility."
+        : !supportsAttackBasedTmCompat
+          ? "Not supported for this ROM build."
+          : undefined;
+
+    const handleMovesetsModChange = (next: MovesetsMod) => {
+      if (next === "metronome_only" && draft.tmsHmsCompatibilityMod === "vanilla_by_move") {
+        onPatch({
+          movesetsMod: next,
+          tmsHmsCompatibilityMod: "unchanged",
+        });
+      } else {
+        onUpdate("movesetsMod", next);
+      }
+    };
+
+    const handleTmsModChange = (next: TMsMod) => {
+      if (next !== "random" && draft.tmsHmsCompatibilityMod === "vanilla_by_move") {
+        onPatch({
+          tmsMod: next,
+          tmsHmsCompatibilityMod: "unchanged",
+        });
+      } else {
+        onUpdate("tmsMod", next);
+      }
+    };
+
+    const handleTmCompatChange = (next: TmCompatMod) => {
+      if (next === "vanilla_by_move") {
+        onPatch({
+          tmsHmsCompatibilityMod: next,
+          tmsFollowEvolutions: false,
+        });
+      } else {
+        onUpdate("tmsHmsCompatibilityMod", next);
+      }
+    };
 
     return (
       <div className="space-y-5">
@@ -1102,24 +1147,29 @@ export function RandomizerSectionContent({
         </SettingSection>
 
         <SettingSection title="Level-up moves">
-          {mode("movesetsMod", "Moves learned by level", [
-            ["unchanged", "Original", "Keep each species’ usual level-up moves."],
+          {mode(
+            "movesetsMod",
+            "Moves learned by level",
             [
-              "random_prefer_same_type",
-              "Prefer matching types",
-              "Favor moves that match the Pokémon’s type and guarantee an early damaging move.",
+              ["unchanged", "Original", "Keep each species’ usual level-up moves."],
+              [
+                "random_prefer_same_type",
+                "Prefer matching types",
+                "Favor moves that match the Pokémon’s type and guarantee an early damaging move.",
+              ],
+              [
+                "completely_random",
+                "Any type",
+                "Choose from all moves without favoring the Pokémon’s type.",
+              ],
+              [
+                "metronome_only",
+                "Metronome only",
+                "All Pokémon, TMs and tutors get only Metronome, with 40 PP.",
+              ],
             ],
-            [
-              "completely_random",
-              "Any type",
-              "Choose from all moves without favoring the Pokémon’s type.",
-            ],
-            [
-              "metronome_only",
-              "Metronome only",
-              "All Pokémon, TMs and tutors get only Metronome, with 40 PP.",
-            ],
-          ])}
+            handleMovesetsModChange,
+          )}
 
           {!isMetronome && (
             <div className="space-y-4">
@@ -1168,10 +1218,15 @@ export function RandomizerSectionContent({
         </SettingSection>
 
         <SettingSection title="TMs and HMs">
-          {mode("tmsMod", "TM moves", [
-            ["unchanged", "Original", "Each TM teaches its usual move."],
-            ["random", "Random", "Give each TM a unique random move. HM moves stay the same."],
-          ])}
+          {mode(
+            "tmsMod",
+            "TM moves",
+            [
+              ["unchanged", "Original", "Each TM teaches its usual move."],
+              ["random", "Random", "Give each TM a unique random move. HM moves stay the same."],
+            ],
+            handleTmsModChange,
+          )}
 
           {draft.tmsMod === "random" && !isMetronome && (
             <div className="space-y-4">
@@ -1202,20 +1257,31 @@ export function RandomizerSectionContent({
           )}
 
           <div className="space-y-4">
-            {mode("tmsHmsCompatibilityMod", "TM and HM compatibility", [
-              ["unchanged", "Original", "Keep the usual TM and HM compatibility."],
+            {mode(
+              "tmsHmsCompatibilityMod",
+              "TM and HM compatibility",
               [
-                "random_prefer_type",
-                "Prefer matching types",
-                "Matching types have a 90% chance, Normal moves 50% and other moves 25%.",
+                ["unchanged", "Original", "Keep the usual TM and HM compatibility."],
+                [
+                  "vanilla_by_move",
+                  "By move learnset (Lockin)",
+                  "Match each randomized TM's move to vanilla learnsets (level-up, TM/HM, tutor, egg, and pre-evolutions; Mew learns all TMs). Applied by Lockin after randomization.",
+                  attackBasedTmUnavailable,
+                ],
+                [
+                  "random_prefer_type",
+                  "Prefer matching types",
+                  "Matching types have a 90% chance, Normal moves 50% and other moves 25%.",
+                ],
+                [
+                  "completely_random",
+                  "Equal chance",
+                  "Each Pokémon has a 50% chance of learning each move.",
+                ],
+                ["full", "Everyone", "Every Pokémon can learn every TM and HM move."],
               ],
-              [
-                "completely_random",
-                "Equal chance",
-                "Each Pokémon has a 50% chance of learning each move.",
-              ],
-              ["full", "Everyone", "Every Pokémon can learn every TM and HM move."],
-            ])}
+              handleTmCompatChange,
+            )}
 
             {draft.tmsHmsCompatibilityMod !== "full" && (
               <>

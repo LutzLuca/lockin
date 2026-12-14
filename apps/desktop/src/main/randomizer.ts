@@ -17,6 +17,10 @@ export interface RandomizeSpec {
   readonly presetPath: string;
   readonly saveLog?: boolean;
   readonly timeoutMs?: number;
+  readonly postProcessRom?: (context: {
+    readonly stagedRomPath: string;
+    readonly stagedLogPath: string | null;
+  }) => Promise<void>;
 }
 
 export interface RandomizeResult {
@@ -120,12 +124,26 @@ export function runRandomizer(
         );
       }
 
+      const logStat = await stat(stagingLogPath).catch(() => null);
+      const hasStagedLog = Boolean(logStat?.isFile());
+
+      if (spec.postProcessRom) {
+        try {
+          await spec.postProcessRom({
+            stagedRomPath: stagingRomPath,
+            stagedLogPath: hasStagedLog ? stagingLogPath : null,
+          });
+        } catch (err) {
+          await rm(stagingDir, { recursive: true, force: true });
+          throw err;
+        }
+      }
+
       await rename(stagingRomPath, spec.outputRomPath);
 
       let seed: string | null = null;
       let logPath: string | null = null;
-      const logStat = await stat(stagingLogPath).catch(() => null);
-      if (logStat?.isFile()) {
+      if (hasStagedLog) {
         await rename(stagingLogPath, finalLogPath);
         logPath = finalLogPath;
         const logHead = (await readFile(finalLogPath, "utf8")).slice(0, 4096);

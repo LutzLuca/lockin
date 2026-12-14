@@ -123,6 +123,24 @@ export const MoveCompatModSchema = Schema.Literals([
 ]);
 export type MoveCompatMod = Schema.Schema.Type<typeof MoveCompatModSchema>;
 
+export const TmCompatModSchema = Schema.Literals([
+  "unchanged",
+  "vanilla_by_move",
+  "random_prefer_type",
+  "completely_random",
+  "full",
+]);
+export type TmCompatMod = Schema.Schema.Type<typeof TmCompatModSchema>;
+
+export const RandomizerPostOptionsSchema = Schema.Struct({
+  tmCompatByVanillaLearnset: Schema.Boolean,
+});
+export type RandomizerPostOptions = Schema.Schema.Type<typeof RandomizerPostOptionsSchema>;
+
+export const DEFAULT_RANDOMIZER_POST_OPTIONS: RandomizerPostOptions = {
+  tmCompatByVanillaLearnset: false,
+};
+
 export const InGameTradesModSchema = Schema.Literals([
   "unchanged",
   "randomize_given",
@@ -335,7 +353,7 @@ export const RandomizerSettingsSchema = Schema.Struct({
   allowTotemAltFormes: Schema.Boolean,
 
   tmsMod: TMsModSchema,
-  tmsHmsCompatibilityMod: MoveCompatModSchema,
+  tmsHmsCompatibilityMod: TmCompatModSchema,
   tmLevelUpMoveSanity: Schema.Boolean,
   keepFieldMoveTMs: Schema.Boolean,
   fullHMCompat: Schema.Boolean,
@@ -730,7 +748,60 @@ export function validateRandomizerSettings(
     }
   }
 
+  if (settings.tmsHmsCompatibilityMod === "vanilla_by_move") {
+    if (settings.movesetsMod === "metronome_only") {
+      errors.push("Attack-based TM compatibility cannot be used with Metronome only.");
+    } else if (settings.tmsMod !== "random") {
+      errors.push("Attack-based TM compatibility requires TM moves to be set to Random.");
+    }
+  }
+
   return errors;
+}
+
+const decodeRandomizerPostOptionsSync = Schema.decodeUnknownSync(RandomizerPostOptionsSchema);
+const KNOWN_POST_OPTION_KEYS = new Set<string>(["tmCompatByVanillaLearnset"]);
+
+export function extractRandomizerPostOptions(
+  settings: RandomizerSettings,
+): RandomizerPostOptions | null {
+  if (settings.tmsHmsCompatibilityMod !== "vanilla_by_move") {
+    return null;
+  }
+  return {
+    tmCompatByVanillaLearnset: true,
+  };
+}
+
+export function decodeRandomizerPostOptions(
+  raw: Readonly<Record<string, unknown>> | null | undefined,
+): RandomizerPostOptions | null {
+  if (raw === undefined || raw === null) {
+    return null;
+  }
+  for (const key of Object.keys(raw)) {
+    if (!KNOWN_POST_OPTION_KEYS.has(key)) {
+      throw new Error(
+        `Unsupported Lockin randomizer post-option "${key}". Update Lockin to use this preset.`,
+      );
+    }
+  }
+  const decoded = decodeRandomizerPostOptionsSync(raw);
+  return decoded.tmCompatByVanillaLearnset ? decoded : null;
+}
+
+export function applyRandomizerPostOptions(
+  settings: RandomizerSettings,
+  postOptions: RandomizerPostOptions | null | undefined,
+): RandomizerSettings {
+  if (!postOptions?.tmCompatByVanillaLearnset) {
+    return settings;
+  }
+  return {
+    ...settings,
+    tmsHmsCompatibilityMod: "vanilla_by_move",
+    tmsFollowEvolutions: false,
+  };
 }
 
 const equivalentSettings = Schema.toEquivalence(RandomizerSettingsSchema);

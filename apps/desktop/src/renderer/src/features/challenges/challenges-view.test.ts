@@ -68,6 +68,7 @@ function makeChallenge(overrides: Partial<ChallengeWithAttempts> = {}): Challeng
     baseRomPath: "C:\\ROMs\\firered.gba",
     baseRomSha256: "abc",
     presetPath: null,
+    tmCompatByMove: false,
     rules: DEFAULT_RUN_RULES,
     createdAtMs: 1_000,
     updatedAtMs: 2_000,

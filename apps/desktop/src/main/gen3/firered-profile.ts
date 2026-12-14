@@ -25,12 +25,14 @@ const MOVE_NAME_LENGTH = 13;
 const ABILITY_NAME_LENGTH = 13;
 const ITEM_SIZE = 44;
 const ITEM_NAME_LENGTH = 14;
-const TM_HM_COUNT = 58;
+export const FIRERED_TM_COUNT = 50;
+export const FIRERED_HM_COUNT = 8;
+const TM_HM_COUNT = FIRERED_TM_COUNT + FIRERED_HM_COUNT;
 const MAP_SECTION_OFFSET = 0x14;
 const TRAINER_COUNT = 743;
 const TRAINER_STRUCT_SIZE = 40;
 
-const BPRD_REV0_LAYOUT = {
+export const BPRD_REV0_LAYOUT = {
   profileId: "bprd_rev0",
   gameCode: "BPRD",
   revision: 0,
@@ -51,6 +53,8 @@ const BPRD_REV0_LAYOUT = {
   },
   // Direct ROM table offsets (not indirected through a ROM pointer).
   tableOffsets: {
+    tmHmCompat: 0x252aec,
+    levelUpLearnsets: 0x25d6d8,
     mapNamePointers: 0x3f1504,
   },
 } as const;

@@ -1,12 +1,15 @@
 import { createHash, randomUUID } from "node:crypto";
-import { copyFile, mkdir, open, rm, stat, writeFile } from "node:fs/promises";
+import { appendFile, copyFile, mkdir, open, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { basename, extname, join } from "node:path";
 import { SqliteClient } from "@effect/sql-sqlite-node";
 import {
   DEFAULT_RUN_RULES,
   MAX_PRESET_DECODED_BYTES,
+  applyRandomizerPostOptions,
+  decodeRandomizerPostOptions,
   decodeRnqsBytes,
   encodeRnqsBytes,
+  extractRandomizerPostOptions,
   resolveAttemptTimeline,
   resolveAttemptTimelineAtSeq,
   resolveEffectiveAttemptEvents,
@@ -90,6 +93,7 @@ import {
   getGameBagAdapter,
   getGameBossMilestones,
   getGameRepelAdapter,
+  getGameRomPatchAdapter,
   getSessionCapabilities,
   isTrackableLocationId,
   loadGameRomProfile,
@@ -1522,6 +1526,7 @@ export class LockinService {
       }
 
       let syncedPresetPath: string | null = null;
+      let syncedTmCompatByMove = false;
       if (freshRoom.setup.preset) {
         const presetBytes = Buffer.from(freshRoom.setup.preset.bytesBase64, "base64");
         const actualSha = createHash("sha256").update(presetBytes).digest("hex");
@@ -1530,6 +1535,8 @@ export class LockinService {
             message: "Synced randomizer preset checksum mismatch.",
           });
         }
+        const postOptions = decodeRandomizerPostOptions(freshRoom.setup.preset.postOptions);
+        syncedTmCompatByMove = postOptions?.tmCompatByVanillaLearnset ?? false;
         const presetDir = join(this.#dataDir, "sync-presets");
         await mkdir(presetDir, { recursive: true });
         syncedPresetPath = join(presetDir, `${freshRoom.id}.rnqs`);
@@ -1545,7 +1552,11 @@ export class LockinService {
           randomizeFirstAttempt: syncedPresetPath !== null,
           rules: freshRoom.rules,
         },
-        { linkSyncRoomId: freshRoom.id, firstAttemptNumber: runNumber },
+        {
+          linkSyncRoomId: freshRoom.id,
+          firstAttemptNumber: runNumber,
+          tmCompatByMove: syncedTmCompatByMove,
+        },
       );
       return { challengeId: created.challenge.id, attemptId: created.attempt.id };
     }
@@ -1969,6 +1980,7 @@ export class LockinService {
     readonly baseRomPath: string;
     readonly system: GameSystem;
     readonly presetPath: string | null;
+    readonly tmCompatByMove: boolean;
     readonly randomize: boolean;
   }): Promise<{
     readonly attemptDir: string;
@@ -2019,6 +2031,61 @@ export class LockinService {
           new Uint8Array(Buffer.from(presetPayload.bytesBase64, "base64")),
         );
         const saveLog = !decoded.settings.raceMode;
+
+        let postProcessRom:
+          | ((context: {
+              readonly stagedRomPath: string;
+              readonly stagedLogPath: string | null;
+            }) => Promise<void>)
+          | undefined;
+
+        if (params.tmCompatByMove) {
+          const baseHeader = await this.#runtime.runPromise(inspectRomHeader(params.baseRomPath));
+          const effectiveSettings = applyRandomizerPostOptions(decoded.settings, {
+            tmCompatByVanillaLearnset: true,
+          });
+          const validationErrors = validateRandomizerSettings(effectiveSettings, baseHeader.gameId);
+          if (validationErrors.length > 0) {
+            throw new InvalidOperationError({
+              message:
+                validationErrors[0] ?? "Attack-based TM compatibility is invalid for this preset.",
+            });
+          }
+          const profileId = detectMemoryProfile(baseHeader);
+          const patchAdapter = getGameRomPatchAdapter(profileId);
+          if (!patchAdapter) {
+            throw new InvalidOperationError({
+              message: `Attack-based TM compatibility is not supported for this ROM build (${baseHeader.gameCode} rev ${baseHeader.revision}).`,
+            });
+          }
+          const fullHMCompat = decoded.settings.fullHMCompat;
+          const includeRandomizedLevelUpSanity = decoded.settings.tmLevelUpMoveSanity;
+          postProcessRom = async ({ stagedRomPath, stagedLogPath }) => {
+            const [baseRom, randomizedRom] = await Promise.all([
+              readFile(params.baseRomPath),
+              readFile(stagedRomPath),
+            ]);
+            const { patchedRom, stats } = patchAdapter.patchAttackBasedTmCompat({
+              baseRom,
+              randomizedRom,
+              options: {
+                fullHMCompat,
+                includeRandomizedLevelUpSanity,
+              },
+            });
+            await writeFile(stagedRomPath, patchedRom);
+            if (stagedLogPath !== null) {
+              const summary = [
+                "",
+                "--Lockin Post-Patch: Attack-Based TM Compatibility--",
+                `Patched ${stats.speciesPatched} species/forms across ${stats.tmCount} TMs (${stats.tmBitsSet} TM bits set; fullHMCompat=${fullHMCompat}, levelUpMoveSanity=${includeRandomizedLevelUpSanity}).`,
+                "",
+              ].join("\n");
+              await appendFile(stagedLogPath, summary, "utf8");
+            }
+          };
+        }
+
         const result = await this.#runtime.runPromise(
           runRandomizer({
             javaPath: settings.javaPath,
@@ -2027,6 +2094,7 @@ export class LockinService {
             outputRomPath: attemptRomPath,
             presetPath: params.presetPath,
             saveLog,
+            ...(postProcessRom ? { postProcessRom } : {}),
           }),
         );
         seed = result.seed;
@@ -2051,7 +2119,11 @@ export class LockinService {
 
   async createChallenge(
     input: CreateChallengeInput,
-    options?: { readonly linkSyncRoomId?: string; readonly firstAttemptNumber?: number },
+    options?: {
+      readonly linkSyncRoomId?: string;
+      readonly firstAttemptNumber?: number;
+      readonly tmCompatByMove?: boolean;
+    },
   ): Promise<{
     readonly challenge: ChallengeWithAttempts;
     readonly attempt: AttemptRecord;
@@ -2078,6 +2150,19 @@ export class LockinService {
       }
     }
     const rom = await this.inspectRom(input.romPath);
+    const tmCompatByMove = input.randomizerSettings
+      ? (extractRandomizerPostOptions(input.randomizerSettings)?.tmCompatByVanillaLearnset ?? false)
+      : (options?.tmCompatByMove ?? false);
+
+    if (tmCompatByMove) {
+      const profileId = detectMemoryProfile(rom);
+      if (!getGameRomPatchAdapter(profileId)) {
+        throw new InvalidOperationError({
+          message: `Attack-based TM compatibility is not supported for this ROM build (${rom.gameCode} rev ${rom.revision}).`,
+        });
+      }
+    }
+
     if (input.randomizerSettings) {
       const validationErrors = validateRandomizerSettings(input.randomizerSettings, rom.gameId);
       if (validationErrors.length > 0) {
@@ -2101,7 +2186,10 @@ export class LockinService {
           message: err instanceof Error ? err.message : "Invalid or unsupported .rnqs preset file.",
         });
       }
-      const validationErrors = validateRandomizerSettings(decodedSettings, rom.gameId);
+      const effectiveSettings = tmCompatByMove
+        ? applyRandomizerPostOptions(decodedSettings, { tmCompatByVanillaLearnset: true })
+        : decodedSettings;
+      const validationErrors = validateRandomizerSettings(effectiveSettings, rom.gameId);
       if (validationErrors.length > 0) {
         throw new InvalidOperationError({
           message: validationErrors[0] ?? "Randomizer preset is invalid for this ROM.",
@@ -2129,6 +2217,7 @@ export class LockinService {
         baseRomPath: input.romPath,
         system: rom.system,
         presetPath: resolvedPresetPath,
+        tmCompatByMove,
         randomize: input.randomizeFirstAttempt,
       });
 
@@ -2145,6 +2234,7 @@ export class LockinService {
             baseRomPath: input.romPath,
             baseRomSha256: rom.sha256,
             presetPath: resolvedPresetPath,
+            tmCompatByMove,
             rules: input.rules,
             createdAtMs: now,
             updatedAtMs: now,
@@ -2202,6 +2292,7 @@ export class LockinService {
       baseRomPath: challenge.baseRomPath,
       system: challenge.system,
       presetPath: challenge.presetPath,
+      tmCompatByMove: challenge.tmCompatByMove,
       randomize,
     });
 

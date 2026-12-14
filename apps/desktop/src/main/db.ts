@@ -50,7 +50,7 @@ import { SqlClient, SqlSchema } from "effect/sql";
 import { DEFAULT_AUTO_CHECKPOINT_POLICY } from "./checkpoints.ts";
 import { EntityNotFoundError, InvalidOperationError } from "./errors.ts";
 
-const DB_SCHEMA_VERSION = 1;
+const DB_SCHEMA_VERSION = 2;
 
 const SettingRowSchema = Schema.Struct({
   key: Schema.String,
@@ -68,6 +68,7 @@ const ChallengeRowSchema = Schema.Struct({
   baseRomPath: Schema.String,
   baseRomSha256: Schema.String,
   presetPath: Schema.NullOr(Schema.String),
+  tmCompatByMove: Schema.BooleanFromBit,
   rules: Schema.fromJsonString(RunRulesSchema),
   createdAtMs: Schema.Number,
   updatedAtMs: Schema.Number,
@@ -366,6 +367,7 @@ const makeLockinDb = Effect.gen(function* () {
         base_rom_path AS baseRomPath,
         base_rom_sha256 AS baseRomSha256,
         preset_path AS presetPath,
+        tm_compat_by_move AS tmCompatByMove,
         rules_json AS rules,
         created_at_ms AS createdAtMs,
         updated_at_ms AS updatedAtMs
@@ -389,6 +391,7 @@ const makeLockinDb = Effect.gen(function* () {
         base_rom_path AS baseRomPath,
         base_rom_sha256 AS baseRomSha256,
         preset_path AS presetPath,
+        tm_compat_by_move AS tmCompatByMove,
         rules_json AS rules,
         created_at_ms AS createdAtMs,
         updated_at_ms AS updatedAtMs
@@ -488,11 +491,11 @@ const makeLockinDb = Effect.gen(function* () {
     execute: (record) => sql`
       INSERT INTO challenges (
         id, name, mode, game_id, game_code, system, language,
-        base_rom_path, base_rom_sha256, preset_path, rules_json, created_at_ms, updated_at_ms
+        base_rom_path, base_rom_sha256, preset_path, tm_compat_by_move, rules_json, created_at_ms, updated_at_ms
       ) VALUES (
         ${record.id}, ${record.name}, ${record.mode}, ${record.gameId},
         ${record.gameCode}, ${record.system}, ${record.language},
-        ${record.baseRomPath}, ${record.baseRomSha256}, ${record.presetPath},
+        ${record.baseRomPath}, ${record.baseRomSha256}, ${record.presetPath}, ${record.tmCompatByMove},
         ${record.rules}, ${record.createdAtMs}, ${record.updatedAtMs}
       )
     `,
@@ -1009,7 +1012,14 @@ const makeLockinDb = Effect.gen(function* () {
     const currentVersion = versionRows[0]?.user_version ?? 0;
     const tableCountRows = yield* selectUserTableCount(undefined);
     const existingTables = tableCountRows[0]?.count ?? 0;
-    if (existingTables > 0 && currentVersion !== DB_SCHEMA_VERSION) {
+    if (existingTables > 0 && currentVersion === 1) {
+      yield* sql.withTransaction(
+        Effect.gen(function* () {
+          yield* sql`ALTER TABLE challenges ADD COLUMN tm_compat_by_move INTEGER NOT NULL DEFAULT 0`;
+          yield* sql`PRAGMA user_version = 2`;
+        }),
+      );
+    } else if (existingTables > 0 && currentVersion !== DB_SCHEMA_VERSION) {
       yield* Effect.fail(
         new InvalidOperationError({
           message: `Unsupported local database schema version (${currentVersion}; expected v${DB_SCHEMA_VERSION}).`,
@@ -1035,6 +1045,7 @@ const makeLockinDb = Effect.gen(function* () {
         base_rom_path TEXT NOT NULL,
         base_rom_sha256 TEXT NOT NULL,
         preset_path TEXT,
+        tm_compat_by_move INTEGER NOT NULL DEFAULT 0,
         rules_json TEXT NOT NULL,
         created_at_ms INTEGER NOT NULL,
         updated_at_ms INTEGER NOT NULL
@@ -1230,7 +1241,7 @@ const makeLockinDb = Effect.gen(function* () {
       ON attempt_checkpoints(attempt_id, created_at_ms DESC)
     `;
 
-    yield* sql`PRAGMA user_version = 1`;
+    yield* sql`PRAGMA user_version = 2`;
   });
 
   const getToolSettings = selectToolSettings(undefined).pipe(

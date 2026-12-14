@@ -5,7 +5,11 @@ import type { RomIdentity, RomLibraryEntry, ScanRomFolderResult } from "@lockin/
 import { Effect } from "effect";
 import type { StoredRomLibraryRow } from "./db.ts";
 import { RomLibraryError, formatUnknownError } from "./errors.ts";
-import { SUPPORTED_LIVE_GAMES_LABEL, detectMemoryProfile } from "./game-profile.ts";
+import {
+  SUPPORTED_LIVE_GAMES_LABEL,
+  detectMemoryProfile,
+  getRomPostPatchCapabilities,
+} from "./game-profile.ts";
 import { inspectRomFile, type RomInspectError } from "./rom.ts";
 
 const MAX_SCAN_DEPTH = 2;
@@ -32,6 +36,7 @@ function toRomIdentity(row: StoredRomLibraryRow): RomIdentity {
 }
 
 function toLibraryEntry(row: StoredRomLibraryRow, available: boolean): RomLibraryEntry {
+  const memoryProfile = detectMemoryProfile(toRomIdentity(row));
   return {
     id: row.id,
     filePath: row.filePath,
@@ -45,7 +50,8 @@ function toLibraryEntry(row: StoredRomLibraryRow, available: boolean): RomLibrar
     makerCode: row.makerCode,
     revision: row.revision,
     language: row.language,
-    memoryProfile: detectMemoryProfile(toRomIdentity(row)),
+    memoryProfile,
+    postPatchCapabilities: getRomPostPatchCapabilities(memoryProfile),
     available,
     createdAtMs: row.createdAtMs,
     updatedAtMs: row.updatedAtMs,

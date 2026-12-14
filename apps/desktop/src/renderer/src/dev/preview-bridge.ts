@@ -7,6 +7,7 @@ import {
   MISC_TWEAK_BITS,
   encodeBase64Bytes,
   encodeRnqsBytes,
+  extractRandomizerPostOptions,
   type ApplyBagEditsInput,
   type AttemptCheckpointRecord,
   type AttemptRecord,
@@ -298,6 +299,7 @@ function buildSampleRomLibrary(): RomLibraryEntry[] {
       revision: 0,
       language: "en",
       memoryProfile: "cpud_rev0",
+      postPatchCapabilities: { attackBasedTmCompat: true },
       available: true,
       createdAtMs: NOW - 86_400_000,
       updatedAtMs: NOW - 86_400_000,
@@ -316,6 +318,7 @@ function buildSampleRomLibrary(): RomLibraryEntry[] {
       revision: 0,
       language: "en",
       memoryProfile: "bprd_rev0",
+      postPatchCapabilities: { attackBasedTmCompat: true },
       available: true,
       createdAtMs: NOW - 172_800_000,
       updatedAtMs: NOW - 172_800_000,
@@ -1528,6 +1531,7 @@ function buildSampleChallenges(): ChallengeWithAttempts[] {
       baseRomPath: "C:\\ROMs\\Pokemon - Platinum Version (USA).nds",
       baseRomSha256: PLATINUM_SHA,
       presetPath: "C:\\Presets\\platinum_hardcore_v3.rnqs",
+      tmCompatByMove: false,
       rules: DEFAULT_RUN_RULES,
       createdAtMs: NOW - 86_400_000 * 3,
       updatedAtMs: NOW - 60_000,
@@ -1579,6 +1583,7 @@ function buildSampleChallenges(): ChallengeWithAttempts[] {
       baseRomPath: "C:\\ROMs\\Pokemon - FireRed Version (USA).gba",
       baseRomSha256: FIRERED_SHA,
       presetPath: null,
+      tmCompatByMove: false,
       rules: DEFAULT_RUN_RULES,
       createdAtMs: NOW - 86_400_000 * 7,
       updatedAtMs: NOW - 86_400_000 * 2,
@@ -2055,6 +2060,10 @@ export function createPreviewApi(scenario: PreviewScenario): LockinDesktopApi {
         presetPath:
           input.presetPath ??
           (input.randomizerSettings ? `C:\\Lockin\\challenges\\${id}\\preset.rnqs` : null),
+        tmCompatByMove: input.randomizerSettings
+          ? (extractRandomizerPostOptions(input.randomizerSettings)?.tmCompatByVanillaLearnset ??
+            false)
+          : false,
         rules: input.rules,
         createdAtMs: now,
         updatedAtMs: now,
@@ -2342,12 +2351,14 @@ export function createPreviewApi(scenario: PreviewScenario): LockinDesktopApi {
           nextPreset = null;
         } else if (input.randomizerSettings !== undefined) {
           const bytes = encodeRnqsBytes(input.randomizerSettings);
+          const postOptions = extractRandomizerPostOptions(input.randomizerSettings);
           const rawName = (input.randomizerPresetName ?? "lockin-randomizer").trim();
           const safeStem = rawName.replace(/\.rnqs$/i, "").replaceAll(/[^a-zA-Z0-9._-]+/g, "-");
           nextPreset = {
             fileName: `${safeStem || "lockin-randomizer"}.rnqs`,
             sha256: previewDigestHex(bytes),
             bytesBase64: encodeBase64Bytes(bytes),
+            ...(postOptions ? { postOptions } : {}),
           };
         } else if (input.presetPath !== undefined) {
           const bytes = encodeRnqsBytes(SAMPLE_EXTERNAL_RNQS_SETTINGS);

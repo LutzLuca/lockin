@@ -1,6 +1,6 @@
 import {
   DEFAULT_RANDOMIZER_SETTINGS,
-  decodeRnqsFromBase64,
+  decodeEffectivePresetSettings,
   isRandomizerSettingsModified,
   validateRandomizerSettings,
   type ImportedRnqsPreset,
@@ -192,19 +192,39 @@ export function SoulLinkLobby({
   } | null>(null);
 
   const decodedRoomPreset = useMemo(() => {
-    const b64 = snapshot.setup.preset?.bytesBase64;
-    if (!b64) return { kind: "none" as const };
+    const preset = snapshot.setup.preset;
+    if (!preset) return { kind: "none" as const };
     try {
-      return { kind: "decoded" as const, settings: decodeRnqsFromBase64(b64).settings };
+      return { kind: "decoded" as const, settings: decodeEffectivePresetSettings(preset).settings };
     } catch (err) {
       return {
         kind: "undecodable" as const,
         reason: err instanceof Error ? err.message : "Unsupported or legacy .rnqs format.",
       };
     }
-  }, [snapshot.setup.preset?.bytesBase64]);
+  }, [snapshot.setup.preset]);
 
   const decodedSettings = decodedRoomPreset.kind === "decoded" ? decodedRoomPreset.settings : null;
+
+  const matchedLocalRom = useMemo(() => {
+    if (!snapshot.setup.gameId) return null;
+    const candidates = romLibrary.filter(
+      (entry) =>
+        entry.available && entry.memoryProfile !== null && entry.gameId === snapshot.setup.gameId,
+    );
+    if (candidates.length === 0) return null;
+    if (snapshot.setup.preferredRomSha256) {
+      const exact = candidates.find(
+        (entry) => entry.sha256.toLowerCase() === snapshot.setup.preferredRomSha256?.toLowerCase(),
+      );
+      if (exact) return exact;
+    }
+    return candidates[0] ?? null;
+  }, [romLibrary, snapshot.setup.gameId, snapshot.setup.preferredRomSha256]);
+
+  const supportsAttackBasedTmCompat = matchedLocalRom
+    ? matchedLocalRom.postPatchCapabilities.attackBasedTmCompat
+    : true;
 
   const presetCompatibilityError = useMemo(() => {
     if (decodedRoomPreset.kind === "undecodable") {
@@ -791,6 +811,7 @@ export function SoulLinkLobby({
           {...editorProps}
           title={`Lobby Randomizer (${snapshot.roomName})`}
           gameId={snapshot.setup.gameId}
+          supportsAttackBasedTmCompat={supportsAttackBasedTmCompat}
           initialSettings={decodedSettings ?? DEFAULT_RANDOMIZER_SETTINGS}
           initialProfileName={
             decodedSettings ? (snapshot.setup.preset?.fileName.replace(/\.rnqs$/i, "") ?? "") : ""
