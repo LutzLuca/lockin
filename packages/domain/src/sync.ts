@@ -19,7 +19,7 @@ import {
   type RunRules,
 } from "./rules.ts";
 
-export const SYNC_PROTOCOL_VERSION = 1 as const;
+export const SYNC_PROTOCOL_VERSION = 2 as const;
 export const DEFAULT_SYNC_SERVER_URL = "http://127.0.0.1:8787";
 export const MAX_ROOM_MEMBERS = 8;
 export const MAX_PUSH_EVENTS_PER_BATCH = 100;
@@ -30,6 +30,7 @@ export const MAX_HTTP_BODY_BYTES = 64 * 1024;
 export const MAX_PRESET_DECODED_BYTES = 32 * 1024;
 export const MAX_PRESET_BASE64_LENGTH = Math.ceil(MAX_PRESET_DECODED_BYTES / 3) * 4;
 export const MAX_RULES_JSON_BYTES = 16 * 1024;
+export const MAX_POST_OPTIONS_JSON_BYTES = 4 * 1024;
 
 function utf8ByteLength(str: string): number {
   let bytes = 0;
@@ -93,6 +94,14 @@ export type MemberRunBinding = Schema.Schema.Type<typeof MemberRunBindingSchema>
 export const RoomPhaseSchema = Schema.Literals(["lobby", "active", "closed"]);
 export type RoomPhase = Schema.Schema.Type<typeof RoomPhaseSchema>;
 
+export const WireRandomizerPostOptionsSchema = Schema.Record(Schema.String, Schema.Unknown).check(
+  Schema.makeFilter(
+    (value) => utf8ByteLength(JSON.stringify(value)) <= MAX_POST_OPTIONS_JSON_BYTES,
+    { message: "Randomizer post-options payload exceeds maximum allowed size" },
+  ),
+);
+export type WireRandomizerPostOptions = Schema.Schema.Type<typeof WireRandomizerPostOptionsSchema>;
+
 export const RoomPresetPayloadSchema = Schema.Struct({
   fileName: BoundedNameSchema,
   sha256: BoundedShortStringSchema,
@@ -100,6 +109,7 @@ export const RoomPresetPayloadSchema = Schema.Struct({
     Schema.isMinLength(1),
     Schema.isMaxLength(MAX_PRESET_BASE64_LENGTH),
   ),
+  postOptions: Schema.optionalKey(WireRandomizerPostOptionsSchema),
 });
 export type RoomPresetPayload = Schema.Schema.Type<typeof RoomPresetPayloadSchema>;
 

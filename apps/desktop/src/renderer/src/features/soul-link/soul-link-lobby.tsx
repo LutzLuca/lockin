@@ -1,7 +1,9 @@
 import {
   DEFAULT_RANDOMIZER_SETTINGS,
-  decodeRnqsFromBase64,
+  WireRandomizerPostOptionsSchema,
+  decodeEffectivePresetSettings,
   isRandomizerSettingsModified,
+  matchRomLibraryEntry,
   validateRandomizerSettings,
   type ImportedRnqsPreset,
   type RandomizerPresetRecord,
@@ -15,6 +17,7 @@ import {
   type SoulLinkRoomSnapshot,
   type UpdateRoomSetupInput,
 } from "@lockin/domain";
+import { Schema } from "effect";
 import {
   AlertTriangle,
   Check,
@@ -35,6 +38,10 @@ import { Button } from "../../components/ui/button.tsx";
 import { cn } from "../../components/ui/cn.ts";
 import { RulesModal } from "../challenges/rules-modal.tsx";
 import { RandomizerModal } from "../randomizer/randomizer-modal.tsx";
+
+const decodeWirePostOptionsJson = Schema.decodeUnknownSync(
+  Schema.fromJsonString(WireRandomizerPostOptionsSchema),
+);
 
 interface LobbyGameOption {
   readonly gameId: string;
@@ -191,29 +198,56 @@ export function SoulLinkLobby({
     readonly openedRevision: number;
   } | null>(null);
 
+  const presetBytesBase64 = snapshot.setup.preset?.bytesBase64 ?? null;
+  const presetPostOptionsJson =
+    snapshot.setup.preset?.postOptions !== undefined
+      ? JSON.stringify(snapshot.setup.preset.postOptions)
+      : null;
+
   const decodedRoomPreset = useMemo(() => {
-    const b64 = snapshot.setup.preset?.bytesBase64;
-    if (!b64) return { kind: "none" as const };
+    if (!presetBytesBase64) return { kind: "none" as const };
     try {
-      return { kind: "decoded" as const, settings: decodeRnqsFromBase64(b64).settings };
+      const postOptions =
+        presetPostOptionsJson !== null ? decodeWirePostOptionsJson(presetPostOptionsJson) : null;
+      return {
+        kind: "decoded" as const,
+        settings: decodeEffectivePresetSettings({
+          bytesBase64: presetBytesBase64,
+          postOptions,
+        }).settings,
+      };
     } catch (err) {
       return {
         kind: "undecodable" as const,
         reason: err instanceof Error ? err.message : "Unsupported or legacy .rnqs format.",
       };
     }
-  }, [snapshot.setup.preset?.bytesBase64]);
+  }, [presetBytesBase64, presetPostOptionsJson]);
 
   const decodedSettings = decodedRoomPreset.kind === "decoded" ? decodedRoomPreset.settings : null;
+
+  const matchedLocalRom = useMemo(() => {
+    if (!snapshot.setup.gameId) return null;
+    return matchRomLibraryEntry(romLibrary, {
+      gameId: snapshot.setup.gameId,
+      preferredSha256: snapshot.setup.preferredRomSha256,
+    });
+  }, [romLibrary, snapshot.setup.gameId, snapshot.setup.preferredRomSha256]);
+
+  const supportsAttackBasedTmCompat = matchedLocalRom
+    ? matchedLocalRom.postPatchCapabilities.attackBasedTmCompat
+    : true;
 
   const presetCompatibilityError = useMemo(() => {
     if (decodedRoomPreset.kind === "undecodable") {
       return `${decodedRoomPreset.reason} Replace or clear this .rnqs file before starting.`;
     }
     return decodedSettings
-      ? (validateRandomizerSettings(decodedSettings, snapshot.setup.gameId)[0] ?? null)
+      ? (validateRandomizerSettings(decodedSettings, snapshot.setup.gameId, {
+          supportsAttackBasedTmCompat,
+        })[0] ?? null)
       : null;
-  }, [decodedRoomPreset, decodedSettings, snapshot.setup.gameId]);
+  }, [decodedRoomPreset, decodedSettings, snapshot.setup.gameId, supportsAttackBasedTmCompat]);
 
   const isClosed = snapshot.phase === "closed";
   const isOffline = snapshot.connectionState !== "connected";
@@ -791,6 +825,7 @@ export function SoulLinkLobby({
           {...editorProps}
           title={`Lobby Randomizer (${snapshot.roomName})`}
           gameId={snapshot.setup.gameId}
+          supportsAttackBasedTmCompat={supportsAttackBasedTmCompat}
           initialSettings={decodedSettings ?? DEFAULT_RANDOMIZER_SETTINGS}
           initialProfileName={
             decodedSettings ? (snapshot.setup.preset?.fileName.replace(/\.rnqs$/i, "") ?? "") : ""

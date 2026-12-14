@@ -1,10 +1,12 @@
 import {
+  EMPTY_ROM_POST_PATCH_CAPABILITIES,
   EMPTY_SESSION_CAPABILITIES,
   MEMORY_PROFILE_IDS,
   MEMORY_PROFILE_META,
   formatMemoryProfileList,
   type BossMilestoneDefinition,
   type MemoryProfileId,
+  type RomPostPatchCapabilities,
   type SessionCapabilities,
 } from "@lockin/domain";
 import { Effect } from "effect";
@@ -14,6 +16,7 @@ import {
   type GameOptionsAdapter,
   type GamePokemonAdapter,
   type GameRepelAdapter,
+  type GameRomPatchAdapter,
   type GameRomProfile,
   type LiveAssemblerTraceObserver,
   type LiveStateAssembler,
@@ -55,6 +58,7 @@ import {
   decodeFireRedRepelSteps,
   encodeFireRedRepelStepsPatch,
 } from "./gen3/repel.ts";
+import { FIRERED_ROM_PATCH_ADAPTER } from "./gen3/tm-compat-patcher.ts";
 import {
   GEN4_PC_BOX_COUNT,
   GEN4_PC_BOX_SLOTS,
@@ -92,6 +96,7 @@ import {
   decodePlatinumRepelSteps,
   encodePlatinumRepelStepsPatch,
 } from "./gen4/repel.ts";
+import { PLATINUM_ROM_PATCH_ADAPTER } from "./gen4/tm-compat-patcher.ts";
 import { inspectRomHeader, type RomHeaderInfo } from "./rom.ts";
 
 export {
@@ -103,11 +108,15 @@ export {
   type GameOptionsAdapter,
   type GamePokemonAdapter,
   type GameRepelAdapter,
+  type GameRomPatchAdapter,
   type GameRomProfile,
   type LiveAssemblerTraceObserver,
   type LiveStateAssembler,
   type OptionsPatchResult,
   type RomBossMilestoneSpec,
+  type TmCompatPatchOptions,
+  type TmCompatPatchResult,
+  type TmCompatPatchStats,
 } from "./game-contracts.ts";
 export {
   PROFILE_POLICIES,
@@ -284,6 +293,7 @@ export interface GameProfileEntry {
   readonly options: GameOptionsAdapter | null;
   readonly repel: GameRepelAdapter | null;
   readonly pokemon: GamePokemonAdapter | null;
+  readonly romPatcher: GameRomPatchAdapter | null;
   readonly milestones: readonly RomBossMilestoneSpec[];
 }
 
@@ -299,6 +309,7 @@ export const PROFILE_REGISTRY: {
     options: PLATINUM_OPTIONS_ADAPTER,
     repel: PLATINUM_REPEL_ADAPTER,
     pokemon: PLATINUM_POKEMON_ADAPTER,
+    romPatcher: PLATINUM_ROM_PATCH_ADAPTER,
     milestones: PLATINUM_BOSS_MILESTONES,
   },
   bprd_rev0: {
@@ -310,6 +321,7 @@ export const PROFILE_REGISTRY: {
     options: FIRERED_OPTIONS_ADAPTER,
     repel: FIRERED_REPEL_ADAPTER,
     pokemon: FIRERED_POKEMON_ADAPTER,
+    romPatcher: FIRERED_ROM_PATCH_ADAPTER,
     milestones: FIRERED_BOSS_MILESTONES,
   },
 };
@@ -326,6 +338,17 @@ export function getSessionCapabilities(profileId: MemoryProfileId | null): Sessi
     pokemonEditor: entry.pokemon !== null,
     steadyRepel: entry.repel !== null,
     autoBattleStyle: entry.options !== null,
+  };
+}
+
+export function getRomPostPatchCapabilities(
+  profileId: MemoryProfileId | null,
+): RomPostPatchCapabilities {
+  if (profileId === null) {
+    return EMPTY_ROM_POST_PATCH_CAPABILITIES;
+  }
+  return {
+    attackBasedTmCompat: PROFILE_REGISTRY[profileId].romPatcher !== null,
   };
 }
 
@@ -396,6 +419,12 @@ export function getGamePokemonAdapter(
   profileId: MemoryProfileId | null,
 ): GamePokemonAdapter | null {
   return profileId ? PROFILE_REGISTRY[profileId].pokemon : null;
+}
+
+export function getGameRomPatchAdapter(
+  profileId: MemoryProfileId | null,
+): GameRomPatchAdapter | null {
+  return profileId ? PROFILE_REGISTRY[profileId].romPatcher : null;
 }
 
 function resolveMilestonesFromRom(

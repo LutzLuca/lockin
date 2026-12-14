@@ -1,6 +1,7 @@
 import {
   DEFAULT_ROOM_SETUP,
   DEFAULT_RUN_RULES,
+  MAX_POST_OPTIONS_JSON_BYTES,
   MAX_PRESET_DECODED_BYTES,
   MAX_PUSH_EVENTS_PER_BATCH,
   MAX_ROOM_MEMBERS,
@@ -87,6 +88,16 @@ function validatePresetPayload(
       code: "payload_too_large",
       message: `Preset exceeds maximum size of ${MAX_PRESET_DECODED_BYTES} bytes.`,
     };
+  }
+  if (preset.postOptions !== undefined) {
+    const encodedSize = textEncoder.encode(JSON.stringify(preset.postOptions)).byteLength;
+    if (encodedSize > MAX_POST_OPTIONS_JSON_BYTES) {
+      return {
+        ok: false,
+        code: "payload_too_large",
+        message: `Preset post-options exceed maximum size of ${MAX_POST_OPTIONS_JSON_BYTES} bytes.`,
+      };
+    }
   }
   return null;
 }

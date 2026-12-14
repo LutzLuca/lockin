@@ -18,6 +18,7 @@ import { RandomizerSectionContent } from "./randomizer-sections.tsx";
 export function RandomizerModal({
   title,
   gameId = null,
+  supportsAttackBasedTmCompat = true,
   initialSettings,
   initialProfileId = "",
   initialProfileName = "",
@@ -34,6 +35,7 @@ export function RandomizerModal({
 }: {
   readonly title: string;
   readonly gameId?: string | null;
+  readonly supportsAttackBasedTmCompat?: boolean;
   readonly initialSettings: RandomizerSettings;
   readonly initialProfileId?: string;
   readonly initialProfileName?: string;
@@ -58,6 +60,10 @@ export function RandomizerModal({
   const settings = readOnly ? initialSettings : draft;
   const active = activeRandomizerCategories(settings);
   const hasChanges = Object.values(active).some(Boolean);
+
+  const validationError = validateRandomizerSettings(settings, gameId, {
+    supportsAttackBasedTmCompat,
+  })[0];
 
   return (
     <SettingsDialog
@@ -91,7 +97,7 @@ export function RandomizerModal({
           },
         }
       }
-      validationError={validateRandomizerSettings(settings, gameId)[0]}
+      validationError={validationError}
       presetError={validateRandomizerSettings(settings)[0]}
       applyLabel={hasChanges ? "Apply settings" : "Use vanilla"}
       onApply={onApply && ((meta) => onApply(settings, meta))}
@@ -104,6 +110,7 @@ export function RandomizerModal({
               category={category}
               draft={settings}
               gameId={gameId}
+              supportsAttackBasedTmCompat={supportsAttackBasedTmCompat}
               readOnly={disabled}
               onUpdate={(key, value) => setDraft((prev) => ({ ...prev, [key]: value }))}
               onPatch={(patch) => setDraft((prev) => ({ ...prev, ...patch }))}

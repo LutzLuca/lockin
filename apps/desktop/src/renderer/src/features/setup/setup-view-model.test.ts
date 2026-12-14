@@ -35,6 +35,7 @@ function makeRom(overrides: Partial<RomLibraryEntry> = {}): RomLibraryEntry {
     revision: 0,
     language: "de",
     memoryProfile: "cpud_rev0",
+    postPatchCapabilities: { attackBasedTmCompat: true },
     available: true,
     createdAtMs: 1_700_000_000_000,
     updatedAtMs: 1_700_000_000_000,

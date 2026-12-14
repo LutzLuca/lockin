@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { copyFile, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,7 +10,7 @@ import {
   encodeRnqsBytes,
   type RandomizerSettings,
 } from "@lockin/domain";
-import { Effect } from "effect";
+import { Effect, Exit } from "effect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type * as RandomizerModule from "./randomizer.ts";
 import { RandomizerError, type RandomizeSpec } from "./randomizer.ts";
@@ -33,7 +34,67 @@ vi.mock("./randomizer.ts", async (importOriginal) => {
   };
 });
 
+import { BPRD_REV0_LAYOUT, FIRERED_MAX_INTERNAL_SPECIES } from "./gen3/firered-profile.ts";
+import { readBit } from "./tm-compat-core.ts";
 import { LockinService } from "./service.ts";
+
+function createPatchableFireRedRom(tm01MoveId = 144): Buffer {
+  const nationalDexTable = 0x10000;
+  const tmHmMovesTable = 0x12000;
+  const levelUpDataBase = 0x260000;
+  const rom = Buffer.alloc(levelUpDataBase + (FIRERED_MAX_INTERNAL_SPECIES + 1) * 8);
+  const writePtr = (at: number, to: number): void => {
+    rom.writeUInt32LE(0x08000000 + to, at);
+  };
+  rom.write("POKEMON FIRE", 0xa0, "ascii");
+  rom.write("BPRD", 0xac, "ascii");
+  rom.write("01", 0xb0, "ascii");
+  rom[0xbc] = 0;
+  let sum = 0;
+  for (let i = 0xa0; i <= 0xbc; i++) sum += rom[i] ?? 0;
+  rom[0xbd] = -(sum + 0x19) & 0xff;
+  rom.writeUInt32LE(4, 0x100);
+  rom.writeUInt32LE(5, 0x104);
+  writePtr(BPRD_REV0_LAYOUT.pointerOffsets.nationalDex, nationalDexTable);
+  writePtr(BPRD_REV0_LAYOUT.pointerOffsets.tmHmMoves, tmHmMovesTable);
+  for (let internal = 1; internal <= 251; internal++) {
+    rom.writeUInt16LE(internal, nationalDexTable + (internal - 1) * 2);
+  }
+  for (let internal = 252; internal <= 276; internal++) {
+    rom.writeUInt16LE(387 + (internal - 252), nationalDexTable + (internal - 1) * 2);
+  }
+  for (let i = 0; i < 135; i++) {
+    rom.writeUInt16LE(252 + i, nationalDexTable + (277 + i - 1) * 2);
+  }
+  for (let i = 0; i < 50; i++) {
+    rom.writeUInt16LE(i === 0 ? tm01MoveId : i + 1, tmHmMovesTable + i * 2);
+  }
+  const hms = [15, 19, 57, 70, 148, 249, 127, 291];
+  for (let i = 0; i < 8; i++) {
+    rom.writeUInt16LE(hms[i] ?? 15, tmHmMovesTable + (50 + i) * 2);
+  }
+  for (let internal = 0; internal <= FIRERED_MAX_INTERNAL_SPECIES; internal++) {
+    const dataOffset = levelUpDataBase + internal * 8;
+    writePtr(BPRD_REV0_LAYOUT.tableOffsets.levelUpLearnsets + internal * 4, dataOffset);
+    rom.writeUInt16LE((1 << 9) | 33, dataOffset);
+    rom.writeUInt16LE(0xffff, dataOffset + 2);
+  }
+  return rom;
+}
+
+function createFakeEmeraldRom(): Uint8Array {
+  const romBytes = new Uint8Array(0xc0);
+  const title = "POKEMON EMER";
+  const code = "BPEE";
+  for (let i = 0; i < title.length; i++) romBytes[0xa0 + i] = title.charCodeAt(i);
+  for (let i = 0; i < code.length; i++) romBytes[0xac + i] = code.charCodeAt(i);
+  romBytes[0xb0] = "0".charCodeAt(0);
+  romBytes[0xb1] = "1".charCodeAt(0);
+  let sum = 0;
+  for (let i = 0xa0; i <= 0xbc; i++) sum += romBytes[i] ?? 0;
+  romBytes[0xbd] = -(sum + 0x19) & 0xff;
+  return romBytes;
+}
 
 function createFakeFireRedRom(): Uint8Array {
   const romBytes = new Uint8Array(0xc0);
@@ -294,6 +355,199 @@ describe("LockinService randomizer profile generation, reuse, and validation", (
     } finally {
       await svc.dispose();
       await rm(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it("runs staged attack-based TM compat post-patching on Run #1 and Run #2, persists on vanilla-first, updates SHA-256, respects Race Mode, and rejects unsupported ROMs", async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), "lockin-rando-tm-patch-"));
+    const svc = new LockinService(dataDir);
+    try {
+      await svc.init();
+      const romPath = join(dataDir, "firered.gba");
+      const emeraldPath = join(dataDir, "emerald.gba");
+      const jarPath = join(dataDir, "PokeRandoZX.jar");
+      await writeFile(romPath, createPatchableFireRedRom(144)); // TM01 = Transform
+      await writeFile(emeraldPath, createFakeEmeraldRom());
+      await writeFile(jarPath, "fake-jar");
+      await svc.saveSettings({
+        bizhawkPath: null,
+        randomizerJarPath: jarPath,
+        javaPath: "java",
+        syncServerUrl: DEFAULT_SYNC_SERVER_URL,
+        hideUnseenTrainerPokemon: true,
+        showStatusEffects: false,
+        showAbilitiesAndItems: false,
+        spriteStyle: "gen5-animated",
+        autoCheckpointEnabled: true,
+        autoCheckpointIntervalMinutes: 5,
+        autoCheckpointOnMilestones: true,
+        autoCheckpointMaxCount: 5,
+      });
+
+      const unpatchedRom = createPatchableFireRedRom(144);
+      // Simulate PokeRandoZX setting TM01=1 on Charizard (6) (slot-based bug).
+      unpatchedRom[BPRD_REV0_LAYOUT.tableOffsets.tmHmCompat + 6 * 8] = 0x01;
+
+      mockRunRandomizer.mockImplementation((spec) =>
+        Effect.promise(async () => {
+          const stagedRomPath = `${spec.outputRomPath}.staged`;
+          const stagedLogPath = spec.saveLog === false ? null : `${spec.outputRomPath}.log.staged`;
+          await writeFile(stagedRomPath, unpatchedRom);
+          if (stagedLogPath) {
+            await writeFile(stagedLogPath, "Random Seed: 424242\n", "utf8");
+          }
+          if (spec.postProcessRom) {
+            await spec.postProcessRom({ stagedRomPath, stagedLogPath });
+          }
+          await copyFile(stagedRomPath, spec.outputRomPath);
+          await rm(stagedRomPath, { force: true });
+          let finalLogPath: string | null = null;
+          if (stagedLogPath) {
+            finalLogPath = `${spec.outputRomPath}.log`;
+            await copyFile(stagedLogPath, finalLogPath);
+            await rm(stagedLogPath, { force: true });
+          }
+          return {
+            outputRomPath: spec.outputRomPath,
+            logPath: finalLogPath,
+            seed: finalLogPath ? "424242" : null,
+          };
+        }),
+      );
+
+      const tmSettings: RandomizerSettings = {
+        ...DEFAULT_RANDOMIZER_SETTINGS,
+        tmsMod: "random",
+        tmsHmsCompatibilityMod: "vanilla_by_move",
+        fullHMCompat: true,
+      };
+
+      // Unsupported ROM build (Emerald BPEE) rejected before launching randomizer.
+      await expect(
+        svc.createChallenge({
+          name: "Unsupported Emerald",
+          mode: "solo",
+          romPath: emeraldPath,
+          presetPath: null,
+          randomizerSettings: tmSettings,
+          randomizeFirstAttempt: true,
+          rules: DEFAULT_RUN_RULES,
+        }),
+      ).rejects.toThrow(/not supported for this ROM build/i);
+      expect(mockRunRandomizer).toHaveBeenCalledTimes(0);
+
+      // Vanilla-first challenge persists tmCompatByMove=true and patches Run #2 when randomized.
+      const vanillaFirst = await svc.createChallenge({
+        name: "Vanilla First FireRed",
+        mode: "solo",
+        romPath,
+        presetPath: null,
+        randomizerSettings: tmSettings,
+        randomizeFirstAttempt: false,
+        rules: DEFAULT_RUN_RULES,
+      });
+      expect(vanillaFirst.challenge.tmCompatByMove).toBe(true);
+      expect(vanillaFirst.attempt.randomized).toBe(false);
+      expect(mockRunRandomizer).toHaveBeenCalledTimes(0);
+
+      const run2 = await svc.createAttempt(vanillaFirst.challenge.id, true);
+      expect(run2.randomized).toBe(true);
+      expect(mockRunRandomizer).toHaveBeenCalledTimes(1);
+
+      const patchedBytes = await readFile(run2.romPath);
+      const actualPatchedSha = createHash("sha256").update(patchedBytes).digest("hex");
+      expect(run2.romSha256).toBe(actualPatchedSha);
+      expect(run2.romSha256).not.toBe(vanillaFirst.challenge.baseRomSha256);
+      const charizardCompat = patchedBytes.subarray(
+        BPRD_REV0_LAYOUT.tableOffsets.tmHmCompat + 6 * 8,
+        BPRD_REV0_LAYOUT.tableOffsets.tmHmCompat + 6 * 8 + 8,
+      );
+      const dittoCompat = patchedBytes.subarray(
+        BPRD_REV0_LAYOUT.tableOffsets.tmHmCompat + 132 * 8,
+        BPRD_REV0_LAYOUT.tableOffsets.tmHmCompat + 132 * 8 + 8,
+      );
+      expect(readBit(charizardCompat, 0)).toBe(false); // Charizard cannot learn Transform TM01
+      expect(readBit(dittoCompat, 0)).toBe(true); // Ditto can learn Transform TM01
+      expect(readBit(charizardCompat, 50)).toBe(true); // fullHMCompat HM01
+      expect(readBit(dittoCompat, 52)).toBe(true); // fullHMCompat Surf
+
+      // Non-race log contains Lockin post-patch summary.
+      const logContent = await readFile(`${run2.romPath}.log`, "utf8");
+      expect(logContent).toContain("Lockin Post-Patch: Attack-Based TM Compatibility");
+
+      // Race Mode suppresses log output even when post-patching runs.
+      const raceChallenge = await svc.createChallenge({
+        name: "Race TM Patch",
+        mode: "solo",
+        romPath,
+        presetPath: null,
+        randomizerSettings: {
+          ...tmSettings,
+          wildPokemonMod: "random",
+          raceMode: true,
+        },
+        randomizeFirstAttempt: true,
+        rules: DEFAULT_RUN_RULES,
+      });
+      const raceFiles = await readdir(raceChallenge.attempt.attemptDir);
+      expect(raceFiles.some((f) => f.endsWith(".log"))).toBe(false);
+
+      // Base ROM replaced mid-randomization is rejected by SHA-256 verification before patching.
+      mockRunRandomizer.mockImplementationOnce((spec) =>
+        Effect.promise(async () => {
+          const stagedRomPath = `${spec.outputRomPath}.staged`;
+          await writeFile(stagedRomPath, unpatchedRom);
+          // Mutate base ROM bytes while "Java" runs.
+          const tamperedBase = createPatchableFireRedRom(99);
+          await writeFile(romPath, tamperedBase);
+          if (spec.postProcessRom) {
+            await spec.postProcessRom({ stagedRomPath, stagedLogPath: null });
+          }
+          await copyFile(stagedRomPath, spec.outputRomPath);
+          return { outputRomPath: spec.outputRomPath, logPath: null, seed: "TAMPER" };
+        }),
+      );
+      await expect(
+        svc.createChallenge({
+          name: "Tampered Base",
+          mode: "solo",
+          romPath,
+          presetPath: null,
+          randomizerSettings: tmSettings,
+          randomizeFirstAttempt: true,
+          rules: DEFAULT_RUN_RULES,
+        }),
+      ).rejects.toThrow(/changed during randomization/i);
+    } finally {
+      await svc.dispose();
+      await rm(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it("cleans up .staging directory in production runRandomizer when execution fails", async () => {
+    const actualRandomizer = await vi.importActual<typeof RandomizerModule>("./randomizer.ts");
+    const workDir = await mkdtemp(join(tmpdir(), "lockin-rando-staging-"));
+    try {
+      const inputRom = join(workDir, "base.gba");
+      const outputRom = join(workDir, "out", "game.gba");
+      await writeFile(inputRom, "FAKE-ROM-BYTES");
+
+      const exit = await Effect.runPromiseExit(
+        actualRandomizer.runRandomizer({
+          javaPath: process.execPath,
+          randomizerJarPath: join(workDir, "missing.jar"),
+          inputRomPath: inputRom,
+          outputRomPath: outputRom,
+          presetPath: join(workDir, "preset.rnqs"),
+          saveLog: false,
+        }),
+      );
+      expect(Exit.isFailure(exit)).toBe(true);
+      const outEntries = await readdir(join(workDir, "out")).catch(() => []);
+      expect(outEntries).not.toContain(".staging");
+      expect(outEntries).not.toContain("game.gba");
+    } finally {
+      await rm(workDir, { recursive: true, force: true });
     }
   });
 });

@@ -4,10 +4,14 @@ import {
   DEFAULT_RANDOMIZER_SETTINGS,
   MISC_TWEAK_BITS,
   RandomizerSettingsSchema,
-  type RandomizerSettings,
-  type RandomizerSettingKey,
+  applyRandomizerPostOptions,
+  decodeRandomizerPostOptions,
   type ExpCurve,
   type GenRestrictions,
+  type MoveCompatMod,
+  type RandomizerPostOptions,
+  type RandomizerSettingKey,
+  type RandomizerSettings,
 } from "./randomizer.ts";
 
 export const RNQS_ENCODE_VERSION = 321;
@@ -244,6 +248,9 @@ const FLAGS = {
   banIrregularAltFormes: [49, 3],
 } satisfies Record<RandomizerSettingKey<boolean>, Bit>;
 
+type ZxModeValue<K extends Exclude<RandomizerSettingKey<string>, "selectedExpCurve">> =
+  K extends "tmsHmsCompatibilityMod" ? MoveCompatMod : RandomizerSettings[K];
+
 const MODES = {
   baseStatisticsMod: { unchanged: [1, 3], shuffle: [1, 2], random: [1, 1] },
   expCurveMod: { legendaries: [39, 0], strong_legendaries: [39, 1], all: [39, 2] },
@@ -314,16 +321,25 @@ const MODES = {
     type_theme_areas: [15, 3],
   },
 } satisfies {
-  [K in Exclude<RandomizerSettingKey<string>, "selectedExpCurve">]: Record<
-    RandomizerSettings[K],
-    Bit
-  >;
+  [K in Exclude<RandomizerSettingKey<string>, "selectedExpCurve">]: Record<ZxModeValue<K>, Bit>;
 };
+
+function toZxRandomizerSettings(settings: RandomizerSettings): RandomizerSettings {
+  if (settings.tmsHmsCompatibilityMod !== "vanilla_by_move") {
+    return settings;
+  }
+  return {
+    ...settings,
+    tmsHmsCompatibilityMod: "unchanged",
+    tmsFollowEvolutions: false,
+  };
+}
 
 export function encodeRnqsString(
   settings: RandomizerSettings,
   options?: { readonly romName?: string; readonly customNamesChecksum?: number },
 ): string {
+  const zx = toZxRandomizerSettings(settings);
   const romNameStr = options?.romName ?? "";
   const romNameBytes = new Uint8Array(Math.min(255, romNameStr.length));
   for (let i = 0; i < romNameBytes.length; i++) {
@@ -334,40 +350,40 @@ export function encodeRnqsString(
   const payloadLen = RNQS_SETTINGS_DATA_LENGTH + 1 + romNameBytes.length;
   const out = new Uint8Array(payloadLen + 8);
 
-  writeUint16LE(out, 5, clampInt(settings.customStarters[0], 0, 2000));
-  writeUint16LE(out, 7, clampInt(settings.customStarters[1], 0, 2000));
-  writeUint16LE(out, 9, clampInt(settings.customStarters[2], 0, 2000));
-  out[11] = (clampInt(settings.guaranteedMoveCount, 2, 4) - 2) << 6;
-  out[12] = clampInt(settings.movesetsGoodDamagingPercent, 0, 100);
-  out[14] = clampInt(settings.trainersForceFullyEvolvedLevel, 1, 100);
-  out[20] = clampInt(settings.tmsGoodDamagingPercent, 0, 100);
-  out[22] = clampInt(settings.tutorsGoodDamagingPercent, 0, 100);
-  writeInt32BE(out, 28, settings.limitPokemon ? genRestrictionsToInt(settings.genRestrictions) : 0);
-  writeInt32BE(out, 32, settings.miscTweaksMask);
-  out[36] = clampInt(settings.trainersLevelModifier, -50, 50) + 50;
-  out[38] = clampInt(settings.wildLevelModifier, -50, 50) + 50;
+  writeUint16LE(out, 5, clampInt(zx.customStarters[0], 0, 2000));
+  writeUint16LE(out, 7, clampInt(zx.customStarters[1], 0, 2000));
+  writeUint16LE(out, 9, clampInt(zx.customStarters[2], 0, 2000));
+  out[11] = (clampInt(zx.guaranteedMoveCount, 2, 4) - 2) << 6;
+  out[12] = clampInt(zx.movesetsGoodDamagingPercent, 0, 100);
+  out[14] = clampInt(zx.trainersForceFullyEvolvedLevel, 1, 100);
+  out[20] = clampInt(zx.tmsGoodDamagingPercent, 0, 100);
+  out[22] = clampInt(zx.tutorsGoodDamagingPercent, 0, 100);
+  writeInt32BE(out, 28, zx.limitPokemon ? genRestrictionsToInt(zx.genRestrictions) : 0);
+  writeInt32BE(out, 32, zx.miscTweaksMask);
+  out[36] = clampInt(zx.trainersLevelModifier, -50, 50) + 50;
+  out[38] = clampInt(zx.wildLevelModifier, -50, 50) + 50;
   out[40] =
-    (clampInt(settings.additionalBossTrainerPokemon, 0, 5) << 1) |
-    (clampInt(settings.additionalImportantTrainerPokemon, 0, 5) << 4);
-  out[41] = clampInt(settings.additionalRegularTrainerPokemon, 0, 5);
-  out[43] = clampInt(settings.totemLevelModifier, -50, 50) + 50;
-  out[44] = clampInt(settings.updateBaseStatsToGeneration, 0, 9);
-  out[45] = clampInt(settings.updateMovesToGeneration, 0, 9);
-  out[46] = EXP_CURVES.indexOf(settings.selectedExpCurve);
-  out[47] = clampInt(settings.staticLevelModifier, -50, 50) + 50;
+    (clampInt(zx.additionalBossTrainerPokemon, 0, 5) << 1) |
+    (clampInt(zx.additionalImportantTrainerPokemon, 0, 5) << 4);
+  out[41] = clampInt(zx.additionalRegularTrainerPokemon, 0, 5);
+  out[43] = clampInt(zx.totemLevelModifier, -50, 50) + 50;
+  out[44] = clampInt(zx.updateBaseStatsToGeneration, 0, 9);
+  out[45] = clampInt(zx.updateMovesToGeneration, 0, 9);
+  out[46] = EXP_CURVES.indexOf(zx.selectedExpCurve);
+  out[47] = clampInt(zx.staticLevelModifier, -50, 50) + 50;
   out[50] =
-    clampInt(settings.eliteFourUniquePokemonNumber, 0, 2) |
-    ((clampInt(settings.minimumCatchRateLevel, 1, 5) - 1) << 3);
+    clampInt(zx.eliteFourUniquePokemonNumber, 0, 2) |
+    ((clampInt(zx.minimumCatchRateLevel, 1, 5) - 1) << 3);
 
   const setBit = ([offset, bit]: Bit) => {
     out[offset] = (out[offset] ?? 0) | (1 << bit);
   };
   for (const key of Records.keys(FLAGS)) {
-    if (settings[key]) setBit(FLAGS[key]);
+    if (zx[key]) setBit(FLAGS[key]);
   }
   for (const key of Records.keys(MODES)) {
     for (const [mode, position] of Object.entries(MODES[key])) {
-      if (settings[key] === mode) setBit(position);
+      if (zx[key] === mode) setBit(position);
     }
   }
 
@@ -588,4 +604,21 @@ export function decodeRnqsFromBase64(bytesBase64: string): {
   readonly settings: RandomizerSettings;
 } {
   return decodeRnqsBytes(decodeBase64Bytes(bytesBase64));
+}
+
+export function decodeEffectivePresetSettings(preset: {
+  readonly bytesBase64: string;
+  readonly postOptions?: Readonly<Record<string, unknown>> | null;
+}): {
+  readonly version: number;
+  readonly settings: RandomizerSettings;
+  readonly postOptions: RandomizerPostOptions | null;
+} {
+  const decoded = decodeRnqsFromBase64(preset.bytesBase64);
+  const postOptions = decodeRandomizerPostOptions(preset.postOptions);
+  return {
+    version: decoded.version,
+    settings: applyRandomizerPostOptions(decoded.settings, postOptions),
+    postOptions,
+  };
 }

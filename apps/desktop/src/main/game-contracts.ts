@@ -160,6 +160,31 @@ export interface GamePokemonAdapter {
   buildHeldItemCatalog(profile: GameRomProfile | null): readonly PokemonCatalogItem[];
 }
 
+export interface TmCompatPatchOptions {
+  readonly fullHMCompat: boolean;
+  readonly includeRandomizedLevelUpSanity: boolean;
+}
+
+export interface TmCompatPatchStats {
+  readonly speciesPatched: number;
+  readonly tmCount: number;
+  readonly hmCount: number;
+  readonly tmBitsSet: number;
+}
+
+export interface TmCompatPatchResult {
+  readonly patchedRom: Buffer;
+  readonly stats: TmCompatPatchStats;
+}
+
+export interface GameRomPatchAdapter {
+  patchAttackBasedTmCompat(params: {
+    readonly baseRom: Buffer;
+    readonly randomizedRom: Buffer;
+    readonly options: TmCompatPatchOptions;
+  }): TmCompatPatchResult;
+}
+
 export function encodeOptionsU16Patch(rawU16: number): SafeRamBytePatch {
   if (!Number.isInteger(rawU16) || rawU16 < 0 || rawU16 > 0xffff) {
     throw new Error(`Invalid options u16 value: ${rawU16}`);

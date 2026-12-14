@@ -25,12 +25,14 @@ const MOVE_NAME_LENGTH = 13;
 const ABILITY_NAME_LENGTH = 13;
 const ITEM_SIZE = 44;
 const ITEM_NAME_LENGTH = 14;
-const TM_HM_COUNT = 58;
+export const FIRERED_TM_COUNT = 50;
+export const FIRERED_HM_COUNT = 8;
+const TM_HM_COUNT = FIRERED_TM_COUNT + FIRERED_HM_COUNT;
 const MAP_SECTION_OFFSET = 0x14;
 const TRAINER_COUNT = 743;
 const TRAINER_STRUCT_SIZE = 40;
 
-const BPRD_REV0_LAYOUT = {
+export const BPRD_REV0_LAYOUT = {
   profileId: "bprd_rev0",
   gameCode: "BPRD",
   revision: 0,
@@ -51,6 +53,8 @@ const BPRD_REV0_LAYOUT = {
   },
   // Direct ROM table offsets (not indirected through a ROM pointer).
   tableOffsets: {
+    tmHmCompat: 0x252aec,
+    levelUpLearnsets: 0x25d6d8,
     mapNamePointers: 0x3f1504,
   },
 } as const;
@@ -82,7 +86,12 @@ export interface FireRedRomProfile {
   readonly trainerMaxLevels: readonly number[];
 }
 
-function readRomOffset(rom: Buffer, pointerOffset: number, size: number, label: string): number {
+export function readFireRedRomPointer(
+  rom: Buffer,
+  pointerOffset: number,
+  size: number,
+  label: string,
+): number {
   if (pointerOffset + 4 > rom.length) {
     throw new FireRedProfileError({ message: `Missing FireRed ${label} pointer.` });
   }
@@ -91,6 +100,25 @@ function readRomOffset(rom: Buffer, pointerOffset: number, size: number, label: 
     throw new FireRedProfileError({ message: `Invalid FireRed ${label} pointer or table bounds.` });
   }
   return offset;
+}
+
+export function assertFireRedBprdRev0Rom(rom: Buffer, label = "ROM"): void {
+  const layout = BPRD_REV0_LAYOUT;
+  const header = parseGbaHeader(rom);
+  if (header?.gameCode !== layout.gameCode || header.revision !== layout.revision) {
+    throw new FireRedProfileError({
+      message: `Expected German FireRed (BPRD rev 0) GBA header for ${label}.`,
+    });
+  }
+  if (
+    rom.length < 0x108 ||
+    rom.readUInt32LE(0x100) !== layout.gameFreakVersion ||
+    rom.readUInt32LE(0x104) !== layout.gameFreakLanguage
+  ) {
+    throw new FireRedProfileError({
+      message: `Invalid German FireRed Game Freak header for ${label}.`,
+    });
+  }
 }
 
 function readNames(table: Buffer, stride: number, nameLength = stride): string[] {
@@ -102,21 +130,11 @@ function readNames(table: Buffer, stride: number, nameLength = stride): string[]
 
 export function deriveFireRedRomProfile(rom: Buffer): FireRedRomProfile {
   const layout = BPRD_REV0_LAYOUT;
-  const header = parseGbaHeader(rom);
-  if (header?.gameCode !== layout.gameCode || header.revision !== layout.revision) {
-    throw new FireRedProfileError({ message: "Expected German FireRed (BPRD rev 0) GBA header." });
-  }
-  if (
-    rom.length < 0x108 ||
-    rom.readUInt32LE(0x100) !== layout.gameFreakVersion ||
-    rom.readUInt32LE(0x104) !== layout.gameFreakLanguage
-  ) {
-    throw new FireRedProfileError({ message: "Invalid German FireRed Game Freak header." });
-  }
+  assertFireRedBprdRev0Rom(rom);
 
   const { pointerOffsets, tableOffsets } = layout;
   const readTable = (pointer: number, size: number, label: string): Buffer => {
-    const start = readRomOffset(rom, pointer, size, label);
+    const start = readFireRedRomPointer(rom, pointer, size, label);
     return rom.subarray(start, start + size);
   };
   const speciesNamesTable = readTable(
@@ -214,7 +232,7 @@ export function deriveFireRedRomProfile(rom: Buffer): FireRedRomProfile {
   const mapNamePointers = tableOffsets.mapNamePointers;
   const locations = Array.from({ length: FIRERED_MAPSEC_END + 1 }, () => "");
   for (let section = FIRERED_MAPSEC_START; section <= FIRERED_MAPSEC_END; section++) {
-    const offset = readRomOffset(
+    const offset = readFireRedRomPointer(
       rom,
       mapNamePointers + (section - FIRERED_MAPSEC_START) * 4,
       1,
@@ -228,16 +246,16 @@ export function deriveFireRedRomProfile(rom: Buffer): FireRedRomProfile {
   }
 
   const mapLocations: Record<number, number> = {};
-  const mapGroups = readRomOffset(
+  const mapGroups = readFireRedRomPointer(
     rom,
     pointerOffsets.mapGroups,
     MAP_GROUP_COUNTS.length * 4,
     "map groups",
   );
   for (const [group, count] of MAP_GROUP_COUNTS.entries()) {
-    const groupMaps = readRomOffset(rom, mapGroups + group * 4, count * 4, "map group");
+    const groupMaps = readFireRedRomPointer(rom, mapGroups + group * 4, count * 4, "map group");
     for (let map = 0; map < count; map++) {
-      const mapHeader = readRomOffset(
+      const mapHeader = readFireRedRomPointer(
         rom,
         groupMaps + map * 4,
         MAP_SECTION_OFFSET + 1,

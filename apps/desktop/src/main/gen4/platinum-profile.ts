@@ -4,7 +4,7 @@ import type { FormPersonalIndexResolver } from "../pokemon-types.ts";
 import { gen4Characters } from "./tables.ts";
 
 // Platinum pl_personal.narc alternate form indices (after base species 0..495).
-const PLATINUM_ALT_FORM_PERSONAL_INDEX: Readonly<Record<string, number>> = {
+export const PLATINUM_ALT_FORM_PERSONAL_INDEX: Readonly<Record<string, number>> = {
   "386:1": 496, // Deoxys Attack
   "386:2": 497, // Deoxys Defense
   "386:3": 498, // Deoxys Speed
@@ -18,6 +18,10 @@ const PLATINUM_ALT_FORM_PERSONAL_INDEX: Readonly<Record<string, number>> = {
   "479:4": 506, // Rotom Fan
   "479:5": 507, // Rotom Mow
 };
+
+export const PLATINUM_ALT_FORM_PERSONAL_INDICES: readonly number[] = Object.values(
+  PLATINUM_ALT_FORM_PERSONAL_INDEX,
+).toSorted((a, b) => a - b);
 
 const PLATINUM_ALT_FORM_SPECIES = new Set([386, 413, 479, 487, 492]);
 
@@ -212,8 +216,36 @@ function uniqueRamPtrs(list: readonly number[]): number[] {
 
 const DPP_TM_DATA_PREFIX = Buffer.from([0xd1, 0x00, 0xd2, 0x00, 0xd3, 0x00, 0xd4, 0x00]);
 const PLATINUM_HM_MOVES = [15, 19, 57, 70, 432, 249, 127, 431] as const;
-const PLATINUM_TMHM_COUNT = 100;
+export const PLATINUM_TM_COUNT = 92;
+export const PLATINUM_HM_COUNT = PLATINUM_HM_MOVES.length;
+const PLATINUM_TMHM_COUNT = PLATINUM_TM_COUNT + PLATINUM_HM_COUNT;
 const BLZ_RAW_MAX = 4 * 1024 * 1024;
+
+export function assertPlatinumCpudRev0Rom(rom: Buffer, label = "ROM"): void {
+  if (rom.length < 0x200 || rom.toString("ascii", 12, 16) !== "CPUD" || rom[0x1e] !== 0) {
+    throw new PlatinumProfileError({
+      message: `Expected German Pokemon Platinum (CPUD rev 0) NDS header for ${label}.`,
+    });
+  }
+}
+
+export function readPlatinumArm9Binary(rom: Buffer): {
+  readonly arm: Buffer;
+  readonly armBase: number;
+} {
+  const armOffset = rom.readUInt32LE(0x20);
+  const armBase = rom.readUInt32LE(0x28);
+  const armSize = rom.readUInt32LE(0x2c);
+  if (armOffset + armSize > rom.length) {
+    throw new PlatinumProfileError({
+      message: "Invalid ARM9 binary extent in Platinum ROM.",
+    });
+  }
+  return {
+    arm: rom.subarray(armOffset, armOffset + armSize),
+    armBase,
+  };
+}
 
 function invertRange(buf: Uint8Array, start: number, len: number): void {
   let lo = start;
@@ -335,9 +367,7 @@ export function extractPlatinumTmHmMoves(arm: Buffer): readonly number[] {
 }
 
 export function derivePlatinumRomProfile(rom: Buffer): PlatinumRomProfile {
-  if (rom.length < 0x200 || rom.toString("ascii", 12, 16) !== "CPUD" || rom[0x1e] !== 0) {
-    throw new Error("Expected German Pokemon Platinum (CPUD rev 0) ROM.");
-  }
+  assertPlatinumCpudRev0Rom(rom);
 
   const files = parseNitroFiles(rom);
   const msgNarc = files.get("msgdata/pl_msg.narc");
@@ -354,13 +384,7 @@ export function derivePlatinumRomProfile(rom: Buffer): PlatinumRomProfile {
   };
 
   // Extract SaveData_Ptr and FieldSystem_GetPoketch literal pool addresses from ARM9 binary.
-  const armOffset = rom.readUInt32LE(0x20);
-  const armBase = rom.readUInt32LE(0x28);
-  const armSize = rom.readUInt32LE(0x2c);
-  if (armOffset + armSize > rom.length) {
-    throw new Error("Invalid ARM9 binary extent in Platinum ROM.");
-  }
-  const arm = rom.subarray(armOffset, armOffset + armSize);
+  const { arm, armBase } = readPlatinumArm9Binary(rom);
   const word = (i: number) => arm.readUInt16LE(i);
   const literal = (i: number) => {
     const target = ((armBase + i + 4) & ~3) + (word(i) & 0xff) * 4 - armBase;

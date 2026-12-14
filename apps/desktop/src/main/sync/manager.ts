@@ -2,8 +2,9 @@ import { createHash, randomUUID } from "node:crypto";
 import {
   DEFAULT_RUN_RULES,
   MAX_PRESET_DECODED_BYTES,
-  decodeRnqsFromBase64,
+  decodeEffectivePresetSettings,
   encodeRnqsBytes,
+  extractRandomizerPostOptions,
   formatCanonicalAreaKey,
   normalizeRoomCode,
   validateRandomizerSettings,
@@ -39,6 +40,7 @@ import {
 } from "@lockin/domain";
 import type { Effect } from "effect";
 import type { LockinDbService, SyncRoomRecord } from "../db.ts";
+import { InvalidOperationError } from "../errors.ts";
 import type { GameRomProfile } from "../game-contracts.ts";
 import { resolvePrimaryType } from "../pokemon-types.ts";
 import { getAreaKeyNamespace, isTrackableLocationId } from "../profile-policy.ts";
@@ -145,6 +147,40 @@ function toRoomSummary(room: SyncRoomRecord): RoomSummary {
   };
 }
 
+const MAX_LOBBY_REASON_LENGTH = 240;
+
+function boundLobbyReason(message: string): string {
+  const normalized = message.trim();
+  if (normalized.length <= MAX_LOBBY_REASON_LENGTH) return normalized;
+  return `${normalized.slice(0, MAX_LOBBY_REASON_LENGTH - 3)}...`;
+}
+
+function validateRoomPresetForTarget(
+  preset: RoomPresetPayload,
+  gameId: string | null,
+  supportsAttackBasedTmCompat?: boolean,
+): string | null {
+  let decodedPreset: ReturnType<typeof decodeEffectivePresetSettings>;
+  try {
+    decodedPreset = decodeEffectivePresetSettings(preset);
+  } catch (err) {
+    return boundLobbyReason(
+      err instanceof Error ? err.message : "Unsupported or invalid randomizer preset",
+    );
+  }
+  const validationErrors = validateRandomizerSettings(
+    decodedPreset.settings,
+    gameId,
+    supportsAttackBasedTmCompat !== undefined ? { supportsAttackBasedTmCompat } : undefined,
+  );
+  if (validationErrors.length > 0) {
+    return boundLobbyReason(
+      validationErrors[0] ?? "Attached randomizer preset is incompatible with the selected game.",
+    );
+  }
+  return null;
+}
+
 export function evaluateLocalLobbyState(
   room: SyncRoomRecord,
   env: LocalLobbyEnvironment | null,
@@ -225,6 +261,23 @@ export function evaluateLocalLobbyState(
           readiness: "missing_tools",
           matchedRomLabel: formatRomEntryLabel(matched),
           missingToolsReason: "Attached .rnqs preset checksum is invalid; ask host to re-attach it",
+        },
+        matchedRomPath: matched.filePath,
+      };
+    }
+    const presetError = validateRoomPresetForTarget(
+      room.setup.preset,
+      room.setup.gameId,
+      matched.postPatchCapabilities.attackBasedTmCompat,
+    );
+    if (presetError !== null) {
+      return {
+        lobbyState: {
+          availableGames,
+          readySetupRevision: room.setup.setupRevision,
+          readiness: "missing_tools",
+          matchedRomLabel: formatRomEntryLabel(matched),
+          missingToolsReason: presetError,
         },
         matchedRomPath: matched.filePath,
       };
@@ -822,9 +875,10 @@ export class SoulLinkManager {
             : room.setup.preferredRomSha256;
 
       if (input.presetPath !== undefined && input.randomizerSettings !== undefined) {
-        throw new Error(
-          "Provide either a .rnqs preset file or structured randomizer settings, not both.",
-        );
+        throw new InvalidOperationError({
+          message:
+            "Provide either a .rnqs preset file or structured randomizer settings, not both.",
+        });
       }
 
       let preset: RoomPresetPayload | null = room.setup.preset;
@@ -833,10 +887,13 @@ export class SoulLinkManager {
       } else if (input.randomizerSettings !== undefined) {
         const validationErrors = validateRandomizerSettings(input.randomizerSettings, gameId);
         if (validationErrors.length > 0) {
-          throw new Error(validationErrors[0] ?? "Randomizer settings are invalid for this room.");
+          throw new InvalidOperationError({
+            message: validationErrors[0] ?? "Randomizer settings are invalid for this room.",
+          });
         }
         const bytes = encodeRnqsBytes(input.randomizerSettings);
         const sha256 = createHash("sha256").update(bytes).digest("hex");
+        const postOptions = extractRandomizerPostOptions(input.randomizerSettings);
         const rawName = (input.randomizerPresetName ?? "lockin-randomizer").trim();
         const safeStem = rawName
           .replace(/\.rnqs$/i, "")
@@ -847,6 +904,7 @@ export class SoulLinkManager {
           fileName: `${safeStem || "lockin-randomizer"}.rnqs`,
           sha256,
           bytesBase64: Buffer.from(bytes).toString("base64"),
+          ...(postOptions ? { postOptions } : {}),
         };
       } else if (input.presetPath === null) {
         preset = null;
@@ -868,23 +926,20 @@ export class SoulLinkManager {
   promoteRoom(input: PromoteSyncRoomInput): Promise<SoulLinkRoomSnapshot> {
     return this.#mutateRoom(input.roomId, async (rt, room) => {
       if (room.setup.preset && room.setup.gameId) {
-        const decodedSettings = decodeRnqsFromBase64(room.setup.preset.bytesBase64).settings;
-        const validationErrors = validateRandomizerSettings(decodedSettings, room.setup.gameId);
-        if (validationErrors.length > 0) {
-          throw new Error(
-            validationErrors[0] ??
-              "Attached randomizer preset is incompatible with the selected game.",
-          );
+        const presetError = validateRoomPresetForTarget(room.setup.preset, room.setup.gameId);
+        if (presetError !== null) {
+          throw new InvalidOperationError({ message: presetError });
         }
       }
       await this.#refreshLobbyEnvironmentCache(true);
       const check = evaluateLocalLobbyState(room, this.#lobbyEnv);
       if (check.lobbyState?.readiness !== "ready") {
         await this.recomputeAllSnapshots();
-        throw new Error(
-          check.lobbyState?.missingToolsReason ??
+        throw new InvalidOperationError({
+          message:
+            check.lobbyState?.missingToolsReason ??
             "Your local ROM or tool setup is no longer ready. Check Setup or ROM Library.",
-        );
+        });
       }
       // Publish host's verified lobby readiness immediately before promote_room (strictly FIFO on WS).
       rt.localLobbyState = check.lobbyState;

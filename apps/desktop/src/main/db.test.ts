@@ -124,6 +124,7 @@ describe("LockinDb (Effect SqlSchema)", () => {
             baseRomPath: "C:\\ROMs\\firered.gba",
             baseRomSha256: "abc123",
             presetPath: "C:\\Presets\\fr.rnqs",
+            tmCompatByMove: true,
             rules: { ...DEFAULT_RUN_RULES, dupesMode: "branch", maxLegendariesInParty: 2 },
             createdAtMs: now,
             updatedAtMs: now,
@@ -304,6 +305,7 @@ describe("LockinDb (Effect SqlSchema)", () => {
               baseRomPath: "C:\\ROMs\\firered.gba",
               baseRomSha256: "abc123",
               presetPath: null,
+              tmCompatByMove: false,
               rules: { ...DEFAULT_RUN_RULES },
               createdAtMs: now,
               updatedAtMs: now,
@@ -358,6 +360,7 @@ describe("LockinDb (Effect SqlSchema)", () => {
           baseRomPath: "C:\\ROMs\\firered.gba",
           baseRomSha256: "abc123",
           presetPath: null,
+          tmCompatByMove: false,
           rules: { ...DEFAULT_RUN_RULES },
           createdAtMs: now,
           updatedAtMs: now,
@@ -485,6 +488,7 @@ describe("LockinDb (Effect SqlSchema)", () => {
             baseRomPath: "C:\\ROMs\\firered.gba",
             baseRomSha256: "abc123",
             presetPath: null,
+            tmCompatByMove: false,
             rules: { ...DEFAULT_RUN_RULES },
             createdAtMs: now,
             updatedAtMs: now,
@@ -662,7 +666,7 @@ describe("LockinDb (Effect SqlSchema)", () => {
   );
 
   it.effect(
-    "sets user_version v1 on fresh schema, rejects unexpected schema versions, and tracks historical Soul Link binding acks",
+    "sets user_version v2 on fresh schema, migrates populated v1 databases, rejects unexpected versions, and tracks historical Soul Link binding acks",
     () =>
       Effect.gen(function* () {
         const sql = yield* SqliteClient.SqliteClient;
@@ -671,7 +675,9 @@ describe("LockinDb (Effect SqlSchema)", () => {
 
         yield* db.initSchema;
         const versionRows = yield* sql<{ readonly user_version: number }>`PRAGMA user_version`;
-        expect(versionRows[0]?.user_version).toBe(1);
+        expect(versionRows[0]?.user_version).toBe(2);
+        // Re-running initSchema on an already v2 DB succeeds cleanly.
+        yield* db.initSchema;
 
         // Historical Soul Link bindings preserve ack cursors across rebinds in the same run.
         yield* db.upsertSyncRoom({
@@ -723,10 +729,60 @@ describe("LockinDb (Effect SqlSchema)", () => {
           ]),
         );
 
-        // Existing tables with a mismatched user_version fail cleanly rather than running migrations.
+        // Existing tables with a mismatched user_version fail cleanly rather than corrupting schema.
+        yield* sql`PRAGMA user_version = 99`;
+        const futureExit = yield* Effect.exit(db.initSchema);
+        expect(Exit.isFailure(futureExit)).toBe(true);
         yield* sql`PRAGMA user_version = 0`;
         const exit = yield* Effect.exit(db.initSchema);
         expect(Exit.isFailure(exit)).toBe(true);
+      }).pipe(Effect.provide(TestDbLayer)),
+  );
+
+  it.effect(
+    "migrates a populated v1 database transactionally to v2 preserving existing challenges",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqliteClient.SqliteClient;
+        const db = yield* LockinDb;
+        const now = 1_700_000_000_000;
+
+        // Simulate an existing v1 challenges table without tm_compat_by_move.
+        yield* sql`
+        CREATE TABLE challenges (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          mode TEXT NOT NULL,
+          game_id TEXT NOT NULL,
+          game_code TEXT NOT NULL,
+          system TEXT NOT NULL,
+          language TEXT NOT NULL,
+          base_rom_path TEXT NOT NULL,
+          base_rom_sha256 TEXT NOT NULL,
+          preset_path TEXT,
+          rules_json TEXT NOT NULL,
+          created_at_ms INTEGER NOT NULL,
+          updated_at_ms INTEGER NOT NULL
+        )
+      `;
+        yield* sql`
+        INSERT INTO challenges (
+          id, name, mode, game_id, game_code, system, language,
+          base_rom_path, base_rom_sha256, preset_path, rules_json, created_at_ms, updated_at_ms
+        ) VALUES (
+          'ch-v1', 'Legacy Run', 'solo', 'firered', 'BPRD', 'gba', 'de',
+          'C:\\ROMs\\fr.gba', 'abc', NULL, ${JSON.stringify(DEFAULT_RUN_RULES)}, ${now}, ${now}
+        )
+      `;
+        yield* sql`PRAGMA user_version = 1`;
+
+        yield* db.initSchema;
+
+        const versionRows = yield* sql<{ readonly user_version: number }>`PRAGMA user_version`;
+        expect(versionRows[0]?.user_version).toBe(2);
+        const migrated = yield* db.getChallengeById("ch-v1");
+        expect(migrated?.name).toBe("Legacy Run");
+        expect(migrated?.tmCompatByMove).toBe(false);
       }).pipe(Effect.provide(TestDbLayer)),
   );
 });

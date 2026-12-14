@@ -13,12 +13,14 @@ function renderSection(
   category: RandomizerCategoryId,
   patch: Partial<RandomizerSettings> = {},
   readOnly = false,
+  supportsAttackBasedTmCompat = true,
 ) {
   return renderToStaticMarkup(
     createElement(RandomizerSectionContent, {
       category,
       draft: { ...DEFAULT_RANDOMIZER_SETTINGS, ...patch },
       gameId: "platinum",
+      supportsAttackBasedTmCompat,
       readOnly,
       onUpdate: () => undefined,
       onPatch: () => undefined,
@@ -59,4 +61,33 @@ it("disables all controls when reviewing a host’s settings", () => {
     expect(controls.length, id).toBeGreaterThan(0);
     for (const control of controls) expect(control, id).toContain('disabled=""');
   }
+});
+
+it("renders Lockin attack-based TM compatibility mode with HM and sanity toggles and accurate availability hints", () => {
+  const active = renderSection("moves_tms", {
+    tmsMod: "random",
+    tmsHmsCompatibilityMod: "vanilla_by_move",
+    fullHMCompat: true,
+  });
+  expect(active).toContain("By move learnset (Lockin)");
+  expect(active).toContain("Allow every HM");
+  expect(active).toContain("Match level-up moves");
+  expect(active).not.toContain("Keep TM compatibility on evolution");
+
+  const unsupportedRom = renderSection(
+    "moves_tms",
+    {
+      tmsMod: "random",
+      tmsHmsCompatibilityMod: "vanilla_by_move",
+    },
+    false,
+    false,
+  );
+  expect(unsupportedRom).toContain("Not supported for this ROM build.");
+
+  const nonRandomTm = renderSection("moves_tms", {
+    tmsMod: "unchanged",
+    tmsHmsCompatibilityMod: "vanilla_by_move",
+  });
+  expect(nonRandomTm).toContain("Set TM moves to Random to use attack-based compatibility.");
 });

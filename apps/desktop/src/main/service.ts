@@ -1,12 +1,15 @@
 import { createHash, randomUUID } from "node:crypto";
-import { copyFile, mkdir, open, rm, stat, writeFile } from "node:fs/promises";
+import { appendFile, copyFile, mkdir, open, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { basename, extname, join } from "node:path";
 import { SqliteClient } from "@effect/sql-sqlite-node";
 import {
   DEFAULT_RUN_RULES,
   MAX_PRESET_DECODED_BYTES,
+  applyRandomizerPostOptions,
+  decodeRandomizerPostOptions,
   decodeRnqsBytes,
   encodeRnqsBytes,
+  extractRandomizerPostOptions,
   resolveAttemptTimeline,
   resolveAttemptTimelineAtSeq,
   resolveEffectiveAttemptEvents,
@@ -39,7 +42,9 @@ import {
   type MemoryProfileId,
   type PlayerCorrectionPayload,
   type PromoteSyncRoomInput,
+  type RandomizerPostOptions,
   type RandomizerPresetRecord,
+  type RandomizerSettings,
   type RomIdentity,
   type RomLibraryEntry,
   type RoomPresetPayload,
@@ -90,6 +95,7 @@ import {
   getGameBagAdapter,
   getGameBossMilestones,
   getGameRepelAdapter,
+  getGameRomPatchAdapter,
   getSessionCapabilities,
   isTrackableLocationId,
   loadGameRomProfile,
@@ -110,7 +116,7 @@ import {
 } from "./errors.ts";
 import { SerialWorkQueue } from "./live/serial-queue.ts";
 import { PokemonEditorController } from "./pokemon-editor-controller.ts";
-import { detectJavaVersion, runRandomizer } from "./randomizer.ts";
+import { detectJavaVersion, runRandomizer, type RandomizerPostProcessHook } from "./randomizer.ts";
 import { inspectRomFile, inspectRomHeader } from "./rom.ts";
 import {
   addRomToLibraryEffect,
@@ -1522,6 +1528,7 @@ export class LockinService {
       }
 
       let syncedPresetPath: string | null = null;
+      let syncedPostOptions: RandomizerPostOptions | null = null;
       if (freshRoom.setup.preset) {
         const presetBytes = Buffer.from(freshRoom.setup.preset.bytesBase64, "base64");
         const actualSha = createHash("sha256").update(presetBytes).digest("hex");
@@ -1530,6 +1537,7 @@ export class LockinService {
             message: "Synced randomizer preset checksum mismatch.",
           });
         }
+        syncedPostOptions = this.#decodePostOptionsOrFail(freshRoom.setup.preset.postOptions);
         const presetDir = join(this.#dataDir, "sync-presets");
         await mkdir(presetDir, { recursive: true });
         syncedPresetPath = join(presetDir, `${freshRoom.id}.rnqs`);
@@ -1545,7 +1553,11 @@ export class LockinService {
           randomizeFirstAttempt: syncedPresetPath !== null,
           rules: freshRoom.rules,
         },
-        { linkSyncRoomId: freshRoom.id, firstAttemptNumber: runNumber },
+        {
+          linkSyncRoomId: freshRoom.id,
+          firstAttemptNumber: runNumber,
+          postOptions: syncedPostOptions,
+        },
       );
       return { challengeId: created.challenge.id, attemptId: created.attempt.id };
     }
@@ -1963,12 +1975,104 @@ export class LockinService {
     return enrichedChallenges;
   }
 
+  #decodeRnqsBytesOrFail(rawBytes: Uint8Array): RandomizerSettings {
+    return Effect.runSync(
+      Effect.try({
+        try: () => decodeRnqsBytes(rawBytes).settings,
+        catch: (err) =>
+          new InvalidOperationError({
+            message:
+              err instanceof Error ? err.message : "Invalid or unsupported .rnqs preset file.",
+            cause: err,
+          }),
+      }),
+    );
+  }
+
+  #decodePostOptionsOrFail(
+    raw: Readonly<Record<string, unknown>> | null | undefined,
+  ): RandomizerPostOptions | null {
+    return Effect.runSync(
+      Effect.try({
+        try: () => decodeRandomizerPostOptions(raw),
+        catch: (err) =>
+          new InvalidOperationError({
+            message:
+              err instanceof Error ? err.message : "Unsupported Lockin randomizer post-option.",
+            cause: err,
+          }),
+      }),
+    );
+  }
+
+  async #buildTmCompatPostProcessor(params: {
+    readonly baseRomPath: string;
+    readonly expectedBaseRomSha256: string;
+    readonly baseSettings: RandomizerSettings;
+    readonly postOptions: RandomizerPostOptions;
+  }): Promise<RandomizerPostProcessHook> {
+    const baseHeader = await this.#runtime.runPromise(inspectRomHeader(params.baseRomPath));
+    const profileId = detectMemoryProfile(baseHeader);
+    const patchAdapter = getGameRomPatchAdapter(profileId);
+    const effectiveSettings = applyRandomizerPostOptions(params.baseSettings, params.postOptions);
+    const validationErrors = validateRandomizerSettings(effectiveSettings, baseHeader.gameId, {
+      supportsAttackBasedTmCompat: patchAdapter !== null,
+    });
+    if (validationErrors.length > 0) {
+      throw new InvalidOperationError({
+        message: validationErrors[0] ?? "Attack-based TM compatibility is invalid for this preset.",
+      });
+    }
+    if (!patchAdapter) {
+      throw new InvalidOperationError({
+        message: `Attack-based TM compatibility is not supported for this ROM build (${baseHeader.gameCode} rev ${baseHeader.revision}).`,
+      });
+    }
+
+    const fullHMCompat = params.baseSettings.fullHMCompat;
+    const includeRandomizedLevelUpSanity = params.baseSettings.tmLevelUpMoveSanity;
+    const expectedSha = params.expectedBaseRomSha256.toLowerCase();
+
+    return async ({ stagedRomPath, stagedLogPath }) => {
+      const [baseRom, randomizedRom] = await Promise.all([
+        readFile(params.baseRomPath),
+        readFile(stagedRomPath),
+      ]);
+      const actualBaseSha = createHash("sha256").update(baseRom).digest("hex");
+      if (actualBaseSha !== expectedSha) {
+        throw new InvalidOperationError({
+          message: `Base ROM at "${params.baseRomPath}" changed during randomization (SHA-256 mismatch).`,
+        });
+      }
+      const { patchedRom, stats } = patchAdapter.patchAttackBasedTmCompat({
+        baseRom,
+        randomizedRom,
+        options: {
+          fullHMCompat,
+          includeRandomizedLevelUpSanity,
+        },
+      });
+      await writeFile(stagedRomPath, patchedRom);
+      if (stagedLogPath !== null) {
+        const summary = [
+          "",
+          "--Lockin Post-Patch: Attack-Based TM Compatibility--",
+          `Patched ${stats.speciesPatched} species/forms across ${stats.tmCount} TMs (${stats.tmBitsSet} TM bits set; fullHMCompat=${fullHMCompat}, levelUpMoveSanity=${includeRandomizedLevelUpSanity}).`,
+          "",
+        ].join("\n");
+        await appendFile(stagedLogPath, summary, "utf8");
+      }
+    };
+  }
+
   async #prepareAttemptFiles(params: {
     readonly challengeId: string;
     readonly attemptId: string;
     readonly baseRomPath: string;
+    readonly expectedBaseRomSha256: string;
     readonly system: GameSystem;
     readonly presetPath: string | null;
+    readonly postOptions: RandomizerPostOptions | null;
     readonly randomize: boolean;
   }): Promise<{
     readonly attemptDir: string;
@@ -2015,10 +2119,20 @@ export class LockinService {
           });
         }
         const presetPayload = await this.#readPresetFileForSetup(params.presetPath);
-        const decoded = decodeRnqsBytes(
+        const decodedSettings = this.#decodeRnqsBytesOrFail(
           new Uint8Array(Buffer.from(presetPayload.bytesBase64, "base64")),
         );
-        const saveLog = !decoded.settings.raceMode;
+        const saveLog = !decodedSettings.raceMode;
+
+        const postProcessRom = params.postOptions?.tmCompatByVanillaLearnset
+          ? await this.#buildTmCompatPostProcessor({
+              baseRomPath: params.baseRomPath,
+              expectedBaseRomSha256: params.expectedBaseRomSha256,
+              baseSettings: decodedSettings,
+              postOptions: params.postOptions,
+            })
+          : undefined;
+
         const result = await this.#runtime.runPromise(
           runRandomizer({
             javaPath: settings.javaPath,
@@ -2027,6 +2141,7 @@ export class LockinService {
             outputRomPath: attemptRomPath,
             presetPath: params.presetPath,
             saveLog,
+            ...(postProcessRom ? { postProcessRom } : {}),
           }),
         );
         seed = result.seed;
@@ -2051,7 +2166,11 @@ export class LockinService {
 
   async createChallenge(
     input: CreateChallengeInput,
-    options?: { readonly linkSyncRoomId?: string; readonly firstAttemptNumber?: number },
+    options?: {
+      readonly linkSyncRoomId?: string;
+      readonly firstAttemptNumber?: number;
+      readonly postOptions?: RandomizerPostOptions | null;
+    },
   ): Promise<{
     readonly challenge: ChallengeWithAttempts;
     readonly attempt: AttemptRecord;
@@ -2078,8 +2197,15 @@ export class LockinService {
       }
     }
     const rom = await this.inspectRom(input.romPath);
+    const supportsAttackBasedTmCompat = getGameRomPatchAdapter(detectMemoryProfile(rom)) !== null;
+    const postOptions: RandomizerPostOptions | null = input.randomizerSettings
+      ? extractRandomizerPostOptions(input.randomizerSettings)
+      : (options?.postOptions ?? null);
+
     if (input.randomizerSettings) {
-      const validationErrors = validateRandomizerSettings(input.randomizerSettings, rom.gameId);
+      const validationErrors = validateRandomizerSettings(input.randomizerSettings, rom.gameId, {
+        supportsAttackBasedTmCompat,
+      });
       if (validationErrors.length > 0) {
         throw new InvalidOperationError({
           message: validationErrors[0] ?? "Randomizer settings are invalid for this ROM.",
@@ -2093,15 +2219,11 @@ export class LockinService {
     } else if (input.presetPath !== null) {
       const payload = await this.#readPresetFileForSetup(input.presetPath);
       const rawBytes = new Uint8Array(Buffer.from(payload.bytesBase64, "base64"));
-      let decodedSettings;
-      try {
-        decodedSettings = decodeRnqsBytes(rawBytes).settings;
-      } catch (err) {
-        throw new InvalidOperationError({
-          message: err instanceof Error ? err.message : "Invalid or unsupported .rnqs preset file.",
-        });
-      }
-      const validationErrors = validateRandomizerSettings(decodedSettings, rom.gameId);
+      const decodedSettings = this.#decodeRnqsBytesOrFail(rawBytes);
+      const effectiveSettings = applyRandomizerPostOptions(decodedSettings, postOptions);
+      const validationErrors = validateRandomizerSettings(effectiveSettings, rom.gameId, {
+        supportsAttackBasedTmCompat,
+      });
       if (validationErrors.length > 0) {
         throw new InvalidOperationError({
           message: validationErrors[0] ?? "Randomizer preset is invalid for this ROM.",
@@ -2127,8 +2249,10 @@ export class LockinService {
         challengeId,
         attemptId,
         baseRomPath: input.romPath,
+        expectedBaseRomSha256: rom.sha256,
         system: rom.system,
         presetPath: resolvedPresetPath,
+        postOptions,
         randomize: input.randomizeFirstAttempt,
       });
 
@@ -2145,6 +2269,7 @@ export class LockinService {
             baseRomPath: input.romPath,
             baseRomSha256: rom.sha256,
             presetPath: resolvedPresetPath,
+            tmCompatByMove: postOptions?.tmCompatByVanillaLearnset ?? false,
             rules: input.rules,
             createdAtMs: now,
             updatedAtMs: now,
@@ -2200,8 +2325,10 @@ export class LockinService {
       challengeId,
       attemptId,
       baseRomPath: challenge.baseRomPath,
+      expectedBaseRomSha256: challenge.baseRomSha256,
       system: challenge.system,
       presetPath: challenge.presetPath,
+      postOptions: challenge.tmCompatByMove ? { tmCompatByVanillaLearnset: true } : null,
       randomize,
     });
 
