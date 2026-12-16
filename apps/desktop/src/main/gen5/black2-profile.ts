@@ -6,7 +6,14 @@ import { parseNitroFiles, parseNarcMembers, decodeNdsBlz } from "../nds.ts";
 export interface Black2RomProfile extends GameRomProfile {
   readonly profileId: "ired_rev0";
   readonly gameCode: "IRED";
+  readonly moveTypes?: readonly number[];
   readonly zoneLocations: readonly number[];
+}
+
+export function isBlack2Profile(
+  profile: GameRomProfile | null | undefined,
+): profile is Black2RomProfile {
+  return profile?.profileId === "ired_rev0";
 }
 
 export function decodeGen5String(bytes: Uint8Array): string {
@@ -115,6 +122,7 @@ export function deriveBlack2RomProfile(rom: Buffer): Black2RomProfile {
     return decodeGen5MessageBank(data);
   };
   const zones = archive("a/0/1/2")[0];
+  const moveRecords = archive("a/0/2/1");
   const personal = archive("a/0/1/6");
   const trainers = archive("a/0/9/1");
   const parties = archive("a/0/9/2");
@@ -136,7 +144,8 @@ export function deriveBlack2RomProfile(rom: Buffer): Black2RomProfile {
       { length: zones.length / 48 },
       (_, i) => zones.readUInt16LE(i * 48 + 26) & 1023,
     ),
-    movePps: archive("a/0/2/1").map((m) => m.readUInt8(5)),
+    movePps: moveRecords.map((m) => m.readUInt8(5)),
+    moveTypes: moveRecords.map((m) => m.readUInt8(0)),
     tmHmMoves: black2MachineMoves(arm),
     // Lockin uses Gen IV type numbers, including the unused slot before Fire.
     speciesPrimaryTypes: personal.map((p) => {

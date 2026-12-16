@@ -126,6 +126,8 @@ export interface GameRepelAdapter {
 
 export interface GamePokemonAdapter {
   readonly boxCount: number;
+  // Some games unlock PC boxes in batches. Their party and trainer reads supply the current limit.
+  availableBoxCount?(auxKey: number | null): number;
   readonly slotsPerBox: number;
   readonly maxSpeciesId: number;
   readonly maxMoveId: number;

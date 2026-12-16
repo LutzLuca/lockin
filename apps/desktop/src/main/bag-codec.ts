@@ -18,6 +18,7 @@ export interface BagPocketSpec {
   readonly maxQuantity: number;
   readonly displayCapacity?: number;
   readonly sortByItemId?: boolean;
+  readonly sortSlots?: (a: BagPatchSlot, b: BagPatchSlot) => number;
   readonly physicalPocketId?: BagPocketId;
 }
 
@@ -139,7 +140,8 @@ export function decodeBagPockets(params: {
   readonly pockets: readonly BagPocketSpec[];
   readonly getPhysicalSpec: (pocketId: BagPocketId) => BagPocketSpec | undefined;
   readonly editablePocketByItemId: ReadonlyMap<number, BagPocketId>;
-  readonly isHmItem: (itemId: number) => boolean;
+  readonly isHmItem?: (itemId: number) => boolean;
+  readonly classifySlotPocket?: (itemId: number, physicalPocketId: BagPocketId) => BagPocketId;
   readonly resolveName: (itemId: number) => string;
   readonly resolveSpriteSlug: (itemId: number) => string | null;
   readonly xorKey?: number;
@@ -154,8 +156,11 @@ export function decodeBagPockets(params: {
   return params.pockets.map((spec) => {
     const physicalSpec = params.getPhysicalSpec(spec.id) ?? spec;
     const rawSlots = readRawBagPocketSlots(params.bagBytes, physicalSpec, xorKey).filter((slot) => {
-      if (spec.id === "hms") return params.isHmItem(slot.itemId);
-      if (spec.id === "tms") return !params.isHmItem(slot.itemId);
+      if (params.classifySlotPocket) {
+        return params.classifySlotPocket(slot.itemId, physicalSpec.id) === spec.id;
+      }
+      if (spec.id === "hms") return params.isHmItem?.(slot.itemId) ?? false;
+      if (spec.id === "tms") return !(params.isHmItem?.(slot.itemId) ?? false);
       return true;
     });
     const lockedReason = params.getLockedReason?.(spec.id) ?? null;
@@ -198,6 +203,7 @@ export function computeBagPocketPatches(params: {
   readonly specById: ReadonlyMap<BagPocketId, BagPocketSpec>;
   readonly getPhysicalSpec: (pocketId: BagPocketId) => BagPocketSpec | undefined;
   readonly editablePocketByItemId: ReadonlyMap<number, BagPocketId>;
+  readonly maxItemId?: number;
   readonly xorKey?: number;
   readonly getLockedReason?: (pocketId: BagPocketId) => string | null;
 }): readonly BagPocketPatch[] {
@@ -252,6 +258,11 @@ export function computeBagPocketPatches(params: {
     const existingSlots = readRawBagPocketSlots(params.bagBytes, spec, xorKey);
     const seenIds = new Set<number>();
     for (const slot of existingSlots) {
+      if (params.maxItemId !== undefined && slot.itemId > params.maxItemId) {
+        throw new InvalidOperationError({
+          message: `${spec.label} pocket has an out-of-range item ID (#${slot.itemId}); refusing to rewrite malformed RAM.`,
+        });
+      }
       if (seenIds.has(slot.itemId)) {
         throw new InvalidOperationError({
           message: `${spec.label} pocket has duplicate slots for item #${slot.itemId}; refusing to rewrite malformed RAM.`,
@@ -292,7 +303,9 @@ export function computeBagPocketPatches(params: {
       }
     }
 
-    if (spec.sortByItemId === true) {
+    if (spec.sortSlots) {
+      nextSlots.sort(spec.sortSlots);
+    } else if (spec.sortByItemId === true) {
       nextSlots.sort((a, b) => a.itemId - b.itemId);
     }
 

@@ -20,6 +20,12 @@ export const PC_BOX_REGION_NAMES = [
   "pc_box_15",
   "pc_box_16",
   "pc_box_17",
+  "pc_box_18",
+  "pc_box_19",
+  "pc_box_20",
+  "pc_box_21",
+  "pc_box_22",
+  "pc_box_23",
 ] as const;
 
 export const SafeRamRegionNameSchema = Schema.Literals([
@@ -279,12 +285,18 @@ export function applySafeRegionEditEffect(params: {
     readonly auxKey: number | null;
   }) => readonly SafeRamBytePatch[];
   readonly throwIfUneditable?: boolean;
+  readonly expectedEpoch?: number;
 }): Effect.Effect<SafeRegionEditResult, SafeRamError> {
   return Effect.gen(function* () {
     const before = yield* Effect.tryPromise({
       try: () => params.client.readRegion(params.region),
       catch: (err) => toSafeRamError(err, "pre_write_rejected"),
     });
+    if (params.expectedEpoch !== undefined && before.epoch !== params.expectedEpoch) {
+      return yield* Effect.fail(
+        new SafeRamError("cas_conflict", "Savestate changed between RAM reads. Refresh and retry."),
+      );
+    }
     if (!before.canEdit || !before.bytes || !before.regionHash) {
       if (params.throwIfUneditable !== false) {
         return yield* Effect.fail(
@@ -333,15 +345,9 @@ export function applySafeRegionEditEffect(params: {
   });
 }
 
-export function applySafeRegionEdit(params: {
-  readonly client: SafeRamRegionClient;
-  readonly region: SafeRamRegionName;
-  readonly computePatches: (read: {
-    readonly bytes: Buffer;
-    readonly auxKey: number | null;
-  }) => readonly SafeRamBytePatch[];
-  readonly throwIfUneditable?: boolean;
-}): Promise<SafeRegionEditResult> {
+export function applySafeRegionEdit(
+  params: Parameters<typeof applySafeRegionEditEffect>[0],
+): Promise<SafeRegionEditResult> {
   return Effect.runPromise(applySafeRegionEditEffect(params));
 }
 

@@ -40,17 +40,6 @@ return function(host)
   local CPUD_FULL_SAVE_REQUIRED_OFFSET = 0x0C
   local CPUD_STORED_MON_SIZE = 136
   local CPUD_PARTY_MON_SIZE = 236
-  local CPUD_ALL_ZERO_STORED_MON = string.rep("\0", 136)
-  -- Native Platinum empty PC slot (PID=0, flags=0, checksum=0, encrypted zero body).
-  local CPUD_NATIVE_EMPTY_PC_SLOT = (
-    "000000000000000000007ee97152b031428ecce2c5afdb6733fc2cef5efcc5ca"
-    .. "d6eb3d99bc7aa7cbd65d7891a6278d619216b8cf5d3780307c40fb481332e7fe"
-    .. "a3df693d9e63291d8dea9662689297a3491c036eaa3189aac5d3eac3d982c6e0"
-    .. "5c943b4e5f5a2824b3fbe1bf8e7b7f00c44048c8d1bfb6383b9023fb237d34be"
-    .. "00da6a70c5df84ba"
-  ):gsub("..", function(hex)
-    return string.char(tonumber(hex, 16))
-  end)
   local BAG_MEDICINE_OFFSET = 0x51C
   local BAG_MEDICINE_SLOTS = 40
   local BAG_BERRIES_OFFSET = 0x5BC
@@ -1038,10 +1027,6 @@ return function(host)
     return saveLayout, true, nil
   end
 
-  local function isGen4StoredSlotEmpty(slotBin)
-    return slotBin == CPUD_ALL_ZERO_STORED_MON or slotBin == CPUD_NATIVE_EMPTY_PC_SLOT
-  end
-
   local function isValidGen4Header(slotBin)
     if #slotBin < CPUD_STORED_MON_SIZE then
       return false
@@ -1181,8 +1166,8 @@ return function(host)
           return false, "Rejected out-of-bounds or misaligned PC box slot patch."
         end
         local curSlot = currentBin:sub(patch.offset + 1, patch.offset + CPUD_STORED_MON_SIZE)
-        local curEmpty = isGen4StoredSlotEmpty(curSlot)
-        local newEmpty = isGen4StoredSlotEmpty(patch.bytes)
+        local curEmpty = host.isDsPcSlotEmpty(curSlot)
+        local newEmpty = host.isDsPcSlotEmpty(patch.bytes)
         if not curEmpty and not newEmpty then
           return false, "Cannot overwrite an occupied PC box slot."
         end

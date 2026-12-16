@@ -133,6 +133,8 @@ function makeFakeAdapter(): GamePokemonAdapter {
 }
 
 function createHarness(options?: {
+  readonly lockedBoxes?: boolean;
+  readonly restoreAfterTrainer?: boolean;
   readonly writeInterceptor?: (
     params: SafeRamWriteParams,
   ) => Promise<SafeRamRegionReadResult> | null;
@@ -158,6 +160,7 @@ function createHarness(options?: {
   const ramClient: SafeRamRegionClient = {
     readRegion: (region) => {
       callLog.push(`read:${region}`);
+      if (options?.restoreAfterTrainer && region.startsWith("pc_box_")) epoch++;
       const buf = regions.get(region) ?? Buffer.alloc(8, 0);
       return Promise.resolve({
         region,
@@ -275,7 +278,10 @@ function createHarness(options?: {
     onDebugIgnoreChanged: () => {
       debugIgnoreChangedCount += 1;
     },
-    resolveAdapter: () => makeFakeAdapter(),
+    resolveAdapter: () =>
+      options?.lockedBoxes
+        ? { ...makeFakeAdapter(), availableBoxCount: () => 1 }
+        : makeFakeAdapter(),
     now: () => 1_700_000_000_000,
     createId: () => `undo_${++seq}`,
   });
@@ -450,6 +456,22 @@ describe("PokemonEditorController", () => {
     expect(next.debugPokemon).toHaveLength(0);
     expect(h.callLog).toContain("detector:observe");
     expect(h.getDebugIgnoreChangedCount()).toBe(1);
+  });
+
+  it("only lists and targets unlocked boxes and rejects a restore after reading the trainer", async () => {
+    const h = createHarness({ lockedBoxes: true });
+    expect((await h.controller.getLivePokemonEditor()).boxes).toHaveLength(1);
+    await expect(
+      h.controller.spawnPokemon({ speciesId: 25, level: 5, boxIndex: 1 }),
+    ).rejects.toThrow(/locked/i);
+    h.regions.set("pc_box_0", Buffer.alloc(8, 1));
+    await expect(h.controller.spawnPokemon({ speciesId: 25, level: 5 })).rejects.toThrow(/full/i);
+    expect(h.callLog).not.toContain("read:pc_box_1");
+    const restored = createHarness({ restoreAfterTrainer: true });
+    await expect(restored.controller.spawnPokemon({ speciesId: 25, level: 5 })).rejects.toThrow(
+      /Savestate changed/,
+    );
+    expect(restored.callLog).not.toContain("write:pc_box_0");
   });
 
   it("rejects out-of-range speciesId and boxIndex before any RAM read or write", async () => {

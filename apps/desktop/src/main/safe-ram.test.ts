@@ -230,7 +230,8 @@ describe("safe-ram region serialization, undo patches, and edit pipeline", () =>
     expect(pcBoxRegionName(0)).toBe("pc_box_0");
     expect(pcBoxRegionName(17)).toBe("pc_box_17");
     expect(() => pcBoxRegionName(-1)).toThrow(/Invalid PC box/);
-    expect(() => pcBoxRegionName(18)).toThrow(/Invalid PC box/);
+    expect(pcBoxRegionName(23)).toBe("pc_box_23");
+    expect(() => pcBoxRegionName(24)).toThrow(/Invalid PC box/);
 
     let ram = Buffer.from([0x00, 0x00, 0x00, 0x00]);
     let epoch = 4;

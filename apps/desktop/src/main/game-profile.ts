@@ -91,8 +91,10 @@ import {
 } from "./gen4/pokemon-codec.ts";
 import { PLATINUM_BOSS_MILESTONES } from "./gen4/progression.ts";
 import { PLATINUM_ROM_PATCH_ADAPTER } from "./gen4/tm-compat-patcher.ts";
-import { loadBlack2RomProfile, type Black2RomProfile } from "./gen5/black2-profile.ts";
+import { isBlack2Profile, loadBlack2RomProfile } from "./gen5/black2-profile.ts";
 import { Black2LiveAssembler } from "./gen5/decoder.ts";
+import { BLACK2_BAG_ADAPTER } from "./gen5/items.ts";
+import { BLACK2_POKEMON_ADAPTER } from "./gen5/pokemon-codec.ts";
 import { BLACK2_BOSS_MILESTONES } from "./gen5/progression.ts";
 import { BLACK2_ROM_PATCH_ADAPTER } from "./gen5/tm-compat-patcher.ts";
 import { decodeDsBattleStyle, patchDsBattleStyle } from "./nds-options.ts";
@@ -130,10 +132,6 @@ export {
   resolveProfileAreaName,
   type ProfilePolicy,
 } from "./profile-policy.ts";
-
-function isBlack2Profile(profile: GameRomProfile | null): profile is Black2RomProfile {
-  return profile?.profileId === "ired_rev0";
-}
 
 function isPlatinumProfile(profile: GameRomProfile | null): profile is PlatinumRomProfile {
   return profile !== null && profile.profileId === "cpud_rev0";
@@ -309,10 +307,10 @@ export const PROFILE_REGISTRY: {
     load: loadBlack2RomProfile,
     create: (profile, observer) =>
       new Black2LiveAssembler(isBlack2Profile(profile) ? profile : null, observer),
-    bag: null,
+    bag: BLACK2_BAG_ADAPTER,
     options: DS_OPTIONS_ADAPTER,
     repel: DS_REPEL_ADAPTER,
-    pokemon: null,
+    pokemon: BLACK2_POKEMON_ADAPTER,
     romPatcher: BLACK2_ROM_PATCH_ADAPTER,
     milestones: BLACK2_BOSS_MILESTONES,
   },

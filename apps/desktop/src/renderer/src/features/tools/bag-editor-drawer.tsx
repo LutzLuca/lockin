@@ -171,7 +171,9 @@ export const BagEditorDrawer = memo(function BagEditorDrawer({
                     onClick={() => {
                       setActivePocket(pocket.id);
                       setSelectedItemId("");
-                      setAddQty(pocket.id === "tms" ? "10" : "99");
+                      const max =
+                        bag.catalog.find((entry) => entry.pocket === pocket.id)?.maxQuantity ?? 99;
+                      setAddQty(String(Math.min(max, pocket.id === "tms" ? 10 : 99)));
                     }}
                     className={cn(
                       "inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
@@ -201,10 +203,7 @@ export const BagEditorDrawer = memo(function BagEditorDrawer({
               </p>
             ) : effectiveActivePocket === "hms" ? (
               <div className="space-y-2">
-                <p className="text-xs text-fg-muted">
-                  HMs are reusable key moves (max 1). Field use still requires the matching Gym
-                  Badge.
-                </p>
+                <p className="text-xs text-fg-muted">HMs are reusable. You can own one of each.</p>
                 <div className="max-h-72 overflow-y-auto rounded-md border border-border bg-bg">
                   {pocketCatalog.length === 0 ? (
                     <p className="px-3 py-5 text-center text-xs text-fg-subtle">

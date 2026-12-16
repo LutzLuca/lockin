@@ -174,12 +174,13 @@ export class PokemonEditorController {
   #buildBoxOccupancySummaries(
     adapter: GamePokemonAdapter,
     liveState: LiveGameState | null,
+    boxCount: number,
   ): readonly PcBoxOccupancySummary[] {
-    const occupiedByBox = Array.from({ length: adapter.boxCount }, () => new Set<number>());
-    const boxNames = Array.from({ length: adapter.boxCount }, (_, i) => `BOX ${i + 1}`);
+    const occupiedByBox = Array.from({ length: boxCount }, () => new Set<number>());
+    const boxNames = Array.from({ length: boxCount }, (_, i) => `BOX ${i + 1}`);
     const boxed = liveState?.boxedPokemon ?? [];
     for (const mon of boxed) {
-      if (mon.box >= 0 && mon.box < adapter.boxCount) {
+      if (mon.box >= 0 && mon.box < boxCount) {
         occupiedByBox[mon.box]?.add(mon.slot);
         if (mon.boxName) {
           boxNames[mon.box] = mon.boxName;
@@ -219,15 +220,16 @@ export class PokemonEditorController {
           this.#activeDebugIgnoredKeys,
         )
       : [];
+    const boxCount = adapter.availableBoxCount?.(partyRead.auxKey) ?? adapter.boxCount;
     const topUndo = this.#pokemonUndoStack.at(-1) ?? null;
     return {
       supported: true,
       canEdit: partyRead.canEdit,
       disabledReason: partyRead.reason,
-      boxCount: adapter.boxCount,
+      boxCount,
       slotsPerBox: adapter.slotsPerBox,
       party,
-      boxes: this.#buildBoxOccupancySummaries(adapter, ctx.liveState),
+      boxes: this.#buildBoxOccupancySummaries(adapter, ctx.liveState, boxCount),
       speciesCatalog: adapter.buildSpeciesCatalog(profile),
       moveCatalog: adapter.buildMoveCatalog(profile),
       itemCatalog: adapter.buildHeldItemCatalog(profile),
@@ -323,8 +325,28 @@ export class PokemonEditorController {
               }),
             );
           }
-
           const trainerRead = yield* this.#readRegionEffect(ctx.ramClient, "trainer");
+          const boxCount = adapter.availableBoxCount?.(trainerRead.auxKey) ?? adapter.boxCount;
+          if (boxCount === 0) {
+            return yield* Effect.fail(
+              new SafeRamError(
+                "uneditable",
+                trainerRead.reason ?? "PC box availability is unknown.",
+              ),
+            );
+          }
+          if (
+            input.boxIndex !== undefined &&
+            input.boxIndex !== null &&
+            input.boxIndex >= boxCount
+          ) {
+            return yield* Effect.fail(
+              new PokemonEditError({
+                code: "out_of_range",
+                message: `Box ${input.boxIndex + 1} is locked (max ${boxCount}).`,
+              }),
+            );
+          }
           const fallbackTrainer = {
             otName: adapter.defaultTrainerName,
             otGender: 0 as const,
@@ -373,18 +395,18 @@ export class PokemonEditorController {
           if (input.boxIndex !== undefined && input.boxIndex !== null) {
             candidateBoxes.push(input.boxIndex);
           } else {
-            const summaries = this.#buildBoxOccupancySummaries(adapter, ctx.liveState);
+            const summaries = this.#buildBoxOccupancySummaries(adapter, ctx.liveState, boxCount);
             const startBox =
               ctx.liveState?.currentBox !== null &&
               ctx.liveState?.currentBox !== undefined &&
               ctx.liveState.currentBox >= 0 &&
-              ctx.liveState.currentBox < adapter.boxCount
+              ctx.liveState.currentBox < boxCount
                 ? ctx.liveState.currentBox
                 : 0;
             const likelyOpen: number[] = [];
             const likelyFull: number[] = [];
-            for (let i = 0; i < adapter.boxCount; i++) {
-              const idx = (startBox + i) % adapter.boxCount;
+            for (let i = 0; i < boxCount; i++) {
+              const idx = (startBox + i) % boxCount;
               if (summaries[idx]?.firstEmptySlot !== null) {
                 likelyOpen.push(idx);
               } else {
@@ -422,6 +444,7 @@ export class PokemonEditorController {
               const res = yield* applySafeRegionEditEffect({
                 client: ctx.ramClient,
                 region: pcBoxRegionName(boxIdx),
+                expectedEpoch: trainerRead.epoch,
                 computePatches: ({ bytes }) => {
                   slotRef.value = adapter.findEmptyPcSlot(
                     bytes,

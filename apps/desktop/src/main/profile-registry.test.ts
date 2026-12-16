@@ -89,7 +89,7 @@ describe("game profile registration and policies", () => {
     expect(detectMemoryProfile(null)).toBeNull();
   });
 
-  it("enables Black 2 ROM patching, automatic battle style and Steady Repel", () => {
+  it("enables Black 2 ROM patching and all live editors", () => {
     const header = {
       ...MEMORY_PROFILE_META.ired_rev0,
       headerTitle: "POKEMON B2",
@@ -100,12 +100,13 @@ describe("game profile registration and policies", () => {
     expect(detectMemoryProfile({ ...header, revision: 1 })).toBeNull();
     expect(detectMemoryProfile({ ...header, gameCode: "IREO" })).toBeNull();
     expect(getSessionCapabilities("ired_rev0")).toEqual({
-      ...EMPTY_SESSION_CAPABILITIES,
+      bagEditor: true,
+      pokemonEditor: true,
       autoBattleStyle: true,
       steadyRepel: true,
     });
     expect(getRomPostPatchCapabilities("ired_rev0")).toEqual({ attackBasedTmCompat: true });
-    expect(formatSupportedGamesForCapability("bagEditor")).not.toContain("IRED");
+    expect(formatSupportedGamesForCapability("bagEditor")).toContain("IRED");
     expect(getAreaKeyNamespace("ired_rev0")).toBe("b2w2");
     expect(getGameBossMilestones("ired_rev0")[0]?.aceLevel).toBe(13);
     expect(isE4GauntletActive("ired_rev0", 8)).toBe(true);

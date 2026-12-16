@@ -445,7 +445,21 @@ local function createDsUtilityRegions(readBytes, hashRegion, writeBytes, pollFra
   return { options = region("options", "Options", 2), repel = repel }
 end
 
+local DS_ALL_ZERO_STORED_MON = string.rep("\0", 136)
+-- Native PK4/PK5 empty PC slot (PID=0, flags=0, checksum=0, encrypted zero body).
+local DS_NATIVE_EMPTY_PC_SLOT = (
+  "000000000000000000007ee97152b031428ecce2c5afdb6733fc2cef5efcc5ca"
+  .. "d6eb3d99bc7aa7cbd65d7891a6278d619216b8cf5d3780307c40fb481332e7fe"
+  .. "a3df693d9e63291d8dea9662689297a3491c036eaa3189aac5d3eac3d982c6e0"
+  .. "5c943b4e5f5a2824b3fbe1bf8e7b7f00c44048c8d1bfb6383b9023fb237d34be"
+  .. "00da6a70c5df84ba"
+):gsub("..", function(hex)
+  return string.char(tonumber(hex, 16))
+end)
 local host = {
+  isDsPcSlotEmpty = function(slot)
+    return slot == DS_ALL_ZERO_STORED_MON or slot == DS_NATIVE_EMPTY_PC_SLOT
+  end,
   createDsUtilityRegions = createDsUtilityRegions,
   base64Encode = base64Encode,
   base64Decode = base64Decode,

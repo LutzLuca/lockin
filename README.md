@@ -10,7 +10,7 @@ Lockin supports live tracking, level caps and interactive region maps for these 
 - **Pokémon Platinum (German, `CPUD` rev 0)** via BizHawk (melonDS core)
 - **Pokémon Black 2 (German, `IRED` rev 0, experimental)** via BizHawk (melonDS core). Includes the Einall map, Normal Mode gym and League caps, and attack-based TM compatibility for randomized runs.
 
-Black 2 tracks party, PC, encounters, battle HP, item use in trainer battles and badges. It supports automatic Set battle style and Steady Repel in the overworld. Bag and Pokémon editing and automatic item grants are unavailable.
+Black 2 supports the Bag and Pokémon editors, starter Rare Candies, automatic Set battle style, Steady Repel and trainer battle item counters. Close in-game menus and return to the overworld to edit. PC spawns use empty slots in unlocked boxes and leave the Pokédex unchanged.
 
 ## Player Quickstart (Windows)
 

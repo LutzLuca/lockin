@@ -10,10 +10,15 @@ import {
   dsPokemonChecksum,
   isDsShiny,
 } from "../nds-pokemon.ts";
-import { decodeGen5String, type Black2RomProfile } from "./black2-profile.ts";
+import type { GameRomProfile } from "../game-contracts.ts";
+import { decodeGen5String } from "./black2-profile.ts";
 
-const STORED_SIZE = 136;
-const PARTY_SIZE = 220;
+export const STORED_SIZE = 136;
+export const PARTY_SIZE = 220;
+export const PARTY_BYTES = 0x534;
+export const MAX_SPECIES = 649;
+export const MAX_MOVE = 559;
+export const MAX_ITEM = 638;
 // PK5 stores a single major condition ID. Sleep turns and toxic counters belong to battle state.
 const STATUS: readonly (PokemonStatusCondition | null)[] = [
   null,
@@ -27,7 +32,7 @@ export const BOX_COUNT = 24;
 
 export function decodePk5(
   raw: Buffer,
-  profile: Black2RomProfile | null,
+  profile: GameRomProfile | null,
 ): DecodedPokemonSummary | "empty" | null {
   if (raw.length !== STORED_SIZE) return null;
   if (raw.every((byte) => byte === 0)) return "empty";
@@ -52,8 +57,8 @@ export function decodePk5(
     abilityId = a.readUInt8(13);
   const metLevel = d.readUInt8(28) & 127;
   if (
-    speciesId > 649 ||
-    heldItemId > 638 ||
+    speciesId > MAX_SPECIES ||
+    heldItemId > MAX_ITEM ||
     abilityId > 164 ||
     a.readUInt32LE(8) > 1640000 ||
     b.readUInt8(25) > 24 ||
@@ -61,7 +66,7 @@ export function decodePk5(
   )
     return null;
   for (let i = 0; i < 4; i++)
-    if (b.readUInt16LE(i * 2) > 559 || b.readUInt8(12 + i) > 3) return null;
+    if (b.readUInt16LE(i * 2) > MAX_MOVE || b.readUInt8(12 + i) > 3) return null;
   const ivs = b.readUInt32LE(16);
   const isEgg = (ivs & 0x40000000) !== 0;
   const formByte = b.readUInt8(24);
@@ -99,12 +104,40 @@ export function decodePk5(
   };
 }
 
+export function decodeGen5PartyMon(
+  bytes: Uint8Array,
+  slot: number,
+  profile: GameRomProfile | null,
+): DecodedPartyPokemon | null {
+  if (bytes.length !== PARTY_SIZE) return null;
+  const raw = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const mon = decodePk5(raw.subarray(0, STORED_SIZE), profile);
+  if (mon === null || mon === "empty") return null;
+  const tail = raw.subarray(STORED_SIZE);
+  const stats = raw.readUInt16LE(4) & 1 ? tail : Buffer.from(cryptDsPokemon(tail, mon.pid));
+  const statusRaw = stats.readUInt32LE(0),
+    level = stats.readUInt8(4),
+    hp = stats.readUInt16LE(6),
+    maxHp = stats.readUInt16LE(8);
+  if (level < 1 || level > 100 || maxHp < 1 || maxHp > 999 || hp > maxHp) return null;
+  const condition = STATUS[statusRaw];
+  return {
+    ...mon,
+    slot,
+    level,
+    hp,
+    maxHp,
+    statusRaw,
+    statusConditions: condition ? [condition] : [],
+  };
+}
+
 export function decodeGen5Party(
   bytes: Buffer,
-  profile: Black2RomProfile | null,
+  profile: GameRomProfile | null,
   battle = false,
 ): DecodedPartyPokemon[] | null {
-  if (bytes.length !== 0x534) return null;
+  if (bytes.length !== PARTY_BYTES) return null;
   const capacity = bytes.readUInt32LE(0),
     count = bytes.readUInt32LE(4);
   if (capacity < 1 || capacity > 6 || (!battle && capacity !== 6) || count > capacity) return null;
@@ -112,25 +145,9 @@ export function decodeGen5Party(
   for (let slot = 0; slot < count; slot++) {
     const start = 8 + slot * PARTY_SIZE;
     const raw = bytes.subarray(start, start + PARTY_SIZE);
-    const mon = decodePk5(raw.subarray(0, STORED_SIZE), profile);
-    if (mon === null || mon === "empty") return null;
-    const tail = raw.subarray(STORED_SIZE);
-    const stats = raw.readUInt16LE(4) & 1 ? tail : Buffer.from(cryptDsPokemon(tail, mon.pid));
-    const statusRaw = stats.readUInt32LE(0),
-      level = stats.readUInt8(4),
-      hp = stats.readUInt16LE(6),
-      maxHp = stats.readUInt16LE(8);
-    if (level < 1 || level > 100 || maxHp < 1 || maxHp > 999 || hp > maxHp) return null;
-    const condition = STATUS[statusRaw];
-    party.push({
-      ...mon,
-      slot,
-      level,
-      hp,
-      maxHp,
-      statusRaw,
-      statusConditions: condition ? [condition] : [],
-    });
+    const mon = decodeGen5PartyMon(raw, slot, profile);
+    if (!mon) return null;
+    party.push(mon);
   }
   return party;
 }
@@ -139,7 +156,7 @@ export function decodeGen5Box(
   bytes: Uint8Array,
   box: number,
   boxName: string,
-  profile: Black2RomProfile | null,
+  profile: GameRomProfile | null,
 ): DecodedBoxPokemon[] | null {
   if (bytes.length !== 30 * STORED_SIZE || !Number.isInteger(box) || box < 0 || box >= BOX_COUNT)
     return null;

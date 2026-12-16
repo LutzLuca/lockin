@@ -68,17 +68,17 @@ return function(host)
       or word(data + 0x190) ~= base + 0x18400 or word(data + 0x198) ~= base + 0x19400
       or word(data + 0x1AC) ~= base + 0x1FF00 then return end
     if forWrite or validatedBase ~= base then
-      if not block(27, 0xB0, 0x19400) or not block(55, 0x34, 0x21900) then return end
+      if not block(0, 0x3E0, 0) or not block(25, 0x9EC, 0x18400)
+        or not block(27, 0xB0, 0x19400) or not block(55, 0x34, 0x21900) then return end
     end
     if validatedBase ~= base then
-      if not block(0, 0x3E0, 0) or not block(25, 0x9EC, 0x18400)
-        or not block(45, 0x4E0, 0x1FF00) or not block(52, 0xF0, 0x21100) then return end
+      if not block(45, 0x4E0, 0x1FF00) or not block(52, 0xF0, 0x21100) then return end
       for i = 1, 24 do
         if not block(i, 4080, 0x400 + (i - 1) * 4096) then return end
       end
       validatedBase = base
     end
-    return base
+    return base, desc
   end
 
   local function isIdleField(system, data)
@@ -109,9 +109,14 @@ return function(host)
     if not memory.usememorydomain("Main RAM") then return nil, false, "Main RAM is unavailable." end
     local system = word(0x02141034)
     local data = valid(system, 0x38) and word(system + 28)
-    local base = valid(data, 0x1C4) and resolveSave(data, true)
+    local base, descriptors
+    if valid(data, 0x1C4) then base, descriptors = resolveSave(data, true) end
     if not base then return nil, false, "Load your save before " .. action .. "." end
-    local layout = { options = base + 0x19400, repel = base + REPEL_OFFSET }
+    local count = byte(base + 0x3DD)
+    local layout = {
+      base = base, descriptors = descriptors, options = base + 0x19400, repel = base + REPEL_OFFSET,
+      boxCount = (count == 8 or count == 16 or count == 24) and count or 0,
+    }
     if not isIdleField(system, data) then
       return layout, false, "Return to the overworld and close menus and dialogues before " .. action .. "."
     end
@@ -357,7 +362,98 @@ return function(host)
     lastFrame, lastClock = frame, os.clock()
   end
 
+  local read16, read32 = host.readBinU16, host.readBinU32
+  local function validPk5(slot)
+    if read16(slot, 4) ~= 0 then return false end
+    local checksum = read16(slot, 6)
+    local seed, sum = checksum, 0
+    for i = 8, 134, 2 do
+      seed = (seed * 0x41C64E6D + 0x6073) % 0x100000000
+      sum = sum + host.bxor16(read16(slot, i), math.floor(seed / 65536))
+    end
+    return sum % 65536 == checksum
+  end
+
+  local function validateParty(_, patches, current)
+    local patch, count = patches[1], read32(current, 4)
+    if #patches ~= 1 or read32(current, 0) ~= 6 or count > 6 or #patch.bytes ~= 220
+      or patch.offset < 8 or (patch.offset - 8) % 220 ~= 0 or patch.offset >= 8 + count * 220 then
+      return false, "Expected one occupied Black 2 party slot."
+    end
+    local original = current:sub(patch.offset + 1, patch.offset + 220)
+    if read32(original, 0) ~= read32(patch.bytes, 0) or not validPk5(original) or not validPk5(patch.bytes) then
+      return false, "The party slot changed or is not safely encrypted."
+    end
+    return true
+  end
+
+  local pocketSizes = { [0] = 0x4D8, [0x624] = 0x1B4, [0x7D8] = 0xC0, [0x898] = 0x100 }
+  local function validateBag(_, patches)
+    -- Key Items and the Free Space bitset are never writable.
+    for _, patch in ipairs(patches) do
+      if pocketSizes[patch.offset] ~= #patch.bytes then return false, "Invalid Black 2 Bag pocket." end
+      local limit = patch.offset == 0x624 and 1 or 999
+      local seen = {}
+      for i = 0, #patch.bytes - 1, 4 do
+        local id, qty = read16(patch.bytes, i), read16(patch.bytes, i + 2)
+        if id > 638 or (id == 0) ~= (qty == 0) or qty > limit or seen[id] then
+          return false, "Invalid Black 2 item or quantity."
+        end
+        if id ~= 0 then seen[id] = true end
+      end
+    end
+    return true
+  end
+
+  local function region(action, offset, size, validate, withBoxCount)
+    return {
+      actionLabel = action,
+      size = size,
+      read = function(layout)
+        local addr = layout.base + offset
+        local aux = withBoxCount and layout.boxCount or nil
+        return bytes(addr, size), hash(addr, size), aux
+      end,
+      validateWrite = validate,
+      write = function(layout, patches)
+        for _, patch in ipairs(patches) do
+          if not writeBytes(layout.base + offset + patch.offset, patch.bytes) then return false end
+        end
+        return true
+      end,
+      postWrite = function(frame) pollFrame(frame, "edge") end,
+    }
+  end
+
+  local function boxRegion(index)
+    -- Only the 30 stored records belong to the region. The save footer follows them.
+    local offset = 0x400 + index * 0x1000
+    return region("editing the PC", offset, 4080, function(layout, patches, current)
+      if index >= layout.boxCount then return false, "This PC box is locked." end
+      local p = layout.descriptors + (index + 1) * 12
+      if word(p) ~= index + 1 or word(p + 4) ~= 4080 or word(p + 8) ~= offset then
+        return false, "Invalid Black 2 PC box layout."
+      end
+      local patch = patches[1]
+      if #patches ~= 1 or #patch.bytes ~= 136 or patch.offset % 136 ~= 0 then
+        return false, "Expected one aligned Black 2 PC slot."
+      end
+      local original = current:sub(patch.offset + 1, patch.offset + 136)
+      local emptyBefore, emptyAfter = host.isDsPcSlotEmpty(original), host.isDsPcSlotEmpty(patch.bytes)
+      if emptyBefore == emptyAfter or not validPk5(emptyBefore and patch.bytes or original) then
+        return false, "Expected a spawn into an empty PC slot or its undo."
+      end
+      return true
+    end)
+  end
+
   local regions = host.createDsUtilityRegions(bytes, hash, writeBytes, pollFrame)
+  regions.trainer = region("reading trainer identity", 0x19404, 32, function()
+    return false, "Trainer identity is read-only."
+  end, true)
+  regions.bag = region("editing the Bag", 0x18400, 0x9EC, validateBag)
+  regions.party = region("editing the party", 0x18E00, 0x534, validateParty, true)
+  for i = 0, 23 do regions["pc_box_" .. i] = boxRegion(i) end
   return {
     resolveSafeWriteContext = resolveSafeWriteContext,
     resolveRegion = function(name) return regions[name] end,

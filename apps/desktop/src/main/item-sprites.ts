@@ -1,4 +1,4 @@
-// Canonical Gen 3 (FireRed) and Gen 4 (Platinum) item ID -> PokeAPI item sprite slug tables.
+// Canonical Gen 3–5 item ID -> PokeAPI item sprite slug tables.
 // TMs and HMs resolve dynamically to type-colored 30x30 disc sprites via ROM tmHmMoves.
 
 const MOVE_TYPES = [
@@ -246,9 +246,44 @@ export function resolveGen4ItemSpriteSlug(itemId: number, tmMoveId?: number): st
   return GEN4_ITEM_SPRITES[itemId] ?? null;
 }
 
+const GEN5_ITEM_SPRITES = expandSpriteRanges([
+  [116, "douse-drive,shock-drive,burn-drive,chill-drive"],
+  [134, "sweet-heart"],
+  [
+    537,
+    [
+      "prism-scale,eviolite,float-stone,rocky-helmet,air-balloon,red-card,ring-target,binding-band",
+      "absorb-bulb,cell-battery,eject-button,fire-gem,water-gem,electric-gem,grass-gem,ice-gem",
+      "fighting-gem,poison-gem,ground-gem,flying-gem,psychic-gem,bug-gem,rock-gem,ghost-gem",
+      "dragon-gem,dark-gem,steel-gem,normal-gem,health-wing,muscle-wing,resist-wing,genius-wing",
+      "clever-wing,swift-wing,pretty-wing,cover-fossil,plume-fossil",
+    ].join(","),
+  ],
+  [575, "pass-orb,dream-ball,poke-toy"],
+  [
+    580,
+    [
+      "balm-mushroom,big-nugget,pearl-string,comet-shard,relic-copper,relic-silver,relic-gold",
+      "relic-vase,relic-band,relic-statue,relic-crown,casteliacone",
+    ].join(","),
+  ],
+]);
+
+export function resolveGen5ItemSpriteSlug(
+  itemId: number,
+  moveId?: number,
+  typeId?: number,
+): string | null {
+  const type = (typeId === undefined ? undefined : MOVE_TYPES[typeId]) ?? resolveMoveType(moveId);
+  if ((itemId >= 328 && itemId <= 419) || (itemId >= 618 && itemId <= 620)) return "tm-" + type;
+  if (itemId >= 420 && itemId <= 425) return HM_TYPE_SPRITES[type] ?? "hm-normal";
+  return GEN5_ITEM_SPRITES[itemId] ?? GEN4_ITEM_SPRITES[itemId] ?? null;
+}
+
 export const ALLOWED_ITEM_SPRITES: ReadonlySet<string> = new Set<string>([
   ...Object.values(GEN3_ITEM_SPRITES),
   ...Object.values(GEN4_ITEM_SPRITES),
+  ...Object.values(GEN5_ITEM_SPRITES),
   ...MOVE_TYPES.map((type) => `tm-${type}`),
   ...Object.values(HM_TYPE_SPRITES).filter((s): s is string => typeof s === "string"),
 ]);
