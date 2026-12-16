@@ -87,6 +87,10 @@ pnpm dev
 pnpm dev:sync
 ```
 
+To keep a separate library for local development, set `MAIN_VITE_LOCKIN_PROFILE=playtest` in
+`apps/desktop/.env.development.local`. The primary `pnpm dev` instance uses that profile until
+you remove the setting. Explicit `--profile`, `LOCKIN_PROFILE` and `LOCKIN_DATA_DIR` take precedence.
+
 ### Multi-Instance Soul Link Dev Testing
 
 Run two isolated desktop profiles side-by-side against the local sync worker:

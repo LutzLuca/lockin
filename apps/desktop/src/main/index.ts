@@ -102,13 +102,14 @@ function resolveInstanceProfile(): string | null {
   }
 
   // When running multiple `pnpm dev` sessions side-by-side, Vite auto-increments past port 5173.
-  // Keep the primary 5173 instance on default userData and isolate extra dev instances automatically.
+  // Only the primary instance uses the local dev profile.
   if (devServerUrl && !process.env["LOCKIN_DATA_DIR"]) {
     try {
       const port = Number.parseInt(new URL(devServerUrl).port, 10);
       if (Number.isInteger(port) && port > 5173) {
         return `dev-${port - 5172}`;
       }
+      return import.meta.env.MAIN_VITE_LOCKIN_PROFILE?.trim() || null;
     } catch {
       // Ignore malformed dev URL.
     }
