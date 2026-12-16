@@ -40,7 +40,7 @@ const profile: Black2RomProfile = {
   trainerMaxLevels: [],
 };
 
-function pokemon(species = 495, flags = 0) {
+function pokemon(species = 495, flags = 0, status = 0) {
   const pk = Buffer.alloc(220);
   const pid = 0x2000 + species;
   pk.writeUInt32LE(pid);
@@ -60,6 +60,7 @@ function pokemon(species = 495, flags = 0) {
   pk.writeUInt16LE(checksum, 6);
   pk.set(flags & 2 ? body : cryptDsPokemon(body, checksum), 8);
   const tail = Buffer.alloc(84);
+  tail.writeUInt32LE(status);
   tail[4] = 5;
   tail[6] = 12;
   tail[8] = 21;
@@ -173,6 +174,22 @@ describe("German Black 2", () => {
     expect(decodeGen5MessageBank(data)).toEqual(["Ei!"]);
     data[20] = 25;
     expect(() => decodeGen5MessageBank(data)).toThrow();
+  });
+
+  it.each([
+    [0, []],
+    [1, ["paralysis"]],
+    [2, ["sleep"]],
+    [3, ["freeze"]],
+    [4, ["burn"]],
+    [5, ["poison"]],
+  ] as const)("decodes PK5 party status %i", (status, conditions) => {
+    const bytes = Buffer.from(party(495), "base64");
+    bytes.set(pokemon(495, 0, status), 8);
+    expect(decodeGen5Party(bytes, profile)?.[0]).toMatchObject({
+      statusRaw: status,
+      statusConditions: conditions,
+    });
   });
 
   it.each([0, 1, 2, 3])("validates encrypted and in-place PK5 data with flags %i", (flags) => {

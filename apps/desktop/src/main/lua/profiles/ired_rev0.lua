@@ -34,9 +34,11 @@ return function(host)
   local enemyParty = host.createCachedPartyBuffer()
   local last, lastFrame, lastClock, validatedBase, pendingBattleReturn
   local bagHash, cachedBalls, domainReady, medicineHash, cachedHealing
+  local lastBagFrame, lastBagClock
   local function reset()
     last, lastFrame, lastClock, validatedBase, pendingBattleReturn = nil, nil, nil, nil, false
     bagHash, cachedBalls, medicineHash, cachedHealing = nil, nil, nil, nil
+    lastBagFrame, lastBagClock = nil, nil
     savedParty.reset()
     playerParty.reset()
     enemyParty.reset()
@@ -98,7 +100,7 @@ return function(host)
     for i = 1, length, 4 do
       local a, b, q, r = string.byte(items, i, i + 3)
       local id, qty = a + 256 * b, q + 256 * r
-      if qty <= 999 and ((id >= 17 and id <= 44) or id == 54 or id == 591 or (id >= 149 and id <= 163)) then
+      if qty <= 999 and ((id >= 17 and id <= 44) or id == 54 or id == 134 or id == 591 or (id >= 149 and id <= 163)) then
         count = count + qty
       end
     end
@@ -107,14 +109,10 @@ return function(host)
   end
 
   local function progress(base)
-    local mask = 0
-    local flags = base + 0x1FF00 + 0x35E
-    for i, id in ipairs({0x967, 0x968, 0x969, 0x96A, 0x960}) do
-      if math.floor(byte(flags + math.floor(id / 8)) / 2 ^ (id % 8)) % 2 == 1 then
-        mask = mask + 2 ^ (i - 1)
-      end
-    end
-    return math.floor(mask)
+    -- League entry resets 0x967..0x96A. Game clear (0x960) implies all five victories.
+    local flags = half(base + 0x1FF00 + 0x35E + 0x960 / 8)
+    if flags % 2 == 1 then return 31 end
+    return math.floor(flags / 128) % 16
   end
 
   local function battleInfo(proc, overlay, callback, data)
@@ -194,21 +192,24 @@ return function(host)
       if valid(node, 20) and word(node + 16) == system then event = word(node + 4) end
     end
     local field = base ~= nil and overlay == 36 and word(proc + 8) == 2 and callback == 0x0217F615
-    local trainer, party, hasBalls, battle, player, enemy, healing = "null"
+    local id, badges, mask, party, hasBalls, battle, player, enemy, healing
     if base then
       zone = half(data + 0x114)
       if zone >= 615 then zone = nil end
-      local id, mask = word(base + 0x19414), progress(base)
+      id, badges, mask = word(base + 0x19414), byte(base + 0x21104), progress(base)
       healing = healingItems(base, mask)
-      trainer = '{"tid":' .. (id % 65536) .. ',"sid":' .. math.floor(id / 65536)
-        .. ',"badges":' .. byte(base + 0x21104) .. ',"bossProgressMask":' .. mask .. '}'
-      local itemsHash = hash(base + 0x18400, 310 * 4)
-      if itemsHash ~= bagHash then
-        cachedBalls, bagHash = balls(base), itemsHash
-      end
-      hasBalls = cachedBalls
       party = bytes(base + 0x18E00, 0x534)
       battle, player, enemy = battleInfo(proc, overlay, callback, data)
+      if override or not last or last.base ~= base or last.zone ~= zone or last.field ~= field
+        or (last.battle ~= nil) ~= (battle ~= nil)
+        or host.isWallIntervalDue(lastBagClock, lastBagFrame, frame, 0.25, 30) then
+        lastBagFrame, lastBagClock = frame, os.clock()
+        local itemsHash = hash(base + 0x18400, 310 * 4)
+        if itemsHash ~= bagHash then
+          cachedBalls, bagHash = balls(base), itemsHash
+        end
+      end
+      hasBalls = cachedBalls
       if battle then
         pendingBattleReturn = true
         player, enemy = bytes(player, 0x534), bytes(enemy, 0x534)
@@ -222,13 +223,20 @@ return function(host)
       validatedBase = nil
       pcDelta.reset()
     end
-    -- Transient field scripts change callbacks every few frames without changing telemetry.
-    local key = table.concat({json(base), json(overlay), json(callback), json(zone),
-      tostring(field), trainer, json(hasBalls), json(healing), savedParty.observe(party), battle or "",
-      playerParty.observe(player), enemyParty.observe(enemy)}, "|")
-    local reason = override or (not last and "init") or (last ~= key and "edge")
+    local savedVer = savedParty.observe(party)
+    local playerVer, enemyVer = playerParty.observe(player), enemyParty.observe(enemy)
+    local changed = not last or last.base ~= base or last.zone ~= zone or last.field ~= field
+      or last.id ~= id or last.badges ~= badges or last.mask ~= mask
+      or last.hasBalls ~= hasBalls or last.healing ~= healing or last.savedVer ~= savedVer
+      or last.battle ~= battle or last.playerVer ~= playerVer or last.enemyVer ~= enemyVer
+    local reason = override or (not last and "init") or (changed and "edge")
       or (host.isWallIntervalDue(lastClock, lastFrame, frame, 3.0, 900) and "heartbeat")
     if not reason then return end
+    local trainer = "null"
+    if base then
+      trainer = '{"tid":' .. (id % 65536) .. ',"sid":' .. math.floor(id / 65536)
+        .. ',"badges":' .. badges .. ',"bossProgressMask":' .. mask .. '}'
+    end
     local battleJson = "null"
     if battle then
       battleJson = battle .. ',"playerPartyB64":' .. playerParty.encodeJson(player)
@@ -241,7 +249,12 @@ return function(host)
       .. ',"hasPokeballs":' .. json(hasBalls) .. ',"partyB64":' .. savedParty.encodeJson(party)
       .. ',"battle":' .. battleJson .. '}'
     if reason == "heartbeat" then host.sendJson(payload) else host.enqueueEdgePayload(payload) end
-    last, lastFrame, lastClock = key, frame, os.clock()
+    last = {
+      base = base, zone = zone, field = field, id = id, badges = badges, mask = mask,
+      hasBalls = hasBalls, healing = healing, savedVer = savedVer, battle = battle,
+      playerVer = playerVer, enemyVer = enemyVer,
+    }
+    lastFrame, lastClock = frame, os.clock()
   end
 
   return {

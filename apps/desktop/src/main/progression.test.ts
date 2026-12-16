@@ -1,21 +1,24 @@
 import { existsSync } from "node:fs";
 import { describe, expect, it } from "@effect/vitest";
 import { Effect } from "effect";
-import { getGameBossMilestones, type GameRomProfile } from "./game-profile.ts";
+import { getGameBossMilestones, PROFILE_REGISTRY, type GameRomProfile } from "./game-profile.ts";
 import { loadFireRedRomProfile } from "./gen3/firered-profile.ts";
 import { FIRERED_BOSS_MILESTONES } from "./gen3/progression.ts";
 import { loadPlatinumRomProfile } from "./gen4/platinum-profile.ts";
 import { PLATINUM_BOSS_MILESTONES } from "./gen4/progression.ts";
+import { loadBlack2RomProfile } from "./gen5/black2-profile.ts";
+import { BLACK2_BOSS_MILESTONES } from "./gen5/progression.ts";
 
 const LOCAL_FR_ROM = process.env["LOCKIN_TEST_FIRERED_ROM"] ?? "";
 const LOCAL_PT_ROM = process.env["LOCKIN_TEST_PLATINUM_ROM"] ?? "";
+const LOCAL_B2_ROM = process.env["LOCKIN_TEST_BLACK2_ROM"] ?? "";
 
 describe("Boss milestone tables & ROM trainer ace level extraction", () => {
-  it("defines unique milestone IDs and completion predicates for FireRed and Platinum", () => {
-    for (const table of [FIRERED_BOSS_MILESTONES, PLATINUM_BOSS_MILESTONES]) {
+  it("defines unique milestone IDs and completion predicates per game", () => {
+    for (const { milestones } of Object.values(PROFILE_REGISTRY)) {
       const ids = new Set<string>();
       const completions = new Set<string>();
-      for (const item of table) {
+      for (const item of milestones) {
         expect(ids.has(item.id)).toBe(false);
         ids.add(item.id);
         const compKey = `${item.completion.kind}:${item.completion.bit}`;
@@ -30,7 +33,23 @@ describe("Boss milestone tables & ROM trainer ace level extraction", () => {
       true,
     );
     expect(PLATINUM_BOSS_MILESTONES).toHaveLength(27);
+    expect(BLACK2_BOSS_MILESTONES).toHaveLength(13);
   });
+
+  it.effect(
+    "matches Black 2 Normal Mode ace levels against the real IRED rev 0 ROM when present",
+    () =>
+      Effect.gen(function* () {
+        if (!LOCAL_B2_ROM || !existsSync(LOCAL_B2_ROM)) return;
+        const profile = yield* loadBlack2RomProfile(LOCAL_B2_ROM);
+        for (const spec of BLACK2_BOSS_MILESTONES) {
+          const romMax = Math.max(
+            ...spec.trainerIds.map((id) => profile.trainerMaxLevels[id] ?? 0),
+          );
+          expect(romMax, spec.id).toBe(spec.aceLevel);
+        }
+      }),
+  );
 
   it("applies randomized ROM trainerMaxLevels overrides while falling back cleanly to vanilla levels", () => {
     const trainerMaxLevels = Array.from({ length: 500 }, () => 0);

@@ -14,14 +14,14 @@ import { decodeGen5String, type Black2RomProfile } from "./black2-profile.ts";
 
 const STORED_SIZE = 136;
 const PARTY_SIZE = 220;
+// PK5 stores a single major condition ID. Sleep turns and toxic counters belong to battle state.
 const STATUS: readonly (PokemonStatusCondition | null)[] = [
   null,
-  "sleep",
-  "poison",
-  "burn",
-  "freeze",
   "paralysis",
-  "toxic",
+  "sleep",
+  "freeze",
+  "burn",
+  "poison",
 ];
 export const BOX_COUNT = 24;
 
@@ -121,7 +121,7 @@ export function decodeGen5Party(
       hp = stats.readUInt16LE(6),
       maxHp = stats.readUInt16LE(8);
     if (level < 1 || level > 100 || maxHp < 1 || maxHp > 999 || hp > maxHp) return null;
-    const condition = STATUS[statusRaw & 7];
+    const condition = STATUS[statusRaw];
     party.push({
       ...mon,
       slot,
