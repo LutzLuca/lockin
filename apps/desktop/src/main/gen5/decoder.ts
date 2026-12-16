@@ -99,7 +99,8 @@ export class Black2LiveAssembler implements LiveStateAssembler {
   }
 
   applyPcBoxesDelta(delta: BizHawkPcBoxesDelta, now = Date.now()) {
-    if (delta.profile !== "ired_rev0") return { state: this.#state, needsResync: false };
+    if (delta.profile !== "ired_rev0")
+      return { state: this.#state, needsResync: false, ignored: true };
     const outcome = this.#accept("pc", delta.epoch, delta.seq);
     const diagnostics: DecodeDiagnostic[] = [];
     const result =
@@ -124,7 +125,7 @@ export class Black2LiveAssembler implements LiveStateAssembler {
       },
       now,
     );
-    return { state: this.#state, needsResync };
+    return { state: this.#state, needsResync, ignored: outcome !== "accepted" };
   }
 
   #location(zone: number, settled: boolean) {
@@ -202,24 +203,23 @@ export class Black2LiveAssembler implements LiveStateAssembler {
           : null;
       if (battle && !b && this.#state) party = this.#state.party;
       if (b) {
+        const previousParty =
+          this.#state?.battle?.dtoAddr === b.setup ? this.#state.party : undefined;
         const players = decodeGen5Party(
           Buffer.from(b.playerPartyB64, "base64"),
           this.#profile,
           true,
         );
-        if (players) {
-          const live = withLiveHp(
-            players,
-            b,
-            0,
-            this.#state?.battle?.dtoAddr === b.setup ? this.#state.party : undefined,
-          );
+        if (!players) diagnostics.push({ source: "battle_player", reason: "bad_fields" });
+        // The saved party can still have pre-battle HP during a torn battle read.
+        const live = players ? withLiveHp(players, b, 0, previousParty) : previousParty;
+        if (live) {
           party = party.map((mon) => {
             const match = live.find((other) => other.instanceKey === mon.instanceKey);
             return match ? { ...match, slot: mon.slot } : mon;
           });
-          usedBattleParty = true;
-        } else diagnostics.push({ source: "battle_player", reason: "bad_fields" });
+          usedBattleParty = players !== null;
+        }
       }
       const scene = !snap.saveValid
         ? "booting"

@@ -234,9 +234,46 @@ describe("German Black 2", () => {
     expect(
       asm.applyRamSnapshot(snapshot(1, { epoch: 1, reason: "restore", partyB64: party() })),
     ).toMatchObject({ boxedCount: 0, party: [], currentBox: null });
-    asm.applyPcBoxesDelta(delta);
+    expect(asm.applyPcBoxesDelta(delta)).toMatchObject({ ignored: true });
     asm.applyRamSnapshot(snapshot(6));
     expect(asm.state).toMatchObject({ epoch: 1, party: [], currentBox: null });
+  });
+
+  it("ignores duplicate and foreign PC deltas while waiting for a fresh box", () => {
+    const asm = new Black2LiveAssembler(profile);
+    const delta = pc();
+    asm.applyPcBoxesDelta(delta);
+    asm.applyRamSnapshot(snapshot(2));
+    const torn = { ...delta, full: false, seq: 3, boxes: [{ index: 0, dataB64: "AA==" }] };
+    expect(asm.applyPcBoxesDelta(torn).needsResync).toBe(true);
+    const unsettled = asm.state;
+    expect(asm.applyPcBoxesDelta(torn)).toMatchObject({ ignored: true });
+    expect(asm.applyPcBoxesDelta({ ...delta, profile: "cpud_rev0", epoch: 1 })).toMatchObject({
+      ignored: true,
+    });
+    expect(asm.state).toBe(unsettled);
+    expect(asm.applyPcBoxesDelta({ ...delta, seq: 4 }).state?.pcUnsettled).toBe(false);
+  });
+
+  it("does not revive a fainted player or repeat the faint on a torn battle party", () => {
+    const asm = new Black2LiveAssembler(profile);
+    const detector = new LiveObservationDetector([]);
+    const observe = (seq: number, playerPartyB64: string) => {
+      const state = asm.applyRamSnapshot(
+        snapshot(seq, {
+          fieldActive: false,
+          overlay: 167,
+          battle: { ...wild, playerPartyB64, hp: [seq === 1 ? 10 : 0, 9] },
+        }),
+      );
+      if (!state) throw new Error("Missing battle state");
+      return detector.observe(state).map((event) => event.payload.type);
+    };
+    observe(1, wild.playerPartyB64);
+    expect(observe(2, wild.playerPartyB64)).toContain("pokemon_fainted");
+    observe(3, "AA==");
+    expect(asm.state?.party[0]?.hp).toBe(0);
+    expect(observe(4, wild.playerPartyB64)).not.toContain("pokemon_fainted");
   });
 
   it("keeps last confirmed HP through a faint, return and field reload", () => {
