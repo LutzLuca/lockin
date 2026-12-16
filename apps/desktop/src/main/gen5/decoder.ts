@@ -13,6 +13,7 @@ import type {
 import type { LiveAssemblerTraceObserver, LiveStateAssembler } from "../game-contracts.ts";
 import { countSetBits8, type DecodeDiagnostic } from "../live/diagnostics.ts";
 import { PcBoxCache, mergePcBoxesIntoLiveState } from "../live/pc-box-cache.ts";
+import { BattleItemCounter } from "../live/battle-items.ts";
 import { SnapshotStreamGuard } from "../live/stream-guard.ts";
 import { decodeGen5String, type Black2RomProfile } from "./black2-profile.ts";
 import { BOX_COUNT, decodeGen5Box, decodeGen5Party } from "./pokemon.ts";
@@ -56,6 +57,7 @@ function withLiveHp(
 export class Black2LiveAssembler implements LiveStateAssembler {
   readonly #profile: Black2RomProfile | null;
   readonly #trace: LiveAssemblerTraceObserver | null;
+  readonly #items = new BattleItemCounter();
   readonly #stream = new SnapshotStreamGuard();
   readonly #pc: PcBoxCache;
   #state: LiveGameState | null = null;
@@ -136,6 +138,8 @@ export class Black2LiveAssembler implements LiveStateAssembler {
 
   #battle(b: Battle, diagnostics: DecodeDiagnostic[]): LiveBattleState {
     const previous = this.#state?.battle?.dtoAddr === b.setup ? this.#state.battle : null;
+    if (!previous) this.#items.reset();
+    const kind = battleKind(b);
     const decoded = decodeGen5Party(Buffer.from(b.enemyPartyB64, "base64"), this.#profile, true);
     if (!decoded) diagnostics.push({ source: "battle_enemy", reason: "bad_fields" });
     const enemies = withLiveHp(decoded ?? previous?.enemies ?? [], b, 1, previous?.enemies);
@@ -159,7 +163,8 @@ export class Black2LiveAssembler implements LiveStateAssembler {
       (enemies.length ? [0] : []);
     return {
       dtoAddr: b.setup,
-      kind: battleKind(b),
+      kind,
+      ...this.#items.observe(kind, b),
       isDouble: b.style === 1,
       isPartner: false,
       inLiveLoop: b.result === null,
@@ -249,7 +254,7 @@ export class Black2LiveAssembler implements LiveStateAssembler {
         pcUnsettled: this.#pc.hasUnsettledState,
         battle,
         e4HealingItemCount: battle ? null : snap.e4HealingItemCount,
-        repelSteps: null,
+        repelSteps: snap.repelSteps,
         warning: retainedSavedParty ? "Waiting for a valid Black 2 party snapshot." : null,
       };
     }

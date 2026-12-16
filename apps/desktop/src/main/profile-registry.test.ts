@@ -89,7 +89,7 @@ describe("game profile registration and policies", () => {
     expect(detectMemoryProfile(null)).toBeNull();
   });
 
-  it("supports Black 2 ROM patching without enabling live RAM writes", () => {
+  it("enables Black 2 ROM patching, automatic battle style and Steady Repel", () => {
     const header = {
       ...MEMORY_PROFILE_META.ired_rev0,
       headerTitle: "POKEMON B2",
@@ -99,7 +99,11 @@ describe("game profile registration and policies", () => {
     } as const;
     expect(detectMemoryProfile({ ...header, revision: 1 })).toBeNull();
     expect(detectMemoryProfile({ ...header, gameCode: "IREO" })).toBeNull();
-    expect(getSessionCapabilities("ired_rev0")).toEqual(EMPTY_SESSION_CAPABILITIES);
+    expect(getSessionCapabilities("ired_rev0")).toEqual({
+      ...EMPTY_SESSION_CAPABILITIES,
+      autoBattleStyle: true,
+      steadyRepel: true,
+    });
     expect(getRomPostPatchCapabilities("ired_rev0")).toEqual({ attackBasedTmCompat: true });
     expect(formatSupportedGamesForCapability("bagEditor")).not.toContain("IRED");
     expect(getAreaKeyNamespace("ired_rev0")).toBe("b2w2");

@@ -412,7 +412,41 @@ local function createPcDeltaTracker(spec)
   }
 end
 
+-- Both DS games use bit 6 of a 16-bit options word and a one-byte Repel counter.
+local function createDsUtilityRegions(readBytes, hashRegion, writeBytes, pollFrame)
+  local function region(name, label, size)
+    return {
+      actionLabel = "updating " .. label,
+      size = size,
+      read = function(layout)
+        local addr = layout[name]
+        local h = hashRegion(addr, size)
+        return readBytes(addr, size), (h ~= "" and h or nil), nil
+      end,
+      validateWrite = function(_, patches, current)
+        if #patches ~= 1 or patches[1].offset ~= 0 or #patches[1].bytes ~= size then
+          return false, "Rejected malformed " .. label .. " patch."
+        end
+        if name == "options" then
+          local diff = bxor16(readBinU16(current, 0), readBinU16(patches[1].bytes, 0))
+          if diff ~= 0 and diff ~= 0x0040 then
+            return false, "Rejected Options write outside Battle Style bit."
+          end
+        end
+        return true
+      end,
+      write = function(layout, patches)
+        return writeBytes(layout[name], patches[1].bytes)
+      end,
+    }
+  end
+  local repel = region("repel", "Repel", 1)
+  repel.postWrite = function(frame) pollFrame(frame, "edge") end
+  return { options = region("options", "Options", 2), repel = repel }
+end
+
 local host = {
+  createDsUtilityRegions = createDsUtilityRegions,
   base64Encode = base64Encode,
   base64Decode = base64Decode,
   bxor16 = bxor16,

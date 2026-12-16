@@ -1,5 +1,7 @@
--- German Black 2, IRED rev 0. Read-only, including during field scripts and transitions.
+-- German Black 2, IRED rev 0.
 return function(host)
+  local EMPTY_TASKS = string.rep("\0", 40)
+  local REPEL_OFFSET = 0x21900 + 0x2D -- EncounterSave.repelSteps, immediately before the last used item.
   local RAM = 0x02000000
   local function valid(p, size)
     return p and p >= RAM and p % 4 == 0 and p + size <= 0x02400000
@@ -34,10 +36,12 @@ return function(host)
   local enemyParty = host.createCachedPartyBuffer()
   local last, lastFrame, lastClock, validatedBase, pendingBattleReturn
   local bagHash, cachedBalls, domainReady, medicineHash, cachedHealing
+  local battleBagHash, cachedBattleCount
   local lastBagFrame, lastBagClock
   local function reset()
     last, lastFrame, lastClock, validatedBase, pendingBattleReturn = nil, nil, nil, nil, false
     bagHash, cachedBalls, medicineHash, cachedHealing = nil, nil, nil, nil
+    battleBagHash, cachedBattleCount = nil, nil
     lastBagFrame, lastBagClock = nil, nil
     savedParty.reset()
     playerParty.reset()
@@ -45,7 +49,7 @@ return function(host)
     pcDelta.reset()
   end
 
-  local function resolveSave(data)
+  local function resolveSave(data, forWrite)
     local control = word(data)
     if not valid(control, 20) then return end
     local save = word(control + 16)
@@ -63,16 +67,62 @@ return function(host)
     if not block(26, 0x534, 0x18E00) or word(data + 0x194) ~= base + 0x18E00
       or word(data + 0x190) ~= base + 0x18400 or word(data + 0x198) ~= base + 0x19400
       or word(data + 0x1AC) ~= base + 0x1FF00 then return end
+    if forWrite or validatedBase ~= base then
+      if not block(27, 0xB0, 0x19400) or not block(55, 0x34, 0x21900) then return end
+    end
     if validatedBase ~= base then
       if not block(0, 0x3E0, 0) or not block(25, 0x9EC, 0x18400)
-        or not block(27, 0xB0, 0x19400) or not block(45, 0x4E0, 0x1FF00)
-        or not block(52, 0xF0, 0x21100) then return end
+        or not block(45, 0x4E0, 0x1FF00) or not block(52, 0xF0, 0x21100) then return end
       for i = 1, 24 do
         if not block(i, 4080, 0x400 + (i - 1) * 4096) then return end
       end
       validatedBase = base
     end
     return base
+  end
+
+  local function isIdleField(system, data)
+    -- The field overlay also runs underneath menus, dialogues and scripted events.
+    -- eventRunning stays set for the frame that releases the last event node.
+    local status = word(data + 0x1B8)
+    if word(system + 24) ~= 0 or byte(system + 0x35) ~= 0 or byte(data + 0x1C0) ~= 0
+      or not valid(status, 20) or byte(status + 0x11) ~= 0 then return false end
+    local manager, field = word(system + 8), word(system + 32)
+    if not valid(manager, 24) or word(manager + 12) ~= 0 or word(manager + 16) ~= 0
+      or not valid(field, 0x158) or word(field + 4) ~= system or word(field + 8) ~= data
+      or word(system + 16) ~= 0x0218179D or word(system + 20) ~= field then return false end
+    local proc = word(manager + 8)
+    if not valid(proc, 32) or word(proc + 4) ~= 36 or word(word(proc) + 4) ~= 0x0217F615
+      or word(proc + 8) ~= 2 or word(proc + 12) ~= 0 or word(proc + 16) ~= system
+      or word(word(proc + 20)) ~= field or word(proc + 24) ~= 0 or word(proc + 28) ~= 0 then return false end
+    -- The loaded map can span multiple zones on a seamless route transition.
+    if word(field + 0xD0) ~= 1 or word(field + 0xD4) ~= 3 or half(data + 0x114) >= 615
+      or half(field + 0xE0) >= 615 or word(field + 0x148) ~= 0
+      or word(field + 0x150) ~= 0 or word(field + 0x154) ~= 0 then return false end
+    local taskManager = word(field + 0x144)
+    if not valid(taskManager, 12) or byte(taskManager) ~= 10 then return false end
+    local tasks = word(taskManager + 4)
+    return valid(tasks, 40) and bytes(tasks, 40) == EMPTY_TASKS
+  end
+
+  local function resolveSafeWriteContext(action)
+    if not memory.usememorydomain("Main RAM") then return nil, false, "Main RAM is unavailable." end
+    local system = word(0x02141034)
+    local data = valid(system, 0x38) and word(system + 28)
+    local base = valid(data, 0x1C4) and resolveSave(data, true)
+    if not base then return nil, false, "Load your save before " .. action .. "." end
+    local layout = { options = base + 0x19400, repel = base + REPEL_OFFSET }
+    if not isIdleField(system, data) then
+      return layout, false, "Return to the overworld and close menus and dialogues before " .. action .. "."
+    end
+    layout.epoch = host.getEpoch()
+    layout.repelHash = hash(layout.repel, 1)
+    return layout, true
+  end
+
+  local function writeBytes(addr, bin)
+    for i = 1, #bin do memory.write_u8(addr - RAM + i - 1, string.byte(bin, i)) end
+    return bytes(addr, #bin) == bin
   end
 
   local function header(kind, frame)
@@ -115,6 +165,48 @@ return function(host)
     return math.floor(flags / 128) % 16
   end
 
+  local function battleClient(work, id)
+    local client = word(work + 0x10 + id * 4)
+    if valid(client, 0x1B0) and word(client) == work and byte(client + 0x1AE) == id then
+      return client
+    end
+  end
+
+  local function trainerItemsUsed(setup, work)
+    local count = 0
+    for id = 1, 3, 2 do
+      local trainer = word(setup + 0x48 + id * 4)
+      if id == 1 or trainer ~= 0 then
+        local client = battleClient(work, id)
+        if not client or not valid(trainer, 20) or byte(client + 0x1AF) ~= 1 then return nil end
+        -- The AI clears a slot in its own copy when it selects an item.
+        for i = 0, 6, 2 do
+          local original, remaining = half(trainer + 12 + i), half(client + 0xF0 + i)
+          if remaining ~= 0 and remaining ~= original then return nil end
+          if original ~= 0 and remaining == 0 then count = count + 1 end
+        end
+      end
+    end
+    return count
+  end
+
+  local function playerBagCount(setup, work, data)
+    local bag, client = word(setup + 0x78), battleClient(work, 0)
+    if not client or bag ~= word(data + 0x190) then return nil end
+    -- Selecting an item temporarily removes it. Ignore reservations until committed or cancelled.
+    if word(client + 0x1A8) ~= 0 or half(client + 0x1AC) ~= 0 then return nil end
+    local h = hash(bag, 0x998)
+    if h == battleBagHash then return cachedBattleCount end
+    local items = bytes(bag, 0x4D8) .. bytes(bag + 0x7D8, 0x1C0)
+    local count = 0
+    for i = 0, #items - 1, 4 do
+      local id, qty = host.readBinU16(items, i), host.readBinU16(items, i + 2)
+      if id > 0 and id <= 638 and qty <= 999 then count = count + qty end
+    end
+    battleBagHash, cachedBattleCount = h, count
+    return count
+  end
+
   local function battleInfo(proc, overlay, callback, data)
     if not ((overlay == 167 and callback == 0x02199B49)
       or (overlay == 166 and callback == 0x0219CE35)) then return end
@@ -125,7 +217,7 @@ return function(host)
       -- IRED's return parameter stores GameData first, then the original BattleSetup.
       if word(param) ~= data then return end
       setup = word(param + 4)
-    elseif not valid(work, 24) or word(work) ~= setup then return end
+    elseif not valid(work, 32) or word(work) ~= setup then return end
     if not valid(setup, 0xB0) or word(setup + 0x70) ~= data then return end
     local player, enemy = word(setup + 36), word(setup + 40)
     if not valid(player, 0x534) or not valid(enemy, 0x534) then return end
@@ -167,9 +259,14 @@ return function(host)
       active = "[" .. table.concat(slots, ",", 1, n) .. "]"
       health = "[" .. table.concat(hp, ",", 1, n) .. "]"
     end
+    local used, bagCount
+    if kind == 1 and overlay == 167 then
+      used, bagCount = trainerItemsUsed(setup, work), playerBagCount(setup, work, data)
+    end
     local fields = '{"setup":' .. setup .. ',"battleType":' .. kind .. ',"style":' .. style
       .. ',"flags":' .. word(setup + 0x9C) .. ',"zone":' .. zone .. ',"result":' .. json(result)
       .. ',"caughtSlot":' .. byte(setup + 0xAC) .. ',"trainerId":' .. json(kind == 1 and valid(trainer, 4) and word(trainer) or nil)
+      .. ',"trainerItemsUsed":' .. json(used) .. ',"playerBagConsumableCount":' .. json(bagCount)
       .. ',"activeSlots":' .. active .. ',"hp":' .. health
     return fields, player, enemy
   end
@@ -192,6 +289,8 @@ return function(host)
       if valid(node, 20) and word(node + 16) == system then event = word(node + 4) end
     end
     local field = base ~= nil and overlay == 36 and word(proc + 8) == 2 and callback == 0x0217F615
+    local steps = base and byte(base + REPEL_OFFSET) or nil
+    local repelActive = steps and steps > 0
     local id, badges, mask, party, hasBalls, battle, player, enemy, healing
     if base then
       zone = half(data + 0x114)
@@ -226,7 +325,7 @@ return function(host)
     local savedVer = savedParty.observe(party)
     local playerVer, enemyVer = playerParty.observe(player), enemyParty.observe(enemy)
     local changed = not last or last.base ~= base or last.zone ~= zone or last.field ~= field
-      or last.id ~= id or last.badges ~= badges or last.mask ~= mask
+      or last.repelActive ~= repelActive or last.id ~= id or last.badges ~= badges or last.mask ~= mask
       or last.hasBalls ~= hasBalls or last.healing ~= healing or last.savedVer ~= savedVer
       or last.battle ~= battle or last.playerVer ~= playerVer or last.enemyVer ~= enemyVer
     local reason = override or (not last and "init") or (changed and "edge")
@@ -245,19 +344,36 @@ return function(host)
     local payload = header("ram_snapshot", frame) .. ',"reason":"' .. reason .. '","saveValid":' .. tostring(base ~= nil)
       .. ',"fieldActive":' .. tostring(field) .. ',"overlay":' .. json(overlay) .. ',"callback":' .. json(callback)
       .. ',"event":' .. json(event) .. ',"zone":' .. json(zone) .. ',"trainer":' .. trainer
+      .. ',"repelSteps":' .. json(steps)
       .. ',"e4HealingItemCount":' .. json(healing)
       .. ',"hasPokeballs":' .. json(hasBalls) .. ',"partyB64":' .. savedParty.encodeJson(party)
       .. ',"battle":' .. battleJson .. '}'
     if reason == "heartbeat" then host.sendJson(payload) else host.enqueueEdgePayload(payload) end
     last = {
       base = base, zone = zone, field = field, id = id, badges = badges, mask = mask,
-      hasBalls = hasBalls, healing = healing, savedVer = savedVer, battle = battle,
+      repelActive = repelActive, hasBalls = hasBalls, healing = healing, savedVer = savedVer, battle = battle,
       playerVer = playerVer, enemyVer = enemyVer,
     }
     lastFrame, lastClock = frame, os.clock()
   end
 
+  local regions = host.createDsUtilityRegions(bytes, hash, writeBytes, pollFrame)
   return {
+    resolveSafeWriteContext = resolveSafeWriteContext,
+    resolveRegion = function(name) return regions[name] end,
+    repel = {
+      readSteps = function()
+        if validatedBase then return byte(validatedBase + REPEL_OFFSET) end
+      end,
+      writeSteps = function(layout, steps)
+        -- Steady Repel runs locally, outside the desktop region-write command.
+        if (steps ~= 0 and steps ~= 250) or layout.epoch ~= host.getEpoch()
+          or not layout.repelHash or layout.repelHash == "" or hash(layout.repel, 1) ~= layout.repelHash then
+          return false
+        end
+        return writeBytes(layout.repel, string.char(steps))
+      end,
+    },
     pollFrame = pollFrame,
     resetState = reset,
     resyncState = function()

@@ -77,7 +77,6 @@ import {
   encodePlatinumBagPocketPatches,
   readPlatinumItemQuantity,
 } from "./gen4/items.ts";
-import { decodePlatinumBattleStyle, patchPlatinumBattleStyle } from "./gen4/options.ts";
 import { loadPlatinumRomProfile, type PlatinumRomProfile } from "./gen4/platinum-profile.ts";
 import {
   buildGen4PcSpawnPatch,
@@ -91,16 +90,13 @@ import {
   patchGen4PartySlot,
 } from "./gen4/pokemon-codec.ts";
 import { PLATINUM_BOSS_MILESTONES } from "./gen4/progression.ts";
-import {
-  PLATINUM_MAX_REPEL_STEPS,
-  decodePlatinumRepelSteps,
-  encodePlatinumRepelStepsPatch,
-} from "./gen4/repel.ts";
 import { PLATINUM_ROM_PATCH_ADAPTER } from "./gen4/tm-compat-patcher.ts";
 import { loadBlack2RomProfile, type Black2RomProfile } from "./gen5/black2-profile.ts";
 import { Black2LiveAssembler } from "./gen5/decoder.ts";
 import { BLACK2_BOSS_MILESTONES } from "./gen5/progression.ts";
 import { BLACK2_ROM_PATCH_ADAPTER } from "./gen5/tm-compat-patcher.ts";
+import { decodeDsBattleStyle, patchDsBattleStyle } from "./nds-options.ts";
+import { DS_MAX_REPEL_STEPS, decodeDsRepelSteps, encodeDsRepelStepsPatch } from "./nds-repel.ts";
 import { inspectRomHeader, type RomHeaderInfo } from "./rom.ts";
 
 export {
@@ -187,11 +183,11 @@ const FIRERED_BAG_ADAPTER: GameBagAdapter = {
   },
 };
 
-const PLATINUM_OPTIONS_ADAPTER: GameOptionsAdapter = {
-  decodeBattleStyle: decodePlatinumBattleStyle,
-  patchBattleStyle: patchPlatinumBattleStyle,
+const DS_OPTIONS_ADAPTER: GameOptionsAdapter = {
+  decodeBattleStyle: decodeDsBattleStyle,
+  patchBattleStyle: patchDsBattleStyle,
   computeBattleStylePatches: (optionsBytes, style) => {
-    const patch = patchPlatinumBattleStyle(optionsBytes, style);
+    const patch = patchDsBattleStyle(optionsBytes, style);
     return patch.changed ? [encodeOptionsU16Patch(patch.rawU16)] : [];
   },
 };
@@ -205,10 +201,10 @@ const FIRERED_OPTIONS_ADAPTER: GameOptionsAdapter = {
   },
 };
 
-const PLATINUM_REPEL_ADAPTER: GameRepelAdapter = {
-  maxRepelSteps: PLATINUM_MAX_REPEL_STEPS,
-  decodeSteps: decodePlatinumRepelSteps,
-  encodeStepsPatch: encodePlatinumRepelStepsPatch,
+const DS_REPEL_ADAPTER: GameRepelAdapter = {
+  maxRepelSteps: DS_MAX_REPEL_STEPS,
+  decodeSteps: decodeDsRepelSteps,
+  encodeStepsPatch: encodeDsRepelStepsPatch,
 };
 
 const FIRERED_REPEL_ADAPTER: GameRepelAdapter = {
@@ -314,8 +310,8 @@ export const PROFILE_REGISTRY: {
     create: (profile, observer) =>
       new Black2LiveAssembler(isBlack2Profile(profile) ? profile : null, observer),
     bag: null,
-    options: null,
-    repel: null,
+    options: DS_OPTIONS_ADAPTER,
+    repel: DS_REPEL_ADAPTER,
     pokemon: null,
     romPatcher: BLACK2_ROM_PATCH_ADAPTER,
     milestones: BLACK2_BOSS_MILESTONES,
@@ -326,8 +322,8 @@ export const PROFILE_REGISTRY: {
     create: (profile, observer) =>
       new PlatinumLiveAssembler(isPlatinumProfile(profile) ? profile : null, observer),
     bag: PLATINUM_BAG_ADAPTER,
-    options: PLATINUM_OPTIONS_ADAPTER,
-    repel: PLATINUM_REPEL_ADAPTER,
+    options: DS_OPTIONS_ADAPTER,
+    repel: DS_REPEL_ADAPTER,
     pokemon: PLATINUM_POKEMON_ADAPTER,
     romPatcher: PLATINUM_ROM_PATCH_ADAPTER,
     milestones: PLATINUM_BOSS_MILESTONES,

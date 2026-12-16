@@ -1,6 +1,5 @@
 -- German Platinum (CPUD rev 0) NDS profile module loaded by core.lua.
 return function(host)
-  local bxor16 = host.bxor16
   local readBinU16 = host.readBinU16
   local readBinU32 = host.readBinU32
   local readBinS32 = host.readBinS32
@@ -31,15 +30,12 @@ return function(host)
   local PARTY_PAGE_SIZE = 0x598
   local PARTY_STRUCT_SIZE = 0x590
   local CPUD_BAG_BYTE_SIZE = 0x770
-  local CPUD_OPTIONS_BYTE_SIZE = 2
-  local CPUD_BATTLE_STYLE_MASK = 0x0040
   -- SAVE_TABLE_ENTRY_ENCOUNTERS (page 25): SpecialEncounter struct (0x154) + 8-byte SaveTableEntry_BodySize overhead = 0x15C;
   -- SpecialEncounter.repelSteps (u8) sits at offset +0x14F.
   local CPUD_ENCOUNTERS_PAGE_ID = 25
   local CPUD_ENCOUNTERS_PAGE_SIZE = 0x15C
   local CPUD_ENCOUNTERS_STRUCT_SIZE = 0x154
   local CPUD_REPEL_ENCOUNTERS_OFFSET = 0x14F
-  local CPUD_REPEL_BYTE_SIZE = 1
   local CPUD_TRAINER_BYTE_SIZE = 28
   local CPUD_FULL_SAVE_REQUIRED_OFFSET = 0x0C
   local CPUD_STORED_MON_SIZE = 136
@@ -1054,6 +1050,7 @@ return function(host)
     return flags <= 3
   end
 
+  local utilities = host.createDsUtilityRegions(readBytes, hashRegion, writeBytes, pollFrame)
   local regions = {
     bag = {
       actionLabel = "editing the Bag",
@@ -1098,57 +1095,8 @@ return function(host)
         pollFrame(frame, "edge")
       end,
     },
-    options = {
-      actionLabel = "updating Options",
-      size = CPUD_OPTIONS_BYTE_SIZE,
-      read = function(saveLayout)
-        local bin = readBytes(saveLayout.options, CPUD_OPTIONS_BYTE_SIZE)
-        local hash = hashRegion(saveLayout.options, CPUD_OPTIONS_BYTE_SIZE)
-        return bin, (hash ~= "" and hash or nil), nil
-      end,
-      validateWrite = function(_, patches, currentBin)
-        if #patches ~= 1 or patches[1].offset ~= 0 or #patches[1].bytes ~= CPUD_OPTIONS_BYTE_SIZE then
-          return false, "Rejected malformed Options patch."
-        end
-        local curVal = string.byte(currentBin, 1) + string.byte(currentBin, 2) * 256
-        local newVal = string.byte(patches[1].bytes, 1) + string.byte(patches[1].bytes, 2) * 256
-        local diff = bxor16(curVal, newVal)
-        if diff ~= 0 and diff ~= CPUD_BATTLE_STYLE_MASK then
-          return false, "Rejected Options write outside Battle Style bit."
-        end
-        return true, nil
-      end,
-      write = function(saveLayout, patches)
-        if not writeBytes(saveLayout.options, patches[1].bytes) then
-          return false, "Failed writing Options memory."
-        end
-        return true, nil
-      end,
-    },
-    repel = {
-      actionLabel = "updating Repel",
-      size = CPUD_REPEL_BYTE_SIZE,
-      read = function(saveLayout)
-        local bin = readBytes(saveLayout.repel, CPUD_REPEL_BYTE_SIZE)
-        local hash = hashRegion(saveLayout.repel, CPUD_REPEL_BYTE_SIZE)
-        return bin, (hash ~= "" and hash or nil), nil
-      end,
-      validateWrite = function(_, patches)
-        if #patches ~= 1 or patches[1].offset ~= 0 or #patches[1].bytes ~= CPUD_REPEL_BYTE_SIZE then
-          return false, "Rejected malformed Repel patch."
-        end
-        return true, nil
-      end,
-      write = function(saveLayout, patches)
-        if not writeBytes(saveLayout.repel, patches[1].bytes) then
-          return false, "Failed writing Repel memory."
-        end
-        return true, nil
-      end,
-      postWrite = function(frame)
-        pollFrame(frame, "edge")
-      end,
-    },
+    options = utilities.options,
+    repel = utilities.repel,
     trainer = {
       actionLabel = "reading Trainer identity",
       size = CPUD_TRAINER_BYTE_SIZE,

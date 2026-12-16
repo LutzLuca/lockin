@@ -25,6 +25,7 @@ import {
   type DecodeDiagnosticSource,
 } from "../live/diagnostics.ts";
 import { PcBoxCache, mergePcBoxesIntoLiveState } from "../live/pc-box-cache.ts";
+import { BattleItemCounter } from "../live/battle-items.ts";
 import { SnapshotStreamGuard } from "../live/stream-guard.ts";
 import {
   DS_BLOCK_POSITIONS as GEN4_BLOCK_POSITIONS,
@@ -557,9 +558,7 @@ export class PlatinumLiveAssembler implements LiveStateAssembler {
   #latchedOutcomeCode = 0;
   #lastActiveEnemyIndices: readonly number[] = [];
   #seenEnemyIndices = new Set<number>();
-  #latchedTrainerItemsUsed: number | null = null;
-  #battleStartBagConsumableCount: number | null = null;
-  #latchedPlayerItemsUsed: number | null = null;
+  readonly #items = new BattleItemCounter();
   #lastState: LiveGameState | null = null;
 
   constructor(
@@ -595,9 +594,7 @@ export class PlatinumLiveAssembler implements LiveStateAssembler {
     this.#latchedOutcomeCode = 0;
     this.#lastActiveEnemyIndices = [];
     this.#seenEnemyIndices.clear();
-    this.#latchedTrainerItemsUsed = null;
-    this.#battleStartBagConsumableCount = null;
-    this.#latchedPlayerItemsUsed = null;
+    this.#items.reset();
     this.#lastState = null;
   }
 
@@ -746,9 +743,7 @@ export class PlatinumLiveAssembler implements LiveStateAssembler {
         this.#latchedOutcomeCode = 0;
         this.#lastActiveEnemyIndices = [];
         this.#seenEnemyIndices.clear();
-        this.#latchedTrainerItemsUsed = null;
-        this.#battleStartBagConsumableCount = null;
-        this.#latchedPlayerItemsUsed = null;
+        this.#items.reset();
       }
 
       const kind = classifyBattleKind(b);
@@ -839,26 +834,6 @@ export class PlatinumLiveAssembler implements LiveStateAssembler {
         .filter((idx) => idx < enemies.length)
         .toSorted((a, bIdx) => a - bIdx);
 
-      if (kind === "trainer") {
-        if (b.trainerItemsUsed !== null && b.trainerItemsUsed >= 0) {
-          this.#latchedTrainerItemsUsed = Math.max(
-            this.#latchedTrainerItemsUsed ?? 0,
-            b.trainerItemsUsed,
-          );
-        }
-        if (b.playerBagConsumableCount !== null && b.playerBagConsumableCount >= 0) {
-          if (this.#battleStartBagConsumableCount === null) {
-            this.#battleStartBagConsumableCount = b.playerBagConsumableCount;
-            this.#latchedPlayerItemsUsed = 0;
-          } else if (b.playerBagConsumableCount < this.#battleStartBagConsumableCount) {
-            this.#latchedPlayerItemsUsed = Math.max(
-              this.#latchedPlayerItemsUsed ?? 0,
-              this.#battleStartBagConsumableCount - b.playerBagConsumableCount,
-            );
-          }
-        }
-      }
-
       const battleLoc = resolveMapHeaderLocation(b.mapHeaderId, this.#profile);
       battleState = {
         dtoAddr: b.dtoAddr,
@@ -879,21 +854,14 @@ export class PlatinumLiveAssembler implements LiveStateAssembler {
         seenEnemyIndices,
         trainerId: b.trainerId,
         trainerId2: b.trainerId2,
-        ...(kind === "trainer" && this.#latchedTrainerItemsUsed !== null
-          ? { trainerItemsUsed: this.#latchedTrainerItemsUsed }
-          : {}),
-        ...(kind === "trainer" && this.#latchedPlayerItemsUsed !== null
-          ? { playerItemsUsed: this.#latchedPlayerItemsUsed }
-          : {}),
+        ...this.#items.observe(kind, b),
       };
     } else {
       this.#lastBattleDtoAddr = null;
       this.#latchedOutcomeCode = 0;
       this.#lastActiveEnemyIndices = [];
       this.#seenEnemyIndices.clear();
-      this.#latchedTrainerItemsUsed = null;
-      this.#battleStartBagConsumableCount = null;
-      this.#latchedPlayerItemsUsed = null;
+      this.#items.reset();
     }
 
     const scene: LiveGameScene = !snap.saveValid

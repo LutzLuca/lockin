@@ -94,6 +94,7 @@ function snapshot(
     callback: 0x217f615,
     event: null,
     e4HealingItemCount: null,
+    repelSteps: null,
     zone: 0,
     hasPokeballs: false,
     partyB64: party(495),
@@ -124,6 +125,8 @@ const wild = {
   result: null,
   caughtSlot: 6,
   trainerId: null,
+  trainerItemsUsed: null,
+  playerBagConsumableCount: null,
   playerPartyB64: party(495),
   enemyPartyB64: party(504),
   activeSlots: [0, 0],
@@ -291,6 +294,44 @@ describe("German Black 2", () => {
     observe(3, "AA==");
     expect(asm.state?.party[0]?.hp).toBe(0);
     expect(observe(4, wild.playerPartyB64)).not.toContain("pokemon_fainted");
+  });
+
+  it("tracks trainer and player item use through battle return and resets on restore", () => {
+    const asm = new Black2LiveAssembler(profile);
+    const trainer = { ...wild, battleType: 1, trainerId: 156 };
+    const observe = (
+      seq: number,
+      trainerItemsUsed: number | null,
+      playerBagConsumableCount: number | null,
+      epoch = 0,
+    ) =>
+      asm.applyRamSnapshot(
+        snapshot(seq, {
+          epoch,
+          fieldActive: false,
+          overlay: 167,
+          battle: { ...trainer, trainerItemsUsed, playerBagConsumableCount },
+        }),
+      )?.battle;
+    expect(observe(1, null, null)).not.toHaveProperty("playerItemsUsed");
+    expect(observe(2, 0, 9)).toMatchObject({ trainerItemsUsed: 0, playerItemsUsed: 0 });
+    expect(observe(3, 1, null)).toMatchObject({ trainerItemsUsed: 1, playerItemsUsed: 0 });
+    expect(observe(4, 1, 8)).toMatchObject({ trainerItemsUsed: 1, playerItemsUsed: 1 });
+    expect(
+      asm.applyRamSnapshot(
+        snapshot(5, {
+          fieldActive: false,
+          overlay: 166,
+          battle: { ...trainer, result: 1 },
+        }),
+      )?.battle,
+    ).toMatchObject({ trainerItemsUsed: 1, playerItemsUsed: 1 });
+    expect(observe(1, 0, 6, 1)).toMatchObject({ trainerItemsUsed: 0, playerItemsUsed: 0 });
+    expect(asm.applyRamSnapshot(snapshot(2, { epoch: 1, repelSteps: 250 }))?.repelSteps).toBe(250);
+    expect(observe(3, null, null, 1)).not.toHaveProperty("trainerItemsUsed");
+    expect(
+      asm.applyRamSnapshot(snapshot(4, { epoch: 1, battle: wild }))?.battle,
+    ).not.toHaveProperty("playerItemsUsed");
   });
 
   it("keeps last confirmed HP through a faint, return and field reload", () => {
