@@ -11,7 +11,8 @@ end
 
 local restorePath = config.restorePath
 local profileFile = config.profileFile
-local restored = false
+local restored = restorePath == nil
+local restoreAttempted = false
 local sentHello = false
 local lastHeartbeatFrame = -100
 local lastHeartbeatClock = nil
@@ -31,6 +32,30 @@ local steadyRepelEnabled = false
 local pendingRepelClear = false
 local steadyRepelPending = false
 local steadyRepelReason = nil
+
+-- Starting a movie reloads Lua in the same process. A successful startup restore
+-- belongs to the launch, and a new script must not reuse the previous stream epoch.
+local epochPath = config.epochFile and (scriptDir .. config.epochFile)
+local function rememberEpoch()
+  if not epochPath then return end
+  local file = io.open(epochPath, "w")
+  if file then
+    file:write(tostring(epoch))
+    file:close()
+  end
+end
+if epochPath then
+  local file = io.open(epochPath, "r")
+  if file then
+    local previous = file:read("*n")
+    file:close()
+    if previous then
+      epoch = previous + 1
+      restored = true
+    end
+  end
+  if restored then rememberEpoch() end
+end
 
 comm.socketServerSetTimeout(1)
 
@@ -500,6 +525,7 @@ if type(profileFile) == "string" and profileFile ~= "" then
 end
 
 local function resetTrackingState()
+  if restored then rememberEpoch() end
   pendingEdgePayloads = {}
   lastFrame = nil
   local notifyClearedPending = not steadyRepelEnabled and (pendingRepelClear or steadyRepelPending)
@@ -897,6 +923,14 @@ local function isDeadlineExpired(deadlineSec)
   return ok and type(nowSec) == "number" and nowSec > deadlineSec
 end
 
+local function loadFailureMessage()
+  local ok, mode = pcall(function() return movie.mode() end)
+  if ok and (mode == "PLAY" or mode == "RECORD") then
+    return "BizHawk rejected the checkpoint while a movie was active. Stop the movie and retry"
+  end
+  return "BizHawk savestate.load returned false (missing or incompatible checkpoint)"
+end
+
 local function handleCommand(raw)
   if not raw or raw == "" then
     return
@@ -993,7 +1027,7 @@ local function handleCommand(raw)
           .. '"}'
       )
     else
-      local msg = ok and "BizHawk savestate.load returned false (missing or incompatible checkpoint)" or tostring(result)
+      local msg = ok and loadFailureMessage() or tostring(result)
       sendJson(
         '{"type":"checkpoint_restore_failed","path":"'
           .. escapeJson(target)
@@ -1069,8 +1103,8 @@ event.onframeend(function()
   end
 
   local justRestored = false
-  if not restored and restorePath ~= nil and frame >= 2 then
-    restored = true
+  if not restored and not restoreAttempted and frame >= 2 then
+    restoreAttempted = true
     local ok, result = pcall(function()
       local didLoad = savestate.load(restorePath)
       if didLoad == false then
@@ -1084,6 +1118,8 @@ event.onframeend(function()
         resetTrackingState()
       end
       stateLoadPending = false
+      restored = true
+      rememberEpoch()
       justRestored = true
       frame = emu.framecount()
       lastFrame = frame
@@ -1095,7 +1131,7 @@ event.onframeend(function()
           .. ',"reqId":null}'
       )
     else
-      local msg = ok and "BizHawk savestate.load returned false (missing or incompatible checkpoint)" or tostring(result)
+      local msg = ok and loadFailureMessage() or tostring(result)
       sendJson(
         '{"type":"checkpoint_restore_failed","path":"'
           .. escapeJson(restorePath)

@@ -514,7 +514,7 @@ function buildBridgeConfigLua(
     : "nil";
   const profileLiteral = memoryProfile ? JSON.stringify(memoryProfile) : "nil";
   const profileFileLiteral = profileFile ? JSON.stringify(profileFile) : "nil";
-  return `return { restorePath = ${restoreLiteral}, profile = ${profileLiteral}, profileFile = ${profileFileLiteral} }\n`;
+  return `return { restorePath = ${restoreLiteral}, profile = ${profileLiteral}, profileFile = ${profileFileLiteral}, epochFile = "bridge-epoch.txt" }\n`;
 }
 
 export type PersistedSteadyRepelMode = "off" | "on" | "pending_clear";
@@ -817,6 +817,8 @@ export class BizHawkSession implements SafeRamRegionClient {
     const activeProfileId = this.#options.memoryProfile ?? null;
     const profileLua = activeProfileId ? BIZHAWK_BRIDGE_PROFILES[activeProfileId].luaSource : null;
     const profileFileName = profileLua ? "bridge-profile.lua" : null;
+    // BizHawk can restart Lua without restarting the emulator when a movie begins.
+    await writeFile(join(this.#options.attemptDir, "bridge-epoch.txt"), "", "utf8");
     await writeFile(
       configLuaPath,
       buildBridgeConfigLua(this.#options.restoreCheckpointPath, activeProfileId, profileFileName),
