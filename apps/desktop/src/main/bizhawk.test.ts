@@ -5,6 +5,7 @@ import { deflateRawSync } from "node:zlib";
 import { DEFAULT_RUN_RULES, DEFAULT_SYNC_SERVER_URL } from "@lockin/domain";
 import { describe, expect, it } from "@effect/vitest";
 import { Effect, Exit, Schema } from "effect";
+import { vi } from "vitest";
 import {
   BizHawkFrameParser,
   prepareAttemptBizHawkConfig,
@@ -12,6 +13,12 @@ import {
   syncBackBizHawkPreferences,
 } from "./bizhawk.ts";
 import { LockinService } from "./service.ts";
+
+// Service startup probes Java for the Soul Link lobby, even for solo attempts.
+vi.mock(import("./randomizer.ts"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  detectJavaVersion: () => Effect.succeed(null),
+}));
 
 const TestBizHawkConfigSchema = Schema.fromJsonString(
   Schema.Struct({
