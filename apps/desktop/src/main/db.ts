@@ -1,4 +1,5 @@
 import {
+  presetNameKey,
   AttemptEventPayloadSchema,
   AttemptEventSourceSchema,
   AttemptStatusSchema,
@@ -1004,6 +1005,41 @@ const makeLockinDb = Effect.gen(function* () {
     `,
   });
 
+  type PresetTable = "rule_presets" | "randomizer_presets";
+  const presetNames = (table: PresetTable) =>
+    sql<{
+      id: string;
+      name: string;
+    }>`SELECT id, name FROM ${sql(table)} ORDER BY updated_at_ms DESC, id ASC`;
+
+  const repairPresetNames = (table: PresetTable) =>
+    sql.withTransaction(
+      Effect.gen(function* () {
+        const rows = yield* presetNames(table);
+        const reserved = new Set(rows.map((row) => presetNameKey(row.name)));
+        const seen = new Set<string>();
+        for (const row of rows) {
+          const key = presetNameKey(row.name);
+          if (!seen.has(key)) {
+            seen.add(key);
+            continue;
+          }
+          let number = 2;
+          let name: string;
+          do {
+            const suffix = ` (${number++})`;
+            name =
+              row.name
+                .trim()
+                .slice(0, 80 - suffix.length)
+                .trimEnd() + suffix;
+          } while (reserved.has(presetNameKey(name)));
+          reserved.add(presetNameKey(name));
+          yield* sql`UPDATE ${sql(table)} SET name = ${name} WHERE id = ${row.id}`;
+        }
+      }),
+    );
+
   const initSchema = Effect.gen(function* () {
     yield* sql`PRAGMA foreign_keys = ON`;
     yield* sql`PRAGMA busy_timeout = 5000`;
@@ -1089,6 +1125,8 @@ const makeLockinDb = Effect.gen(function* () {
         updated_at_ms INTEGER NOT NULL
       )
     `;
+    yield* repairPresetNames("rule_presets");
+    yield* repairPresetNames("randomizer_presets");
     yield* sql`
       CREATE TABLE IF NOT EXISTS rom_library (
         id TEXT PRIMARY KEY,
@@ -1480,23 +1518,39 @@ const makeLockinDb = Effect.gen(function* () {
       WHERE id = ${challengeId}
     `.pipe(Effect.asVoid);
 
+  const checkPresetName = (table: PresetTable, preset: RulePresetRecord | RandomizerPresetRecord) =>
+    Effect.gen(function* () {
+      const rows = yield* presetNames(table);
+      const key = presetNameKey(preset.name);
+      if (rows.some((row) => row.id !== preset.id && presetNameKey(row.name) === key)) {
+        yield* Effect.fail(
+          new InvalidOperationError({ message: "A preset with this name already exists." }),
+        );
+      }
+    });
+
   const listRulePresets = selectAllRulePresets(undefined);
 
   const saveRulePreset = (preset: RulePresetRecord) =>
-    sql`
-      INSERT INTO rule_presets (id, name, rules_json, created_at_ms, updated_at_ms)
-      VALUES (
-        ${preset.id},
-        ${preset.name},
-        ${encodeRunRulesJson(preset.rules)},
-        ${preset.createdAtMs},
-        ${preset.updatedAtMs}
-      )
-      ON CONFLICT(id) DO UPDATE SET
-        name = excluded.name,
-        rules_json = excluded.rules_json,
-        updated_at_ms = excluded.updated_at_ms
-    `.pipe(Effect.asVoid);
+    sql.withTransaction(
+      checkPresetName("rule_presets", preset).pipe(
+        Effect.andThen(sql`
+            INSERT INTO rule_presets (id, name, rules_json, created_at_ms, updated_at_ms)
+            VALUES (
+              ${preset.id},
+              ${preset.name},
+              ${encodeRunRulesJson(preset.rules)},
+              ${preset.createdAtMs},
+              ${preset.updatedAtMs}
+            )
+            ON CONFLICT(id) DO UPDATE SET
+              name = excluded.name,
+              rules_json = excluded.rules_json,
+              updated_at_ms = excluded.updated_at_ms
+          `),
+        Effect.asVoid,
+      ),
+    );
 
   const deleteRulePreset = (id: string) =>
     sql`DELETE FROM rule_presets WHERE id = ${id}`.pipe(Effect.asVoid);
@@ -1504,20 +1558,25 @@ const makeLockinDb = Effect.gen(function* () {
   const listRandomizerPresets = selectAllRandomizerPresets(undefined);
 
   const saveRandomizerPreset = (preset: RandomizerPresetRecord) =>
-    sql`
-      INSERT INTO randomizer_presets (id, name, settings_json, created_at_ms, updated_at_ms)
-      VALUES (
-        ${preset.id},
-        ${preset.name},
-        ${encodeRandomizerSettingsJson(preset.settings)},
-        ${preset.createdAtMs},
-        ${preset.updatedAtMs}
-      )
-      ON CONFLICT(id) DO UPDATE SET
-        name = excluded.name,
-        settings_json = excluded.settings_json,
-        updated_at_ms = excluded.updated_at_ms
-    `.pipe(Effect.asVoid);
+    sql.withTransaction(
+      checkPresetName("randomizer_presets", preset).pipe(
+        Effect.andThen(sql`
+            INSERT INTO randomizer_presets (id, name, settings_json, created_at_ms, updated_at_ms)
+            VALUES (
+              ${preset.id},
+              ${preset.name},
+              ${encodeRandomizerSettingsJson(preset.settings)},
+              ${preset.createdAtMs},
+              ${preset.updatedAtMs}
+            )
+            ON CONFLICT(id) DO UPDATE SET
+              name = excluded.name,
+              settings_json = excluded.settings_json,
+              updated_at_ms = excluded.updated_at_ms
+          `),
+        Effect.asVoid,
+      ),
+    );
 
   const deleteRandomizerPreset = (id: string) =>
     sql`DELETE FROM randomizer_presets WHERE id = ${id}`.pipe(Effect.asVoid);

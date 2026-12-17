@@ -1,4 +1,8 @@
 export * from "./rules.ts";
+
+export function presetNameKey(name: string) {
+  return name.trim().normalize("NFC").toLowerCase();
+}
 export * from "./randomizer.ts";
 export * from "./rnqs.ts";
 export * from "./core.ts";
