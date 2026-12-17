@@ -17,7 +17,6 @@ import type {
 } from "../bridge-contracts.ts";
 import type { LiveAssemblerTraceObserver, LiveStateAssembler } from "../game-contracts.ts";
 import {
-  countSetBits8,
   reportDecodeDiagnostic,
   type DecodeContext,
   type DecodeDiagnostic,
@@ -26,6 +25,7 @@ import {
 } from "../live/diagnostics.ts";
 import { PcBoxCache, mergePcBoxesIntoLiveState } from "../live/pc-box-cache.ts";
 import { BattleItemCounter } from "../live/battle-items.ts";
+import { assembleLiveTrainer } from "../live/trainer.ts";
 import { SnapshotStreamGuard } from "../live/stream-guard.ts";
 import {
   DS_BLOCK_POSITIONS as GEN4_BLOCK_POSITIONS,
@@ -34,6 +34,7 @@ import {
   isDsShiny as isGen4Shiny,
 } from "../nds-pokemon.ts";
 import type { PlatinumRomProfile } from "./platinum-profile.ts";
+import { PLATINUM_BOSS_MILESTONES } from "./progression.ts";
 import { gen4Characters, platinumMapLabels } from "./tables.ts";
 
 export { GEN4_BLOCK_POSITIONS, gen4Crypt, gen4Checksum, isGen4Shiny };
@@ -885,17 +886,6 @@ export class PlatinumLiveAssembler implements LiveStateAssembler {
           })()
         : null;
 
-    const trainer =
-      snap.saveValid && snap.trainer
-        ? {
-            tid: snap.trainer.tid,
-            sid: snap.trainer.sid,
-            badges: snap.trainer.badges,
-            badgeCount: countSetBits8(snap.trainer.badges),
-            bossProgressMask: snap.trainer.bossProgressMask,
-          }
-        : null;
-
     const boxedPokemon = this.#pcBoxes.flatten();
     const state: LiveGameState = {
       profile: "cpud_rev0",
@@ -904,7 +894,7 @@ export class PlatinumLiveAssembler implements LiveStateAssembler {
       frame: snap.frame,
       updatedAtMs: nowMs,
       scene,
-      trainer,
+      trainer: assembleLiveTrainer(snap, scene, this.#lastState, PLATINUM_BOSS_MILESTONES),
       location,
       hasPokeballs: snap.hasPokeballs,
       party,

@@ -17,7 +17,6 @@ import type {
 } from "../bridge-contracts.ts";
 import type { LiveAssemblerTraceObserver, LiveStateAssembler } from "../game-contracts.ts";
 import {
-  countSetBits8,
   reportDecodeDiagnostic,
   type DecodeContext,
   type DecodeDiagnostic,
@@ -25,6 +24,7 @@ import {
 } from "../live/diagnostics.ts";
 import { PcBoxCache, mergePcBoxesIntoLiveState } from "../live/pc-box-cache.ts";
 import { BattleItemCounter } from "../live/battle-items.ts";
+import { assembleLiveTrainer } from "../live/trainer.ts";
 import { SnapshotStreamGuard } from "../live/stream-guard.ts";
 import { decodeGen3String } from "./charmap.ts";
 import {
@@ -36,6 +36,7 @@ import {
   FIRERED_MAX_NATIONAL_SPECIES,
   type FireRedRomProfile,
 } from "./firered-profile.ts";
+import { FIRERED_BOSS_MILESTONES } from "./progression.ts";
 
 export const GEN3_STORED_MON_SIZE = 80;
 export const GEN3_PARTY_MON_SIZE = 100;
@@ -930,17 +931,6 @@ export class FireRedLiveAssembler implements LiveStateAssembler {
           })()
         : null;
 
-    const trainer =
-      snap.saveValid && snap.trainer
-        ? {
-            tid: snap.trainer.tid,
-            sid: snap.trainer.sid,
-            badges: snap.trainer.badges,
-            badgeCount: countSetBits8(snap.trainer.badges),
-            bossProgressMask: snap.trainer.bossProgressMask,
-          }
-        : null;
-
     const boxedPokemon = this.#pcBoxes.flatten();
     const state: LiveGameState = {
       profile: "bprd_rev0",
@@ -949,7 +939,7 @@ export class FireRedLiveAssembler implements LiveStateAssembler {
       frame: snap.frame,
       updatedAtMs: nowMs,
       scene,
-      trainer,
+      trainer: assembleLiveTrainer(snap, scene, this.#lastState, FIRERED_BOSS_MILESTONES),
       location,
       hasPokeballs: snap.hasPokeballs,
       party,

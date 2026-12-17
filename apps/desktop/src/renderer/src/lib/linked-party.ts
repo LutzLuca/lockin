@@ -343,6 +343,14 @@ export interface WildCatchVerdict {
   readonly attemptsText: string | null;
 }
 
+const PRE_CHALLENGE_VERDICT: WildCatchVerdict = {
+  ball: "open",
+  label: "Pre-challenge",
+  detail: "Before Poké Balls",
+  tone: "muted",
+  attemptsText: null,
+};
+
 function findMatchingAreaSlot(
   battle: Pick<LiveBattleState, "kind" | "locationName">,
   tracker: Pick<AttemptTrackerView, "areaSlots" | "currentAreaKey"> | null | undefined,
@@ -410,13 +418,7 @@ export function deriveWildCatchVerdict(params: {
     }
 
     if (!encounterHint.challengeStarted) {
-      return {
-        ball: "open",
-        label: "Pre-challenge",
-        detail: "Before Poké Balls",
-        tone: "muted",
-        attemptsText: null,
-      };
+      return PRE_CHALLENGE_VERDICT;
     }
 
     if (encounterHint.linkBrokenReason) {
@@ -495,13 +497,7 @@ export function deriveWildCatchVerdict(params: {
   }
 
   if (tracker && !tracker.challengeStarted) {
-    return {
-      ball: "open",
-      label: "Pre-challenge",
-      detail: null,
-      tone: "muted",
-      attemptsText: null,
-    };
+    return PRE_CHALLENGE_VERDICT;
   }
 
   if (!tracker) {
