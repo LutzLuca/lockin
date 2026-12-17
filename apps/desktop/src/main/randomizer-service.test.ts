@@ -30,6 +30,7 @@ vi.mock("./randomizer.ts", async (importOriginal) => {
   const actual = await importOriginal<typeof RandomizerModule>();
   return {
     ...actual,
+    detectJavaVersion: () => Effect.succeed("openjdk 21"),
     runRandomizer: (spec: RandomizeSpec) => mockRunRandomizer(spec),
   };
 });
