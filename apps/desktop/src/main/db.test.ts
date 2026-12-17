@@ -14,6 +14,46 @@ const TestDbLayer = LockinDb.layer.pipe(
 );
 
 describe("LockinDb (Effect SqlSchema)", () => {
+  it.effect("keeps preset names unique within each type and preserves existing duplicates", () =>
+    Effect.gen(function* () {
+      const db = yield* LockinDb;
+      const sql = yield* SqliteClient.SqliteClient;
+      yield* db.initSchema;
+      const preset = {
+        id: "a",
+        name: "Team",
+        createdAtMs: 1,
+        updatedAtMs: 2,
+        settings: DEFAULT_RANDOMIZER_SETTINGS,
+      };
+      yield* db.saveRandomizerPreset(preset);
+      yield* db.saveRandomizerPreset(preset);
+      yield* db.saveRulePreset({ ...preset, rules: DEFAULT_RUN_RULES });
+      expect(
+        Exit.isFailure(
+          yield* Effect.exit(
+            db.saveRulePreset({ ...preset, id: "b", name: " team ", rules: DEFAULT_RUN_RULES }),
+          ),
+        ),
+      ).toBe(true);
+      yield* db.saveRandomizerPreset({ ...preset, id: "b", name: "Team (2)" });
+      expect(
+        Exit.isFailure(
+          yield* Effect.exit(db.saveRandomizerPreset({ ...preset, id: "b", name: "TEAM" })),
+        ),
+      ).toBe(true);
+      yield* sql`INSERT INTO randomizer_presets SELECT 'c', name, settings_json, 1, 1 FROM randomizer_presets WHERE id = 'a'`;
+      yield* db.initSchema;
+      expect(yield* db.listRandomizerPresets()).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ id: "a", name: "Team" }),
+          expect.objectContaining({ id: "b", name: "Team (2)" }),
+          expect.objectContaining({ id: "c", name: "Team (3)" }),
+        ]),
+      );
+    }).pipe(Effect.provide(TestDbLayer)),
+  );
+
   it.effect("returns defaults for unset keys in sparse settings table", () =>
     Effect.gen(function* () {
       const db = yield* LockinDb;

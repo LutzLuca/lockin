@@ -1,3 +1,4 @@
+import { presetNameKey } from "@lockin/domain";
 import { AlertTriangle, Check, ChevronDown, FileUp, RotateCcw, Save, Trash2 } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { Button } from "../ui/button.tsx";
@@ -101,7 +102,16 @@ export function SettingsDialog<T>({
 
   const preset = presets.find((p) => p.id === presetId);
   const edited = preset && !equal(settings, preset.settings);
-  const saveError = panel === "save" && presetError;
+  const matchingPreset =
+    panel === "save"
+      ? presets.find((p) => presetNameKey(p.name) === presetNameKey(name))
+      : undefined;
+  const saveError =
+    panel === "save" &&
+    (presetError ??
+      (matchingPreset && matchingPreset.id !== preset?.id
+        ? "A preset with this name already exists."
+        : undefined));
   const disabled = busy || pending;
   const label = preset?.name ?? (sourceName || selectionLabel);
 
@@ -127,7 +137,13 @@ export function SettingsDialog<T>({
   }
 
   function save(overwrite: boolean) {
-    if (!name.trim() || !onSavePreset || typeof saveError === "string") return;
+    if (
+      (!overwrite && matchingPreset) ||
+      !name.trim() ||
+      !onSavePreset ||
+      typeof saveError === "string"
+    )
+      return;
     void run(async () => {
       const saved = await onSavePreset({
         ...(overwrite && preset ? { id: preset.id } : {}),
@@ -262,7 +278,9 @@ export function SettingsDialog<T>({
                 <Button
                   size="sm"
                   variant={preset ? "secondary" : "default"}
-                  disabled={disabled || !name.trim() || Boolean(saveError)}
+                  disabled={
+                    disabled || !name.trim() || Boolean(matchingPreset) || Boolean(saveError)
+                  }
                   onClick={() => save(false)}
                 >
                   {preset ? "Save as new" : "Save"}
