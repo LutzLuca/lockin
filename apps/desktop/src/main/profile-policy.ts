@@ -10,6 +10,14 @@ export interface ProfilePolicy {
 const isDefaultTrackableLocationId = (locationId: number): boolean =>
   locationId > 0 && locationId < 2000;
 
+const FRLG_POLICY: ProfilePolicy = {
+  areaKeyNamespace: "frlg",
+  isTrackableLocationId: (locationId) => locationId >= 0x58 && locationId <= 0xc4,
+  isHealingBerryItem: (itemId) => itemId >= 133 && itemId <= 147,
+  // Lorelei (bit 7) defeated and Champion/Game Clear (bit 11) not yet set.
+  isE4GauntletActive: (mask) => ((mask >>> 7) & 1) === 1 && ((mask >>> 11) & 1) === 0,
+};
+
 export const PROFILE_POLICIES: Readonly<Record<MemoryProfileId, ProfilePolicy>> = {
   ired_rev0: {
     areaKeyNamespace: "b2w2",
@@ -24,13 +32,8 @@ export const PROFILE_POLICIES: Readonly<Record<MemoryProfileId, ProfilePolicy>> 
     // Aaron (bit 14) defeated and Champion Cynthia/Game Clear (bit 18) not yet set.
     isE4GauntletActive: (mask) => ((mask >>> 14) & 1) === 1 && ((mask >>> 18) & 1) === 0,
   },
-  bprd_rev0: {
-    areaKeyNamespace: "frlg",
-    isTrackableLocationId: (locationId) => locationId >= 0x58 && locationId <= 0xc4,
-    isHealingBerryItem: (itemId) => itemId >= 133 && itemId <= 147,
-    // Lorelei (bit 7) defeated and Champion/Game Clear (bit 11) not yet set.
-    isE4GauntletActive: (mask) => ((mask >>> 7) & 1) === 1 && ((mask >>> 11) & 1) === 0,
-  },
+  bprd_rev0: FRLG_POLICY,
+  bpgd_rev0: FRLG_POLICY,
 };
 
 const POLICY_BY_LOC_PREFIX = new Map<string, ProfilePolicy>(

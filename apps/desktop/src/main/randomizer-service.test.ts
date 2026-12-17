@@ -34,7 +34,7 @@ vi.mock("./randomizer.ts", async (importOriginal) => {
   };
 });
 
-import { BPRD_REV0_LAYOUT, FIRERED_MAX_INTERNAL_SPECIES } from "./gen3/firered-profile.ts";
+import { BPRD_REV0_LAYOUT, FRLG_MAX_INTERNAL_SPECIES } from "./gen3/frlg-profile.ts";
 import { readBit } from "./tm-compat-core.ts";
 import { LockinService } from "./service.ts";
 
@@ -42,7 +42,7 @@ function createPatchableFireRedRom(tm01MoveId = 144): Buffer {
   const nationalDexTable = 0x10000;
   const tmHmMovesTable = 0x12000;
   const levelUpDataBase = 0x260000;
-  const rom = Buffer.alloc(levelUpDataBase + (FIRERED_MAX_INTERNAL_SPECIES + 1) * 8);
+  const rom = Buffer.alloc(levelUpDataBase + (FRLG_MAX_INTERNAL_SPECIES + 1) * 8);
   const writePtr = (at: number, to: number): void => {
     rom.writeUInt32LE(0x08000000 + to, at);
   };
@@ -73,7 +73,7 @@ function createPatchableFireRedRom(tm01MoveId = 144): Buffer {
   for (let i = 0; i < 8; i++) {
     rom.writeUInt16LE(hms[i] ?? 15, tmHmMovesTable + (50 + i) * 2);
   }
-  for (let internal = 0; internal <= FIRERED_MAX_INTERNAL_SPECIES; internal++) {
+  for (let internal = 0; internal <= FRLG_MAX_INTERNAL_SPECIES; internal++) {
     const dataOffset = levelUpDataBase + internal * 8;
     writePtr(BPRD_REV0_LAYOUT.tableOffsets.levelUpLearnsets + internal * 4, dataOffset);
     rom.writeUInt16LE((1 << 9) | 33, dataOffset);

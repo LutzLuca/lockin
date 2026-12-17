@@ -1,10 +1,10 @@
 import type { RomBossMilestoneSpec } from "../game-contracts.ts";
 
-// FireRed (BPRD rev 0) bosses verified against pret/pokefirered.
+// FRLG bosses verified against pret/pokefirered.
 // Excludes the opening Lv 5 Oak's Lab fight (unavoidable at Lv 5).
 // Route 22 Rival #1 (Lv 9) is marked optional: skipped in Auto progression, selectable inline.
-// Badge bits match SaveBlock1 + 0xFE4 (FLAG_BADGE01_GET..08); boss_flag bits match lua/profiles/bprd_rev0.lua.
-export const FIRERED_BOSS_MILESTONES: readonly RomBossMilestoneSpec[] = [
+// Badge bits match SaveBlock1 + 0xFE4 (FLAG_BADGE01_GET..08); boss_flag bits match lua/profiles/frlg.lua.
+export const FRLG_BOSS_MILESTONES: readonly RomBossMilestoneSpec[] = [
   {
     id: "fr_rival_route22_early",
     label: "Rival (Route 22 #1)",

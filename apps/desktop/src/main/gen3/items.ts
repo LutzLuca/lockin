@@ -20,23 +20,23 @@ import {
 import type { BagPocketPatch } from "../game-contracts.ts";
 import { resolveGen3ItemSpriteSlug } from "../item-sprites.ts";
 import type { SafeRamBytePatch } from "../safe-ram.ts";
-import type { FireRedRomProfile } from "./firered-profile.ts";
+import type { FrlgRomProfile } from "./frlg-profile.ts";
 
 // SaveBlock1 bag region runs from bagPocket_Items (+0x310) through end of bagPocket_Berries (+0x5F8).
-export const FIRERED_BAG_BASE_OFFSET = 0x310;
-export const FIRERED_BAG_BYTE_SIZE = 0x2e8;
-export const FIRERED_RARE_CANDY_ID = 68;
-export const FIRERED_STARTER_RARE_CANDY_QTY = 999;
-export const FIRERED_KEY_ITEMS_OFFSET = 0x0a8; // SB1 + 0x3B8
-export const FIRERED_KEY_ITEMS_CAPACITY = 30;
-export const FIRERED_TM_CASE_ITEM_ID = 364;
-export const FIRERED_BERRY_POUCH_ITEM_ID = 365;
-export const FIRERED_HM_MIN_ID = 339;
-export const FIRERED_HM_MAX_ID = 345;
+export const FRLG_BAG_BASE_OFFSET = 0x310;
+export const FRLG_BAG_BYTE_SIZE = 0x2e8;
+export const FRLG_RARE_CANDY_ID = 68;
+export const FRLG_STARTER_RARE_CANDY_QTY = 999;
+export const FRLG_KEY_ITEMS_OFFSET = 0x0a8; // SB1 + 0x3B8
+export const FRLG_KEY_ITEMS_CAPACITY = 30;
+export const FRLG_TM_CASE_ITEM_ID = 364;
+export const FRLG_BERRY_POUCH_ITEM_ID = 365;
+export const FRLG_HM_MIN_ID = 339;
+export const FRLG_HM_MAX_ID = 345;
 
-export type FireRedBagPocketSpec = BagPocketSpec;
+export type FrlgBagPocketSpec = BagPocketSpec;
 
-export const FIRERED_BAG_POCKETS: readonly FireRedBagPocketSpec[] = [
+export const FRLG_BAG_POCKETS: readonly FrlgBagPocketSpec[] = [
   { id: "items", label: "Items", offset: 0x000, capacity: 42, maxQuantity: 999 },
   { id: "pokeballs", label: "Poké Balls", offset: 0x120, capacity: 13, maxQuantity: 999 },
   { id: "berries", label: "Berries", offset: 0x23c, capacity: 43, maxQuantity: 999 },
@@ -78,20 +78,20 @@ const EDITABLE_ITEM_IDS_BY_POCKET: Readonly<Partial<Record<BagPocketId, readonly
   ]),
   berries: expandItemIdRanges([[133, 174]]),
   tms: expandItemIdRanges([[289, 338]]),
-  hms: expandItemIdRanges([[FIRERED_HM_MIN_ID, FIRERED_HM_MAX_ID]]),
+  hms: expandItemIdRanges([[FRLG_HM_MIN_ID, FRLG_HM_MAX_ID]]),
 };
 
 const { specById, editablePocketByItemId, getPhysicalSpec } = buildBagPocketMaps(
-  FIRERED_BAG_POCKETS,
+  FRLG_BAG_POCKETS,
   EDITABLE_ITEM_IDS_BY_POCKET,
 );
 
 const QUICK_PRESET_DEFS: readonly BagQuickPresetDef[] = [
   {
     id: "rare_candy",
-    itemId: FIRERED_RARE_CANDY_ID,
+    itemId: FRLG_RARE_CANDY_ID,
     pocket: "items",
-    quantity: FIRERED_STARTER_RARE_CANDY_QTY,
+    quantity: FRLG_STARTER_RARE_CANDY_QTY,
     fallbackLabel: "Rare Candy",
   },
   { id: "max_repel", itemId: 84, pocket: "items", quantity: 99, fallbackLabel: "Max Repel" },
@@ -102,13 +102,13 @@ const QUICK_PRESET_DEFS: readonly BagQuickPresetDef[] = [
   { id: "ultra_ball", itemId: 2, pocket: "pokeballs", quantity: 99, fallbackLabel: "Ultra Ball" },
 ];
 
-function isFireRedEditableHm(itemId: number): boolean {
-  return itemId >= FIRERED_HM_MIN_ID && itemId <= FIRERED_HM_MAX_ID;
+function isFrlgEditableHm(itemId: number): boolean {
+  return itemId >= FRLG_HM_MIN_ID && itemId <= FRLG_HM_MAX_ID;
 }
 
-export function resolveFireRedItemName(
+export function resolveFrlgItemName(
   itemId: number,
-  profile?: FireRedRomProfile | null,
+  profile?: FrlgRomProfile | null,
   fallback?: string,
 ): string {
   const fromRom = profile?.items[itemId]?.trim();
@@ -126,9 +126,9 @@ export function resolveFireRedItemName(
   return baseName;
 }
 
-export function resolveFireRedItemSpriteSlug(
+export function resolveFrlgItemSpriteSlug(
   itemId: number,
-  profile?: FireRedRomProfile | null,
+  profile?: FrlgRomProfile | null,
 ): string | null {
   const tmMoveId =
     itemId >= 289 && itemId <= 346 && profile && profile.tmHmMoves.length >= 58
@@ -137,39 +137,35 @@ export function resolveFireRedItemSpriteSlug(
   return resolveGen3ItemSpriteSlug(itemId, tmMoveId);
 }
 
-export function getFireRedItemPocket(itemId: number): BagPocketId | null {
+export function getFrlgItemPocket(itemId: number): BagPocketId | null {
   return editablePocketByItemId.get(itemId) ?? null;
 }
 
-export function buildFireRedItemCatalog(
-  profile?: FireRedRomProfile | null,
-): readonly ItemCatalogEntry[] {
+export function buildFrlgItemCatalog(profile?: FrlgRomProfile | null): readonly ItemCatalogEntry[] {
   return buildBagItemCatalog({
-    pockets: FIRERED_BAG_POCKETS,
+    pockets: FRLG_BAG_POCKETS,
     editableIdsByPocket: EDITABLE_ITEM_IDS_BY_POCKET,
-    resolveName: (itemId) => resolveFireRedItemName(itemId, profile),
-    resolveSpriteSlug: (itemId) => resolveFireRedItemSpriteSlug(itemId, profile),
+    resolveName: (itemId) => resolveFrlgItemName(itemId, profile),
+    resolveSpriteSlug: (itemId) => resolveFrlgItemSpriteSlug(itemId, profile),
   });
 }
 
-export function buildFireRedQuickPresets(
-  profile?: FireRedRomProfile | null,
-): readonly QuickItemPreset[] {
+export function buildFrlgQuickPresets(profile?: FrlgRomProfile | null): readonly QuickItemPreset[] {
   return buildBagQuickPresets({
     defs: QUICK_PRESET_DEFS,
-    resolveName: (itemId, fallback) => resolveFireRedItemName(itemId, profile, fallback),
-    resolveSpriteSlug: (itemId) => resolveFireRedItemSpriteSlug(itemId, profile),
+    resolveName: (itemId, fallback) => resolveFrlgItemName(itemId, profile, fallback),
+    resolveSpriteSlug: (itemId) => resolveFrlgItemSpriteSlug(itemId, profile),
   });
 }
 
-function hasFireRedKeyItem(bagBytes: Uint8Array, targetItemId: number, bagKey: number): boolean {
-  if (bagBytes.byteLength < FIRERED_KEY_ITEMS_OFFSET + FIRERED_KEY_ITEMS_CAPACITY * 4) {
+function hasFrlgKeyItem(bagBytes: Uint8Array, targetItemId: number, bagKey: number): boolean {
+  if (bagBytes.byteLength < FRLG_KEY_ITEMS_OFFSET + FRLG_KEY_ITEMS_CAPACITY * 4) {
     return false;
   }
   const keyLo = bagKey & 0xffff;
   const view = new DataView(bagBytes.buffer, bagBytes.byteOffset, bagBytes.byteLength);
-  for (let i = 0; i < FIRERED_KEY_ITEMS_CAPACITY; i += 1) {
-    const base = FIRERED_KEY_ITEMS_OFFSET + i * 4;
+  for (let i = 0; i < FRLG_KEY_ITEMS_CAPACITY; i += 1) {
+    const base = FRLG_KEY_ITEMS_OFFSET + i * 4;
     if (view.getUint16(base, true) === targetItemId) {
       if (((view.getUint16(base + 2, true) ^ keyLo) & 0xffff) > 0) return true;
     }
@@ -184,36 +180,36 @@ function getMissingContainerReason(
 ): string | null {
   if (
     (pocketId === "tms" || pocketId === "hms") &&
-    !hasFireRedKeyItem(bagBytes, FIRERED_TM_CASE_ITEM_ID, bagKey)
+    !hasFrlgKeyItem(bagBytes, FRLG_TM_CASE_ITEM_ID, bagKey)
   ) {
     return "Obtain the TM Case in-game before editing TMs & HMs.";
   }
-  if (pocketId === "berries" && !hasFireRedKeyItem(bagBytes, FIRERED_BERRY_POUCH_ITEM_ID, bagKey)) {
+  if (pocketId === "berries" && !hasFrlgKeyItem(bagBytes, FRLG_BERRY_POUCH_ITEM_ID, bagKey)) {
     return "Obtain the Berry Pouch in-game before editing Berries.";
   }
   return null;
 }
 
-export function decodeFireRedBagPockets(
+export function decodeFrlgBagPockets(
   bagBytes: Uint8Array,
-  profile?: FireRedRomProfile | null,
+  profile?: FrlgRomProfile | null,
   bagKey = 0,
 ): readonly BagPocketState[] {
   return decodeBagPockets({
     bagBytes,
-    expectedByteSize: FIRERED_BAG_BYTE_SIZE,
-    pockets: FIRERED_BAG_POCKETS,
+    expectedByteSize: FRLG_BAG_BYTE_SIZE,
+    pockets: FRLG_BAG_POCKETS,
     getPhysicalSpec,
     editablePocketByItemId,
-    isHmItem: isFireRedEditableHm,
-    resolveName: (itemId) => resolveFireRedItemName(itemId, profile),
-    resolveSpriteSlug: (itemId) => resolveFireRedItemSpriteSlug(itemId, profile),
+    isHmItem: isFrlgEditableHm,
+    resolveName: (itemId) => resolveFrlgItemName(itemId, profile),
+    resolveSpriteSlug: (itemId) => resolveFrlgItemSpriteSlug(itemId, profile),
     xorKey: bagKey,
     getLockedReason: (pocketId) => getMissingContainerReason(pocketId, bagBytes, bagKey),
   });
 }
 
-export function readFireRedItemQuantity(bagBytes: Uint8Array, itemId: number, bagKey = 0): number {
+export function readFrlgItemQuantity(bagBytes: Uint8Array, itemId: number, bagKey = 0): number {
   return readBagItemQuantity({
     bagBytes,
     itemId,
@@ -223,15 +219,15 @@ export function readFireRedItemQuantity(bagBytes: Uint8Array, itemId: number, ba
   });
 }
 
-export function computeFireRedBagPocketPatches(
+export function computeFrlgBagPocketPatches(
   bagBytes: Uint8Array,
   edits: readonly BagItemEdit[],
   bagKey = 0,
 ): readonly BagPocketPatch[] {
   return computeBagPocketPatches({
-    gameLabel: "FireRed",
+    gameLabel: "FRLG",
     bagBytes,
-    expectedByteSize: FIRERED_BAG_BYTE_SIZE,
+    expectedByteSize: FRLG_BAG_BYTE_SIZE,
     edits,
     specById,
     getPhysicalSpec,
@@ -241,7 +237,7 @@ export function computeFireRedBagPocketPatches(
   });
 }
 
-export function encodeFireRedBagPocketPatches(
+export function encodeFrlgBagPocketPatches(
   patches: readonly BagPocketPatch[],
   bagKey: number,
 ): readonly SafeRamBytePatch[] {

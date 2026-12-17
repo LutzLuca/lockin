@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
-import type { BizHawkBprdRamSnapshot, BizHawkPcBoxesDelta } from "../bizhawk.ts";
+import type { BizHawkFrlgRamSnapshot, BizHawkPcBoxesDelta } from "../bizhawk.ts";
 import { LiveObservationDetector } from "../tracker/detector.ts";
 import { encodeGen3String } from "./charmap.ts";
 import {
-  FireRedLiveAssembler,
+  FrlgLiveAssembler,
   GEN3_PARTY_BUFFER_SIZE,
   GEN3_PARTY_MON_SIZE,
   GEN3_PC_BOX_BYTES,
@@ -11,17 +11,17 @@ import {
   GEN3_PC_BOX_NAME_BYTES,
   GEN3_STORED_MON_SIZE,
   GEN3_SUBSTRUCT_POSITIONS,
-  classifyFireRedBattleKind,
+  classifyFrlgBattleKind,
   decodeGen3PartyMon,
   decodeGen3StoredMon,
   gen3Checksum,
   gen3Crypt,
-  mapFireRedBattleOutcome,
+  mapFrlgBattleOutcome,
   mapGen3InternalSpeciesToNational,
 } from "./decoder.ts";
-import type { FireRedRomProfile } from "./firered-profile.ts";
+import type { FrlgRomProfile } from "./frlg-profile.ts";
 
-function makeTestProfile(): FireRedRomProfile {
+function makeTestProfile(): FrlgRomProfile {
   const speciesNames = Array.from({ length: 387 }, (_, i) => (i === 0 ? "" : `Species ${i}`));
   speciesNames[4] = "GLUMANDA";
   speciesNames[25] = "PIKACHU";
@@ -176,7 +176,7 @@ function buildSyntheticGen3Mon(opts: {
   return raw;
 }
 
-describe("Gen III PK3 decoder & FireRed live assembler", () => {
+describe("Gen III PK3 decoder & FRLG live assembler", () => {
   it("decodes all 24 substructure orders, maps Hoenn internal species to National Dex, and validates checksums", () => {
     const profile = makeTestProfile();
     for (let mod = 0; mod < 24; mod++) {
@@ -253,190 +253,140 @@ describe("Gen III PK3 decoder & FireRed live assembler", () => {
     }
   });
 
-  it("classifies FireRed battle types and maps Gen III outcomes accurately", () => {
-    expect(classifyFireRedBattleKind(0x0000)).toBe("wild");
-    expect(classifyFireRedBattleKind(0x0008)).toBe("trainer");
-    expect(classifyFireRedBattleKind(0x0018)).toBe("trainer"); // Oak's lab first battle
-    expect(classifyFireRedBattleKind(0x0080)).toBe("safari");
-    expect(classifyFireRedBattleKind(0x0200)).toBe("tutorial"); // Old Man
-    expect(classifyFireRedBattleKind(0x10000)).toBe("tutorial"); // Poké Dude
-    expect(classifyFireRedBattleKind(0x0400)).toBe("roaming");
-    expect(classifyFireRedBattleKind(0x20000)).toBe("static"); // Scripted wild (Snorlax)
-    expect(classifyFireRedBattleKind(0x42000)).toBe("static"); // FRLG legendary
-    expect(classifyFireRedBattleKind(0x8000)).toBe("unsupported"); // Unmasked Ghost
-    expect(classifyFireRedBattleKind(0xa000)).toBe("unsupported"); // Unveiled Marowak (uncatchable)
+  it("classifies FRLG battle types and maps Gen III outcomes accurately", () => {
+    expect(classifyFrlgBattleKind(0x0000)).toBe("wild");
+    expect(classifyFrlgBattleKind(0x0008)).toBe("trainer");
+    expect(classifyFrlgBattleKind(0x0018)).toBe("trainer"); // Oak's lab first battle
+    expect(classifyFrlgBattleKind(0x0080)).toBe("safari");
+    expect(classifyFrlgBattleKind(0x0200)).toBe("tutorial"); // Old Man
+    expect(classifyFrlgBattleKind(0x10000)).toBe("tutorial"); // Poké Dude
+    expect(classifyFrlgBattleKind(0x0400)).toBe("roaming");
+    expect(classifyFrlgBattleKind(0x20000)).toBe("static"); // Scripted wild (Snorlax)
+    expect(classifyFrlgBattleKind(0x42000)).toBe("static"); // FRLG legendary
+    expect(classifyFrlgBattleKind(0x8000)).toBe("unsupported"); // Unmasked Ghost
+    expect(classifyFrlgBattleKind(0xa000)).toBe("unsupported"); // Unveiled Marowak (uncatchable)
 
-    expect(mapFireRedBattleOutcome(0)).toBe("in_progress");
-    expect(mapFireRedBattleOutcome(1)).toBe("win");
-    expect(mapFireRedBattleOutcome(2)).toBe("lose");
-    expect(mapFireRedBattleOutcome(4)).toBe("fled");
-    expect(mapFireRedBattleOutcome(6)).toBe("enemy_fled");
-    expect(mapFireRedBattleOutcome(7)).toBe("captured");
-    expect(mapFireRedBattleOutcome(0x87)).toBe("captured"); // strips link bit 0x80
-    expect(mapFireRedBattleOutcome(8)).toBe("fled"); // out of Safari Balls
-    expect(mapFireRedBattleOutcome(10)).toBe("enemy_fled"); // mon teleported
+    expect(mapFrlgBattleOutcome(0)).toBe("in_progress");
+    expect(mapFrlgBattleOutcome(1)).toBe("win");
+    expect(mapFrlgBattleOutcome(2)).toBe("lose");
+    expect(mapFrlgBattleOutcome(4)).toBe("fled");
+    expect(mapFrlgBattleOutcome(6)).toBe("enemy_fled");
+    expect(mapFrlgBattleOutcome(7)).toBe("captured");
+    expect(mapFrlgBattleOutcome(0x87)).toBe("captured"); // strips link bit 0x80
+    expect(mapFrlgBattleOutcome(8)).toBe("fled"); // out of Safari Balls
+    expect(mapFrlgBattleOutcome(10)).toBe("enemy_fled"); // mon teleported
   });
 
-  it("assembles overworld, PC box deltas, trainer item diffs, and preserves real party during Poké Dude tutorials", () => {
-    const profile = makeTestProfile();
-    const assembler = new FireRedLiveAssembler(profile);
+  it.each(["bprd_rev0", "bpgd_rev0"] as const)(
+    "%s assembles overworld, PC box deltas, trainer item diffs, and preserves real party during Poké Dude tutorials",
+    (id) => {
+      const profile: FrlgRomProfile = {
+        ...makeTestProfile(),
+        profileId: id,
+        gameCode: id === "bpgd_rev0" ? "BPGD" : "BPRD",
+      };
+      const assembler = new FrlgLiveAssembler(profile.profileId, profile);
 
-    const realParty = new Uint8Array(GEN3_PARTY_BUFFER_SIZE);
-    realParty.set(
-      buildSyntheticGen3Mon({
-        pid: 0x11111111,
-        otId: 0x00010002,
-        internalSpeciesId: 4,
-        nickname: "GLUMANDA",
-        level: 10,
-        hp: 30,
-        maxHp: 30,
-      }),
-      0,
-    );
+      const realParty = new Uint8Array(GEN3_PARTY_BUFFER_SIZE);
+      realParty.set(
+        buildSyntheticGen3Mon({
+          pid: 0x11111111,
+          otId: 0x00010002,
+          internalSpeciesId: 4,
+          nickname: "GLUMANDA",
+          level: 10,
+          hp: 30,
+          maxHp: 30,
+        }),
+        0,
+      );
 
-    const owSnap: BizHawkBprdRamSnapshot = {
-      type: "ram_snapshot",
-      profile: "bprd_rev0",
-      epoch: 1,
-      seq: 1,
-      frame: 120,
-      reason: "init",
-      saveValid: true,
-      fieldActive: true,
-      inOverworld: true,
-      trainer: { tid: 2, sid: 1, badges: 0b00000101, bossProgressMask: 0 },
-      location: { mapGroup: 3, mapNum: 19, x: 10, y: 12 },
-      hasPokeballs: true,
-      e4HealingItemCount: null,
-      repelSteps: 0,
-      partyCount: 1,
-      partyB64: Buffer.from(realParty).toString("base64"),
-      battle: null,
-    };
-
-    const state1 = assembler.applyRamSnapshot(owSnap, 1000);
-    expect(state1?.profile).toBe("bprd_rev0");
-    expect(state1?.scene).toBe("overworld");
-    expect(state1?.trainer?.badgeCount).toBe(2);
-    expect(state1?.location?.locationId).toBe(0x65);
-    expect(state1?.location?.name).toBe("ROUTE 1");
-    expect(state1?.party).toHaveLength(1);
-    expect(state1?.party[0]?.speciesId).toBe(4);
-
-    // Apply PC box delta with 1 boxed Pikachu in Box 0
-    const box0 = new Uint8Array(GEN3_PC_BOX_BYTES);
-    box0.set(
-      buildSyntheticGen3Mon({
-        pid: 0x22222222,
-        otId: 0x00010002,
-        internalSpeciesId: 25,
-        nickname: "PIKACHU",
-      }).subarray(0, GEN3_STORED_MON_SIZE),
-      0,
-    );
-    const boxNames = new Uint8Array(GEN3_PC_BOX_COUNT * GEN3_PC_BOX_NAME_BYTES);
-    boxNames.set(encodeGen3String("TEAM", GEN3_PC_BOX_NAME_BYTES), 0);
-
-    const pcDelta: BizHawkPcBoxesDelta = {
-      type: "pc_boxes_delta",
-      profile: "bprd_rev0",
-      epoch: 1,
-      seq: 2,
-      frame: 125,
-      full: true,
-      currentBox: 0,
-      boxNamesB64: Buffer.from(boxNames).toString("base64"),
-      boxes: [{ index: 0, dataB64: Buffer.from(box0).toString("base64") }],
-    };
-    const pcRes = assembler.applyPcBoxesDelta(pcDelta, 1100);
-    expect(pcRes.needsResync).toBe(false);
-    expect(pcRes.state?.boxedCount).toBe(1);
-    expect(pcRes.state?.boxedPokemon[0]?.speciesId).toBe(25);
-    expect(pcRes.state?.boxedPokemon[0]?.boxName).toBe("TEAM");
-
-    // Poké Dude tutorial swaps gPlayerParty with a fake mon -> assembler must preserve real party!
-    const fakeParty = new Uint8Array(GEN3_PARTY_BUFFER_SIZE);
-    fakeParty.set(
-      buildSyntheticGen3Mon({
-        pid: 0x99999999,
-        otId: 0x00000001,
-        internalSpeciesId: 25,
-        nickname: "TUTORIAL",
-        level: 5,
-      }),
-      0,
-    );
-    const tutorialSnap: BizHawkBprdRamSnapshot = {
-      ...owSnap,
-      seq: 3,
-      frame: 200,
-      inOverworld: false,
-      partyCount: 1,
-      partyB64: Buffer.from(fakeParty).toString("base64"),
-      battle: {
-        battleInstanceId: 1,
-        inLiveLoop: true,
-        battleType: 0x10000, // BTYPE_POKE_DUDE
-        outcome: 0,
-        mapGroup: 3,
-        mapNum: 19,
-        battlersCount: 2,
-        activeSlots: [0, 0, 6, 6],
-        caughtBattlerIdx: 0,
-        trainerId: null,
-        trainerItemsUsed: null,
-        playerBagConsumableCount: null,
-        enemyPartyCount: 1,
-        enemyPartyB64: Buffer.from(fakeParty).toString("base64"),
-      },
-    };
-    const tutState = assembler.applyRamSnapshot(tutorialSnap, 1200);
-    expect(tutState?.scene).toBe("battle");
-    expect(tutState?.battle?.kind).toBe("tutorial");
-    expect(tutState?.party[0]?.speciesId).toBe(4);
-    expect(tutState?.party[0]?.pid).toBe(0x11111111);
-
-    // Pre-battle / post-battle Teachy TV frames suppress partyB64 & hasPokeballs while preserving real party.
-    const teachyTransition = assembler.applyRamSnapshot(
-      {
-        ...owSnap,
-        seq: 4,
-        frame: 210,
-        inOverworld: false,
-        hasPokeballs: null,
-        partyCount: 0,
-        partyB64: null,
+      const owSnap: BizHawkFrlgRamSnapshot = {
+        type: "ram_snapshot",
+        profile: id,
+        epoch: 1,
+        seq: 1,
+        frame: 120,
+        reason: "init",
+        saveValid: true,
+        fieldActive: true,
+        inOverworld: true,
+        trainer: { tid: 2, sid: 1, badges: 0b00000101, bossProgressMask: 0 },
+        location: { mapGroup: 3, mapNum: 19, x: 10, y: 12 },
+        hasPokeballs: true,
+        e4HealingItemCount: null,
+        repelSteps: 0,
+        partyCount: 1,
+        partyB64: Buffer.from(realParty).toString("base64"),
         battle: null,
-      },
-      1250,
-    );
-    expect(teachyTransition?.party).toHaveLength(1);
-    expect(teachyTransition?.party[0]?.pid).toBe(0x11111111);
-    expect(teachyTransition?.hasPokeballs).toBeNull();
+      };
 
-    // Wild battle with stale gEnemyPartyCount=6 still decodes the single occupied enemy in slot 0.
-    const singleEnemyBuf = new Uint8Array(GEN3_PARTY_BUFFER_SIZE);
-    singleEnemyBuf.set(
-      buildSyntheticGen3Mon({
-        pid: 0x77777777,
-        otId: 0,
-        internalSpeciesId: 25,
-        nickname: "PIKACHU",
-        level: 4,
-      }),
-      0,
-    );
-    const wildStaleCount = assembler.applyRamSnapshot(
-      {
+      const other = id === "bpgd_rev0" ? "bprd_rev0" : "bpgd_rev0";
+      expect(assembler.applyRamSnapshot({ ...owSnap, profile: other })).toBeNull();
+      const state1 = assembler.applyRamSnapshot(owSnap, 1000);
+      expect(state1?.profile).toBe(id);
+      expect(state1?.scene).toBe("overworld");
+      expect(state1?.trainer?.badgeCount).toBe(2);
+      expect(state1?.location?.locationId).toBe(0x65);
+      expect(state1?.location?.name).toBe("ROUTE 1");
+      expect(state1?.party).toHaveLength(1);
+      expect(state1?.party[0]?.speciesId).toBe(4);
+
+      // Apply PC box delta with 1 boxed Pikachu in Box 0
+      const box0 = new Uint8Array(GEN3_PC_BOX_BYTES);
+      box0.set(
+        buildSyntheticGen3Mon({
+          pid: 0x22222222,
+          otId: 0x00010002,
+          internalSpeciesId: 25,
+          nickname: "PIKACHU",
+        }).subarray(0, GEN3_STORED_MON_SIZE),
+        0,
+      );
+      const boxNames = new Uint8Array(GEN3_PC_BOX_COUNT * GEN3_PC_BOX_NAME_BYTES);
+      boxNames.set(encodeGen3String("TEAM", GEN3_PC_BOX_NAME_BYTES), 0);
+
+      const pcDelta: BizHawkPcBoxesDelta = {
+        type: "pc_boxes_delta",
+        profile: id,
+        epoch: 1,
+        seq: 2,
+        frame: 125,
+        full: true,
+        currentBox: 0,
+        boxNamesB64: Buffer.from(boxNames).toString("base64"),
+        boxes: [{ index: 0, dataB64: Buffer.from(box0).toString("base64") }],
+      };
+      expect(assembler.applyPcBoxesDelta({ ...pcDelta, profile: other }).ignored).toBe(true);
+      const pcRes = assembler.applyPcBoxesDelta(pcDelta, 1100);
+      expect(pcRes.needsResync).toBe(false);
+      expect(pcRes.state?.boxedCount).toBe(1);
+      expect(pcRes.state?.boxedPokemon[0]?.speciesId).toBe(25);
+      expect(pcRes.state?.boxedPokemon[0]?.boxName).toBe("TEAM");
+
+      // Poké Dude tutorial swaps gPlayerParty with a fake mon -> assembler must preserve real party!
+      const fakeParty = new Uint8Array(GEN3_PARTY_BUFFER_SIZE);
+      fakeParty.set(
+        buildSyntheticGen3Mon({
+          pid: 0x99999999,
+          otId: 0x00000001,
+          internalSpeciesId: 25,
+          nickname: "TUTORIAL",
+          level: 5,
+        }),
+        0,
+      );
+      const tutorialSnap: BizHawkFrlgRamSnapshot = {
         ...owSnap,
-        seq: 5,
-        frame: 260,
+        seq: 3,
+        frame: 200,
         inOverworld: false,
+        partyCount: 1,
+        partyB64: Buffer.from(fakeParty).toString("base64"),
         battle: {
-          battleInstanceId: 2,
+          battleInstanceId: 1,
           inLiveLoop: true,
-          battleType: 0,
+          battleType: 0x10000, // BTYPE_POKE_DUDE
           outcome: 0,
           mapGroup: 3,
           mapNum: 19,
@@ -446,18 +396,78 @@ describe("Gen III PK3 decoder & FireRed live assembler", () => {
           trainerId: null,
           trainerItemsUsed: null,
           playerBagConsumableCount: null,
-          enemyPartyCount: 6,
-          enemyPartyB64: Buffer.from(singleEnemyBuf).toString("base64"),
+          enemyPartyCount: 1,
+          enemyPartyB64: Buffer.from(fakeParty).toString("base64"),
         },
-      },
-      1300,
-    );
-    expect(wildStaleCount?.battle?.enemies).toHaveLength(1);
-    expect(wildStaleCount?.battle?.enemies[0]?.speciesId).toBe(25);
-    expect(wildStaleCount?.battle?.activeEnemyIndices).toEqual([0]);
-  });
+      };
+      const tutState = assembler.applyRamSnapshot(tutorialSnap, 1200);
+      expect(tutState?.scene).toBe("battle");
+      expect(tutState?.battle?.kind).toBe("tutorial");
+      expect(tutState?.party[0]?.speciesId).toBe(4);
+      expect(tutState?.party[0]?.pid).toBe(0x11111111);
 
-  it("decodes German FireRed eggs that store the Japanese タマゴ nickname with languageId=1", () => {
+      // Pre-battle / post-battle Teachy TV frames suppress partyB64 & hasPokeballs while preserving real party.
+      const teachyTransition = assembler.applyRamSnapshot(
+        {
+          ...owSnap,
+          seq: 4,
+          frame: 210,
+          inOverworld: false,
+          hasPokeballs: null,
+          partyCount: 0,
+          partyB64: null,
+          battle: null,
+        },
+        1250,
+      );
+      expect(teachyTransition?.party).toHaveLength(1);
+      expect(teachyTransition?.party[0]?.pid).toBe(0x11111111);
+      expect(teachyTransition?.hasPokeballs).toBeNull();
+
+      // Wild battle with stale gEnemyPartyCount=6 still decodes the single occupied enemy in slot 0.
+      const singleEnemyBuf = new Uint8Array(GEN3_PARTY_BUFFER_SIZE);
+      singleEnemyBuf.set(
+        buildSyntheticGen3Mon({
+          pid: 0x77777777,
+          otId: 0,
+          internalSpeciesId: 25,
+          nickname: "PIKACHU",
+          level: 4,
+        }),
+        0,
+      );
+      const wildStaleCount = assembler.applyRamSnapshot(
+        {
+          ...owSnap,
+          seq: 5,
+          frame: 260,
+          inOverworld: false,
+          battle: {
+            battleInstanceId: 2,
+            inLiveLoop: true,
+            battleType: 0,
+            outcome: 0,
+            mapGroup: 3,
+            mapNum: 19,
+            battlersCount: 2,
+            activeSlots: [0, 0, 6, 6],
+            caughtBattlerIdx: 0,
+            trainerId: null,
+            trainerItemsUsed: null,
+            playerBagConsumableCount: null,
+            enemyPartyCount: 6,
+            enemyPartyB64: Buffer.from(singleEnemyBuf).toString("base64"),
+          },
+        },
+        1300,
+      );
+      expect(wildStaleCount?.battle?.enemies).toHaveLength(1);
+      expect(wildStaleCount?.battle?.enemies[0]?.speciesId).toBe(25);
+      expect(wildStaleCount?.battle?.activeEnemyIndices).toEqual([0]);
+    },
+  );
+
+  it("decodes German FRLG eggs that store the Japanese タマゴ nickname with languageId=1", () => {
     const profile = makeTestProfile();
     const eggBytes = buildSyntheticGen3Mon({
       pid: 0x12345678,
@@ -511,7 +521,7 @@ describe("Gen III PK3 decoder & FireRed live assembler", () => {
     const profile = makeTestProfile();
     const ramOutcomes: string[] = [];
     const pcOutcomes: string[] = [];
-    const assembler = new FireRedLiveAssembler(profile, {
+    const assembler = new FrlgLiveAssembler(profile.profileId, profile, {
       onRamDecision: (_snap, decision) => ramOutcomes.push(decision.outcome),
       onPcDecision: (_delta, decision) => pcOutcomes.push(decision.outcome),
     });
@@ -539,7 +549,7 @@ describe("Gen III PK3 decoder & FireRed live assembler", () => {
       0,
     );
 
-    const baseSnap: BizHawkBprdRamSnapshot = {
+    const baseSnap: BizHawkFrlgRamSnapshot = {
       type: "ram_snapshot",
       profile: "bprd_rev0",
       epoch: 1,
@@ -618,7 +628,7 @@ describe("Gen III PK3 decoder & FireRed live assembler", () => {
 
   it("omits unobserved trainer battle item counters and retains measured zeroes across transient nulls", () => {
     const profile = makeTestProfile();
-    const assembler = new FireRedLiveAssembler(profile);
+    const assembler = new FrlgLiveAssembler(profile.profileId, profile);
     const partyBuf = new Uint8Array(GEN3_PARTY_BUFFER_SIZE);
     partyBuf.set(
       buildSyntheticGen3Mon({
@@ -642,7 +652,7 @@ describe("Gen III PK3 decoder & FireRed live assembler", () => {
       0,
     );
 
-    const baseBattle: NonNullable<BizHawkBprdRamSnapshot["battle"]> = {
+    const baseBattle: NonNullable<BizHawkFrlgRamSnapshot["battle"]> = {
       battleInstanceId: 42,
       inLiveLoop: true,
       battleType: 0x08, // BTYPE_TRAINER
@@ -658,7 +668,7 @@ describe("Gen III PK3 decoder & FireRed live assembler", () => {
       enemyPartyCount: 1,
       enemyPartyB64: Buffer.from(enemyBuf).toString("base64"),
     };
-    const baseSnap: BizHawkBprdRamSnapshot = {
+    const baseSnap: BizHawkFrlgRamSnapshot = {
       type: "ram_snapshot",
       profile: "bprd_rev0",
       epoch: 1,
@@ -705,9 +715,9 @@ describe("Gen III PK3 decoder & FireRed live assembler", () => {
     expect(s2?.battle?.playerItemsUsed).toBe(0);
   });
 
-  it("replays faint -> replacement -> victory and capture -> party addition through FireRedLiveAssembler and detector", () => {
+  it("replays faint -> replacement -> victory and capture -> party addition through FrlgLiveAssembler and detector", () => {
     const profile = makeTestProfile();
-    const assembler = new FireRedLiveAssembler(profile);
+    const assembler = new FrlgLiveAssembler(profile.profileId, profile);
     const detector = new LiveObservationDetector([]);
     const leadOpts = {
       pid: 0x10101010,
@@ -761,8 +771,8 @@ describe("Gen III PK3 decoder & FireRed live assembler", () => {
     let frame = 80;
     const step = (
       party: readonly Uint8Array[],
-      battle: BizHawkBprdRamSnapshot["battle"] = null,
-      reason: BizHawkBprdRamSnapshot["reason"] = "edge",
+      battle: BizHawkFrlgRamSnapshot["battle"] = null,
+      reason: BizHawkFrlgRamSnapshot["reason"] = "edge",
     ) => {
       seq += 1;
       frame += 20;
@@ -792,8 +802,8 @@ describe("Gen III PK3 decoder & FireRed live assembler", () => {
       return { state, events: state ? detector.observe(state) : [] };
     };
     const trainerBattle = (
-      overrides: Partial<NonNullable<BizHawkBprdRamSnapshot["battle"]>>,
-    ): NonNullable<BizHawkBprdRamSnapshot["battle"]> => ({
+      overrides: Partial<NonNullable<BizHawkFrlgRamSnapshot["battle"]>>,
+    ): NonNullable<BizHawkFrlgRamSnapshot["battle"]> => ({
       battleInstanceId: 1,
       inLiveLoop: true,
       battleType: 0x08,

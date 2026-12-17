@@ -1,21 +1,22 @@
 import { readFile } from "node:fs/promises";
 import { Data, Effect } from "effect";
+import type { GameRomProfile } from "../game-contracts.ts";
 import { parseGbaHeader } from "../rom.ts";
 import { decodeGen3RomText, GEN3_TERMINATOR } from "./charmap.ts";
 
-export class FireRedProfileError extends Data.TaggedError("FireRedProfileError")<{
+export class FrlgProfileError extends Data.TaggedError("FrlgProfileError")<{
   readonly message: string;
   readonly cause?: unknown;
 }> {}
 
-export const FIRERED_MAX_INTERNAL_SPECIES = 411;
-export const FIRERED_MAX_NATIONAL_SPECIES = 386;
-export const FIRERED_MAX_ITEM = 374;
-export const FIRERED_MAX_MOVE = 354;
-export const FIRERED_MAX_ABILITY = 77;
-export const FIRERED_MAPSEC_START = 0x58;
-export const FIRERED_MAPSEC_END = 0xc4;
-export const FIRERED_MAPSEC_NONE = 0xc5;
+export const FRLG_MAX_INTERNAL_SPECIES = 411;
+export const FRLG_MAX_NATIONAL_SPECIES = 386;
+export const FRLG_MAX_ITEM = 374;
+export const FRLG_MAX_MOVE = 354;
+export const FRLG_MAX_ABILITY = 77;
+export const FRLG_MAPSEC_START = 0x58;
+export const FRLG_MAPSEC_END = 0xc4;
+export const FRLG_MAPSEC_NONE = 0xc5;
 
 const ROM_BASE_ADDRESS = 0x08000000;
 const SPECIES_NAME_LENGTH = 11;
@@ -25,98 +26,90 @@ const MOVE_NAME_LENGTH = 13;
 const ABILITY_NAME_LENGTH = 13;
 const ITEM_SIZE = 44;
 const ITEM_NAME_LENGTH = 14;
-export const FIRERED_TM_COUNT = 50;
-export const FIRERED_HM_COUNT = 8;
-const TM_HM_COUNT = FIRERED_TM_COUNT + FIRERED_HM_COUNT;
+export const FRLG_TM_COUNT = 50;
+export const FRLG_HM_COUNT = 8;
+const TM_HM_COUNT = FRLG_TM_COUNT + FRLG_HM_COUNT;
 const MAP_SECTION_OFFSET = 0x14;
 const TRAINER_COUNT = 743;
 const TRAINER_STRUCT_SIZE = 40;
+
+const FRLG_POINTERS = {
+  speciesNames: 0x144,
+  moveNames: 0x148,
+  speciesInfo: 0x1bc,
+  abilityNames: 0x1c0,
+  items: 0x1c8,
+  battleMoves: 0x1cc,
+  nationalDex: 0x0431b0,
+  mapGroups: 0x05526c,
+  trainers: 0x0fb84,
+} as const;
 
 export const BPRD_REV0_LAYOUT = {
   profileId: "bprd_rev0",
   gameCode: "BPRD",
   revision: 0,
   gameFreakVersion: 4,
-  gameFreakLanguage: 5,
-  // ROM offsets storing 32-bit GBA pointers (0x08xxxxxx) to the underlying tables.
-  pointerOffsets: {
-    speciesNames: 0x144,
-    moveNames: 0x148,
-    speciesInfo: 0x1bc,
-    abilityNames: 0x1c0,
-    items: 0x1c8,
-    battleMoves: 0x1cc,
-    nationalDex: 0x0431b0,
-    tmHmMoves: 0x125adc,
-    mapGroups: 0x05526c,
-    trainers: 0x0fb84,
-  },
-  // Direct ROM table offsets (not indirected through a ROM pointer).
-  tableOffsets: {
-    tmHmCompat: 0x252aec,
-    levelUpLearnsets: 0x25d6d8,
-    mapNamePointers: 0x3f1504,
-  },
+  defaultTrainerName: "ROT",
+  pointerOffsets: { ...FRLG_POINTERS, tmHmMoves: 0x125adc },
+  tableOffsets: { tmHmCompat: 0x252aec, levelUpLearnsets: 0x25d6d8, mapNamePointers: 0x3f1504 },
 } as const;
+
+export const BPGD_REV0_LAYOUT = {
+  profileId: "bpgd_rev0",
+  gameCode: "BPGD",
+  revision: 0,
+  gameFreakVersion: 5,
+  defaultTrainerName: "GRÜN",
+  pointerOffsets: { ...FRLG_POINTERS, tmHmMoves: 0x125ab4 },
+  tableOffsets: { tmHmCompat: 0x252ac8, levelUpLearnsets: 0x25d6b8, mapNamePointers: 0x3f1340 },
+} as const;
+
+export type FrlgLayout = typeof BPRD_REV0_LAYOUT | typeof BPGD_REV0_LAYOUT;
 
 const MAP_GROUP_COUNTS = [
   5, 123, 60, 66, 4, 6, 8, 10, 6, 8, 20, 10, 8, 2, 10, 4, 2, 2, 2, 1, 1, 2, 2, 3, 2, 3, 2, 1, 1, 1,
   1, 7, 5, 5, 8, 8, 5, 5, 1, 1, 1, 2, 1,
 ];
 
-export interface FireRedRomProfile {
-  readonly profileId: "bprd_rev0";
-  readonly gameCode: "BPRD";
+export interface FrlgRomProfile extends GameRomProfile {
+  readonly profileId: FrlgLayout["profileId"];
+  readonly gameCode: FrlgLayout["gameCode"];
   readonly revision: 0;
-  readonly speciesNames: readonly string[];
   readonly internalToNationalSpecies: readonly number[];
-  readonly speciesPrimaryTypes: readonly number[];
-  readonly speciesAbilities: readonly (readonly [number, number])[];
-  readonly speciesGenderRatios: readonly number[];
-  readonly speciesBaseStats: readonly (readonly [number, number, number, number, number, number])[];
-  readonly speciesGrowthRates: readonly number[];
-  readonly speciesBaseFriendship: readonly number[];
-  readonly abilities: readonly string[];
-  readonly items: readonly string[];
-  readonly moves: readonly string[];
-  readonly movePps: readonly number[];
-  readonly tmHmMoves: readonly number[];
-  readonly locations: readonly string[];
   readonly mapLocations: Readonly<Record<number, number>>;
-  readonly trainerMaxLevels: readonly number[];
 }
 
-export function readFireRedRomPointer(
+export function readFrlgRomPointer(
   rom: Buffer,
   pointerOffset: number,
   size: number,
   label: string,
 ): number {
   if (pointerOffset + 4 > rom.length) {
-    throw new FireRedProfileError({ message: `Missing FireRed ${label} pointer.` });
+    throw new FrlgProfileError({ message: `Missing FRLG ${label} pointer.` });
   }
   const offset = rom.readUInt32LE(pointerOffset) - ROM_BASE_ADDRESS;
   if (offset < 0 || offset + size > rom.length) {
-    throw new FireRedProfileError({ message: `Invalid FireRed ${label} pointer or table bounds.` });
+    throw new FrlgProfileError({ message: `Invalid FRLG ${label} pointer or table bounds.` });
   }
   return offset;
 }
 
-export function assertFireRedBprdRev0Rom(rom: Buffer, label = "ROM"): void {
-  const layout = BPRD_REV0_LAYOUT;
+export function assertFrlgRom(rom: Buffer, layout: FrlgLayout, label = "ROM"): void {
   const header = parseGbaHeader(rom);
   if (header?.gameCode !== layout.gameCode || header.revision !== layout.revision) {
-    throw new FireRedProfileError({
-      message: `Expected German FireRed (BPRD rev 0) GBA header for ${label}.`,
+    throw new FrlgProfileError({
+      message: `Expected German FRLG (${layout.gameCode} rev ${layout.revision}) GBA header for ${label}.`,
     });
   }
   if (
     rom.length < 0x108 ||
     rom.readUInt32LE(0x100) !== layout.gameFreakVersion ||
-    rom.readUInt32LE(0x104) !== layout.gameFreakLanguage
+    rom.readUInt32LE(0x104) !== 5
   ) {
-    throw new FireRedProfileError({
-      message: `Invalid German FireRed Game Freak header for ${label}.`,
+    throw new FrlgProfileError({
+      message: `Invalid German FRLG Game Freak header for ${label}.`,
     });
   }
 }
@@ -128,36 +121,32 @@ function readNames(table: Buffer, stride: number, nameLength = stride): string[]
   });
 }
 
-export function deriveFireRedRomProfile(rom: Buffer): FireRedRomProfile {
-  const layout = BPRD_REV0_LAYOUT;
-  assertFireRedBprdRev0Rom(rom);
+export function deriveFrlgRomProfile(rom: Buffer, layout: FrlgLayout): FrlgRomProfile {
+  assertFrlgRom(rom, layout);
 
   const { pointerOffsets, tableOffsets } = layout;
   const readTable = (pointer: number, size: number, label: string): Buffer => {
-    const start = readFireRedRomPointer(rom, pointer, size, label);
+    const start = readFrlgRomPointer(rom, pointer, size, label);
     return rom.subarray(start, start + size);
   };
   const speciesNamesTable = readTable(
     pointerOffsets.speciesNames,
-    (FIRERED_MAX_INTERNAL_SPECIES + 1) * SPECIES_NAME_LENGTH,
+    (FRLG_MAX_INTERNAL_SPECIES + 1) * SPECIES_NAME_LENGTH,
     "species names",
   );
   const speciesInfo = readTable(
     pointerOffsets.speciesInfo,
-    (FIRERED_MAX_INTERNAL_SPECIES + 1) * SPECIES_INFO_SIZE,
+    (FRLG_MAX_INTERNAL_SPECIES + 1) * SPECIES_INFO_SIZE,
     "species info",
   );
   const nationalDex = readTable(
     pointerOffsets.nationalDex,
-    FIRERED_MAX_INTERNAL_SPECIES * 2,
+    FRLG_MAX_INTERNAL_SPECIES * 2,
     "National Pokédex",
   );
 
-  const nationalCount = FIRERED_MAX_NATIONAL_SPECIES + 1;
-  const internalToNationalSpecies = Array.from(
-    { length: FIRERED_MAX_INTERNAL_SPECIES + 1 },
-    () => 0,
-  );
+  const nationalCount = FRLG_MAX_NATIONAL_SPECIES + 1;
+  const internalToNationalSpecies = Array.from({ length: FRLG_MAX_INTERNAL_SPECIES + 1 }, () => 0);
   const speciesNames = Array.from({ length: nationalCount }, () => "");
   const speciesPrimaryTypes = Array.from({ length: nationalCount }, () => -1);
   const speciesAbilities = Array.from({ length: nationalCount }, (): readonly [number, number] => [
@@ -171,10 +160,10 @@ export function deriveFireRedRomProfile(rom: Buffer): FireRedRomProfile {
   const speciesGrowthRates = Array.from({ length: nationalCount }, () => 0);
   const speciesBaseFriendship = Array.from({ length: nationalCount }, () => 70);
 
-  for (let internal = 1; internal <= FIRERED_MAX_INTERNAL_SPECIES; internal++) {
+  for (let internal = 1; internal <= FRLG_MAX_INTERNAL_SPECIES; internal++) {
     // The Dex table omits species 0 and assigns the unused Unown slots numbers above 386.
     const national = nationalDex.readUInt16LE((internal - 1) * 2);
-    if (national === 0 || national > FIRERED_MAX_NATIONAL_SPECIES) continue;
+    if (national === 0 || national > FRLG_MAX_NATIONAL_SPECIES) continue;
     internalToNationalSpecies[internal] = national;
     const nameStart = internal * SPECIES_NAME_LENGTH;
     speciesNames[national] = decodeGen3RomText(
@@ -200,15 +189,15 @@ export function deriveFireRedRomProfile(rom: Buffer): FireRedRomProfile {
   }
 
   const moves = readNames(
-    readTable(pointerOffsets.moveNames, (FIRERED_MAX_MOVE + 1) * MOVE_NAME_LENGTH, "move names"),
+    readTable(pointerOffsets.moveNames, (FRLG_MAX_MOVE + 1) * MOVE_NAME_LENGTH, "move names"),
     MOVE_NAME_LENGTH,
   );
-  const movePps = Array.from({ length: FIRERED_MAX_MOVE + 1 }, () => 0);
+  const movePps = Array.from({ length: FRLG_MAX_MOVE + 1 }, () => 0);
   if (pointerOffsets.battleMoves + 4 <= rom.length) {
     const battleMovesOffset = rom.readUInt32LE(pointerOffsets.battleMoves) - ROM_BASE_ADDRESS;
-    const battleMovesSize = (FIRERED_MAX_MOVE + 1) * BATTLE_MOVE_SIZE;
+    const battleMovesSize = (FRLG_MAX_MOVE + 1) * BATTLE_MOVE_SIZE;
     if (battleMovesOffset >= 0 && battleMovesOffset + battleMovesSize <= rom.length) {
-      for (let moveId = 1; moveId <= FIRERED_MAX_MOVE; moveId++) {
+      for (let moveId = 1; moveId <= FRLG_MAX_MOVE; moveId++) {
         movePps[moveId] = rom.readUInt8(battleMovesOffset + moveId * BATTLE_MOVE_SIZE + 0x04);
       }
     }
@@ -216,13 +205,13 @@ export function deriveFireRedRomProfile(rom: Buffer): FireRedRomProfile {
   const abilities = readNames(
     readTable(
       pointerOffsets.abilityNames,
-      (FIRERED_MAX_ABILITY + 1) * ABILITY_NAME_LENGTH,
+      (FRLG_MAX_ABILITY + 1) * ABILITY_NAME_LENGTH,
       "ability names",
     ),
     ABILITY_NAME_LENGTH,
   );
   const items = readNames(
-    readTable(pointerOffsets.items, (FIRERED_MAX_ITEM + 1) * ITEM_SIZE, "items"),
+    readTable(pointerOffsets.items, (FRLG_MAX_ITEM + 1) * ITEM_SIZE, "items"),
     ITEM_SIZE,
     ITEM_NAME_LENGTH,
   );
@@ -230,39 +219,39 @@ export function deriveFireRedRomProfile(rom: Buffer): FireRedRomProfile {
   const tmHmMoves = Array.from({ length: TM_HM_COUNT }, (_, index) => tmHm.readUInt16LE(index * 2));
 
   const mapNamePointers = tableOffsets.mapNamePointers;
-  const locations = Array.from({ length: FIRERED_MAPSEC_END + 1 }, () => "");
-  for (let section = FIRERED_MAPSEC_START; section <= FIRERED_MAPSEC_END; section++) {
-    const offset = readFireRedRomPointer(
+  const locations = Array.from({ length: FRLG_MAPSEC_END + 1 }, () => "");
+  for (let section = FRLG_MAPSEC_START; section <= FRLG_MAPSEC_END; section++) {
+    const offset = readFrlgRomPointer(
       rom,
-      mapNamePointers + (section - FIRERED_MAPSEC_START) * 4,
+      mapNamePointers + (section - FRLG_MAPSEC_START) * 4,
       1,
       "map name",
     );
     const end = rom.indexOf(GEN3_TERMINATOR, offset);
     if (end === -1) {
-      throw new FireRedProfileError({ message: "Unterminated FireRed map name." });
+      throw new FrlgProfileError({ message: "Unterminated FRLG map name." });
     }
     locations[section] = decodeGen3RomText(rom.subarray(offset, end));
   }
 
   const mapLocations: Record<number, number> = {};
-  const mapGroups = readFireRedRomPointer(
+  const mapGroups = readFrlgRomPointer(
     rom,
     pointerOffsets.mapGroups,
     MAP_GROUP_COUNTS.length * 4,
     "map groups",
   );
   for (const [group, count] of MAP_GROUP_COUNTS.entries()) {
-    const groupMaps = readFireRedRomPointer(rom, mapGroups + group * 4, count * 4, "map group");
+    const groupMaps = readFrlgRomPointer(rom, mapGroups + group * 4, count * 4, "map group");
     for (let map = 0; map < count; map++) {
-      const mapHeader = readFireRedRomPointer(
+      const mapHeader = readFrlgRomPointer(
         rom,
         groupMaps + map * 4,
         MAP_SECTION_OFFSET + 1,
         "map header",
       );
       const section = rom.readUInt8(mapHeader + MAP_SECTION_OFFSET);
-      if (section >= FIRERED_MAPSEC_START && section <= FIRERED_MAPSEC_END) {
+      if (section >= FRLG_MAPSEC_START && section <= FRLG_MAPSEC_END) {
         mapLocations[(group << 8) | map] = section;
       }
     }
@@ -318,15 +307,16 @@ export function deriveFireRedRomProfile(rom: Buffer): FireRedRomProfile {
   };
 }
 
-export function loadFireRedRomProfile(
+export function loadFrlgRomProfile(
   romPath: string,
-): Effect.Effect<FireRedRomProfile, FireRedProfileError> {
+  layout: FrlgLayout,
+): Effect.Effect<FrlgRomProfile, FrlgProfileError> {
   return Effect.tryPromise({
-    try: async () => deriveFireRedRomProfile(await readFile(romPath)),
+    try: async () => deriveFrlgRomProfile(await readFile(romPath), layout),
     catch: (cause) =>
-      cause instanceof FireRedProfileError
+      cause instanceof FrlgProfileError
         ? cause
-        : new FireRedProfileError({
+        : new FrlgProfileError({
             message: cause instanceof Error ? cause.message : String(cause),
             cause,
           }),

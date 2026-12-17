@@ -34,7 +34,7 @@ const KANTO_BADGES: readonly GymBadgeDefinition[] = [
   { badgeId: 8, bit: 7, badgeName: "Earth", leaderName: "Giovanni", aceLevel: 50 },
 ];
 
-// Boss flag bits match lua/profiles/bprd_rev0.lua (7..11) and cpud_rev0.lua (14..18).
+// Boss flag bits match lua/profiles/frlg.lua (7..11) and cpud_rev0.lua (14..18).
 const KANTO_LEAGUE: GameLeagueSpec = {
   order: "sequential",
   trainers: [

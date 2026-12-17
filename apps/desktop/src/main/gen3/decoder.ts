@@ -10,11 +10,7 @@ import type {
   PokemonGender,
   PokemonStatusCondition,
 } from "@lockin/domain";
-import type {
-  BizHawkBprdRamSnapshot,
-  BizHawkPcBoxesDelta,
-  BizHawkRamSnapshot,
-} from "../bridge-contracts.ts";
+import type { BizHawkPcBoxesDelta, BizHawkRamSnapshot } from "../bridge-contracts.ts";
 import type { LiveAssemblerTraceObserver, LiveStateAssembler } from "../game-contracts.ts";
 import {
   countSetBits8,
@@ -28,14 +24,14 @@ import { BattleItemCounter } from "../live/battle-items.ts";
 import { SnapshotStreamGuard } from "../live/stream-guard.ts";
 import { decodeGen3String } from "./charmap.ts";
 import {
-  FIRERED_MAPSEC_END,
-  FIRERED_MAPSEC_START,
-  FIRERED_MAX_INTERNAL_SPECIES,
-  FIRERED_MAX_ITEM,
-  FIRERED_MAX_MOVE,
-  FIRERED_MAX_NATIONAL_SPECIES,
-  type FireRedRomProfile,
-} from "./firered-profile.ts";
+  FRLG_MAPSEC_END,
+  FRLG_MAPSEC_START,
+  FRLG_MAX_INTERNAL_SPECIES,
+  FRLG_MAX_ITEM,
+  FRLG_MAX_MOVE,
+  FRLG_MAX_NATIONAL_SPECIES,
+  type FrlgRomProfile,
+} from "./frlg-profile.ts";
 
 export const GEN3_STORED_MON_SIZE = 80;
 export const GEN3_PARTY_MON_SIZE = 100;
@@ -91,14 +87,14 @@ const HOENN_INTERNAL_TO_NATIONAL: readonly number[] = [
 
 export function mapGen3InternalSpeciesToNational(
   internalSpeciesId: number,
-  profile?: FireRedRomProfile | null,
+  profile?: FrlgRomProfile | null,
 ): number {
-  if (internalSpeciesId < 1 || internalSpeciesId > FIRERED_MAX_INTERNAL_SPECIES) {
+  if (internalSpeciesId < 1 || internalSpeciesId > FRLG_MAX_INTERNAL_SPECIES) {
     return 0;
   }
   if (profile && profile.internalToNationalSpecies.length > internalSpeciesId) {
     const mapped = profile.internalToNationalSpecies[internalSpeciesId] ?? 0;
-    return mapped >= 1 && mapped <= FIRERED_MAX_NATIONAL_SPECIES ? mapped : 0;
+    return mapped >= 1 && mapped <= FRLG_MAX_NATIONAL_SPECIES ? mapped : 0;
   }
   if (internalSpeciesId <= 251) {
     return internalSpeciesId;
@@ -111,12 +107,12 @@ export function mapGen3InternalSpeciesToNational(
 
 export function mapGen3NationalSpeciesToInternal(
   nationalSpeciesId: number,
-  profile?: FireRedRomProfile | null,
+  profile?: FrlgRomProfile | null,
 ): number {
   if (
     !Number.isInteger(nationalSpeciesId) ||
     nationalSpeciesId < 1 ||
-    nationalSpeciesId > FIRERED_MAX_NATIONAL_SPECIES
+    nationalSpeciesId > FRLG_MAX_NATIONAL_SPECIES
   ) {
     return 0;
   }
@@ -179,7 +175,7 @@ export function decodeGen3StatusConditions(statusRaw: number): readonly PokemonS
 export function resolveGen3Gender(
   pid: number,
   speciesId: number,
-  profile?: FireRedRomProfile | null,
+  profile?: FrlgRomProfile | null,
 ): PokemonGender {
   const ratio = profile?.speciesGenderRatios[speciesId];
   if (ratio === undefined) return null;
@@ -189,42 +185,38 @@ export function resolveGen3Gender(
   return (pid & 0xff) < ratio ? "female" : "male";
 }
 
-export function resolveFireRedLocationName(
+export function resolveFrlgLocationName(
   locationId: number,
-  profile?: FireRedRomProfile | null,
+  profile?: FrlgRomProfile | null,
 ): string {
   if (locationId === 0xfd) return "Pokémon-Ei";
   if (locationId === 0xfe) return "Ingame-Tausch";
   if (locationId === 0xff) return "Schicksalhafte Begegnung";
-  if (profile && locationId >= FIRERED_MAPSEC_START && locationId <= FIRERED_MAPSEC_END) {
+  if (profile && locationId >= FRLG_MAPSEC_START && locationId <= FRLG_MAPSEC_END) {
     const name = profile.locations[locationId];
     if (name) return name;
   }
   return `Location #${locationId}`;
 }
 
-export function encodeFireRedMapHeaderId(mapGroup: number, mapNum: number): number {
+export function encodeFrlgMapHeaderId(mapGroup: number, mapNum: number): number {
   return ((mapGroup & 0xff) << 8) | (mapNum & 0xff);
 }
 
-export function resolveFireRedMapLocation(
+export function resolveFrlgMapLocation(
   mapGroup: number,
   mapNum: number,
-  profile?: FireRedRomProfile | null,
+  profile?: FrlgRomProfile | null,
 ): { readonly mapHeaderId: number; readonly locationId: number | null; readonly name: string } {
-  const mapHeaderId = encodeFireRedMapHeaderId(mapGroup, mapNum);
+  const mapHeaderId = encodeFrlgMapHeaderId(mapGroup, mapNum);
   const locationId = profile?.mapLocations[mapHeaderId];
-  if (
-    locationId === undefined ||
-    locationId < FIRERED_MAPSEC_START ||
-    locationId > FIRERED_MAPSEC_END
-  ) {
+  if (locationId === undefined || locationId < FRLG_MAPSEC_START || locationId > FRLG_MAPSEC_END) {
     return { mapHeaderId, locationId: null, name: `Map ${mapGroup}:${mapNum}` };
   }
   return {
     mapHeaderId,
     locationId,
-    name: resolveFireRedLocationName(locationId, profile),
+    name: resolveFrlgLocationName(locationId, profile),
   };
 }
 
@@ -234,7 +226,7 @@ function reportDiag(ctx: DecodeContext | undefined, reason: DecodeDiagnostic["re
 
 export function decodeGen3StoredMon(
   raw: Uint8Array,
-  profile?: FireRedRomProfile | null,
+  profile?: FrlgRomProfile | null,
   diagCtx?: DecodeContext,
 ): DecodedPokemonSummary | "empty" | null {
   if (raw.length !== GEN3_STORED_MON_SIZE) {
@@ -288,14 +280,14 @@ export function decodeGen3StoredMon(
 
   const heldItemId = viewG.getUint16(2, true);
   const exp = viewG.getUint32(4, true);
-  if (heldItemId > FIRERED_MAX_ITEM || !VALID_GEN3_LANGUAGES.has(languageId) || exp > 1_640_000) {
+  if (heldItemId > FRLG_MAX_ITEM || !VALID_GEN3_LANGUAGES.has(languageId) || exp > 1_640_000) {
     reportDiag(diagCtx, "bad_fields");
     return null;
   }
 
   for (let i = 0; i < 4; i++) {
     const moveId = viewA.getUint16(i * 2, true);
-    if (moveId > FIRERED_MAX_MOVE) {
+    if (moveId > FRLG_MAX_MOVE) {
       reportDiag(diagCtx, "bad_fields");
       return null;
     }
@@ -351,7 +343,7 @@ export function decodeGen3StoredMon(
           (pid & 3)) %
         28
       : 0;
-  const metLocationName = resolveFireRedLocationName(metLocationId, profile);
+  const metLocationName = resolveFrlgLocationName(metLocationId, profile);
 
   return {
     identityKey,
@@ -383,7 +375,7 @@ export function decodeGen3StoredMon(
 export function decodeGen3PartyMon(
   raw: Uint8Array,
   slot: number,
-  profile?: FireRedRomProfile | null,
+  profile?: FrlgRomProfile | null,
   diagCtx?: DecodeContext,
 ): DecodedPartyPokemon | null {
   if (raw.length !== GEN3_PARTY_MON_SIZE) {
@@ -429,7 +421,7 @@ export function decodeGen3PartyMon(
 export function decodeGen3PartyBuffer(
   buf: Uint8Array,
   count: number,
-  profile?: FireRedRomProfile | null,
+  profile?: FrlgRomProfile | null,
   options?: {
     readonly diagSource?: DecodeDiagnosticSource;
     readonly onDiagnostic?: ((diag: DecodeDiagnostic) => void) | undefined;
@@ -444,7 +436,7 @@ export function decodeGen3PartyBuffer(
 
   const party: DecodedPartyPokemon[] = [];
   if (options?.scanOccupiedSlots) {
-    // FireRed can leave gEnemyPartyCount stale across battles/trades; scan all 6 slots by actual occupancy.
+    // FRLG can leave gEnemyPartyCount stale across battles/trades; scan all 6 slots by actual occupancy.
     for (let i = 0; i < 6; i++) {
       const slice = buf.subarray(i * GEN3_PARTY_MON_SIZE, (i + 1) * GEN3_PARTY_MON_SIZE);
       const boxPart = slice.subarray(0, GEN3_STORED_MON_SIZE);
@@ -494,7 +486,7 @@ export function decodeGen3PcBox(
   boxBytes: Uint8Array,
   boxIndex: number,
   boxName: string,
-  profile?: FireRedRomProfile | null,
+  profile?: FrlgRomProfile | null,
   onDiagnostic?: (diag: DecodeDiagnostic) => void,
 ): readonly DecodedBoxPokemon[] | null {
   if (boxBytes.length !== GEN3_PC_BOX_BYTES) {
@@ -551,7 +543,7 @@ const BTYPE_WILD_SCRIPTED = 0x00020000;
 const BTYPE_LEGENDARY_FRLG = 0x00040000;
 const BTYPE_TRAINER_TOWER = 0x00080000;
 
-export function classifyFireRedBattleKind(battleType: number): BattleKind {
+export function classifyFrlgBattleKind(battleType: number): BattleKind {
   // Uncatchable Pokémon Tower Ghost / Marowak sets BTYPE_GHOST (and sometimes BTYPE_LEGENDARY).
   if (
     (battleType &
@@ -582,7 +574,7 @@ export function classifyFireRedBattleKind(battleType: number): BattleKind {
   return "wild";
 }
 
-export function mapFireRedBattleOutcome(rawCode: number): BattleOutcome {
+export function mapFrlgBattleOutcome(rawCode: number): BattleOutcome {
   // Strip bit 7 (B_OUTCOME_LINK_RAN) before switching on base outcome codes 1..10.
   const code = rawCode & 0x7f;
   switch (code) {
@@ -609,8 +601,9 @@ export function mapFireRedBattleOutcome(rawCode: number): BattleOutcome {
   }
 }
 
-export class FireRedLiveAssembler implements LiveStateAssembler {
-  readonly #profile: FireRedRomProfile | null;
+export class FrlgLiveAssembler implements LiveStateAssembler {
+  readonly #profileId: FrlgRomProfile["profileId"];
+  readonly #profile: FrlgRomProfile | null;
   readonly #traceObserver: LiveAssemblerTraceObserver | null;
   readonly #streamGuard = new SnapshotStreamGuard();
   readonly #pcBoxes: PcBoxCache;
@@ -625,9 +618,11 @@ export class FireRedLiveAssembler implements LiveStateAssembler {
   #lastState: LiveGameState | null = null;
 
   constructor(
-    profile: FireRedRomProfile | null = null,
+    profileId: FrlgRomProfile["profileId"],
+    profile: FrlgRomProfile | null = null,
     traceObserver: LiveAssemblerTraceObserver | null = null,
   ) {
+    this.#profileId = profileId;
     this.#profile = profile;
     this.#traceObserver = traceObserver;
     this.#pcBoxes = new PcBoxCache({
@@ -669,7 +664,7 @@ export class FireRedLiveAssembler implements LiveStateAssembler {
     readonly needsResync: boolean;
     readonly ignored?: boolean;
   } {
-    if (delta.profile !== "bprd_rev0") {
+    if (delta.profile !== this.#profileId) {
       return { state: this.#lastState, needsResync: false, ignored: true };
     }
     const streamDecision = this.#streamGuard.accept("pc", delta.epoch, delta.seq);
@@ -730,13 +725,9 @@ export class FireRedLiveAssembler implements LiveStateAssembler {
   }
 
   applyRamSnapshot(snap: BizHawkRamSnapshot, nowMs = Date.now()): LiveGameState | null {
-    if (snap.profile !== "bprd_rev0") {
+    if (snap.profile !== this.#profileId) {
       return this.#lastState;
     }
-    return this.#applyBprdSnapshot(snap, nowMs);
-  }
-
-  #applyBprdSnapshot(snap: BizHawkBprdRamSnapshot, nowMs: number): LiveGameState | null {
     const streamDecision = this.#streamGuard.accept("ram", snap.epoch, snap.seq);
     if (streamDecision.outcome !== "accepted") {
       this.#traceObserver?.onRamDecision?.(
@@ -769,7 +760,7 @@ export class FireRedLiveAssembler implements LiveStateAssembler {
 
     if (snap.saveValid && snap.fieldActive && snap.battle) {
       const b = snap.battle;
-      const kind = classifyFireRedBattleKind(b.battleType);
+      const kind = classifyFrlgBattleKind(b.battleType);
       isTutorialBattle = kind === "tutorial";
       const rawOutcome = b.outcome & 0x7f;
 
@@ -843,7 +834,7 @@ export class FireRedLiveAssembler implements LiveStateAssembler {
         .filter((idx) => idx < enemies.length)
         .toSorted((a, bIdx) => a - bIdx);
 
-      const battleLoc = resolveFireRedMapLocation(b.mapGroup, b.mapNum, this.#profile);
+      const battleLoc = resolveFrlgMapLocation(b.mapGroup, b.mapNum, this.#profile);
       battleState = {
         dtoAddr: b.battleInstanceId,
         kind,
@@ -851,7 +842,7 @@ export class FireRedLiveAssembler implements LiveStateAssembler {
         isPartner,
         inLiveLoop: b.inLiveLoop,
         battleType: b.battleType,
-        outcome: mapFireRedBattleOutcome(effectiveRaw),
+        outcome: mapFrlgBattleOutcome(effectiveRaw),
         rawOutcomeCode: effectiveRaw,
         mapHeaderId: battleLoc.mapHeaderId,
         locationId: battleLoc.locationId,
@@ -916,7 +907,7 @@ export class FireRedLiveAssembler implements LiveStateAssembler {
     const location =
       snap.saveValid && snap.location
         ? (() => {
-            const resolved = resolveFireRedMapLocation(
+            const resolved = resolveFrlgMapLocation(
               snap.location.mapGroup,
               snap.location.mapNum,
               this.#profile,
@@ -943,7 +934,7 @@ export class FireRedLiveAssembler implements LiveStateAssembler {
 
     const boxedPokemon = this.#pcBoxes.flatten();
     const state: LiveGameState = {
-      profile: "bprd_rev0",
+      profile: snap.profile,
       epoch: snap.epoch,
       seq: snap.seq,
       frame: snap.frame,
