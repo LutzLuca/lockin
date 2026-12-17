@@ -226,13 +226,16 @@ export class Black2LiveAssembler implements LiveStateAssembler {
           usedBattleParty = players !== null;
         }
       }
+      // The field overlay is unloaded during menus, starter selection and warps.
+      const inGame = snap.fieldActive || this.#state?.scene === "overworld";
       const scene = !snap.saveValid
         ? "booting"
         : battle
           ? "battle"
-          : snap.fieldActive
+          : inGame
             ? "overworld"
             : "title";
+      const location = snap.zone === null ? null : this.#location(snap.zone, snap.fieldActive);
       const boxedPokemon = this.#state?.boxedPokemon ?? this.#pc.flatten();
       this.#state = {
         profile: snap.profile,
@@ -244,7 +247,10 @@ export class Black2LiveAssembler implements LiveStateAssembler {
         trainer: snap.trainer
           ? { ...snap.trainer, badgeCount: countSetBits8(snap.trainer.badges) }
           : null,
-        location: snap.zone === null ? null : this.#location(snap.zone, snap.fieldActive),
+        location:
+          !snap.fieldActive && scene === "overworld" && this.#state?.location
+            ? { ...this.#state.location, settled: false }
+            : location,
         hasPokeballs: snap.hasPokeballs,
         party,
         currentBox: this.#pc.currentBox,

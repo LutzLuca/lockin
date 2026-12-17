@@ -134,6 +134,37 @@ const wild = {
 };
 
 describe("German Black 2", () => {
+  it("keeps the run visible through starter selection, menus and warps only after entering the field", () => {
+    const asm = new Black2LiveAssembler(profile);
+    const menu = { fieldActive: false, overlay: null, zone: null, partyB64: party() };
+    expect(asm.applyRamSnapshot(snapshot(1, menu))?.scene).toBe("title");
+    asm.applyRamSnapshot(snapshot(2, { partyB64: party() }));
+    expect(asm.applyRamSnapshot(snapshot(3, menu))).toMatchObject({
+      scene: "overworld",
+      party: [],
+      location: { name: "Eventura City", settled: false },
+    });
+    expect(
+      asm.applyRamSnapshot(snapshot(4, { ...menu, partyB64: party(495), zone: 1 })),
+    ).toMatchObject({
+      scene: "overworld",
+      party: [{ speciesId: 495 }],
+      location: { name: "Eventura City", settled: false },
+    });
+    expect(asm.applyRamSnapshot(snapshot(5, { zone: 1 }))?.location).toMatchObject({
+      name: "Route 19",
+      settled: true,
+    });
+    expect(asm.applyRamSnapshot(snapshot(6, { ...menu, epoch: 1 }))?.scene).toBe("title");
+    asm.applyRamSnapshot(snapshot(7, { epoch: 1 }));
+    expect(
+      asm.applyRamSnapshot(
+        snapshot(8, { ...menu, epoch: 1, saveValid: false, trainer: null, partyB64: null }),
+      )?.scene,
+    ).toBe("booting");
+    expect(asm.applyRamSnapshot(snapshot(9, { ...menu, epoch: 1 }))?.scene).toBe("title");
+  });
+
   it("reads actual trainer levels and retains vanilla evolution families and form types", () => {
     const entry = Buffer.from([3, 0, 0, 2]);
     const bytes = Buffer.alloc(36);

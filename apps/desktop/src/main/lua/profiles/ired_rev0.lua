@@ -37,12 +37,12 @@ return function(host)
   local last, lastFrame, lastClock, validatedBase, pendingBattleReturn
   local bagHash, cachedBalls, domainReady, medicineHash, cachedHealing
   local battleBagHash, cachedBattleCount
-  local lastBagFrame, lastBagClock
+  local lastInventoryFrame, lastInventoryClock
   local function reset()
     last, lastFrame, lastClock, validatedBase, pendingBattleReturn = nil, nil, nil, nil, false
     bagHash, cachedBalls, medicineHash, cachedHealing = nil, nil, nil, nil
     battleBagHash, cachedBattleCount = nil, nil
-    lastBagFrame, lastBagClock = nil, nil
+    lastInventoryFrame, lastInventoryClock = nil, nil
     savedParty.reset()
     playerParty.reset()
     enemyParty.reset()
@@ -146,7 +146,8 @@ return function(host)
   end
 
   local function healingItems(base, mask)
-    if mask == 0 or mask >= 16 then return nil end
+    local league = mask % 32
+    if league == 0 or league >= 16 then return nil end
     -- Medicine and Berries are adjacent, immediately before the Free Space bitset.
     local start, length = base + 0x18400 + 0x7D8, (48 + 64) * 4
     local h = hash(start, length)
@@ -163,11 +164,42 @@ return function(host)
     return count
   end
 
+  -- Scripted bosses usually advance EventWork instead of setting trainer-defeated flags.
+  -- Work IDs start at 0x4000. The flags follow 431 little-endian work values.
   local function progress(base)
-    -- League entry resets 0x967..0x96A. Game clear (0x960) implies all five victories.
-    local flags = half(base + 0x1FF00 + 0x35E + 0x960 / 8)
-    if flags % 2 == 1 then return 31 end
-    return math.floor(flags / 128) % 16
+    local events = bytes(base + 0x1FF00, 0x4E0)
+    local function work(id) return host.readBinU16(events, 2 * (id - 0x4000)) end
+    local function flag(id)
+      return math.floor(events:byte(0x35F + math.floor(id / 8)) / 2 ^ (id % 8)) % 2 == 1
+    end
+    -- League entry resets 0x967..0x96A. Game clear implies all story and League victories.
+    local mask = math.floor(host.readBinU16(events, 0x35E + 0x960 / 8) / 128) % 16
+    if flag(0x960) then
+      mask = 0xFFFFF
+    else
+      local function cleared(bit, done)
+        if done then mask = mask + math.floor(2 ^ bit) end
+      end
+      local intro = work(0x40A1)
+      cleared(5, intro >= 6 or (intro == 5 and flag(0x2E9))) -- Hugh, Aspertia
+      cleared(6, work(0x40A7) >= 1) -- Hugh, Floccesy Ranch
+      cleared(7, work(0x40B6) >= 3) -- Colress, Route 4
+      cleared(8, flag(0x2F8)) -- Charles, Route 5
+      cleared(9, work(0x40C3) >= 3) -- Rood
+      cleared(10, work(0x40CD) >= 1) -- Hugh, Undella
+      cleared(11, work(0x40CE) >= 3) -- Zinzolin, Lacunosa
+      local opelucid = work(0x40D8)
+      cleared(12, opelucid >= 1) -- Zinzolin
+      cleared(13, opelucid >= 2) -- Shadow Triad
+      cleared(14, work(0x4100) >= 2) -- Zinzolin, Frigate tag battle
+      local frigate = work(0x40F3)
+      cleared(15, frigate >= 1) -- Zinzolin, last solo battle
+      cleared(16, frigate >= 3) -- Colress
+      cleared(17, work(0x4101) >= 2) -- Shadow Triad
+      cleared(18, work(0x4072) >= 4) -- Ghetsis
+      cleared(19, work(0x4124) >= 1) -- Hugh, Victory Road
+    end
+    return mask
   end
 
   local function battleClient(work, id)
@@ -300,19 +332,23 @@ return function(host)
     if base then
       zone = half(data + 0x114)
       if zone >= 615 then zone = nil end
-      id, badges, mask = word(base + 0x19414), byte(base + 0x21104), progress(base)
-      healing = healingItems(base, mask)
+      id, badges = word(base + 0x19414), byte(base + 0x21104)
       party = bytes(base + 0x18E00, 0x534)
       battle, player, enemy = battleInfo(proc, overlay, callback, data)
       if override or not last or last.base ~= base or last.zone ~= zone or last.field ~= field
+        or last.badges ~= badges
         or (last.battle ~= nil) ~= (battle ~= nil)
-        or host.isWallIntervalDue(lastBagClock, lastBagFrame, frame, 0.25, 30) then
-        lastBagFrame, lastBagClock = frame, os.clock()
+        or host.isWallIntervalDue(lastInventoryClock, lastInventoryFrame, frame, 0.25, 30) then
+        lastInventoryFrame, lastInventoryClock = frame, os.clock()
+        mask = progress(base)
         local itemsHash = hash(base + 0x18400, 310 * 4)
         if itemsHash ~= bagHash then
           cachedBalls, bagHash = balls(base), itemsHash
         end
+      else
+        mask = last.mask
       end
+      healing = healingItems(base, mask)
       hasBalls = cachedBalls
       if battle then
         pendingBattleReturn = true

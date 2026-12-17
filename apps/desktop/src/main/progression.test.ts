@@ -1,3 +1,4 @@
+import { resolveLiveLevelCapView } from "@lockin/domain";
 import { existsSync } from "node:fs";
 import { describe, expect, it } from "@effect/vitest";
 import { Effect } from "effect";
@@ -12,6 +13,22 @@ import { BLACK2_BOSS_MILESTONES } from "./gen5/progression.ts";
 const LOCAL_FR_ROM = process.env["LOCKIN_TEST_FIRERED_ROM"] ?? "";
 const LOCAL_PT_ROM = process.env["LOCKIN_TEST_PLATINUM_ROM"] ?? "";
 const LOCAL_B2_ROM = process.env["LOCKIN_TEST_BLACK2_ROM"] ?? "";
+
+const nextBlack2Cap = (
+  badges: number,
+  bossProgressMask: number,
+  scope: "all_major" | "gyms_and_league" = "all_major",
+) =>
+  resolveLiveLevelCapView({
+    milestones: BLACK2_BOSS_MILESTONES,
+    progress: { badges, bossProgressMask },
+    scope,
+    override: null,
+    rule: { kind: "flat", offset: 0 },
+    ruleSource: "local",
+    party: [],
+    inBattle: false,
+  });
 
 describe("Boss milestone tables & ROM trainer ace level extraction", () => {
   it("defines unique milestone IDs and completion predicates per game", () => {
@@ -33,7 +50,23 @@ describe("Boss milestone tables & ROM trainer ace level extraction", () => {
       true,
     );
     expect(PLATINUM_BOSS_MILESTONES).toHaveLength(27);
-    expect(BLACK2_BOSS_MILESTONES).toHaveLength(13);
+    expect(BLACK2_BOSS_MILESTONES).toHaveLength(28);
+  });
+
+  it("uses Black 2 story flags only for all-major caps and keeps the League independent", () => {
+    expect(nextBlack2Cap(0, 0)).toMatchObject({ milestoneId: "b2_rival_aspertia", capLevel: 5 });
+    expect(nextBlack2Cap(0, 32)).toMatchObject({ milestoneId: "b2_rival_ranch", capLevel: 8 });
+    expect(nextBlack2Cap(0, 96)).toMatchObject({ milestoneId: "b2_cheren", capLevel: 13 });
+    expect(nextBlack2Cap(0, 0, "gyms_and_league").milestoneId).toBe("b2_cheren");
+    expect(nextBlack2Cap(7, 96)).toMatchObject({
+      milestoneId: "b2_colress_route4",
+      capLevel: 24,
+      clampedFromPriorBoss: true,
+    });
+    expect(nextBlack2Cap(7, 96, "gyms_and_league").milestoneId).toBe("b2_elesa");
+    const story = (1 << 20) - 32;
+    expect(nextBlack2Cap(255, story | 15).milestoneId).toBe("b2_iris");
+    expect(nextBlack2Cap(255, story | 31).allMilestonesCleared).toBe(true);
   });
 
   it.effect(
