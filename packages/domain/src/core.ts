@@ -810,6 +810,8 @@ export interface LiveTrainerInfo {
   readonly badges: number;
   readonly badgeCount: number;
   readonly bossProgressMask: number;
+  /** Confirmed victory awaiting the post-battle script's badge or story flag. */
+  readonly pendingMilestoneId?: string;
 }
 
 export interface LiveLocationInfo {

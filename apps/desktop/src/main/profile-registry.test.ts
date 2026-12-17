@@ -108,7 +108,7 @@ describe("game profile registration and policies", () => {
     expect(getRomPostPatchCapabilities("ired_rev0")).toEqual({ attackBasedTmCompat: true });
     expect(formatSupportedGamesForCapability("bagEditor")).toContain("IRED");
     expect(getAreaKeyNamespace("ired_rev0")).toBe("b2w2");
-    expect(getGameBossMilestones("ired_rev0")[0]?.id).toBe("b2_rival_aspertia");
+    expect(getGameBossMilestones("ired_rev0")[0]?.id).toBe("b2_rival_ranch");
     expect(isE4GauntletActive("ired_rev0", 8)).toBe(true);
     expect(isE4GauntletActive("ired_rev0", 31)).toBe(false);
   });

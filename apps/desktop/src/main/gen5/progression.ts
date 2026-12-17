@@ -1,15 +1,8 @@
+import { isBossMilestoneDefeated, type LiveBossProgress, type LiveGameState } from "@lockin/domain";
 import type { RomBossMilestoneSpec } from "../game-contracts.ts";
 
-// IRED Normal Mode. League flags occupy bits 0–4, story battles use bits 5–19.
+// IRED Normal Mode. Keep bit 5 unused for traces that included the opening starter battle.
 export const BLACK2_BOSS_MILESTONES: readonly RomBossMilestoneSpec[] = [
-  {
-    id: "b2_rival_aspertia",
-    label: "Hugh (Aspertia City)",
-    kind: "rival",
-    aceLevel: 5,
-    completion: { kind: "boss_flag", bit: 5 },
-    trainerIds: [161, 162, 163],
-  },
   {
     id: "b2_rival_ranch",
     label: "Hugh (Floccesy Ranch)",
@@ -227,3 +220,18 @@ export const BLACK2_BOSS_MILESTONES: readonly RomBossMilestoneSpec[] = [
     trainerIds: [341],
   },
 ];
+
+// Rival and Gym scripts can wait through several pages of dialogue before recording a win.
+export function pendingBlack2Victory(previous: LiveGameState | null, progress: LiveBossProgress) {
+  const battle = previous?.battle;
+  const trainerId =
+    battle?.kind === "trainer" && battle.outcome === "win" ? battle.trainerId : null;
+  const pending = previous?.trainer?.pendingMilestoneId;
+  if (trainerId === null && pending === undefined) return null;
+  const milestone = BLACK2_BOSS_MILESTONES.find((m) =>
+    trainerId === null
+      ? m.id === pending
+      : (m.kind === "rival" || m.kind === "gym") && m.trainerIds.includes(trainerId),
+  );
+  return milestone && !isBossMilestoneDefeated(milestone, progress) ? milestone.id : null;
+}

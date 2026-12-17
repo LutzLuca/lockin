@@ -1,3 +1,4 @@
+import { resolveLiveLevelCapView } from "@lockin/domain";
 import { Schema } from "effect";
 import { describe, expect, it } from "vitest";
 import {
@@ -18,6 +19,7 @@ import {
 } from "./black2-profile.ts";
 import { Black2LiveAssembler } from "./decoder.ts";
 import { decodePk5, decodeGen5Party, decodeGen5Box } from "./pokemon.ts";
+import { BLACK2_BOSS_MILESTONES } from "./progression.ts";
 
 const profile: Black2RomProfile = {
   profileId: "ired_rev0",
@@ -326,6 +328,51 @@ describe("German Black 2", () => {
     expect(asm.state?.party[0]?.hp).toBe(0);
     expect(observe(4, wild.playerPartyB64)).not.toContain("pokemon_fainted");
   });
+
+  it("uses Cheren's cap during Hugh's dialogue without changing the saved flags", () => {
+    const asm = new Black2LiveAssembler(profile);
+    const battle = { ...wild, battleType: 1, trainerId: 168, result: 1 };
+    asm.applyRamSnapshot(snapshot(1, { fieldActive: false, overlay: 166, battle }));
+    asm.applyRamSnapshot(snapshot(2, { fieldActive: false, overlay: null }));
+    const dialogue = asm.applyRamSnapshot(snapshot(3));
+    const mon = dialogue?.party[0];
+    if (!dialogue?.trainer || !mon) throw new Error("Missing trainer or party");
+    expect(dialogue.trainer.bossProgressMask).toBe(0);
+    const cap = resolveLiveLevelCapView({
+      milestones: BLACK2_BOSS_MILESTONES,
+      progress: dialogue.trainer,
+      override: null,
+      rule: { kind: "ace_plus_rest", aceCount: 1, aceOffset: 0, restOffset: -2 },
+      ruleSource: "local",
+      party: [{ ...mon, level: 10 }],
+      inBattle: false,
+    });
+    expect(cap).toMatchObject({ milestoneId: "b2_cheren", capLevel: 13, violations: [] });
+    expect(asm.applyRamSnapshot(snapshot(4))?.trainer?.pendingMilestoneId).toBe("b2_rival_ranch");
+    const trainer = { tid: 1, sid: 2, badges: 0, bossProgressMask: 1 << 6 };
+    expect(
+      asm.applyRamSnapshot(snapshot(5, { trainer }))?.trainer?.pendingMilestoneId,
+    ).toBeUndefined();
+    asm.applyRamSnapshot(snapshot(6, { trainer, battle: { ...battle, trainerId: 156 } }));
+    expect(asm.applyRamSnapshot(snapshot(7, { trainer }))?.trainer).toMatchObject({
+      pendingMilestoneId: "b2_cheren",
+      badges: 0,
+      badgeCount: 0,
+    });
+    expect(
+      asm.applyRamSnapshot(snapshot(8, { epoch: 1 }))?.trainer?.pendingMilestoneId,
+    ).toBeUndefined();
+  });
+
+  it.each([0, null])(
+    "requires a confirmed rival win before advancing the cap (result %s)",
+    (result) => {
+      const asm = new Black2LiveAssembler(profile);
+      const battle = { ...wild, battleType: 1, trainerId: 168, result };
+      asm.applyRamSnapshot(snapshot(1, { fieldActive: false, battle }));
+      expect(asm.applyRamSnapshot(snapshot(2))?.trainer?.pendingMilestoneId).toBeUndefined();
+    },
+  );
 
   it("tracks trainer and player item use through battle return and resets on restore", () => {
     const asm = new Black2LiveAssembler(profile);

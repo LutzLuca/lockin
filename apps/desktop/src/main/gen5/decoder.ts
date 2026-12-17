@@ -17,6 +17,7 @@ import { BattleItemCounter } from "../live/battle-items.ts";
 import { SnapshotStreamGuard } from "../live/stream-guard.ts";
 import { decodeGen5String, type Black2RomProfile } from "./black2-profile.ts";
 import { BOX_COUNT, decodeGen5Box, decodeGen5Party } from "./pokemon.ts";
+import { pendingBlack2Victory } from "./progression.ts";
 
 type Battle = NonNullable<BizHawkIredRamSnapshot["battle"]>;
 const EMPTY_SLOT = 6;
@@ -236,6 +237,10 @@ export class Black2LiveAssembler implements LiveStateAssembler {
             ? "overworld"
             : "title";
       const location = snap.zone === null ? null : this.#location(snap.zone, snap.fieldActive);
+      const pendingMilestoneId =
+        scene === "overworld" && snap.trainer
+          ? pendingBlack2Victory(this.#state, snap.trainer)
+          : null;
       const boxedPokemon = this.#state?.boxedPokemon ?? this.#pc.flatten();
       this.#state = {
         profile: snap.profile,
@@ -245,7 +250,11 @@ export class Black2LiveAssembler implements LiveStateAssembler {
         updatedAtMs: now,
         scene,
         trainer: snap.trainer
-          ? { ...snap.trainer, badgeCount: countSetBits8(snap.trainer.badges) }
+          ? {
+              ...snap.trainer,
+              badgeCount: countSetBits8(snap.trainer.badges),
+              ...(pendingMilestoneId && { pendingMilestoneId }),
+            }
           : null,
         location:
           !snap.fieldActive && scene === "overworld" && this.#state?.location

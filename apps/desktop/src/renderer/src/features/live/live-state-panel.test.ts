@@ -175,9 +175,15 @@ describe("Live companion", () => {
     expect(areaSummary(liveState, null, node)).toBeNull();
     expect(areaSummary({ ...liveState, location: null }, clean, node)).toBeNull();
     expect(areaSummary(liveState, clean, undefined)).toBeNull();
-    expect(areaSummary(liveState, { ...clean, challengeStarted: false }, node)?.label).toContain(
-      "hasn’t started",
-    );
+    const waiting = { ...clean, challengeStarted: false };
+    const message = { label: "Challenge hasn’t started", variant: null };
+    expect(areaSummary(liveState, waiting, node)).toEqual(message);
+    if (!liveState.location) throw new Error("Missing current location");
+    const menu = { ...liveState, location: { ...liveState.location, settled: false } };
+    expect(areaSummary(menu, waiting, undefined)).toEqual(message);
+    expect(areaSummary({ ...menu, location: null }, waiting, undefined)).toEqual(message);
+    expect(areaSummary({ ...menu, scene: "title" }, waiting, undefined)).toBeNull();
+    expect(areaSummary(menu, clean, node)).toBeNull();
   });
   it("keeps the glyph consistent with local outcomes without a map", async () => {
     const { liveState, tracker } = await sample("live-overworld");

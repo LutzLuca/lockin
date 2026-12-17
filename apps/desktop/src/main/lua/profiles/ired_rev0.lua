@@ -175,13 +175,11 @@ return function(host)
     -- League entry resets 0x967..0x96A. Game clear implies all story and League victories.
     local mask = math.floor(host.readBinU16(events, 0x35E + 0x960 / 8) / 128) % 16
     if flag(0x960) then
-      mask = 0xFFFFF
+      mask = 0xFFFDF -- League bits 0..4 and story bits 6..19.
     else
       local function cleared(bit, done)
         if done then mask = mask + math.floor(2 ^ bit) end
       end
-      local intro = work(0x40A1)
-      cleared(5, intro >= 6 or (intro == 5 and flag(0x2E9))) -- Hugh, Aspertia
       cleared(6, work(0x40A7) >= 1) -- Hugh, Floccesy Ranch
       cleared(7, work(0x40B6) >= 3) -- Colress, Route 4
       cleared(8, flag(0x2F8)) -- Charles, Route 5
