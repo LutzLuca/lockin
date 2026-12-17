@@ -9,6 +9,7 @@ import {
 } from "./projector.ts";
 import { getRegionMapSpec } from "./registry.ts";
 import { SINNOH_REGION_MAP } from "./sinnoh.ts";
+import { UNOVA_REGION_MAP } from "./unova.ts";
 
 function makeLiveState(overrides?: Partial<LiveGameState>): LiveGameState {
   return {
@@ -48,6 +49,58 @@ describe("region map registry and projector", () => {
     expect(parseAreaKeyLocationId("frlg:loc:93", null)).toBeNull();
     expect(parseAreaKeyLocationId("frlg:map:773", "frlg")).toBeNull();
     expect(parseAreaKeyLocationId(null, null)).toBeNull();
+  });
+
+  it("projects Black 2 routes, interior aliases and League progress on the sequel map", () => {
+    expect(getRegionMapSpec("black2")).toBe(UNOVA_REGION_MAP);
+    expect(getRegionMapSpec("black")).toBeNull();
+    const map = projectRegionMap({
+      spec: UNOVA_REGION_MAP,
+      liveState: makeLiveState({
+        profile: "ired_rev0",
+        location: { mapHeaderId: 437, locationId: 124, name: "Route 19", settled: true },
+      }),
+      tracker: {
+        pokemon: [],
+        areaSlots: [
+          {
+            areaKey: "b2w2:loc:124",
+            areaName: "Route 19",
+            encounterKind: "wild",
+            status: "caught",
+            primaryPokemonId: null,
+            alternativePokemonIds: [],
+            extraPokemonIds: [],
+            failedEncounter: null,
+          },
+        ],
+      },
+    });
+    expect(map.nodes.find((n) => n.isPlayerHere)).toMatchObject({
+      locationId: 124,
+      encounterStatus: "caught",
+    });
+    expect(map.nodes.find((n) => n.locationId === 125)?.encounterStatus).toBe("open");
+    expect(map.nodes.find((n) => n.gym?.status === "next")?.gym?.leaderName).toBe("Burgh");
+    const complete = projectRegionMap({
+      spec: UNOVA_REGION_MAP,
+      liveState: makeLiveState({
+        profile: "ired_rev0",
+        location: { mapHeaderId: 0, locationId: 146, name: "Gate", settled: true },
+        trainer: { tid: 1, sid: 2, badgeCount: 8, badges: 255, bossProgressMask: 31 },
+      }),
+    });
+    expect(complete.playerLocationId).toBe(117);
+    expect(complete.nodes.find((n) => n.locationId === 44)?.gym?.status).toBe("earned");
+    const ids = map.nodes.flatMap((n) => [n.locationId, ...(n.aliasLocationIds ?? [])]);
+    expect(new Set(ids).size).toBe(ids.length);
+    for (const node of map.nodes) {
+      for (const [x, y] of node.cells) {
+        expect(x >= 0 && x < map.subMap.imageWidth && y >= 0 && y < map.subMap.imageHeight).toBe(
+          true,
+        );
+      }
+    }
   });
 
   it("places player on current city, resolves verified aliases, and auto-switches Sevii sub-maps", () => {

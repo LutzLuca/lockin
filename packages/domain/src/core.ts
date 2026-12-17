@@ -529,7 +529,7 @@ export interface ChallengeWithAttempts extends ChallengeRecord {
 
 export type SessionState = "idle" | "launching" | "connected" | "disconnected" | "error";
 
-export const MEMORY_PROFILE_IDS = ["cpud_rev0", "bprd_rev0"] as const;
+export const MEMORY_PROFILE_IDS = ["cpud_rev0", "bprd_rev0", "ired_rev0"] as const;
 export const MemoryProfileIdSchema = Schema.Literals(MEMORY_PROFILE_IDS);
 export type MemoryProfileId = Schema.Schema.Type<typeof MemoryProfileIdSchema>;
 
@@ -550,6 +550,14 @@ export const MEMORY_PROFILE_META: Readonly<Record<MemoryProfileId, MemoryProfile
     gameCode: "CPUD",
     revision: 0,
     displayName: "German Platinum (CPUD rev 0)",
+  },
+  ired_rev0: {
+    id: "ired_rev0",
+    gameId: "black2",
+    system: "nds",
+    gameCode: "IRED",
+    revision: 0,
+    displayName: "German Black 2 (IRED rev 0)",
   },
   bprd_rev0: {
     id: "bprd_rev0",
@@ -802,6 +810,8 @@ export interface LiveTrainerInfo {
   readonly badges: number;
   readonly badgeCount: number;
   readonly bossProgressMask: number;
+  /** Confirmed victory awaiting the post-battle script's badge or story flag. */
+  readonly pendingMilestoneId?: string;
 }
 
 export interface LiveLocationInfo {

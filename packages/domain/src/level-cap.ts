@@ -5,6 +5,7 @@ import type {
   LevelCapOverride,
   LevelCapViolation,
   LiveLevelCapView,
+  LiveTrainerInfo,
 } from "./core.ts";
 import { formatLevelCapRuleLabel, type LevelCapRule, type LevelCapScope } from "./rules.ts";
 
@@ -20,10 +21,10 @@ export interface BossMilestoneDefinition {
     | { readonly kind: "boss_flag"; readonly bit: number };
 }
 
-export interface LiveBossProgress {
-  readonly badges: number;
-  readonly bossProgressMask: number;
-}
+export type LiveBossProgress = Pick<
+  LiveTrainerInfo,
+  "badges" | "bossProgressMask" | "pendingMilestoneId"
+>;
 
 export function formatLevelCapRuleSummary(rule: LevelCapRule, capLevel: number | null): string {
   if (rule.kind === "none") return "Level caps disabled";
@@ -47,6 +48,7 @@ export function isBossMilestoneDefeated(
   milestone: BossMilestoneDefinition,
   progress: LiveBossProgress,
 ): boolean {
+  if (progress.pendingMilestoneId === milestone.id) return true;
   const mask = milestone.completion.kind === "badge" ? progress.badges : progress.bossProgressMask;
   return ((mask >>> milestone.completion.bit) & 1) === 1;
 }

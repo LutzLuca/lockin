@@ -1,6 +1,6 @@
 # Region Map Assets
 
-These five region map PNGs (`kanto.png`, `sevii_123.png`, `sevii_45.png`,
+The five region map PNGs (`kanto.png`, `sevii_123.png`, `sevii_45.png`,
 `sevii_67.png`, and `sinnoh.png`) reuse original Town Map artwork, palettes,
 and tilemaps composed from the pinned `pret` matching decompilation projects:
 
@@ -15,6 +15,11 @@ and tilemaps composed from the pinned `pret` matching decompilation projects:
   hardware alpha blend `28, 4`) and `fly_locations.c` (`sFlyLocations` city/town
   block layer); `res/field/matrices/map_matrix_000.json`,
   `res/town_map/town_map_data.json`.
+
+Black 2 uses PokéWiki's [Einall Town Map for Black 2 and White 2](<https://www.pokewiki.de/Datei:Map_Einall_(S2W2).png>)
+(`unova.png`, 256 × 168). The [interactive region map](https://www.pokewiki.de/Einall)
+provided reference coordinates. Locations and encounter availability follow the
+German IRED rev 0 zone headers and location bank 109.
 
 Pokémon artwork belongs to its respective rights holders (Nintendo, Creatures,
 GAME FREAK); the `pret` projects do not grant ownership of that artwork. These

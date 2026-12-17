@@ -4,10 +4,11 @@ Local-first Windows desktop launcher and live companion for Pokémon **Nuzlocke*
 
 ## Supported Games
 
-Live memory tracking, Bag/Pokémon editing, level caps, and region maps currently support:
+Lockin supports live tracking, level caps and interactive region maps for these builds.
 
 - **Pokémon FireRed (German, `BPRD` rev 0)** via BizHawk (mGBA core)
 - **Pokémon Platinum (German, `CPUD` rev 0)** via BizHawk (melonDS core)
+- **Pokémon Black 2 (German, `IRED` rev 0)** via BizHawk (melonDS core).
 
 ## Player Quickstart (Windows)
 
@@ -83,6 +84,10 @@ pnpm dev
 # Optional: start the local Soul Link sync worker (http://127.0.0.1:8787)
 pnpm dev:sync
 ```
+
+To keep a separate library for local development, set `MAIN_VITE_LOCKIN_PROFILE=playtest` in
+`apps/desktop/.env.development.local`. The primary `pnpm dev` instance uses that profile until
+you remove the setting. Explicit `--profile`, `LOCKIN_PROFILE` and `LOCKIN_DATA_DIR` take precedence.
 
 ### Multi-Instance Soul Link Dev Testing
 

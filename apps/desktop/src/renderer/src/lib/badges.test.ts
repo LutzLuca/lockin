@@ -2,6 +2,18 @@ import { describe, expect, it } from "vitest";
 import { projectBadgeProgress, projectLeagueProgress } from "./badges.ts";
 
 describe("projectBadgeProgress", () => {
+  it("uses the sequel badges and lets the Unova Elite Four be challenged in any order", () => {
+    const { badges, league } = projectBadgeProgress({
+      gameId: "black2",
+      badgeMask: 255,
+      bossProgressMask: 4,
+      levelCap: null,
+    });
+    expect(badges.map((b) => b.badgeId)).toEqual([34, 35, 36, 37, 38, 39, 41, 42]);
+    expect(league.map((t) => t.status)).toEqual(["next", "next", "earned", "next", "locked"]);
+    expect(league[2]?.name).toBe("Marshal");
+  });
+
   it("uses Platinum gym order and the actual save bits", () => {
     const { badges } = projectBadgeProgress({
       gameId: "platinum",

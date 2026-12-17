@@ -11,7 +11,8 @@ end
 
 local restorePath = config.restorePath
 local profileFile = config.profileFile
-local restored = false
+local restored = restorePath == nil
+local restoreAttempted = false
 local sentHello = false
 local lastHeartbeatFrame = -100
 local lastHeartbeatClock = nil
@@ -31,6 +32,30 @@ local steadyRepelEnabled = false
 local pendingRepelClear = false
 local steadyRepelPending = false
 local steadyRepelReason = nil
+
+-- Starting a movie reloads Lua in the same process. A successful startup restore
+-- belongs to the launch, and a new script must not reuse the previous stream epoch.
+local epochPath = config.epochFile and (scriptDir .. config.epochFile)
+local function rememberEpoch()
+  if not epochPath then return end
+  local file = io.open(epochPath, "w")
+  if file then
+    file:write(tostring(epoch))
+    file:close()
+  end
+end
+if epochPath then
+  local file = io.open(epochPath, "r")
+  if file then
+    local previous = file:read("*n")
+    file:close()
+    if previous then
+      epoch = previous + 1
+      restored = true
+    end
+  end
+  if restored then rememberEpoch() end
+end
 
 comm.socketServerSetTimeout(1)
 
@@ -412,7 +437,55 @@ local function createPcDeltaTracker(spec)
   }
 end
 
+-- Both DS games use bit 6 of a 16-bit options word and a one-byte Repel counter.
+local function createDsUtilityRegions(readBytes, hashRegion, writeBytes, pollFrame)
+  local function region(name, label, size)
+    return {
+      actionLabel = "updating " .. label,
+      size = size,
+      read = function(layout)
+        local addr = layout[name]
+        local h = hashRegion(addr, size)
+        return readBytes(addr, size), (h ~= "" and h or nil), nil
+      end,
+      validateWrite = function(_, patches, current)
+        if #patches ~= 1 or patches[1].offset ~= 0 or #patches[1].bytes ~= size then
+          return false, "Rejected malformed " .. label .. " patch."
+        end
+        if name == "options" then
+          local diff = bxor16(readBinU16(current, 0), readBinU16(patches[1].bytes, 0))
+          if diff ~= 0 and diff ~= 0x0040 then
+            return false, "Rejected Options write outside Battle Style bit."
+          end
+        end
+        return true
+      end,
+      write = function(layout, patches)
+        return writeBytes(layout[name], patches[1].bytes)
+      end,
+    }
+  end
+  local repel = region("repel", "Repel", 1)
+  repel.postWrite = function(frame) pollFrame(frame, "edge") end
+  return { options = region("options", "Options", 2), repel = repel }
+end
+
+local DS_ALL_ZERO_STORED_MON = string.rep("\0", 136)
+-- Native PK4/PK5 empty PC slot (PID=0, flags=0, checksum=0, encrypted zero body).
+local DS_NATIVE_EMPTY_PC_SLOT = (
+  "000000000000000000007ee97152b031428ecce2c5afdb6733fc2cef5efcc5ca"
+  .. "d6eb3d99bc7aa7cbd65d7891a6278d619216b8cf5d3780307c40fb481332e7fe"
+  .. "a3df693d9e63291d8dea9662689297a3491c036eaa3189aac5d3eac3d982c6e0"
+  .. "5c943b4e5f5a2824b3fbe1bf8e7b7f00c44048c8d1bfb6383b9023fb237d34be"
+  .. "00da6a70c5df84ba"
+):gsub("..", function(hex)
+  return string.char(tonumber(hex, 16))
+end)
 local host = {
+  isDsPcSlotEmpty = function(slot)
+    return slot == DS_ALL_ZERO_STORED_MON or slot == DS_NATIVE_EMPTY_PC_SLOT
+  end,
+  createDsUtilityRegions = createDsUtilityRegions,
   base64Encode = base64Encode,
   base64Decode = base64Decode,
   bxor16 = bxor16,
@@ -452,6 +525,7 @@ if type(profileFile) == "string" and profileFile ~= "" then
 end
 
 local function resetTrackingState()
+  if restored then rememberEpoch() end
   pendingEdgePayloads = {}
   lastFrame = nil
   local notifyClearedPending = not steadyRepelEnabled and (pendingRepelClear or steadyRepelPending)
@@ -849,6 +923,14 @@ local function isDeadlineExpired(deadlineSec)
   return ok and type(nowSec) == "number" and nowSec > deadlineSec
 end
 
+local function loadFailureMessage()
+  local ok, mode = pcall(function() return movie.mode() end)
+  if ok and (mode == "PLAY" or mode == "RECORD") then
+    return "BizHawk rejected the checkpoint while a movie was active. Stop the movie and retry"
+  end
+  return "BizHawk savestate.load returned false (missing or incompatible checkpoint)"
+end
+
 local function handleCommand(raw)
   if not raw or raw == "" then
     return
@@ -945,7 +1027,7 @@ local function handleCommand(raw)
           .. '"}'
       )
     else
-      local msg = ok and "BizHawk savestate.load returned false (missing or incompatible checkpoint)" or tostring(result)
+      local msg = ok and loadFailureMessage() or tostring(result)
       sendJson(
         '{"type":"checkpoint_restore_failed","path":"'
           .. escapeJson(target)
@@ -1021,8 +1103,8 @@ event.onframeend(function()
   end
 
   local justRestored = false
-  if not restored and restorePath ~= nil and frame >= 2 then
-    restored = true
+  if not restored and not restoreAttempted and frame >= 2 then
+    restoreAttempted = true
     local ok, result = pcall(function()
       local didLoad = savestate.load(restorePath)
       if didLoad == false then
@@ -1036,6 +1118,8 @@ event.onframeend(function()
         resetTrackingState()
       end
       stateLoadPending = false
+      restored = true
+      rememberEpoch()
       justRestored = true
       frame = emu.framecount()
       lastFrame = frame
@@ -1047,7 +1131,7 @@ event.onframeend(function()
           .. ',"reqId":null}'
       )
     else
-      local msg = ok and "BizHawk savestate.load returned false (missing or incompatible checkpoint)" or tostring(result)
+      local msg = ok and loadFailureMessage() or tostring(result)
       sendJson(
         '{"type":"checkpoint_restore_failed","path":"'
           .. escapeJson(restorePath)

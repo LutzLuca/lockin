@@ -1,21 +1,41 @@
+import { resolveLiveLevelCapView } from "@lockin/domain";
 import { existsSync } from "node:fs";
 import { describe, expect, it } from "@effect/vitest";
 import { Effect } from "effect";
-import { getGameBossMilestones, type GameRomProfile } from "./game-profile.ts";
+import { getGameBossMilestones, PROFILE_REGISTRY, type GameRomProfile } from "./game-profile.ts";
 import { loadFireRedRomProfile } from "./gen3/firered-profile.ts";
 import { FIRERED_BOSS_MILESTONES } from "./gen3/progression.ts";
 import { loadPlatinumRomProfile } from "./gen4/platinum-profile.ts";
 import { PLATINUM_BOSS_MILESTONES } from "./gen4/progression.ts";
+import { loadBlack2RomProfile } from "./gen5/black2-profile.ts";
+import { BLACK2_BOSS_MILESTONES } from "./gen5/progression.ts";
 
 const LOCAL_FR_ROM = process.env["LOCKIN_TEST_FIRERED_ROM"] ?? "";
 const LOCAL_PT_ROM = process.env["LOCKIN_TEST_PLATINUM_ROM"] ?? "";
+const LOCAL_B2_ROM = process.env["LOCKIN_TEST_BLACK2_ROM"] ?? "";
+
+const nextBlack2Cap = (
+  badges: number,
+  bossProgressMask: number,
+  scope: "all_major" | "gyms_and_league" = "all_major",
+) =>
+  resolveLiveLevelCapView({
+    milestones: BLACK2_BOSS_MILESTONES,
+    progress: { badges, bossProgressMask },
+    scope,
+    override: null,
+    rule: { kind: "flat", offset: 0 },
+    ruleSource: "local",
+    party: [],
+    inBattle: false,
+  });
 
 describe("Boss milestone tables & ROM trainer ace level extraction", () => {
-  it("defines unique milestone IDs and completion predicates for FireRed and Platinum", () => {
-    for (const table of [FIRERED_BOSS_MILESTONES, PLATINUM_BOSS_MILESTONES]) {
+  it("defines unique milestone IDs and completion predicates per game", () => {
+    for (const { milestones } of Object.values(PROFILE_REGISTRY)) {
       const ids = new Set<string>();
       const completions = new Set<string>();
-      for (const item of table) {
+      for (const item of milestones) {
         expect(ids.has(item.id)).toBe(false);
         ids.add(item.id);
         const compKey = `${item.completion.kind}:${item.completion.bit}`;
@@ -30,7 +50,39 @@ describe("Boss milestone tables & ROM trainer ace level extraction", () => {
       true,
     );
     expect(PLATINUM_BOSS_MILESTONES).toHaveLength(27);
+    expect(BLACK2_BOSS_MILESTONES).toHaveLength(27);
   });
+
+  it("uses Black 2 story flags only for all-major caps and keeps the League independent", () => {
+    expect(nextBlack2Cap(0, 0)).toMatchObject({ milestoneId: "b2_rival_ranch", capLevel: 8 });
+    const ranch = 1 << 6;
+    expect(nextBlack2Cap(0, ranch)).toMatchObject({ milestoneId: "b2_cheren", capLevel: 13 });
+    expect(nextBlack2Cap(0, 0, "gyms_and_league").milestoneId).toBe("b2_cheren");
+    expect(nextBlack2Cap(7, ranch)).toMatchObject({
+      milestoneId: "b2_colress_route4",
+      capLevel: 24,
+      clampedFromPriorBoss: true,
+    });
+    expect(nextBlack2Cap(7, ranch, "gyms_and_league").milestoneId).toBe("b2_elesa");
+    const story = (1 << 20) - ranch;
+    expect(nextBlack2Cap(255, story | 15).milestoneId).toBe("b2_iris");
+    expect(nextBlack2Cap(255, story | 31).allMilestonesCleared).toBe(true);
+  });
+
+  it.effect(
+    "matches Black 2 Normal Mode ace levels against the real IRED rev 0 ROM when present",
+    () =>
+      Effect.gen(function* () {
+        if (!LOCAL_B2_ROM || !existsSync(LOCAL_B2_ROM)) return;
+        const profile = yield* loadBlack2RomProfile(LOCAL_B2_ROM);
+        for (const spec of BLACK2_BOSS_MILESTONES) {
+          const romMax = Math.max(
+            ...spec.trainerIds.map((id) => profile.trainerMaxLevels[id] ?? 0),
+          );
+          expect(romMax, spec.id).toBe(spec.aceLevel);
+        }
+      }),
+  );
 
   it("applies randomized ROM trainerMaxLevels overrides while falling back cleanly to vanilla levels", () => {
     const trainerMaxLevels = Array.from({ length: 500 }, () => 0);

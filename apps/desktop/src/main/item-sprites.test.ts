@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { buildFireRedItemCatalog } from "./gen3/items.ts";
 import { buildPlatinumItemCatalog } from "./gen4/items.ts";
+import { buildBlack2ItemCatalog } from "./gen5/items.ts";
 import {
   ALLOWED_ITEM_SPRITES,
   resolveGen3ItemSpriteSlug,
@@ -10,14 +11,14 @@ import {
 import { parseItemSpriteUrl } from "./sprite-cache.ts";
 
 describe("item-sprites", () => {
-  it("resolves every editable FireRed and Platinum item to an allowlisted sprite URL", () => {
+  it("resolves every editable FireRed, Platinum and Black 2 item to an allowlisted sprite URL", () => {
     const frCatalog = buildFireRedItemCatalog(null);
     const ptCatalog = buildPlatinumItemCatalog(null);
 
     expect(frCatalog.length).toBeGreaterThan(200);
     expect(ptCatalog.length).toBeGreaterThan(350);
 
-    for (const entry of [...frCatalog, ...ptCatalog]) {
+    for (const entry of [...frCatalog, ...ptCatalog, ...buildBlack2ItemCatalog(null)]) {
       expect(entry.spriteSlug, `missing spriteSlug for #${entry.itemId}`).toBeTruthy();
       expect(ALLOWED_ITEM_SPRITES.has(entry.spriteSlug ?? "")).toBe(true);
       expect(parseItemSpriteUrl(`lockin-sprite://item/${entry.spriteSlug}.png`)).toBe(
@@ -64,6 +65,6 @@ describe("item-sprites", () => {
       createHash("sha256")
         .update(JSON.stringify([...ALLOWED_ITEM_SPRITES].toSorted()))
         .digest("hex"),
-    ).toBe("ccdf40ee180ee1148061852f8649595d417e18b75281abd89fb2672b8cb0e89c");
+    ).toBe("bb8f7979809bc95da34aa83ba9c0e81ee733273902f73fb1e1c2838732ce1f8b");
   });
 });

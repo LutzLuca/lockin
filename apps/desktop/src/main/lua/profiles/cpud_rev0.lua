@@ -1,6 +1,5 @@
 -- German Platinum (CPUD rev 0) NDS profile module loaded by core.lua.
 return function(host)
-  local bxor16 = host.bxor16
   local readBinU16 = host.readBinU16
   local readBinU32 = host.readBinU32
   local readBinS32 = host.readBinS32
@@ -31,30 +30,16 @@ return function(host)
   local PARTY_PAGE_SIZE = 0x598
   local PARTY_STRUCT_SIZE = 0x590
   local CPUD_BAG_BYTE_SIZE = 0x770
-  local CPUD_OPTIONS_BYTE_SIZE = 2
-  local CPUD_BATTLE_STYLE_MASK = 0x0040
   -- SAVE_TABLE_ENTRY_ENCOUNTERS (page 25): SpecialEncounter struct (0x154) + 8-byte SaveTableEntry_BodySize overhead = 0x15C;
   -- SpecialEncounter.repelSteps (u8) sits at offset +0x14F.
   local CPUD_ENCOUNTERS_PAGE_ID = 25
   local CPUD_ENCOUNTERS_PAGE_SIZE = 0x15C
   local CPUD_ENCOUNTERS_STRUCT_SIZE = 0x154
   local CPUD_REPEL_ENCOUNTERS_OFFSET = 0x14F
-  local CPUD_REPEL_BYTE_SIZE = 1
   local CPUD_TRAINER_BYTE_SIZE = 28
   local CPUD_FULL_SAVE_REQUIRED_OFFSET = 0x0C
   local CPUD_STORED_MON_SIZE = 136
   local CPUD_PARTY_MON_SIZE = 236
-  local CPUD_ALL_ZERO_STORED_MON = string.rep("\0", 136)
-  -- Native Platinum empty PC slot (PID=0, flags=0, checksum=0, encrypted zero body).
-  local CPUD_NATIVE_EMPTY_PC_SLOT = (
-    "000000000000000000007ee97152b031428ecce2c5afdb6733fc2cef5efcc5ca"
-    .. "d6eb3d99bc7aa7cbd65d7891a6278d619216b8cf5d3780307c40fb481332e7fe"
-    .. "a3df693d9e63291d8dea9662689297a3491c036eaa3189aac5d3eac3d982c6e0"
-    .. "5c943b4e5f5a2824b3fbe1bf8e7b7f00c44048c8d1bfb6383b9023fb237d34be"
-    .. "00da6a70c5df84ba"
-  ):gsub("..", function(hex)
-    return string.char(tonumber(hex, 16))
-  end)
   local BAG_MEDICINE_OFFSET = 0x51C
   local BAG_MEDICINE_SLOTS = 40
   local BAG_BERRIES_OFFSET = 0x5BC
@@ -1042,10 +1027,6 @@ return function(host)
     return saveLayout, true, nil
   end
 
-  local function isGen4StoredSlotEmpty(slotBin)
-    return slotBin == CPUD_ALL_ZERO_STORED_MON or slotBin == CPUD_NATIVE_EMPTY_PC_SLOT
-  end
-
   local function isValidGen4Header(slotBin)
     if #slotBin < CPUD_STORED_MON_SIZE then
       return false
@@ -1054,6 +1035,7 @@ return function(host)
     return flags <= 3
   end
 
+  local utilities = host.createDsUtilityRegions(readBytes, hashRegion, writeBytes, pollFrame)
   local regions = {
     bag = {
       actionLabel = "editing the Bag",
@@ -1098,57 +1080,8 @@ return function(host)
         pollFrame(frame, "edge")
       end,
     },
-    options = {
-      actionLabel = "updating Options",
-      size = CPUD_OPTIONS_BYTE_SIZE,
-      read = function(saveLayout)
-        local bin = readBytes(saveLayout.options, CPUD_OPTIONS_BYTE_SIZE)
-        local hash = hashRegion(saveLayout.options, CPUD_OPTIONS_BYTE_SIZE)
-        return bin, (hash ~= "" and hash or nil), nil
-      end,
-      validateWrite = function(_, patches, currentBin)
-        if #patches ~= 1 or patches[1].offset ~= 0 or #patches[1].bytes ~= CPUD_OPTIONS_BYTE_SIZE then
-          return false, "Rejected malformed Options patch."
-        end
-        local curVal = string.byte(currentBin, 1) + string.byte(currentBin, 2) * 256
-        local newVal = string.byte(patches[1].bytes, 1) + string.byte(patches[1].bytes, 2) * 256
-        local diff = bxor16(curVal, newVal)
-        if diff ~= 0 and diff ~= CPUD_BATTLE_STYLE_MASK then
-          return false, "Rejected Options write outside Battle Style bit."
-        end
-        return true, nil
-      end,
-      write = function(saveLayout, patches)
-        if not writeBytes(saveLayout.options, patches[1].bytes) then
-          return false, "Failed writing Options memory."
-        end
-        return true, nil
-      end,
-    },
-    repel = {
-      actionLabel = "updating Repel",
-      size = CPUD_REPEL_BYTE_SIZE,
-      read = function(saveLayout)
-        local bin = readBytes(saveLayout.repel, CPUD_REPEL_BYTE_SIZE)
-        local hash = hashRegion(saveLayout.repel, CPUD_REPEL_BYTE_SIZE)
-        return bin, (hash ~= "" and hash or nil), nil
-      end,
-      validateWrite = function(_, patches)
-        if #patches ~= 1 or patches[1].offset ~= 0 or #patches[1].bytes ~= CPUD_REPEL_BYTE_SIZE then
-          return false, "Rejected malformed Repel patch."
-        end
-        return true, nil
-      end,
-      write = function(saveLayout, patches)
-        if not writeBytes(saveLayout.repel, patches[1].bytes) then
-          return false, "Failed writing Repel memory."
-        end
-        return true, nil
-      end,
-      postWrite = function(frame)
-        pollFrame(frame, "edge")
-      end,
-    },
+    options = utilities.options,
+    repel = utilities.repel,
     trainer = {
       actionLabel = "reading Trainer identity",
       size = CPUD_TRAINER_BYTE_SIZE,
@@ -1233,8 +1166,8 @@ return function(host)
           return false, "Rejected out-of-bounds or misaligned PC box slot patch."
         end
         local curSlot = currentBin:sub(patch.offset + 1, patch.offset + CPUD_STORED_MON_SIZE)
-        local curEmpty = isGen4StoredSlotEmpty(curSlot)
-        local newEmpty = isGen4StoredSlotEmpty(patch.bytes)
+        local curEmpty = host.isDsPcSlotEmpty(curSlot)
+        local newEmpty = host.isDsPcSlotEmpty(patch.bytes)
         if not curEmpty and not newEmpty then
           return false, "Cannot overwrite an occupied PC box slot."
         end

@@ -35,6 +35,7 @@ import {
 } from "./errors.ts";
 import bridgeCoreLua from "./lua/core.lua?raw";
 import bprdRev0ProfileLua from "./lua/profiles/bprd_rev0.lua?raw";
+import iredRev0ProfileLua from "./lua/profiles/ired_rev0.lua?raw";
 import cpudRev0ProfileLua from "./lua/profiles/cpud_rev0.lua?raw";
 import {
   SafeRamError,
@@ -147,6 +148,17 @@ export const BIZHAWK_BRIDGE_PROFILES: {
     Extract<BizHawkRamSnapshot, { readonly profile: Id }>
   >;
 } = {
+  ired_rev0: {
+    luaSource: iredRev0ProfileLua,
+    errorPrefix: "IRED RAM probe error",
+    errorCode: "ired_ram_probe_error",
+    estimateBattleBytes: ({ battle }) =>
+      battle
+        ? ((battle.activeSlots?.length ?? 0) + battle.hp.length) * 4 +
+          battle.enemyPartyB64.length +
+          battle.playerPartyB64.length
+        : 0,
+  },
   cpud_rev0: {
     luaSource: cpudRev0ProfileLua,
     errorPrefix: "CPUD RAM probe error",
@@ -174,6 +186,8 @@ export const BIZHAWK_BRIDGE_PROFILES: {
 export function estimateRamSnapshotBytes(snap: BizHawkRamSnapshot): number {
   const base = 512 + (snap.partyB64?.length ?? 0);
   switch (snap.profile) {
+    case "ired_rev0":
+      return base + BIZHAWK_BRIDGE_PROFILES.ired_rev0.estimateBattleBytes(snap);
     case "cpud_rev0":
       return base + BIZHAWK_BRIDGE_PROFILES.cpud_rev0.estimateBattleBytes(snap);
     case "bprd_rev0":
@@ -500,7 +514,7 @@ function buildBridgeConfigLua(
     : "nil";
   const profileLiteral = memoryProfile ? JSON.stringify(memoryProfile) : "nil";
   const profileFileLiteral = profileFile ? JSON.stringify(profileFile) : "nil";
-  return `return { restorePath = ${restoreLiteral}, profile = ${profileLiteral}, profileFile = ${profileFileLiteral} }\n`;
+  return `return { restorePath = ${restoreLiteral}, profile = ${profileLiteral}, profileFile = ${profileFileLiteral}, epochFile = "bridge-epoch.txt" }\n`;
 }
 
 export type PersistedSteadyRepelMode = "off" | "on" | "pending_clear";
@@ -803,6 +817,8 @@ export class BizHawkSession implements SafeRamRegionClient {
     const activeProfileId = this.#options.memoryProfile ?? null;
     const profileLua = activeProfileId ? BIZHAWK_BRIDGE_PROFILES[activeProfileId].luaSource : null;
     const profileFileName = profileLua ? "bridge-profile.lua" : null;
+    // BizHawk can restart Lua without restarting the emulator when a movie begins.
+    await writeFile(join(this.#options.attemptDir, "bridge-epoch.txt"), "", "utf8");
     await writeFile(
       configLuaPath,
       buildBridgeConfigLua(this.#options.restoreCheckpointPath, activeProfileId, profileFileName),

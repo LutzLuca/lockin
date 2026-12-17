@@ -908,12 +908,6 @@ export class LockinService {
     const rule = resolved.rules.levelCapRule;
     const ruleSource = resolved.source;
     const state = this.#lastGameState;
-    const progress = state?.trainer
-      ? {
-          badges: state.trainer.badges,
-          bossProgressMask: state.trainer.bossProgressMask,
-        }
-      : null;
 
     const battleTrainerIds: number[] = [];
     if (typeof state?.battle?.trainerId === "number") {
@@ -925,7 +919,7 @@ export class LockinService {
 
     const view = resolveLiveLevelCapView({
       milestones,
-      progress,
+      progress: state?.trainer ?? null,
       override: this.#activeLevelCapOverride,
       rule,
       scope: resolved.rules.levelCapScope,

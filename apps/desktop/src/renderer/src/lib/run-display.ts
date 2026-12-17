@@ -127,8 +127,9 @@ export function areaSummary(
   node: ProjectedMapNode | undefined,
 ): AreaSummary | null {
   if (state.scene === "booting" || state.scene === "title") return null;
-  if (!tracker || !state.location?.settled) return null;
+  if (!tracker) return null;
   if (!tracker.challengeStarted) return { label: "Challenge hasn’t started", variant: null };
+  if (!state.location?.settled) return null;
   const slot = tracker.areaSlots.find(
     (s) =>
       s.areaKey === tracker.currentAreaKey &&

@@ -38,7 +38,7 @@ describe("speciesFamilyRoots", () => {
     for (const [speciesStr, root] of Object.entries(speciesFamilyRoots)) {
       const speciesId = Number(speciesStr);
       expect(speciesId).toBeGreaterThanOrEqual(1);
-      expect(speciesId).toBeLessThanOrEqual(493);
+      expect(speciesId).toBeLessThanOrEqual(649);
       expect(speciesFamilyRoots[root]).toBeUndefined();
       expect(getSpeciesFamilyRoot(speciesId)).toBe(root);
     }
