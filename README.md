@@ -116,6 +116,14 @@ pnpm build        # Production Electron build (main, preload, renderer)
 pnpm package:win  # Build self-contained Windows x64 NSIS installer + SHA256SUMS.txt
 ```
 
+### Open investigation — FireRed and Platinum
+
+The shared run view keeps “Challenge hasn’t started” visible while the location is unsettled. Check Bag, Options and door transitions in both games for any frames where the decoder reports the title screen during a loaded run.
+
+Only Black 2 advances the cap on a confirmed rival or Gym win before the game records the story flag or badge. In a Platinum replay, the field returned 814 frames before Roark’s badge registered. A simulated level 15 Pokémon triggered a warning under the old level 14 cap until the cap advanced to 17.
+
+Check FireRed and Platinum rival and Gym battles for the same delay. Verify that a Pokémon leveling past the old cap during a win avoids a false warning during dialogue, and that losses and checkpoint restores preserve the correct cap.
+
 ### Releasing a New Windows Build
 
 1. Bump `"version"` in `apps/desktop/package.json` (for example `"0.1.0"`) and merge to `master`.
