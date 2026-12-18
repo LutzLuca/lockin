@@ -130,6 +130,39 @@ describe("formatLevelCapDisplay", () => {
 });
 
 describe("deriveWildCatchVerdict", () => {
+  it("keeps the Before Poké Balls detail through the escape message", () => {
+    const areaKey = "frlg:loc:101";
+    const battle = { kind: "wild", locationName: "ROUTE 1" } as const;
+    const context = {
+      tracker: { pokemon: [], areaSlots: [], currentAreaKey: areaKey, challengeStarted: false },
+      activeRules: null,
+      room: null,
+    };
+    const during = deriveWildCatchVerdict({
+      ...context,
+      battle: { ...battle, outcome: "in_progress" },
+      encounterHint: {
+        areaKey,
+        areaName: battle.locationName,
+        encounterKind: battle.kind,
+        slotStatus: "open",
+        challengeStarted: false,
+        attemptsUsed: 0,
+        maxAttempts: null,
+        exemptFromDupes: false,
+        enemies: [],
+      },
+    });
+    const escaped = deriveWildCatchVerdict({
+      ...context,
+      battle: { ...battle, outcome: "fled" },
+      encounterHint: null,
+    });
+
+    expect(during).toMatchObject({ label: "Pre-challenge", detail: "Before Poké Balls" });
+    expect(escaped).toEqual(during);
+  });
+
   it("preserves Area failed and crossed Poké Ball after fleeing when encounterHint clears", () => {
     const failedSlot: AreaSlotView = {
       slotKey: "frlg:loc:101:wild",

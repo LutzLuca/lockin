@@ -14,10 +14,17 @@ import {
   type RandomizerSettings,
   type SoulLinkRoomSnapshot,
 } from "@lockin/domain";
-import { describe, expect, it } from "vitest";
+import { Effect } from "effect";
+import { describe, expect, it, vi } from "vitest";
 import { createIdleSessionStatus, type BizHawkLaunchOptions } from "../bizhawk.ts";
 import { SafeRamError } from "../safe-ram.ts";
 import { LockinService, type BizHawkSessionLike } from "../service.ts";
+
+// Both players should report the same Java availability regardless of the host.
+vi.mock(import("../randomizer.ts"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  detectJavaVersion: () => Effect.succeed("openjdk 21"),
+}));
 
 async function allocateFreePort(): Promise<number> {
   return new Promise((resolvePort, reject) => {

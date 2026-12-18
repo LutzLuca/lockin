@@ -11,7 +11,7 @@ import {
   type SteadyRepelStatus,
 } from "@lockin/domain";
 import { Effect, Layer } from "effect";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   createIdleSessionStatus,
   type BizHawkFrlgRamSnapshot,
@@ -29,6 +29,12 @@ import {
 } from "./gen3/decoder.ts";
 import { SafeRamError, type SafeRamRegionReadResult } from "./safe-ram.ts";
 import { LockinService, type BizHawkSessionLike } from "./service.ts";
+
+// Service startup probes Java for the Soul Link lobby, even for solo attempts.
+vi.mock(import("./randomizer.ts"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  detectJavaVersion: () => Effect.succeed(null),
+}));
 
 function makeFakeFireRedRom(): Buffer {
   const rom = Buffer.alloc(0xc0, 0);
