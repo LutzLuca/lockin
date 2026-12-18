@@ -41,7 +41,7 @@ import {
 } from "../pokemon-codec-helpers.ts";
 import type { SafeRamBytePatch } from "../safe-ram.ts";
 import { decodeGen3String, encodeGen3String } from "./charmap.ts";
-import { resolveFireRedItemSpriteSlug } from "./items.ts";
+import { resolveFrlgItemSpriteSlug } from "./items.ts";
 import {
   GEN3_PARTY_BUFFER_SIZE,
   GEN3_PARTY_MON_SIZE,
@@ -57,26 +57,26 @@ import {
   mapGen3NationalSpeciesToInternal,
 } from "./decoder.ts";
 import {
-  FIRERED_MAX_ITEM,
-  FIRERED_MAX_MOVE,
-  FIRERED_MAX_NATIONAL_SPECIES,
-  type FireRedRomProfile,
-} from "./firered-profile.ts";
+  FRLG_MAX_ITEM,
+  FRLG_MAX_MOVE,
+  FRLG_MAX_NATIONAL_SPECIES,
+  type FrlgRomProfile,
+} from "./frlg-profile.ts";
 
-export const FIRERED_TRAINER_REGION_SIZE = 14;
+export const FRLG_TRAINER_REGION_SIZE = 14;
 const GEN3_LANGUAGE_GERMAN = 5;
-const GEN3_ORIGIN_FIRERED = 4;
+
 const GEN3_POKEBALL_ID = 4;
 const GEN3_FATEFUL_MET_LOCATION = 0xff;
 const GEN3_DEFAULT_MOVE_ID = 33; // Tackle
 const GEN3_MEW_SPECIES_ID = 151;
 const GEN3_DEOXYS_SPECIES_ID = 386;
 
-const FIRERED_INVALID_ITEM_NAMES = new Set(["????????"]);
+const FRLG_INVALID_ITEM_NAMES = new Set(["????????"]);
 
-export function decodeFireRedTrainerInfo(bytes: Uint8Array): ActiveTrainerIdentity {
-  if (bytes.length < FIRERED_TRAINER_REGION_SIZE) {
-    throw new Error(`Expected ${FIRERED_TRAINER_REGION_SIZE} FireRed trainer bytes.`);
+export function decodeFrlgTrainerInfo(bytes: Uint8Array): ActiveTrainerIdentity {
+  if (bytes.length < FRLG_TRAINER_REGION_SIZE) {
+    throw new Error(`Expected ${FRLG_TRAINER_REGION_SIZE} FRLG trainer bytes.`);
   }
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const decodedName = decodeGen3String(bytes.subarray(0, 8), GEN3_LANGUAGE_GERMAN);
@@ -91,13 +91,13 @@ export function decodeFireRedTrainerInfo(bytes: Uint8Array): ActiveTrainerIdenti
   };
 }
 
-function getSpeciesBaseStats(speciesId: number, profile: FireRedRomProfile | null): BaseStatTuple {
+function getSpeciesBaseStats(speciesId: number, profile: FrlgRomProfile | null): BaseStatTuple {
   const stats = profile?.speciesBaseStats[speciesId];
   if (stats && stats[0] > 0) return stats;
   return DEFAULT_FALLBACK_BASE_STATS;
 }
 
-function getSpeciesGrowthRate(speciesId: number, profile: FireRedRomProfile | null): number {
+function getSpeciesGrowthRate(speciesId: number, profile: FrlgRomProfile | null): number {
   return profile?.speciesGrowthRates[speciesId] ?? 0;
 }
 
@@ -108,22 +108,23 @@ function packGen3Ivs(ivs: PokemonIvSpread, isEgg: boolean, abilityBit: 0 | 1): n
 export function encodeGen3BoxedPokemon(params: {
   readonly input: SpawnPokemonInput;
   readonly trainer: ActiveTrainerIdentity;
-  readonly profile: FireRedRomProfile | null;
+  readonly profile: FrlgRomProfile | null;
+  readonly originGame: 4 | 5;
   readonly pidSeed?: number;
 }): { readonly bytes: Uint8Array; readonly decoded: DecodedPokemonSummary } {
   const { input, trainer, profile } = params;
-  if (input.speciesId < 1 || input.speciesId > FIRERED_MAX_NATIONAL_SPECIES) {
+  if (input.speciesId < 1 || input.speciesId > FRLG_MAX_NATIONAL_SPECIES) {
     throw new Error(
-      `FireRed supports National Dex species 1..${FIRERED_MAX_NATIONAL_SPECIES} (got ${input.speciesId}).`,
+      `FRLG supports National Dex species 1..${FRLG_MAX_NATIONAL_SPECIES} (got ${input.speciesId}).`,
     );
   }
   const internalSpeciesId = mapGen3NationalSpeciesToInternal(input.speciesId, profile);
   if (internalSpeciesId === 0) {
-    throw new Error(`Could not map FireRed species #${input.speciesId}.`);
+    throw new Error(`Could not map FRLG species #${input.speciesId}.`);
   }
   const heldItemId = input.heldItemId ?? 0;
-  if (heldItemId < 0 || heldItemId > FIRERED_MAX_ITEM) {
-    throw new Error(`Invalid FireRed held item ID: ${heldItemId}`);
+  if (heldItemId < 0 || heldItemId > FRLG_MAX_ITEM) {
+    throw new Error(`Invalid FRLG held item ID: ${heldItemId}`);
   }
 
   const ivs = input.ivs ?? DEFAULT_SPAWN_IVS;
@@ -133,10 +134,10 @@ export function encodeGen3BoxedPokemon(params: {
 
   const moves = normalizePokemonMoves({
     moves: input.moves,
-    maxMoveId: FIRERED_MAX_MOVE,
+    maxMoveId: FRLG_MAX_MOVE,
     defaultMoveId: GEN3_DEFAULT_MOVE_ID,
     fallbackDefault: true,
-    gameLabel: "FireRed",
+    gameLabel: "FRLG",
   });
   const natureId = input.natureId ?? 0;
   const abilityPair = profile?.speciesAbilities[input.speciesId];
@@ -200,12 +201,12 @@ export function encodeGen3BoxedPokemon(params: {
   blockM[0x01] = GEN3_FATEFUL_MET_LOCATION;
   const originsInfo =
     (input.level & 0x7f) |
-    (GEN3_ORIGIN_FIRERED << 7) |
+    (params.originGame << 7) |
     (GEN3_POKEBALL_ID << 11) |
     ((trainer.otGender & 1) << 15);
   viewM.setUint16(0x02, originsInfo, true);
   viewM.setUint32(0x04, packGen3Ivs(ivs, false, abilitySlot), true);
-  // Set fateful obedience bit for Mew and Deoxys so they obey in FireRed.
+  // Set fateful obedience bit for Mew and Deoxys so they obey in FRLG.
   const obedience =
     input.speciesId === GEN3_MEW_SPECIES_ID || input.speciesId === GEN3_DEOXYS_SPECIES_ID
       ? 0x80000000
@@ -228,7 +229,7 @@ export function encodeGen3BoxedPokemon(params: {
 
   const decoded = decodeGen3StoredMon(raw, profile);
   if (decoded === null || decoded === "empty") {
-    throw new Error("Generated FireRed Pokemon failed round-trip verification.");
+    throw new Error("Generated FRLG Pokemon failed round-trip verification.");
   }
   return { bytes: raw, decoded };
 }
@@ -256,7 +257,7 @@ export function findGen3EmptyPcSlot(
     slotSize: GEN3_STORED_MON_SIZE,
     slotCount: GEN3_PC_BOX_SLOTS,
     isSlotEmpty: isGen3PcSlotEmpty,
-    gameLabel: "FireRed",
+    gameLabel: "FRLG",
     ...(preferredSlot !== undefined ? { preferredSlot } : {}),
   });
 }
@@ -272,7 +273,7 @@ export function buildGen3PcSpawnPatch(
     slotSize: GEN3_STORED_MON_SIZE,
     slotCount: GEN3_PC_BOX_SLOTS,
     isSlotEmpty: isGen3PcSlotEmpty,
-    gameLabel: "FireRed",
+    gameLabel: "FRLG",
     slotIndex,
     monBytes,
   });
@@ -281,7 +282,7 @@ export function buildGen3PcSpawnPatch(
 export function decodeGen3EditablePartyPokemon(
   partyBytes: Uint8Array,
   partyCount: number,
-  profile: FireRedRomProfile | null,
+  profile: FrlgRomProfile | null,
   debugIgnoredKeys: ReadonlySet<string>,
 ): readonly EditablePartyPokemon[] {
   if (partyBytes.length < GEN3_PARTY_BUFFER_SIZE) return [];
@@ -374,11 +375,11 @@ export function patchGen3PartySlot(params: {
   readonly partyBytes: Uint8Array;
   readonly partyCount: number;
   readonly edit: EditPartyPokemonInput;
-  readonly profile: FireRedRomProfile | null;
+  readonly profile: FrlgRomProfile | null;
 }): { readonly patches: readonly SafeRamBytePatch[]; readonly summary: string } {
   const { partyBytes, partyCount, edit, profile } = params;
   if (partyBytes.length < GEN3_PARTY_BUFFER_SIZE) {
-    throw new Error("Invalid FireRed party RAM buffer.");
+    throw new Error("Invalid FRLG party RAM buffer.");
   }
   if (!Number.isInteger(partyCount) || partyCount < 1 || partyCount > 6) {
     throw new Error("Party is empty or unreadable.");
@@ -424,8 +425,8 @@ export function patchGen3PartySlot(params: {
 
   const curHeldItemId = viewG.getUint16(0x02, true);
   if (edit.heldItemId !== undefined) {
-    if (edit.heldItemId < 0 || edit.heldItemId > FIRERED_MAX_ITEM) {
-      throw new Error(`Invalid FireRed item ID: ${edit.heldItemId}`);
+    if (edit.heldItemId < 0 || edit.heldItemId > FRLG_MAX_ITEM) {
+      throw new Error(`Invalid FRLG item ID: ${edit.heldItemId}`);
     }
     if (edit.heldItemId !== curHeldItemId) {
       viewG.setUint16(0x02, edit.heldItemId, true);
@@ -492,9 +493,9 @@ export function patchGen3PartySlot(params: {
     prevPps: [blockA[8] ?? 0, blockA[9] ?? 0, blockA[10] ?? 0, blockA[11] ?? 0],
     prevUps: [ppBonuses & 3, (ppBonuses >>> 2) & 3, (ppBonuses >>> 4) & 3, (ppBonuses >>> 6) & 3],
     editMoves: edit.moves,
-    maxMoveId: FIRERED_MAX_MOVE,
+    maxMoveId: FRLG_MAX_MOVE,
     defaultMoveId: GEN3_DEFAULT_MOVE_ID,
-    gameLabel: "FireRed",
+    gameLabel: "FRLG",
     heal: edit.heal === true,
     restoreMovePp: edit.restoreMovePp === true,
     getBasePp: (moveId) => getProfileMoveBasePp(moveId, profile),
@@ -542,7 +543,7 @@ export function patchGen3PartySlot(params: {
 
   const verified = decodeGen3PartyMon(next, edit.slot, profile);
   if (!verified) {
-    throw new Error("Edited FireRed party Pokemon failed round-trip verification.");
+    throw new Error("Edited FRLG party Pokemon failed round-trip verification.");
   }
 
   const changed = next.some((b, idx) => b !== original[idx]);
@@ -557,22 +558,22 @@ export function patchGen3PartySlot(params: {
   };
 }
 
-export function buildFireRedSpeciesCatalog(
-  profile: FireRedRomProfile | null,
+export function buildFrlgSpeciesCatalog(
+  profile: FrlgRomProfile | null,
 ): readonly PokemonCatalogSpecies[] {
-  return buildSpeciesCatalog(FIRERED_MAX_NATIONAL_SPECIES, profile);
+  return buildSpeciesCatalog(FRLG_MAX_NATIONAL_SPECIES, profile);
 }
 
-export function buildFireRedMoveCatalog(
-  profile: FireRedRomProfile | null,
+export function buildFrlgMoveCatalog(
+  profile: FrlgRomProfile | null,
 ): readonly PokemonCatalogMove[] {
-  return buildMoveCatalog(FIRERED_MAX_MOVE, profile);
+  return buildMoveCatalog(FRLG_MAX_MOVE, profile);
 }
 
-export function buildFireRedHeldItemCatalog(
-  profile: FireRedRomProfile | null,
+export function buildFrlgHeldItemCatalog(
+  profile: FrlgRomProfile | null,
 ): readonly PokemonCatalogItem[] {
-  return buildHeldItemCatalog(FIRERED_MAX_ITEM, profile, FIRERED_INVALID_ITEM_NAMES, (itemId) =>
-    resolveFireRedItemSpriteSlug(itemId, profile),
+  return buildHeldItemCatalog(FRLG_MAX_ITEM, profile, FRLG_INVALID_ITEM_NAMES, (itemId) =>
+    resolveFrlgItemSpriteSlug(itemId, profile),
   );
 }

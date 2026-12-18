@@ -3,8 +3,8 @@ import { existsSync } from "node:fs";
 import { describe, expect, it } from "@effect/vitest";
 import { Effect } from "effect";
 import { getGameBossMilestones, PROFILE_REGISTRY, type GameRomProfile } from "./game-profile.ts";
-import { loadFireRedRomProfile } from "./gen3/firered-profile.ts";
-import { FIRERED_BOSS_MILESTONES } from "./gen3/progression.ts";
+import { BPGD_REV0_LAYOUT, BPRD_REV0_LAYOUT, loadFrlgRomProfile } from "./gen3/frlg-profile.ts";
+import { FRLG_BOSS_MILESTONES } from "./gen3/progression.ts";
 import { loadPlatinumRomProfile } from "./gen4/platinum-profile.ts";
 import { PLATINUM_BOSS_MILESTONES } from "./gen4/progression.ts";
 import { loadBlack2RomProfile } from "./gen5/black2-profile.ts";
@@ -45,8 +45,8 @@ describe("Boss milestone tables & ROM trainer ace level extraction", () => {
         expect(item.trainerIds.length).toBeGreaterThan(0);
       }
     }
-    expect(FIRERED_BOSS_MILESTONES).toHaveLength(21);
-    expect(FIRERED_BOSS_MILESTONES.find((m) => m.id === "fr_rival_route22_early")?.optional).toBe(
+    expect(FRLG_BOSS_MILESTONES).toHaveLength(21);
+    expect(FRLG_BOSS_MILESTONES.find((m) => m.id === "fr_rival_route22_early")?.optional).toBe(
       true,
     );
     expect(PLATINUM_BOSS_MILESTONES).toHaveLength(27);
@@ -119,21 +119,26 @@ describe("Boss milestone tables & ROM trainer ace level extraction", () => {
     expect(resolved.find((m) => m.id === "fr_misty")?.aceLevel).toBe(21);
   });
 
-  it.effect(
-    "matches every FireRed boss ace level against the real BPRD rev 0 ROM when present",
-    () =>
-      Effect.gen(function* () {
-        if (!LOCAL_FR_ROM || !existsSync(LOCAL_FR_ROM)) return;
-        const profile = yield* loadFireRedRomProfile(LOCAL_FR_ROM);
-        expect(profile.trainerMaxLevels.length).toBe(743);
-        for (const spec of FIRERED_BOSS_MILESTONES) {
-          const romMax = Math.max(
-            ...spec.trainerIds.map((id) => profile.trainerMaxLevels[id] ?? 0),
-          );
-          expect(romMax, `FireRed ${spec.id}`).toBe(spec.aceLevel);
-        }
-      }),
-  );
+  for (const [layout, path] of [
+    [BPRD_REV0_LAYOUT, LOCAL_FR_ROM],
+    [BPGD_REV0_LAYOUT, process.env["LOCKIN_TEST_LEAFGREEN_ROM"] ?? ""],
+  ] as const) {
+    it.effect(
+      `matches every boss ace level against the real ${layout.gameCode} rev 0 ROM when present`,
+      () =>
+        Effect.gen(function* () {
+          if (!path || !existsSync(path)) return;
+          const profile = yield* loadFrlgRomProfile(path, layout);
+          expect(profile.trainerMaxLevels.length).toBe(743);
+          for (const spec of FRLG_BOSS_MILESTONES) {
+            const romMax = Math.max(
+              ...spec.trainerIds.map((id) => profile.trainerMaxLevels[id] ?? 0),
+            );
+            expect(romMax, `${layout.gameCode} ${spec.id}`).toBe(spec.aceLevel);
+          }
+        }),
+    );
+  }
 
   it.effect(
     "matches every Platinum boss ace level against the real CPUD rev 0 ROM when present",

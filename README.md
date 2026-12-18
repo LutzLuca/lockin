@@ -6,9 +6,11 @@ Local-first Windows desktop launcher and live companion for Pokémon **Nuzlocke*
 
 Lockin supports live tracking, level caps and interactive region maps for these builds.
 
-- **Pokémon FireRed (German, `BPRD` rev 0)** via BizHawk (mGBA core)
+- **Pokémon FireRed (German, `BPRD` rev 0) and LeafGreen (German, `BPGD` rev 0)** via BizHawk (mGBA core)
 - **Pokémon Platinum (German, `CPUD` rev 0)** via BizHawk (melonDS core)
 - **Pokémon Black 2 (German, `IRED` rev 0)** via BizHawk (melonDS core).
+
+Soul Link players can pair FireRed with LeafGreen. Lockin uses the selected edition when available and falls back to the other Kanto edition if needed.
 
 ## Player Quickstart (Windows)
 

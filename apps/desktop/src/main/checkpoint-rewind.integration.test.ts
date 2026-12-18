@@ -14,7 +14,7 @@ import { Effect, Layer } from "effect";
 import { describe, expect, it, vi } from "vitest";
 import {
   createIdleSessionStatus,
-  type BizHawkBprdRamSnapshot,
+  type BizHawkFrlgRamSnapshot,
   type BizHawkLaunchOptions,
   type CheckpointSaveOptions,
 } from "./bizhawk.ts";
@@ -111,8 +111,8 @@ function makeBprdSnapshot(opts: {
   readonly badges?: number;
   readonly hasPokeballs?: boolean;
   readonly party?: readonly Uint8Array[];
-  readonly battle?: BizHawkBprdRamSnapshot["battle"];
-}): BizHawkBprdRamSnapshot {
+  readonly battle?: BizHawkFrlgRamSnapshot["battle"];
+}): BizHawkFrlgRamSnapshot {
   const party = opts.party ?? [];
   return {
     type: "ram_snapshot",
@@ -150,8 +150,8 @@ class FakeBizHawkSession implements BizHawkSessionLike {
   status: LiveSessionStatus;
   #frame = 100;
   #saveSeq = 0;
-  postRestoreSnapshotOnNextLoad: BizHawkBprdRamSnapshot | null = null;
-  postSaveSnapshotDuringStat: BizHawkBprdRamSnapshot | null = null;
+  postRestoreSnapshotOnNextLoad: BizHawkFrlgRamSnapshot | null = null;
+  postSaveSnapshotDuringStat: BizHawkFrlgRamSnapshot | null = null;
   saveFinalizationGate: Promise<void> | null = null;
   onSaveFinalizationQueued: (() => void) | null = null;
   failNextLoadWithTimeout = false;
@@ -182,7 +182,7 @@ class FakeBizHawkSession implements BizHawkSessionLike {
     this.options.onStatusChange(this.status);
   }
 
-  pushRamSnapshot(snapshot: BizHawkBprdRamSnapshot): void {
+  pushRamSnapshot(snapshot: BizHawkFrlgRamSnapshot): void {
     this.#frame = snapshot.frame;
     this.status = { ...this.status, frameCount: snapshot.frame, lastHeartbeatMs: Date.now() };
     this.options.onRamSnapshot?.(snapshot);

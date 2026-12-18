@@ -5,7 +5,12 @@ import {
   encodeGen3String,
   GEN3_TERMINATOR,
 } from "./charmap.ts";
-import { deriveFireRedRomProfile, FireRedProfileError } from "./firered-profile.ts";
+import {
+  BPRD_REV0_LAYOUT,
+  BPGD_REV0_LAYOUT,
+  deriveFrlgRomProfile,
+  FrlgProfileError,
+} from "./frlg-profile.ts";
 
 const SPECIES_NAMES = 0x0200;
 const SPECIES_INFO = 0x1400;
@@ -150,7 +155,22 @@ describe("Gen III charmap", () => {
   });
 });
 
-describe("deriveFireRedRomProfile", () => {
+describe("deriveFrlgRomProfile", () => {
+  it("uses LeafGreen's TM and map tables and rejects mixed build headers", () => {
+    const rom = makeRom();
+    writeGbaHeader(rom, "BPGD");
+    expect(() => deriveFrlgRomProfile(rom, BPGD_REV0_LAYOUT)).toThrow(/Game Freak header/);
+    rom.writeUInt32LE(5, 0x100);
+    rom.writeUInt32LE(0x08000000 + TM_HM_MOVES, 0x125ab4);
+    rom.writeUInt16LE(264, TM_HM_MOVES);
+    rom.copyWithin(0x3f1340, MAP_NAME_POINTERS, MAP_NAME_POINTERS + 109 * 4);
+    const profile = deriveFrlgRomProfile(rom, BPGD_REV0_LAYOUT);
+    expect(profile.profileId).toBe("bpgd_rev0");
+    expect(profile.locations[0x58]).toBe("ALABASTIA");
+    expect(profile.tmHmMoves[0]).toBe(264);
+    expect(() => deriveFrlgRomProfile(rom, BPRD_REV0_LAYOUT)).toThrow(/BPRD/);
+  });
+
   it("indexes species names and species info by National Dex number", () => {
     const rom = makeRom();
     for (const [internal, national, name] of [
@@ -180,7 +200,7 @@ describe("deriveFireRedRomProfile", () => {
     rom[info + 0x17] = 77;
     rom[BATTLE_MOVES + 354 * 12 + 0x04] = 5;
 
-    const profile = deriveFireRedRomProfile(rom);
+    const profile = deriveFrlgRomProfile(rom, BPRD_REV0_LAYOUT);
     expect(profile).toMatchObject({ profileId: "bprd_rev0", gameCode: "BPRD", revision: 0 });
     expect(profile.internalToNationalSpecies).toHaveLength(412);
     expect(profile.internalToNationalSpecies.slice(252, 277)).toEqual(
@@ -215,7 +235,7 @@ describe("deriveFireRedRomProfile", () => {
     rom.set(Uint8Array.of(0x55, 0x56, 0x57, 0x58, 0x59, 0xbc, 0xc9, 0xd2, 0xff), ITEMS + 273 * 44);
     rom.set(encodeGen3String("MÜNZKORB", 14), ITEMS + 374 * 44);
 
-    const profile = deriveFireRedRomProfile(rom);
+    const profile = deriveFrlgRomProfile(rom, BPRD_REV0_LAYOUT);
     expect(profile.tmHmMoves).toEqual(tmHmMoves);
     expect(profile.moves).toHaveLength(355);
     expect(profile.moves[354]).toBe("PSYCHOSCHUB");
@@ -227,7 +247,7 @@ describe("deriveFireRedRomProfile", () => {
   });
 
   it("maps every group and in-range map section and skips maps without a section", () => {
-    const profile = deriveFireRedRomProfile(makeRom());
+    const profile = deriveFrlgRomProfile(makeRom(), BPRD_REV0_LAYOUT);
     expect(profile.locations).toHaveLength(0xc5);
     expect(profile.locations[0x57]).toBe("");
     expect(profile.locations[0x58]).toBe("ALABASTIA");
@@ -242,23 +262,25 @@ describe("deriveFireRedRomProfile", () => {
   it("rejects corrupt GBA headers, different revisions and different game codes", () => {
     const rom = makeRom();
     rom[0xbd] = 0;
-    expect(() => deriveFireRedRomProfile(rom)).toThrow(FireRedProfileError);
+    expect(() => deriveFrlgRomProfile(rom, BPRD_REV0_LAYOUT)).toThrow(FrlgProfileError);
     writeGbaHeader(rom, "BPRD", 1);
-    expect(() => deriveFireRedRomProfile(rom)).toThrow(/BPRD rev 0/);
+    expect(() => deriveFrlgRomProfile(rom, BPRD_REV0_LAYOUT)).toThrow(/BPRD rev 0/);
     writeGbaHeader(rom, "BPRE");
-    expect(() => deriveFireRedRomProfile(rom)).toThrow(/BPRD rev 0/);
+    expect(() => deriveFrlgRomProfile(rom, BPRD_REV0_LAYOUT)).toThrow(/BPRD rev 0/);
   });
 
   it("rejects invalid Game Freak headers and pointers outside the ROM", () => {
     const rom = makeRom();
-    expect(() => deriveFireRedRomProfile(rom.subarray(0, 0x104))).toThrow(/Game Freak header/);
+    expect(() => deriveFrlgRomProfile(rom.subarray(0, 0x104), BPRD_REV0_LAYOUT)).toThrow(
+      /Game Freak header/,
+    );
     rom.writeUInt32LE(2, 0x104);
-    expect(() => deriveFireRedRomProfile(rom)).toThrow(/Game Freak header/);
+    expect(() => deriveFrlgRomProfile(rom, BPRD_REV0_LAYOUT)).toThrow(/Game Freak header/);
     rom.writeUInt32LE(5, 0x104);
     rom.writeUInt32LE(0x07ffffff, 0x1bc);
-    expect(() => deriveFireRedRomProfile(rom)).toThrow(/species info pointer/);
+    expect(() => deriveFrlgRomProfile(rom, BPRD_REV0_LAYOUT)).toThrow(/species info pointer/);
     rom.writeUInt32LE(0x08000000 + SPECIES_INFO, 0x1bc);
     rom.writeUInt32LE(0x08000000 + rom.length - 1, LAST_GROUP_MAPS);
-    expect(() => deriveFireRedRomProfile(rom)).toThrow(/map header pointer/);
+    expect(() => deriveFrlgRomProfile(rom, BPRD_REV0_LAYOUT)).toThrow(/map header pointer/);
   });
 });

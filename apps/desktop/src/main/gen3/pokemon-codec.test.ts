@@ -12,18 +12,18 @@ import {
   gen3Checksum,
   gen3Crypt,
 } from "./decoder.ts";
-import type { FireRedRomProfile } from "./firered-profile.ts";
+import type { FrlgRomProfile } from "./frlg-profile.ts";
 import {
-  FIRERED_TRAINER_REGION_SIZE,
+  FRLG_TRAINER_REGION_SIZE,
   buildGen3PcSpawnPatch,
-  decodeFireRedTrainerInfo,
+  decodeFrlgTrainerInfo,
   decodeGen3EditablePartyPokemon,
   encodeGen3BoxedPokemon,
   findGen3EmptyPcSlot,
   patchGen3PartySlot,
 } from "./pokemon-codec.ts";
 
-function makeProfile(): FireRedRomProfile {
+function makeProfile(): FrlgRomProfile {
   const speciesNames = Array.from({ length: 387 }, (_, i) => (i === 0 ? "" : `Species#${i}`));
   speciesNames[6] = "GLURAK";
   speciesNames[150] = "MEWTU";
@@ -129,15 +129,15 @@ function boxMonToPartyMon(
 }
 
 describe("gen3 pokemon-codec (.pk3 spawner & party editor)", () => {
-  it("decodes FireRed SaveBlock2 trainer identity", () => {
-    const raw = new Uint8Array(FIRERED_TRAINER_REGION_SIZE);
+  it("decodes FRLG SaveBlock2 trainer identity", () => {
+    const raw = new Uint8Array(FRLG_TRAINER_REGION_SIZE);
     raw.set(encodeGen3String("LÜTZ", 8), 0);
     raw[8] = 1; // female
     const view = new DataView(raw.buffer);
     view.setUint16(0x0a, 42424, true);
     view.setUint16(0x0c, 13579, true);
 
-    expect(decodeFireRedTrainerInfo(raw)).toEqual({
+    expect(decodeFrlgTrainerInfo(raw)).toEqual({
       otName: "LÜTZ",
       otGender: 1,
       tid: 42424,
@@ -148,6 +148,7 @@ describe("gen3 pokemon-codec (.pk3 spawner & party editor)", () => {
   it("encodes valid encrypted .pk3 boxed Pokemon (including Hoenn internal IDs, German text, and shiny)", () => {
     const profile = makeProfile();
     const { bytes, decoded } = encodeGen3BoxedPokemon({
+      originGame: 4,
       input: {
         speciesId: 252, // Treecko -> internal 277
         level: 50,
@@ -186,12 +187,14 @@ describe("gen3 pokemon-codec (.pk3 spawner & party editor)", () => {
     const profile = makeProfile();
     const box = new Uint8Array(GEN3_PC_BOX_BYTES);
     const { bytes: mon1 } = encodeGen3BoxedPokemon({
+      originGame: 4,
       input: { speciesId: 6, level: 36 },
       trainer: { otName: "ROT", otGender: 0, tid: 1, sid: 2 },
       profile,
       pidSeed: 1,
     });
     const { bytes: mon2 } = encodeGen3BoxedPokemon({
+      originGame: 4,
       input: { speciesId: 150, level: 70 },
       trainer: { otName: "ROT", otGender: 0, tid: 1, sid: 2 },
       profile,
@@ -218,6 +221,7 @@ describe("gen3 pokemon-codec (.pk3 spawner & party editor)", () => {
   it("edits party Pokemon safely (heal, level + stat recalc, moves/PP, IVs, held item) without mutating PID", () => {
     const profile = makeProfile();
     const { bytes: boxed, decoded: origSummary } = encodeGen3BoxedPokemon({
+      originGame: 4,
       input: {
         speciesId: 6, // Charizard
         level: 36,
@@ -323,8 +327,9 @@ describe("gen3 pokemon-codec (.pk3 spawner & party editor)", () => {
       }),
     ).toThrow(/changed in-game/);
 
-    // Level 1 spawn in FireRed uses EXP = 1 so withdrawing from PC computes Level 1 (not Level 0)
+    // Level 1 spawn in FRLG uses EXP = 1 so withdrawing from PC computes Level 1 (not Level 0)
     const lv1 = encodeGen3BoxedPokemon({
+      originGame: 4,
       input: { speciesId: 6, level: 1 },
       trainer: { otName: "ROT", otGender: 0, tid: 1, sid: 2 },
       profile,
@@ -339,6 +344,7 @@ describe("gen3 pokemon-codec (.pk3 spawner & party editor)", () => {
   it("rejects editing an Egg slot", () => {
     const profile = makeProfile();
     const { bytes: boxed } = encodeGen3BoxedPokemon({
+      originGame: 4,
       input: { speciesId: 6, level: 5 },
       trainer: { otName: "ROT", otGender: 0, tid: 1, sid: 2 },
       profile,
@@ -377,6 +383,7 @@ describe("gen3 pokemon-codec (.pk3 spawner & party editor)", () => {
   it("ignores unchanged fields on single-field edits so stats/EXP are preserved and Undo summaries stay accurate", () => {
     const profile = makeProfile();
     const { bytes: boxed } = encodeGen3BoxedPokemon({
+      originGame: 4,
       input: {
         speciesId: 6,
         level: 36,

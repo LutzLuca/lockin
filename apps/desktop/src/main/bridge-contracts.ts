@@ -122,14 +122,14 @@ export const BridgeCpudRamSnapshot = Schema.Struct({
 });
 export type BizHawkCpudRamSnapshot = Schema.Schema.Type<typeof BridgeCpudRamSnapshot>;
 
-const BridgeBprdLocationSchema = Schema.Struct({
+const BridgeFrlgLocationSchema = Schema.Struct({
   mapGroup: Schema.Number,
   mapNum: Schema.Number,
   x: Schema.Number,
   y: Schema.Number,
 });
 
-const BridgeBprdBattleSchema = Schema.Struct({
+const BridgeFrlgBattleSchema = Schema.Struct({
   battleInstanceId: Schema.Number,
   inLiveLoop: Schema.Boolean,
   battleType: Schema.Number,
@@ -146,9 +146,9 @@ const BridgeBprdBattleSchema = Schema.Struct({
   enemyPartyB64: Schema.NullOr(Schema.String),
 });
 
-export const BridgeBprdRamSnapshot = Schema.Struct({
+export const BridgeFrlgRamSnapshot = Schema.Struct({
   type: Schema.Literal("ram_snapshot"),
-  profile: Schema.Literal("bprd_rev0"),
+  profile: Schema.Literals(["bprd_rev0", "bpgd_rev0"]),
   epoch: Schema.Number,
   seq: Schema.Number,
   frame: Schema.Number,
@@ -157,15 +157,15 @@ export const BridgeBprdRamSnapshot = Schema.Struct({
   fieldActive: Schema.Boolean,
   inOverworld: Schema.Boolean,
   trainer: Schema.NullOr(BridgeTrainerSchema),
-  location: Schema.NullOr(BridgeBprdLocationSchema),
+  location: Schema.NullOr(BridgeFrlgLocationSchema),
   hasPokeballs: Schema.NullOr(Schema.Boolean),
   e4HealingItemCount: Schema.NullOr(Schema.Number),
   repelSteps: Schema.NullOr(Schema.Number),
   partyCount: Schema.Number,
   partyB64: Schema.NullOr(Schema.String),
-  battle: Schema.NullOr(BridgeBprdBattleSchema),
+  battle: Schema.NullOr(BridgeFrlgBattleSchema),
 });
-export type BizHawkBprdRamSnapshot = Schema.Schema.Type<typeof BridgeBprdRamSnapshot>;
+export type BizHawkFrlgRamSnapshot = Schema.Schema.Type<typeof BridgeFrlgRamSnapshot>;
 
 const BridgeIredBattle = Schema.Struct({
   setup: Schema.Int,
@@ -206,7 +206,7 @@ export const BridgeIredRamSnapshot = Schema.Struct({
 export type BizHawkIredRamSnapshot = Schema.Schema.Type<typeof BridgeIredRamSnapshot>;
 export const BridgeRamSnapshot = Schema.Union([
   BridgeCpudRamSnapshot,
-  BridgeBprdRamSnapshot,
+  BridgeFrlgRamSnapshot,
   BridgeIredRamSnapshot,
 ]);
 export type BizHawkRamSnapshot = Schema.Schema.Type<typeof BridgeRamSnapshot>;
