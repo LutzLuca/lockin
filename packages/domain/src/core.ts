@@ -529,7 +529,7 @@ export interface ChallengeWithAttempts extends ChallengeRecord {
 
 export type SessionState = "idle" | "launching" | "connected" | "disconnected" | "error";
 
-export const MEMORY_PROFILE_IDS = ["cpud_rev0", "bprd_rev0", "ired_rev0"] as const;
+export const MEMORY_PROFILE_IDS = ["cpud_rev0", "bprd_rev0", "bpgd_rev0", "ired_rev0"] as const;
 export const MemoryProfileIdSchema = Schema.Literals(MEMORY_PROFILE_IDS);
 export type MemoryProfileId = Schema.Schema.Type<typeof MemoryProfileIdSchema>;
 
@@ -566,6 +566,14 @@ export const MEMORY_PROFILE_META: Readonly<Record<MemoryProfileId, MemoryProfile
     gameCode: "BPRD",
     revision: 0,
     displayName: "German FireRed (BPRD rev 0)",
+  },
+  bpgd_rev0: {
+    id: "bpgd_rev0",
+    gameId: "leafgreen",
+    system: "gba",
+    gameCode: "BPGD",
+    revision: 0,
+    displayName: "German LeafGreen (BPGD rev 0)",
   },
 };
 
@@ -624,6 +632,12 @@ export const RomLibraryEntrySchema = Schema.Struct({
 });
 export type RomLibraryEntry = Schema.Schema.Type<typeof RomLibraryEntrySchema>;
 
+export function areSoulLinkGamesCompatible(a: string, b: string): boolean {
+  return (
+    a === b || (a === "firered" && b === "leafgreen") || (a === "leafgreen" && b === "firered")
+  );
+}
+
 export function matchRomLibraryEntry(
   entries: readonly RomLibraryEntry[],
   target: {
@@ -633,10 +647,13 @@ export function matchRomLibraryEntry(
     readonly preferredRevision?: number | null;
   },
 ): RomLibraryEntry | null {
-  const eligible = entries.filter(
-    (entry) => entry.available && entry.memoryProfile !== null && entry.gameId === target.gameId,
-  );
-  if (eligible.length === 0) return null;
+  const available = entries.filter((entry) => entry.available && entry.memoryProfile !== null);
+  const eligible = available.filter((entry) => entry.gameId === target.gameId);
+  if (eligible.length === 0) {
+    return (
+      available.find((entry) => areSoulLinkGamesCompatible(entry.gameId, target.gameId)) ?? null
+    );
+  }
   if (target.preferredSha256) {
     const targetSha = target.preferredSha256.toLowerCase();
     const exactHash = eligible.find((entry) => entry.sha256.toLowerCase() === targetSha);

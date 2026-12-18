@@ -74,6 +74,29 @@ function makeMemoryStore(): RomLibraryStore {
 }
 
 describe("ROM Library", () => {
+  it("prefers the selected Kanto edition and accepts the sister build for Soul Link", async () => {
+    const dir = await makeTempDir();
+    const store = makeMemoryStore();
+    const leafPath = join(dir, "leaf.gba");
+    const firePath = join(dir, "fire.gba");
+    await writeFile(leafPath, makeFakeGbaRom("POKEMON LEAF", "BPGD"));
+    await writeFile(firePath, makeFakeGbaRom("POKEMON FIRE", "BPRD"));
+    const leaf = await addRomToLibrary(leafPath, store);
+    const fire = await addRomToLibrary(firePath, store);
+    expect(leaf).toMatchObject({
+      gameId: "leafgreen",
+      memoryProfile: "bpgd_rev0",
+      postPatchCapabilities: { attackBasedTmCompat: true },
+    });
+    expect(
+      matchRomInLibrary([fire, leaf], { gameId: "leafgreen", preferredSha256: fire.sha256 }),
+    ).toBe(leaf);
+    expect(matchRomInLibrary([fire], { gameId: "leafgreen" })).toBe(fire);
+    expect(matchRomInLibrary([leaf], { gameId: "firered" })).toBe(leaf);
+    expect(matchRomInLibrary([leaf], { gameId: "platinum" })).toBeNull();
+    expect(matchRomInLibrary([{ ...leaf, available: false }], { gameId: "firered" })).toBeNull();
+  });
+
   it("adds supported ROMs, rejects unsupported builds, tracks missing files, and recovers moved copies by hash", async () => {
     const dir = await makeTempDir();
     const store = makeMemoryStore();

@@ -22,43 +22,46 @@ import {
   type LiveStateAssembler,
   type RomBossMilestoneSpec,
 } from "./game-contracts.ts";
-import { FireRedLiveAssembler, GEN3_PC_BOX_COUNT, GEN3_PC_BOX_SLOTS } from "./gen3/decoder.ts";
+import { FrlgLiveAssembler, GEN3_PC_BOX_COUNT, GEN3_PC_BOX_SLOTS } from "./gen3/decoder.ts";
 import {
-  FIRERED_MAX_ITEM,
-  FIRERED_MAX_MOVE,
-  FIRERED_MAX_NATIONAL_SPECIES,
-  loadFireRedRomProfile,
-  type FireRedRomProfile,
-} from "./gen3/firered-profile.ts";
+  FRLG_MAX_ITEM,
+  FRLG_MAX_MOVE,
+  FRLG_MAX_NATIONAL_SPECIES,
+  BPRD_REV0_LAYOUT,
+  BPGD_REV0_LAYOUT,
+  type FrlgLayout,
+  loadFrlgRomProfile,
+  type FrlgRomProfile,
+} from "./gen3/frlg-profile.ts";
 import {
-  FIRERED_RARE_CANDY_ID,
-  FIRERED_STARTER_RARE_CANDY_QTY,
-  buildFireRedItemCatalog,
-  buildFireRedQuickPresets,
-  computeFireRedBagPocketPatches,
-  decodeFireRedBagPockets,
-  encodeFireRedBagPocketPatches,
-  readFireRedItemQuantity,
+  FRLG_RARE_CANDY_ID,
+  FRLG_STARTER_RARE_CANDY_QTY,
+  buildFrlgItemCatalog,
+  buildFrlgQuickPresets,
+  computeFrlgBagPocketPatches,
+  decodeFrlgBagPockets,
+  encodeFrlgBagPocketPatches,
+  readFrlgItemQuantity,
 } from "./gen3/items.ts";
-import { decodeFireRedBattleStyle, patchFireRedBattleStyle } from "./gen3/options.ts";
+import { decodeFrlgBattleStyle, patchFrlgBattleStyle } from "./gen3/options.ts";
 import {
-  buildFireRedHeldItemCatalog,
-  buildFireRedMoveCatalog,
-  buildFireRedSpeciesCatalog,
+  buildFrlgHeldItemCatalog,
+  buildFrlgMoveCatalog,
+  buildFrlgSpeciesCatalog,
   buildGen3PcSpawnPatch,
-  decodeFireRedTrainerInfo,
+  decodeFrlgTrainerInfo,
   decodeGen3EditablePartyPokemon,
   encodeGen3BoxedPokemon,
   findGen3EmptyPcSlot,
   patchGen3PartySlot,
 } from "./gen3/pokemon-codec.ts";
-import { FIRERED_BOSS_MILESTONES } from "./gen3/progression.ts";
+import { FRLG_BOSS_MILESTONES } from "./gen3/progression.ts";
 import {
-  FIRERED_MAX_REPEL_STEPS,
-  decodeFireRedRepelSteps,
-  encodeFireRedRepelStepsPatch,
+  FRLG_MAX_REPEL_STEPS,
+  decodeFrlgRepelSteps,
+  encodeFrlgRepelStepsPatch,
 } from "./gen3/repel.ts";
-import { FIRERED_ROM_PATCH_ADAPTER } from "./gen3/tm-compat-patcher.ts";
+import { patchFrlgAttackBasedTmCompat } from "./gen3/tm-compat-patcher.ts";
 import {
   GEN4_PC_BOX_COUNT,
   GEN4_PC_BOX_SLOTS,
@@ -137,13 +140,20 @@ function isPlatinumProfile(profile: GameRomProfile | null): profile is PlatinumR
   return profile !== null && profile.profileId === "cpud_rev0";
 }
 
-function isFireRedProfile(profile: GameRomProfile | null): profile is FireRedRomProfile {
-  return profile !== null && profile.profileId === "bprd_rev0";
+function isFrlgProfile(profile: GameRomProfile | null): profile is FrlgRomProfile {
+  return (
+    profile?.profileId === BPRD_REV0_LAYOUT.profileId ||
+    profile?.profileId === BPGD_REV0_LAYOUT.profileId
+  );
+}
+
+function frlgProfile(profile: GameRomProfile | null): FrlgRomProfile | null {
+  return isFrlgProfile(profile) ? profile : null;
 }
 
 function requireBagKey(bagKey: number | null | undefined): number {
   if (typeof bagKey !== "number" || !Number.isInteger(bagKey) || bagKey < 0 || bagKey > 0xffff) {
-    throw new Error("Missing or invalid FireRed Bag encryption key from BizHawk.");
+    throw new Error("Missing or invalid FRLG Bag encryption key from BizHawk.");
   }
   return bagKey;
 }
@@ -161,23 +171,18 @@ const PLATINUM_BAG_ADAPTER: GameBagAdapter = {
     encodePlatinumBagPocketPatches(computePlatinumBagPocketPatches(bagBytes, edits)),
 };
 
-const FIRERED_BAG_ADAPTER: GameBagAdapter = {
-  rareCandyItemId: FIRERED_RARE_CANDY_ID,
-  starterRareCandyQty: FIRERED_STARTER_RARE_CANDY_QTY,
+const FRLG_BAG_ADAPTER: GameBagAdapter = {
+  rareCandyItemId: FRLG_RARE_CANDY_ID,
+  starterRareCandyQty: FRLG_STARTER_RARE_CANDY_QTY,
   decodePockets: (bagBytes, profile, bagKey) =>
-    decodeFireRedBagPockets(
-      bagBytes,
-      isFireRedProfile(profile) ? profile : null,
-      requireBagKey(bagKey),
-    ),
-  buildCatalog: (profile) => buildFireRedItemCatalog(isFireRedProfile(profile) ? profile : null),
-  buildQuickPresets: (profile) =>
-    buildFireRedQuickPresets(isFireRedProfile(profile) ? profile : null),
+    decodeFrlgBagPockets(bagBytes, frlgProfile(profile), requireBagKey(bagKey)),
+  buildCatalog: (profile) => buildFrlgItemCatalog(frlgProfile(profile)),
+  buildQuickPresets: (profile) => buildFrlgQuickPresets(frlgProfile(profile)),
   readItemQuantity: (bagBytes, itemId, bagKey) =>
-    readFireRedItemQuantity(bagBytes, itemId, requireBagKey(bagKey)),
+    readFrlgItemQuantity(bagBytes, itemId, requireBagKey(bagKey)),
   computeBytePatches: (bagBytes, edits, bagKey) => {
     const key = requireBagKey(bagKey);
-    return encodeFireRedBagPocketPatches(computeFireRedBagPocketPatches(bagBytes, edits, key), key);
+    return encodeFrlgBagPocketPatches(computeFrlgBagPocketPatches(bagBytes, edits, key), key);
   },
 };
 
@@ -190,11 +195,11 @@ const DS_OPTIONS_ADAPTER: GameOptionsAdapter = {
   },
 };
 
-const FIRERED_OPTIONS_ADAPTER: GameOptionsAdapter = {
-  decodeBattleStyle: decodeFireRedBattleStyle,
-  patchBattleStyle: patchFireRedBattleStyle,
+const FRLG_OPTIONS_ADAPTER: GameOptionsAdapter = {
+  decodeBattleStyle: decodeFrlgBattleStyle,
+  patchBattleStyle: patchFrlgBattleStyle,
   computeBattleStylePatches: (optionsBytes, style) => {
-    const patch = patchFireRedBattleStyle(optionsBytes, style);
+    const patch = patchFrlgBattleStyle(optionsBytes, style);
     return patch.changed ? [encodeOptionsU16Patch(patch.rawU16)] : [];
   },
 };
@@ -205,10 +210,10 @@ const DS_REPEL_ADAPTER: GameRepelAdapter = {
   encodeStepsPatch: encodeDsRepelStepsPatch,
 };
 
-const FIRERED_REPEL_ADAPTER: GameRepelAdapter = {
-  maxRepelSteps: FIRERED_MAX_REPEL_STEPS,
-  decodeSteps: decodeFireRedRepelSteps,
-  encodeStepsPatch: encodeFireRedRepelStepsPatch,
+const FRLG_REPEL_ADAPTER: GameRepelAdapter = {
+  maxRepelSteps: FRLG_MAX_REPEL_STEPS,
+  decodeSteps: decodeFrlgRepelSteps,
+  encodeStepsPatch: encodeFrlgRepelStepsPatch,
 };
 
 const PLATINUM_POKEMON_ADAPTER: GamePokemonAdapter = {
@@ -247,43 +252,43 @@ const PLATINUM_POKEMON_ADAPTER: GamePokemonAdapter = {
     buildPlatinumHeldItemCatalog(isPlatinumProfile(profile) ? profile : null),
 };
 
-const FIRERED_POKEMON_ADAPTER: GamePokemonAdapter = {
-  boxCount: GEN3_PC_BOX_COUNT,
-  slotsPerBox: GEN3_PC_BOX_SLOTS,
-  maxSpeciesId: FIRERED_MAX_NATIONAL_SPECIES,
-  maxMoveId: FIRERED_MAX_MOVE,
-  maxItemId: FIRERED_MAX_ITEM,
-  defaultTrainerName: "ROT",
-  decodeTrainerInfo: decodeFireRedTrainerInfo,
-  encodeBoxedSpawn: ({ input, trainer, profile }) =>
-    encodeGen3BoxedPokemon({
-      input,
-      trainer,
-      profile: isFireRedProfile(profile) ? profile : null,
-    }),
-  findEmptyPcSlot: findGen3EmptyPcSlot,
-  buildPcSpawnPatch: buildGen3PcSpawnPatch,
-  decodeEditableParty: (partyBytes, auxCount, profile, debugIgnoredKeys) =>
-    decodeGen3EditablePartyPokemon(
-      partyBytes,
-      auxCount ?? 0,
-      isFireRedProfile(profile) ? profile : null,
-      debugIgnoredKeys,
-    ),
-  patchPartySlot: ({ partyBytes, auxCount, edit, profile }) =>
-    patchGen3PartySlot({
-      partyBytes,
-      partyCount: auxCount ?? 0,
-      edit,
-      profile: isFireRedProfile(profile) ? profile : null,
-    }),
-  buildSpeciesCatalog: (profile) =>
-    buildFireRedSpeciesCatalog(isFireRedProfile(profile) ? profile : null),
-  buildMoveCatalog: (profile) =>
-    buildFireRedMoveCatalog(isFireRedProfile(profile) ? profile : null),
-  buildHeldItemCatalog: (profile) =>
-    buildFireRedHeldItemCatalog(isFireRedProfile(profile) ? profile : null),
-};
+function frlgPokemonAdapter(layout: FrlgLayout): GamePokemonAdapter {
+  return {
+    boxCount: GEN3_PC_BOX_COUNT,
+    slotsPerBox: GEN3_PC_BOX_SLOTS,
+    maxSpeciesId: FRLG_MAX_NATIONAL_SPECIES,
+    maxMoveId: FRLG_MAX_MOVE,
+    maxItemId: FRLG_MAX_ITEM,
+    defaultTrainerName: layout.defaultTrainerName,
+    decodeTrainerInfo: decodeFrlgTrainerInfo,
+    encodeBoxedSpawn: ({ input, trainer, profile }) =>
+      encodeGen3BoxedPokemon({
+        originGame: layout.gameFreakVersion,
+        input,
+        trainer,
+        profile: frlgProfile(profile),
+      }),
+    findEmptyPcSlot: findGen3EmptyPcSlot,
+    buildPcSpawnPatch: buildGen3PcSpawnPatch,
+    decodeEditableParty: (partyBytes, auxCount, profile, debugIgnoredKeys) =>
+      decodeGen3EditablePartyPokemon(
+        partyBytes,
+        auxCount ?? 0,
+        frlgProfile(profile),
+        debugIgnoredKeys,
+      ),
+    patchPartySlot: ({ partyBytes, auxCount, edit, profile }) =>
+      patchGen3PartySlot({
+        partyBytes,
+        partyCount: auxCount ?? 0,
+        edit,
+        profile: frlgProfile(profile),
+      }),
+    buildSpeciesCatalog: (profile) => buildFrlgSpeciesCatalog(frlgProfile(profile)),
+    buildMoveCatalog: (profile) => buildFrlgMoveCatalog(frlgProfile(profile)),
+    buildHeldItemCatalog: (profile) => buildFrlgHeldItemCatalog(frlgProfile(profile)),
+  };
+}
 
 export interface GameProfileEntry {
   readonly load: (romPath: string) => Effect.Effect<GameRomProfile, unknown>;
@@ -297,6 +302,26 @@ export interface GameProfileEntry {
   readonly pokemon: GamePokemonAdapter | null;
   readonly romPatcher: GameRomPatchAdapter | null;
   readonly milestones: readonly RomBossMilestoneSpec[];
+}
+
+function frlgEntry<Id extends FrlgLayout["profileId"]>(
+  layout: FrlgLayout & { readonly profileId: Id },
+): GameProfileEntry & { readonly id: Id } {
+  const id = layout.profileId;
+  return {
+    id,
+    load: (path) => loadFrlgRomProfile(path, layout),
+    create: (profile, observer) =>
+      new FrlgLiveAssembler(id, profile?.profileId === id ? frlgProfile(profile) : null, observer),
+    bag: FRLG_BAG_ADAPTER,
+    options: FRLG_OPTIONS_ADAPTER,
+    repel: FRLG_REPEL_ADAPTER,
+    pokemon: frlgPokemonAdapter(layout),
+    romPatcher: {
+      patchAttackBasedTmCompat: (params) => patchFrlgAttackBasedTmCompat(layout, params),
+    },
+    milestones: FRLG_BOSS_MILESTONES,
+  };
 }
 
 export const PROFILE_REGISTRY: {
@@ -326,18 +351,8 @@ export const PROFILE_REGISTRY: {
     romPatcher: PLATINUM_ROM_PATCH_ADAPTER,
     milestones: PLATINUM_BOSS_MILESTONES,
   },
-  bprd_rev0: {
-    id: "bprd_rev0",
-    load: loadFireRedRomProfile,
-    create: (profile, observer) =>
-      new FireRedLiveAssembler(isFireRedProfile(profile) ? profile : null, observer),
-    bag: FIRERED_BAG_ADAPTER,
-    options: FIRERED_OPTIONS_ADAPTER,
-    repel: FIRERED_REPEL_ADAPTER,
-    pokemon: FIRERED_POKEMON_ADAPTER,
-    romPatcher: FIRERED_ROM_PATCH_ADAPTER,
-    milestones: FIRERED_BOSS_MILESTONES,
-  },
+  bprd_rev0: frlgEntry(BPRD_REV0_LAYOUT),
+  bpgd_rev0: frlgEntry(BPGD_REV0_LAYOUT),
 };
 
 export const SUPPORTED_LIVE_GAMES_LABEL = formatMemoryProfileList(MEMORY_PROFILE_IDS);

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { buildFireRedItemCatalog } from "./gen3/items.ts";
+import { buildFrlgItemCatalog } from "./gen3/items.ts";
 import { buildPlatinumItemCatalog } from "./gen4/items.ts";
 import { buildBlack2ItemCatalog } from "./gen5/items.ts";
 import {
@@ -12,7 +12,7 @@ import { parseItemSpriteUrl } from "./sprite-cache.ts";
 
 describe("item-sprites", () => {
   it("resolves every editable FireRed, Platinum and Black 2 item to an allowlisted sprite URL", () => {
-    const frCatalog = buildFireRedItemCatalog(null);
+    const frCatalog = buildFrlgItemCatalog(null);
     const ptCatalog = buildPlatinumItemCatalog(null);
 
     expect(frCatalog.length).toBeGreaterThan(200);

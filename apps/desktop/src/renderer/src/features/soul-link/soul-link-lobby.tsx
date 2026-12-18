@@ -4,6 +4,7 @@ import {
   WireRandomizerPostOptionsSchema,
   decodeEffectivePresetSettings,
   isRandomizerSettingsModified,
+  areSoulLinkGamesCompatible,
   matchRomLibraryEntry,
   validateRandomizerSettings,
   type ImportedRnqsPreset,
@@ -56,27 +57,11 @@ interface LobbyGameOption {
 function buildLobbyGameOptions(
   activeMembers: readonly SoulLinkMemberProjection[],
 ): readonly LobbyGameOption[] {
-  const byGameId = new Map<
-    string,
-    {
-      gameLabel: string;
-      preferredRomSha256: string;
-      ownerIds: Set<string>;
-    }
-  >();
-
+  const byGameId = new Map<string, { gameLabel: string; preferredRomSha256: string }>();
   for (const member of activeMembers) {
-    const games = member.lobbyState?.availableGames ?? [];
-    for (const game of games) {
-      const existing = byGameId.get(game.gameId);
-      if (existing) {
-        existing.ownerIds.add(member.memberId);
-      } else {
-        byGameId.set(game.gameId, {
-          gameLabel: game.gameLabel,
-          preferredRomSha256: game.sha256,
-          ownerIds: new Set([member.memberId]),
-        });
+    for (const game of member.lobbyState?.availableGames ?? []) {
+      if (!byGameId.has(game.gameId)) {
+        byGameId.set(game.gameId, { gameLabel: game.gameLabel, preferredRomSha256: game.sha256 });
       }
     }
   }
@@ -86,7 +71,11 @@ function buildLobbyGameOptions(
     const ownerNames: string[] = [];
     const missingNames: string[] = [];
     for (const member of activeMembers) {
-      if (info.ownerIds.has(member.memberId)) {
+      if (
+        member.lobbyState?.availableGames.some((game) =>
+          areSoulLinkGamesCompatible(gameId, game.gameId),
+        ) === true
+      ) {
         ownerNames.push(member.displayName);
       } else {
         missingNames.push(member.displayName);
@@ -476,7 +465,7 @@ export function SoulLinkLobby({
 
             {sharedGames.length > 0 && (
               <div className="space-y-2">
-                <div className="text-xs text-fg-muted">Shared games (everyone owns)</div>
+                <div className="text-xs text-fg-muted">Games everyone can play</div>
                 <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,14rem),1fr))] gap-3">
                   {sharedGames.map((opt) => {
                     const selected = snapshot.setup.gameId === opt.gameId;

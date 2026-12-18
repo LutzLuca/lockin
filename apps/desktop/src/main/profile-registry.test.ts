@@ -34,6 +34,23 @@ import { pcBoxRegionName } from "./safe-ram.ts";
 import { parseTrainerSpriteUrl } from "./sprite-cache.ts";
 
 describe("game profile registration and policies", () => {
+  it("shares Kanto rules and capabilities but preserves the selected build without ROM metadata", () => {
+    expect(getAreaKeyNamespace("bpgd_rev0")).toBe("frlg");
+    expect(getGameBossMilestones("bpgd_rev0")).toEqual(getGameBossMilestones("bprd_rev0"));
+    expect(getSessionCapabilities("bpgd_rev0")).toEqual(getSessionCapabilities("bprd_rev0"));
+    const spawn = {
+      input: { speciesId: 25, level: 5 },
+      trainer: { otName: "ASH", otGender: 0, tid: 1, sid: 2 },
+      profile: null,
+    } as const;
+    expect(PROFILE_REGISTRY.bpgd_rev0.pokemon?.encodeBoxedSpawn(spawn).decoded.originGameId).toBe(
+      5,
+    );
+    expect(PROFILE_REGISTRY.bprd_rev0.pokemon?.encodeBoxedSpawn(spawn).decoded.originGameId).toBe(
+      4,
+    );
+  });
+
   it("registers every MemoryProfileId across metadata, policies, runtime, bridge, and milestones", () => {
     for (const id of MEMORY_PROFILE_IDS) {
       const meta = MEMORY_PROFILE_META[id];
