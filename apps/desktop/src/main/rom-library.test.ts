@@ -111,13 +111,23 @@ describe("ROM Library", () => {
     expect(entry.memoryProfile).toBe("bprd_rev0");
     expect(entry.available).toBe(true);
 
+    const emeraldPath = join(dir, "emerald-de.gba");
+    await writeFile(emeraldPath, makeFakeGbaRom("POKEMON EMER", "BPED", 0));
+    const emeraldEntry = await addRomToLibrary(emeraldPath, store);
+    expect(emeraldEntry).toMatchObject({
+      gameId: "emerald",
+      memoryProfile: "bped_rev0",
+      postPatchCapabilities: { attackBasedTmCompat: true },
+    });
+
     await expect(addRomToLibrary(unsupportedRevPath, store)).rejects.toThrow(/Unsupported ROM/);
 
     // Deleting the file marks it unavailable without crashing
     await unlink(supportedPath);
     const afterDelete = await refreshRomLibrary(store);
-    expect(afterDelete).toHaveLength(1);
-    expect(afterDelete[0]?.available).toBe(false);
+    expect(afterDelete).toHaveLength(2);
+    expect(afterDelete.find((r) => r.gameId === "firered")?.available).toBe(false);
+    expect(afterDelete.find((r) => r.gameId === "emerald")?.available).toBe(true);
 
     // Re-adding the same ROM from a new path recovers the entry in place (same ID, no duplicate row)
     const movedPath = join(dir, "moved-firered-de.gba");
@@ -126,7 +136,7 @@ describe("ROM Library", () => {
     expect(recovered.id).toBe(entry.id);
     expect(recovered.filePath).toBe(movedPath);
     expect(recovered.available).toBe(true);
-    expect(await refreshRomLibrary(store)).toHaveLength(1);
+    expect(await refreshRomLibrary(store)).toHaveLength(2);
   });
 
   it("scans a folder on user request, skips unsupported ROMs, and matches preferred SHA-256 first", async () => {

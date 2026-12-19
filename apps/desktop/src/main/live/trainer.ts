@@ -18,17 +18,21 @@ export function assembleLiveTrainer(
   const trainer = { ...snap.trainer, badgeCount: countSetBits8(snap.trainer.badges) };
   if (scene !== "overworld") return trainer;
 
-  // Rival and Gym scripts can wait through several pages of dialogue before recording a win.
+  // Rival, Gym, and story boss scripts can wait through several pages of dialogue before recording a win.
   const battle = previous?.battle;
-  const trainerId =
-    battle?.kind === "trainer" && battle.outcome === "win" ? battle.trainerId : null;
+  const wonTrainerIds: number[] = [];
+  if (battle?.kind === "trainer" && battle.outcome === "win") {
+    if (typeof battle.trainerId === "number") wonTrainerIds.push(battle.trainerId);
+    if (typeof battle.trainerId2 === "number") wonTrainerIds.push(battle.trainerId2);
+  }
   const pending = previous?.trainer?.pendingMilestoneId;
-  if (trainerId === null && pending === undefined) return trainer;
+  if (wonTrainerIds.length === 0 && pending === undefined) return trainer;
 
   const milestone = milestones.find((m) =>
-    trainerId === null
+    wonTrainerIds.length === 0
       ? m.id === pending
-      : (m.kind === "rival" || m.kind === "gym") && m.trainerIds.includes(trainerId),
+      : (m.kind === "rival" || m.kind === "gym" || m.kind === "boss") &&
+        wonTrainerIds.some((id) => m.trainerIds.includes(id)),
   );
   return milestone && !isBossMilestoneDefeated(milestone, trainer)
     ? { ...trainer, pendingMilestoneId: milestone.id }

@@ -17,6 +17,7 @@ export interface BagPocketSpec {
   readonly capacity: number;
   readonly maxQuantity: number;
   readonly displayCapacity?: number;
+  readonly allowMultipleStacks?: boolean;
   readonly sortByItemId?: boolean;
   readonly sortSlots?: (a: BagPatchSlot, b: BagPatchSlot) => number;
   readonly physicalPocketId?: BagPocketId;
@@ -192,7 +193,13 @@ export function readBagItemQuantity(params: {
   const spec = params.getPhysicalSpec(pocketId);
   if (!spec || params.bagBytes.byteLength < spec.offset + spec.capacity * 4) return 0;
   const slots = readRawBagPocketSlots(params.bagBytes, spec, params.xorKey ?? 0);
-  return slots.find((slot) => slot.itemId === params.itemId)?.quantity ?? 0;
+  let total = 0;
+  for (const slot of slots) {
+    if (slot.itemId === params.itemId) {
+      total += slot.quantity;
+    }
+  }
+  return total;
 }
 
 export function computeBagPocketPatches(params: {
@@ -263,7 +270,7 @@ export function computeBagPocketPatches(params: {
           message: `${spec.label} pocket has an out-of-range item ID (#${slot.itemId}); refusing to rewrite malformed RAM.`,
         });
       }
-      if (seenIds.has(slot.itemId)) {
+      if (!spec.allowMultipleStacks && seenIds.has(slot.itemId)) {
         throw new InvalidOperationError({
           message: `${spec.label} pocket has duplicate slots for item #${slot.itemId}; refusing to rewrite malformed RAM.`,
         });
@@ -288,11 +295,18 @@ export function computeBagPocketPatches(params: {
     for (const [itemId, quantity] of orderedEdits) {
       const existingIdx = nextSlots.findIndex((slot) => slot.itemId === itemId);
       if (quantity === 0) {
-        if (existingIdx >= 0) {
-          nextSlots.splice(existingIdx, 1);
+        for (let i = nextSlots.length - 1; i >= 0; i -= 1) {
+          if (nextSlots[i]?.itemId === itemId) {
+            nextSlots.splice(i, 1);
+          }
         }
       } else if (existingIdx >= 0) {
         nextSlots[existingIdx] = { itemId, quantity };
+        for (let i = nextSlots.length - 1; i > existingIdx; i -= 1) {
+          if (nextSlots[i]?.itemId === itemId) {
+            nextSlots.splice(i, 1);
+          }
+        }
       } else {
         if (nextSlots.length >= spec.capacity) {
           throw new InvalidOperationError({

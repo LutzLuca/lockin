@@ -2,16 +2,23 @@ import { describe, expect, it } from "vitest";
 import { serializeRegionWriteCommand } from "../safe-ram.ts";
 import type { FrlgRomProfile } from "./frlg-profile.ts";
 import {
+  EMERALD_BAG_BYTE_SIZE,
   FRLG_BAG_BYTE_SIZE,
   FRLG_BERRY_POUCH_ITEM_ID,
   FRLG_KEY_ITEMS_OFFSET,
   FRLG_RARE_CANDY_ID,
   FRLG_TM_CASE_ITEM_ID,
+  buildEmeraldItemCatalog,
+  buildEmeraldQuickPresets,
   buildFrlgItemCatalog,
   buildFrlgQuickPresets,
+  computeEmeraldBagPocketPatches,
   computeFrlgBagPocketPatches,
+  decodeEmeraldBagPockets,
   decodeFrlgBagPockets,
+  encodeEmeraldBagPocketPatches,
   encodeFrlgBagPocketPatches,
+  readEmeraldItemQuantity,
   readFrlgItemQuantity,
 } from "./items.ts";
 
@@ -301,5 +308,59 @@ describe("FRLG Gen III bag codec & catalog", () => {
     expect(catalog.some((c) => c.itemId === 121)).toBe(false);
     expect(catalog.some((c) => c.itemId === 175)).toBe(false);
     expect(catalog.some((c) => c.itemId === 260)).toBe(false);
+  });
+
+  it("supports Emerald Bag pockets, HM08 Dive, no container locks, and multi-stack Items/Balls", () => {
+    const bagKey = 0x19a5;
+    const bag = Buffer.alloc(EMERALD_BAG_BYTE_SIZE, 0);
+    // Two Potion stacks (13: 99 + 12) and two Poké Ball stacks (4: 99 + 15) plus HM08 Dive (346).
+    const writeSlot = (offset: number, itemId: number, qty: number) => {
+      bag.writeUInt16LE(itemId, offset);
+      bag.writeUInt16LE((qty ^ bagKey) & 0xffff, offset + 2);
+    };
+    writeSlot(0x000, 13, 99);
+    writeSlot(0x004, 13, 12);
+    writeSlot(0x008, 68, 40);
+    writeSlot(0x0f0, 4, 99);
+    writeSlot(0x0f4, 4, 15);
+    writeSlot(0x130, 346, 1);
+
+    const pockets = decodeEmeraldBagPockets(bag, null, bagKey);
+    expect(pockets.every((p) => p.lockedReason === undefined)).toBe(true);
+    expect(pockets.find((p) => p.id === "hms")?.items.map((i) => i.itemId)).toEqual([346]);
+    expect(readEmeraldItemQuantity(bag, 13, bagKey)).toBe(111);
+    expect(readEmeraldItemQuantity(bag, 4, bagKey)).toBe(114);
+
+    // Editing Rare Candy (68) preserves unrelated multi-stack Potions (13); editing Potions collapses stacks.
+    const patches = computeEmeraldBagPocketPatches(
+      bag,
+      [
+        { itemId: 68, quantity: 99 },
+        { itemId: 346, quantity: 1 },
+      ],
+      bagKey,
+    );
+    const itemsPatch = patches.find((p) => p.pocketId === "items");
+    expect(itemsPatch?.slots).toEqual([
+      { itemId: 13, quantity: 99 },
+      { itemId: 13, quantity: 12 },
+      { itemId: 68, quantity: 99 },
+    ]);
+    expect(encodeEmeraldBagPocketPatches(patches, bagKey)).toHaveLength(2);
+
+    const collapsed = computeEmeraldBagPocketPatches(bag, [{ itemId: 13, quantity: 50 }], bagKey);
+    expect(collapsed[0]?.slots).toEqual([
+      { itemId: 13, quantity: 50 },
+      { itemId: 68, quantity: 40 },
+    ]);
+
+    expect(() =>
+      computeEmeraldBagPocketPatches(bag, [{ itemId: 68, quantity: 100 }], bagKey),
+    ).toThrow(/0\.\.99/);
+
+    expect(buildEmeraldQuickPresets(null)[0]?.quantity).toBe(99);
+    expect(buildEmeraldItemCatalog(null).some((c) => c.itemId === 346 && c.pocket === "hms")).toBe(
+      true,
+    );
   });
 });

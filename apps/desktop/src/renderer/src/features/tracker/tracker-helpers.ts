@@ -124,13 +124,20 @@ export function extractLocKeyPrefix(
   return "loc:";
 }
 
+function isValidMetLocationId(id: number, locPrefix: string): boolean {
+  if (locPrefix === "hoenn:loc:") {
+    return (id >= 0 && id <= 0x56) || (id >= 0xc5 && id <= 0xd4);
+  }
+  return id > 0 && id < 2000;
+}
+
 export function getMetAreaChoice(mon: TrackedPokemonView, locPrefix: string): AreaChoice | null {
-  if (mon.isEgg && mon.eggLocationId > 0 && mon.eggLocationId < 2000) {
+  if (mon.isEgg && isValidMetLocationId(mon.eggLocationId, locPrefix)) {
     const areaKey = `${locPrefix}${mon.eggLocationId}`;
     const name = mon.eggLocationName?.trim();
     return { areaKey, areaName: name && name.length > 0 ? name : areaKey };
   }
-  if (!mon.isEgg && mon.metLocationId > 0 && mon.metLocationId < 2000) {
+  if (!mon.isEgg && isValidMetLocationId(mon.metLocationId, locPrefix)) {
     const areaKey = `${locPrefix}${mon.metLocationId}`;
     const name = mon.metLocationName.trim();
     return { areaKey, areaName: name && name.length > 0 ? name : areaKey };

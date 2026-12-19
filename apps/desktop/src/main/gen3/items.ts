@@ -20,7 +20,7 @@ import {
 import type { BagPocketPatch } from "../game-contracts.ts";
 import { resolveGen3ItemSpriteSlug } from "../item-sprites.ts";
 import type { SafeRamBytePatch } from "../safe-ram.ts";
-import type { FrlgRomProfile } from "./frlg-profile.ts";
+import type { Gen3RomProfile } from "./rom-profile.ts";
 
 // SaveBlock1 bag region runs from bagPocket_Items (+0x310) through end of bagPocket_Berries (+0x5F8).
 export const FRLG_BAG_BASE_OFFSET = 0x310;
@@ -33,6 +33,14 @@ export const FRLG_TM_CASE_ITEM_ID = 364;
 export const FRLG_BERRY_POUCH_ITEM_ID = 365;
 export const FRLG_HM_MIN_ID = 339;
 export const FRLG_HM_MAX_ID = 345;
+
+// Emerald SaveBlock1 bag region runs from bagPocket_Items (+0x560) through end of bagPocket_Berries (+0x848).
+export const EMERALD_BAG_BASE_OFFSET = 0x560;
+export const EMERALD_BAG_BYTE_SIZE = 0x2e8;
+export const EMERALD_RARE_CANDY_ID = 68;
+export const EMERALD_STARTER_RARE_CANDY_QTY = 99;
+export const EMERALD_HM_MIN_ID = 339;
+export const EMERALD_HM_MAX_ID = 346;
 
 export type FrlgBagPocketSpec = BagPocketSpec;
 
@@ -58,9 +66,44 @@ export const FRLG_BAG_POCKETS: readonly FrlgBagPocketSpec[] = [
   },
 ];
 
-// Excludes Key Items, Mail (121..132), unused HM08 Dive (346), Safari Ball (5), Enigma Berry (175),
-// and unused placeholder slots ("????????") verified against BPRD rev 0 gItems.
-const EDITABLE_ITEM_IDS_BY_POCKET: Readonly<Partial<Record<BagPocketId, readonly number[]>>> = {
+export const EMERALD_BAG_POCKETS: readonly BagPocketSpec[] = [
+  {
+    id: "items",
+    label: "Items",
+    offset: 0x000,
+    capacity: 30,
+    maxQuantity: 99,
+    allowMultipleStacks: true,
+  },
+  {
+    id: "pokeballs",
+    label: "Poké Balls",
+    offset: 0x0f0,
+    capacity: 16,
+    maxQuantity: 99,
+    allowMultipleStacks: true,
+  },
+  { id: "berries", label: "Berries", offset: 0x230, capacity: 46, maxQuantity: 999 },
+  {
+    id: "tms",
+    label: "TMs",
+    offset: 0x130,
+    capacity: 64,
+    displayCapacity: 50,
+    maxQuantity: 99,
+  },
+  {
+    id: "hms",
+    label: "HMs",
+    offset: 0x130, // Shares SB1 + 0x690 (bagPocket_TMHM) with TMs
+    capacity: 8,
+    maxQuantity: 1,
+    physicalPocketId: "tms",
+  },
+];
+
+// Excludes Key Items, Mail (121..132), Safari Ball (5), Enigma Berry (175), and unused placeholder slots.
+const SHARED_GEN3_EDITABLE_ITEMS = {
   items: expandItemIdRanges([
     [13, 51],
     [63, 71],
@@ -78,37 +121,65 @@ const EDITABLE_ITEM_IDS_BY_POCKET: Readonly<Partial<Record<BagPocketId, readonly
   ]),
   berries: expandItemIdRanges([[133, 174]]),
   tms: expandItemIdRanges([[289, 338]]),
-  hms: expandItemIdRanges([[FRLG_HM_MIN_ID, FRLG_HM_MAX_ID]]),
+} as const;
+
+const FRLG_EDITABLE_ITEM_IDS_BY_POCKET: Readonly<Partial<Record<BagPocketId, readonly number[]>>> =
+  {
+    ...SHARED_GEN3_EDITABLE_ITEMS,
+    hms: expandItemIdRanges([[FRLG_HM_MIN_ID, FRLG_HM_MAX_ID]]),
+  };
+
+const EMERALD_EDITABLE_ITEM_IDS_BY_POCKET: Readonly<
+  Partial<Record<BagPocketId, readonly number[]>>
+> = {
+  ...SHARED_GEN3_EDITABLE_ITEMS,
+  hms: expandItemIdRanges([[EMERALD_HM_MIN_ID, EMERALD_HM_MAX_ID]]),
 };
 
-const { specById, editablePocketByItemId, getPhysicalSpec } = buildBagPocketMaps(
-  FRLG_BAG_POCKETS,
-  EDITABLE_ITEM_IDS_BY_POCKET,
+const FRLG_POCKET_MAPS = buildBagPocketMaps(FRLG_BAG_POCKETS, FRLG_EDITABLE_ITEM_IDS_BY_POCKET);
+const EMERALD_POCKET_MAPS = buildBagPocketMaps(
+  EMERALD_BAG_POCKETS,
+  EMERALD_EDITABLE_ITEM_IDS_BY_POCKET,
 );
 
-const QUICK_PRESET_DEFS: readonly BagQuickPresetDef[] = [
-  {
-    id: "rare_candy",
-    itemId: FRLG_RARE_CANDY_ID,
-    pocket: "items",
-    quantity: FRLG_STARTER_RARE_CANDY_QTY,
-    fallbackLabel: "Rare Candy",
-  },
-  { id: "max_repel", itemId: 84, pocket: "items", quantity: 99, fallbackLabel: "Max Repel" },
-  { id: "full_restore", itemId: 19, pocket: "items", quantity: 99, fallbackLabel: "Full Restore" },
-  { id: "max_potion", itemId: 20, pocket: "items", quantity: 99, fallbackLabel: "Max Potion" },
-  { id: "full_heal", itemId: 23, pocket: "items", quantity: 99, fallbackLabel: "Full Heal" },
-  { id: "max_elixir", itemId: 37, pocket: "items", quantity: 99, fallbackLabel: "Max Elixir" },
-  { id: "ultra_ball", itemId: 2, pocket: "pokeballs", quantity: 99, fallbackLabel: "Ultra Ball" },
-];
+function buildGen3QuickPresetDefs(rareCandyQty: number): readonly BagQuickPresetDef[] {
+  return [
+    {
+      id: "rare_candy",
+      itemId: FRLG_RARE_CANDY_ID,
+      pocket: "items",
+      quantity: rareCandyQty,
+      fallbackLabel: "Rare Candy",
+    },
+    { id: "max_repel", itemId: 84, pocket: "items", quantity: 99, fallbackLabel: "Max Repel" },
+    {
+      id: "full_restore",
+      itemId: 19,
+      pocket: "items",
+      quantity: 99,
+      fallbackLabel: "Full Restore",
+    },
+    { id: "max_potion", itemId: 20, pocket: "items", quantity: 99, fallbackLabel: "Max Potion" },
+    { id: "full_heal", itemId: 23, pocket: "items", quantity: 99, fallbackLabel: "Full Heal" },
+    { id: "max_elixir", itemId: 37, pocket: "items", quantity: 99, fallbackLabel: "Max Elixir" },
+    { id: "ultra_ball", itemId: 2, pocket: "pokeballs", quantity: 99, fallbackLabel: "Ultra Ball" },
+  ];
+}
+
+const FRLG_QUICK_PRESET_DEFS = buildGen3QuickPresetDefs(FRLG_STARTER_RARE_CANDY_QTY);
+const EMERALD_QUICK_PRESET_DEFS = buildGen3QuickPresetDefs(EMERALD_STARTER_RARE_CANDY_QTY);
 
 function isFrlgEditableHm(itemId: number): boolean {
   return itemId >= FRLG_HM_MIN_ID && itemId <= FRLG_HM_MAX_ID;
 }
 
-export function resolveFrlgItemName(
+function isEmeraldEditableHm(itemId: number): boolean {
+  return itemId >= EMERALD_HM_MIN_ID && itemId <= EMERALD_HM_MAX_ID;
+}
+
+export function resolveGen3ItemName(
   itemId: number,
-  profile?: FrlgRomProfile | null,
+  profile?: Gen3RomProfile | null,
   fallback?: string,
 ): string {
   const fromRom = profile?.items[itemId]?.trim();
@@ -126,9 +197,11 @@ export function resolveFrlgItemName(
   return baseName;
 }
 
-export function resolveFrlgItemSpriteSlug(
+export const resolveFrlgItemName = resolveGen3ItemName;
+
+export function resolveGen3BagItemSpriteSlug(
   itemId: number,
-  profile?: FrlgRomProfile | null,
+  profile?: Gen3RomProfile | null,
 ): string | null {
   const tmMoveId =
     itemId >= 289 && itemId <= 346 && profile && profile.tmHmMoves.length >= 58
@@ -137,24 +210,51 @@ export function resolveFrlgItemSpriteSlug(
   return resolveGen3ItemSpriteSlug(itemId, tmMoveId);
 }
 
+export const resolveFrlgItemSpriteSlug = resolveGen3BagItemSpriteSlug;
+
 export function getFrlgItemPocket(itemId: number): BagPocketId | null {
-  return editablePocketByItemId.get(itemId) ?? null;
+  return FRLG_POCKET_MAPS.editablePocketByItemId.get(itemId) ?? null;
 }
 
-export function buildFrlgItemCatalog(profile?: FrlgRomProfile | null): readonly ItemCatalogEntry[] {
+export function getEmeraldItemPocket(itemId: number): BagPocketId | null {
+  return EMERALD_POCKET_MAPS.editablePocketByItemId.get(itemId) ?? null;
+}
+
+export function buildFrlgItemCatalog(profile?: Gen3RomProfile | null): readonly ItemCatalogEntry[] {
   return buildBagItemCatalog({
     pockets: FRLG_BAG_POCKETS,
-    editableIdsByPocket: EDITABLE_ITEM_IDS_BY_POCKET,
-    resolveName: (itemId) => resolveFrlgItemName(itemId, profile),
-    resolveSpriteSlug: (itemId) => resolveFrlgItemSpriteSlug(itemId, profile),
+    editableIdsByPocket: FRLG_EDITABLE_ITEM_IDS_BY_POCKET,
+    resolveName: (itemId) => resolveGen3ItemName(itemId, profile),
+    resolveSpriteSlug: (itemId) => resolveGen3BagItemSpriteSlug(itemId, profile),
   });
 }
 
-export function buildFrlgQuickPresets(profile?: FrlgRomProfile | null): readonly QuickItemPreset[] {
+export function buildEmeraldItemCatalog(
+  profile?: Gen3RomProfile | null,
+): readonly ItemCatalogEntry[] {
+  return buildBagItemCatalog({
+    pockets: EMERALD_BAG_POCKETS,
+    editableIdsByPocket: EMERALD_EDITABLE_ITEM_IDS_BY_POCKET,
+    resolveName: (itemId) => resolveGen3ItemName(itemId, profile),
+    resolveSpriteSlug: (itemId) => resolveGen3BagItemSpriteSlug(itemId, profile),
+  });
+}
+
+export function buildFrlgQuickPresets(profile?: Gen3RomProfile | null): readonly QuickItemPreset[] {
   return buildBagQuickPresets({
-    defs: QUICK_PRESET_DEFS,
-    resolveName: (itemId, fallback) => resolveFrlgItemName(itemId, profile, fallback),
-    resolveSpriteSlug: (itemId) => resolveFrlgItemSpriteSlug(itemId, profile),
+    defs: FRLG_QUICK_PRESET_DEFS,
+    resolveName: (itemId, fallback) => resolveGen3ItemName(itemId, profile, fallback),
+    resolveSpriteSlug: (itemId) => resolveGen3BagItemSpriteSlug(itemId, profile),
+  });
+}
+
+export function buildEmeraldQuickPresets(
+  profile?: Gen3RomProfile | null,
+): readonly QuickItemPreset[] {
+  return buildBagQuickPresets({
+    defs: EMERALD_QUICK_PRESET_DEFS,
+    resolveName: (itemId, fallback) => resolveGen3ItemName(itemId, profile, fallback),
+    resolveSpriteSlug: (itemId) => resolveGen3BagItemSpriteSlug(itemId, profile),
   });
 }
 
@@ -192,20 +292,38 @@ function getMissingContainerReason(
 
 export function decodeFrlgBagPockets(
   bagBytes: Uint8Array,
-  profile?: FrlgRomProfile | null,
+  profile?: Gen3RomProfile | null,
   bagKey = 0,
 ): readonly BagPocketState[] {
   return decodeBagPockets({
     bagBytes,
     expectedByteSize: FRLG_BAG_BYTE_SIZE,
     pockets: FRLG_BAG_POCKETS,
-    getPhysicalSpec,
-    editablePocketByItemId,
+    getPhysicalSpec: FRLG_POCKET_MAPS.getPhysicalSpec,
+    editablePocketByItemId: FRLG_POCKET_MAPS.editablePocketByItemId,
     isHmItem: isFrlgEditableHm,
-    resolveName: (itemId) => resolveFrlgItemName(itemId, profile),
-    resolveSpriteSlug: (itemId) => resolveFrlgItemSpriteSlug(itemId, profile),
+    resolveName: (itemId) => resolveGen3ItemName(itemId, profile),
+    resolveSpriteSlug: (itemId) => resolveGen3BagItemSpriteSlug(itemId, profile),
     xorKey: bagKey,
     getLockedReason: (pocketId) => getMissingContainerReason(pocketId, bagBytes, bagKey),
+  });
+}
+
+export function decodeEmeraldBagPockets(
+  bagBytes: Uint8Array,
+  profile?: Gen3RomProfile | null,
+  bagKey = 0,
+): readonly BagPocketState[] {
+  return decodeBagPockets({
+    bagBytes,
+    expectedByteSize: EMERALD_BAG_BYTE_SIZE,
+    pockets: EMERALD_BAG_POCKETS,
+    getPhysicalSpec: EMERALD_POCKET_MAPS.getPhysicalSpec,
+    editablePocketByItemId: EMERALD_POCKET_MAPS.editablePocketByItemId,
+    isHmItem: isEmeraldEditableHm,
+    resolveName: (itemId) => resolveGen3ItemName(itemId, profile),
+    resolveSpriteSlug: (itemId) => resolveGen3BagItemSpriteSlug(itemId, profile),
+    xorKey: bagKey,
   });
 }
 
@@ -213,8 +331,18 @@ export function readFrlgItemQuantity(bagBytes: Uint8Array, itemId: number, bagKe
   return readBagItemQuantity({
     bagBytes,
     itemId,
-    editablePocketByItemId,
-    getPhysicalSpec,
+    editablePocketByItemId: FRLG_POCKET_MAPS.editablePocketByItemId,
+    getPhysicalSpec: FRLG_POCKET_MAPS.getPhysicalSpec,
+    xorKey: bagKey,
+  });
+}
+
+export function readEmeraldItemQuantity(bagBytes: Uint8Array, itemId: number, bagKey = 0): number {
+  return readBagItemQuantity({
+    bagBytes,
+    itemId,
+    editablePocketByItemId: EMERALD_POCKET_MAPS.editablePocketByItemId,
+    getPhysicalSpec: EMERALD_POCKET_MAPS.getPhysicalSpec,
     xorKey: bagKey,
   });
 }
@@ -229,11 +357,28 @@ export function computeFrlgBagPocketPatches(
     bagBytes,
     expectedByteSize: FRLG_BAG_BYTE_SIZE,
     edits,
-    specById,
-    getPhysicalSpec,
-    editablePocketByItemId,
+    specById: FRLG_POCKET_MAPS.specById,
+    getPhysicalSpec: FRLG_POCKET_MAPS.getPhysicalSpec,
+    editablePocketByItemId: FRLG_POCKET_MAPS.editablePocketByItemId,
     xorKey: bagKey,
     getLockedReason: (pocketId) => getMissingContainerReason(pocketId, bagBytes, bagKey),
+  });
+}
+
+export function computeEmeraldBagPocketPatches(
+  bagBytes: Uint8Array,
+  edits: readonly BagItemEdit[],
+  bagKey = 0,
+): readonly BagPocketPatch[] {
+  return computeBagPocketPatches({
+    gameLabel: "Emerald",
+    bagBytes,
+    expectedByteSize: EMERALD_BAG_BYTE_SIZE,
+    edits,
+    specById: EMERALD_POCKET_MAPS.specById,
+    getPhysicalSpec: EMERALD_POCKET_MAPS.getPhysicalSpec,
+    editablePocketByItemId: EMERALD_POCKET_MAPS.editablePocketByItemId,
+    xorKey: bagKey,
   });
 }
 
@@ -243,3 +388,5 @@ export function encodeFrlgBagPocketPatches(
 ): readonly SafeRamBytePatch[] {
   return encodeBagPocketPatches(patches, bagKey);
 }
+
+export const encodeEmeraldBagPocketPatches = encodeFrlgBagPocketPatches;

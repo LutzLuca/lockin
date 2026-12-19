@@ -1,5 +1,6 @@
 import type { LiveGameState } from "@lockin/domain";
 import { describe, expect, it } from "vitest";
+import { HOENN_REGION_MAP } from "./hoenn.ts";
 import { KANTO_REGION_MAP } from "./kanto.ts";
 import {
   parseAreaKeyLocationId,
@@ -38,17 +39,63 @@ describe("region map registry and projector", () => {
   it("resolves supported specs, excludes Diamond/Pearl, and enforces areaKey namespaces", () => {
     expect(getRegionMapSpec("firered")?.id).toBe("kanto");
     expect(getRegionMapSpec("leafgreen")?.id).toBe("kanto");
+    expect(getRegionMapSpec("emerald")?.id).toBe("hoenn");
     expect(getRegionMapSpec("platinum")?.id).toBe("sinnoh");
     expect(getRegionMapSpec("diamond")).toBeNull();
     expect(getRegionMapSpec("pearl")).toBeNull();
     expect(getRegionMapSpec("unknown")).toBeNull();
 
     expect(parseAreaKeyLocationId("frlg:loc:93", "frlg")).toBe(93);
+    expect(parseAreaKeyLocationId("hoenn:loc:0", "hoenn")).toBe(0);
     expect(parseAreaKeyLocationId("loc:93", "frlg")).toBeNull();
     expect(parseAreaKeyLocationId("loc:126", null)).toBe(126);
     expect(parseAreaKeyLocationId("frlg:loc:93", null)).toBeNull();
     expect(parseAreaKeyLocationId("frlg:map:773", "frlg")).toBeNull();
     expect(parseAreaKeyLocationId(null, null)).toBeNull();
+  });
+
+  it("projects Emerald routes, Littleroot Town (loc 0), Emerald-only dungeons, and Hoenn gyms", () => {
+    expect(getRegionMapSpec("emerald")).toBe(HOENN_REGION_MAP);
+    const map = projectRegionMap({
+      spec: HOENN_REGION_MAP,
+      liveState: makeLiveState({
+        profile: "bped_rev0",
+        trainer: { tid: 1, sid: 2, badges: 0b0000_0001, badgeCount: 1, bossProgressMask: 0 },
+        location: { mapHeaderId: 0x0000, locationId: 0, name: "WURZELHEIM", settled: true },
+      }),
+      tracker: {
+        pokemon: [],
+        areaSlots: [
+          {
+            areaKey: "hoenn:loc:16",
+            areaName: "Route 101",
+            encounterKind: "wild",
+            status: "caught",
+            primaryPokemonId: null,
+            alternativePokemonIds: [],
+            extraPokemonIds: [],
+            failedEncounter: null,
+          },
+        ],
+      },
+    });
+    expect(map.playerLocationId).toBe(0);
+    expect(map.nodes.find((n) => n.isPlayerHere)).toMatchObject({
+      locationId: 0,
+      displayName: "Wurzelheim",
+    });
+    expect(map.nodes.find((n) => n.locationId === 16)?.encounterStatus).toBe("caught");
+    expect(map.nodes.find((n) => n.locationId === 199)?.encounterStatus).toBe("open");
+    expect(map.nodes.find((n) => n.gym?.status === "next")?.gym?.leaderName).toBe("Brawly");
+    const ids = map.nodes.flatMap((n) => [n.locationId, ...(n.aliasLocationIds ?? [])]);
+    expect(new Set(ids).size).toBe(ids.length);
+    for (const node of map.nodes) {
+      for (const [x, y] of node.cells) {
+        expect(x >= 0 && x < map.subMap.imageWidth && y >= 0 && y < map.subMap.imageHeight).toBe(
+          true,
+        );
+      }
+    }
   });
 
   it("projects Black 2 routes, interior aliases and League progress on the sequel map", () => {

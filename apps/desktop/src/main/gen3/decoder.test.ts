@@ -1,8 +1,13 @@
 import { describe, expect, it } from "vitest";
-import type { BizHawkFrlgRamSnapshot, BizHawkPcBoxesDelta } from "../bizhawk.ts";
+import type {
+  BizHawkEmeraldRamSnapshot,
+  BizHawkFrlgRamSnapshot,
+  BizHawkPcBoxesDelta,
+} from "../bizhawk.ts";
 import { LiveObservationDetector } from "../tracker/detector.ts";
 import { encodeGen3String } from "./charmap.ts";
 import {
+  EmeraldLiveAssembler,
   FrlgLiveAssembler,
   GEN3_PARTY_BUFFER_SIZE,
   GEN3_PARTY_MON_SIZE,
@@ -11,6 +16,7 @@ import {
   GEN3_PC_BOX_NAME_BYTES,
   GEN3_STORED_MON_SIZE,
   GEN3_SUBSTRUCT_POSITIONS,
+  classifyEmeraldBattleKind,
   classifyFrlgBattleKind,
   decodeGen3PartyMon,
   decodeGen3StoredMon,
@@ -19,6 +25,7 @@ import {
   mapFrlgBattleOutcome,
   mapGen3InternalSpeciesToNational,
 } from "./decoder.ts";
+import type { EmeraldRomProfile } from "./emerald-profile.ts";
 import type { FrlgRomProfile } from "./frlg-profile.ts";
 
 function makeTestProfile(): FrlgRomProfile {
@@ -874,5 +881,168 @@ describe("Gen III PK3 decoder & FRLG live assembler", () => {
       expect(obtained.payload.speciesId).toBe(252);
       expect(obtained.payload.linkedEncounterEventId).toBe(resolved.id);
     }
+  });
+
+  it("classifies Emerald battle flags, resolves Littleroot loc 0, guards Wally tutorial, and filters NPC partner slots", () => {
+    expect(classifyEmeraldBattleKind(0x0000)).toBe("wild");
+    expect(classifyEmeraldBattleKind(0x0008)).toBe("trainer");
+    expect(classifyEmeraldBattleKind(0x0080)).toBe("safari");
+    expect(classifyEmeraldBattleKind(0x0200)).toBe("tutorial"); // Wally tutorial
+    expect(classifyEmeraldBattleKind(0x0400)).toBe("roaming");
+    expect(classifyEmeraldBattleKind(0x4000)).toBe("static"); // Regi
+    expect(classifyEmeraldBattleKind(0x40000000)).toBe("static"); // Rayquaza
+    expect(classifyEmeraldBattleKind(0x00200000)).toBe("unsupported"); // Battle Pyramid
+    expect(classifyEmeraldBattleKind(0x01000000)).toBe("unsupported"); // Recorded battle
+    expect(classifyEmeraldBattleKind(0x04000000)).toBe("unsupported"); // Trainer Hill
+    expect(classifyEmeraldBattleKind(0x00408049)).toBe("trainer"); // Mossdeep 2v2 with Steven
+
+    const base = makeTestProfile();
+    const emLocations = Array.from({ length: 213 }, () => "");
+    emLocations[0] = "WURZELHEIM";
+    emLocations[13] = "MOOSBACH CITY";
+    const emProfile: EmeraldRomProfile = {
+      ...base,
+      profileId: "bped_rev0",
+      gameCode: "BPED",
+      items: [...base.items, "MAGMAEMBLEM", "ALTE KARTE"],
+      locations: emLocations,
+      mapLocations: { [(0 << 8) | 0]: 0, [(0 << 8) | 13]: 13 },
+    };
+
+    const asm = new EmeraldLiveAssembler("bped_rev0", emProfile);
+    const playerMon = buildSyntheticGen3Mon({
+      pid: 0x10101010,
+      otId: 0x00010002,
+      internalSpeciesId: 277, // Treecko (252)
+      nickname: "GECKARBOR",
+      heldItemId: 376, // Emerald-only max item ID
+      metLocationId: 0, // Littleroot Town
+      level: 5,
+      hp: 20,
+      maxHp: 20,
+    });
+    const stevenMon = buildSyntheticGen3Mon({
+      pid: 0x20202020,
+      otId: 0x00090009,
+      internalSpeciesId: 25,
+      nickname: "METANG",
+      level: 42,
+      hp: 0,
+      maxHp: 110,
+    });
+
+    const owParty = new Uint8Array(GEN3_PARTY_BUFFER_SIZE);
+    owParty.set(playerMon, 0);
+    const owSnap: BizHawkEmeraldRamSnapshot = {
+      type: "ram_snapshot",
+      profile: "bped_rev0",
+      epoch: 1,
+      seq: 1,
+      frame: 60,
+      reason: "init",
+      saveValid: true,
+      fieldActive: true,
+      inOverworld: true,
+      trainer: { tid: 2, sid: 1, badges: 0, bossProgressMask: 0 },
+      location: { mapGroup: 0, mapNum: 0, x: 5, y: 5 },
+      hasPokeballs: true,
+      e4HealingItemCount: null,
+      repelSteps: 0,
+      partyCount: 1,
+      partyB64: Buffer.from(owParty).toString("base64"),
+      battle: null,
+    };
+
+    const owState = asm.applyRamSnapshot(owSnap, 1000);
+    expect(owState?.location).toMatchObject({ locationId: 0, name: "WURZELHEIM", settled: true });
+    expect(owState?.party[0]).toMatchObject({
+      speciesId: 252,
+      heldItemId: 376,
+      metLocationId: 0,
+      metLocationName: "WURZELHEIM",
+    });
+
+    // The borrowed lead spans the walk to Route 102 and the dialogue after the catch.
+    const escort: BizHawkEmeraldRamSnapshot = {
+      ...owSnap,
+      seq: 2,
+      frame: 308595,
+      inOverworld: false,
+      hasPokeballs: null,
+      partyCount: 0,
+      partyB64: null,
+    };
+    expect(asm.applyRamSnapshot(escort, 1250)?.party).toEqual(owState?.party);
+    const wallySnap: BizHawkEmeraldRamSnapshot = {
+      ...escort,
+      seq: 3,
+      frame: 310059,
+      battle: {
+        battleInstanceId: 1,
+        inLiveLoop: true,
+        battleType: 0x0200,
+        outcome: 0,
+        mapGroup: 0,
+        mapNum: 0,
+        battlersCount: 2,
+        activeSlots: [0, 0, 6, 6],
+        caughtBattlerIdx: 0,
+        trainerId: null,
+        trainerId2: null,
+        trainerItemsUsed: null,
+        playerBagConsumableCount: null,
+        enemyPartyCount: 0,
+        enemyPartyB64: null,
+      },
+    };
+    const wallyState = asm.applyRamSnapshot(wallySnap, 1500);
+    expect(wallyState?.battle?.kind).toBe("tutorial");
+    expect(wallyState?.party).toHaveLength(1);
+    expect(wallyState?.party[0]?.speciesId).toBe(252);
+    const afterCatch = asm.applyRamSnapshot({ ...escort, seq: 4, frame: 320054 }, 1750);
+    expect(afterCatch?.battle).toBeNull();
+    expect(afterCatch?.party).toEqual(owState?.party);
+    expect(afterCatch?.hasPokeballs).toBeNull();
+
+    // Mossdeep Space Center double battle with Steven: slots 3..5 belong to partner and are excluded.
+    const partnerParty = new Uint8Array(GEN3_PARTY_BUFFER_SIZE);
+    partnerParty.set(playerMon, 0);
+    partnerParty.set(stevenMon, 3 * GEN3_PARTY_MON_SIZE);
+    const partnerSnap: BizHawkEmeraldRamSnapshot = {
+      ...owSnap,
+      seq: 5,
+      frame: 330000,
+      inOverworld: false,
+      location: { mapGroup: 0, mapNum: 13, x: 10, y: 10 },
+      partyCount: 4,
+      partyB64: Buffer.from(partnerParty).toString("base64"),
+      battle: {
+        battleInstanceId: 2,
+        inLiveLoop: true,
+        battleType: 0x00408049, // DOUBLE | TRAINER | MULTI | TWO_OPPONENTS | INGAME_PARTNER
+        outcome: 0,
+        mapGroup: 0,
+        mapNum: 13,
+        battlersCount: 4,
+        activeSlots: [0, 0, 3, 3],
+        caughtBattlerIdx: 0,
+        trainerId: 734,
+        trainerId2: 514,
+        trainerItemsUsed: 0,
+        playerBagConsumableCount: 5,
+        enemyPartyCount: 0,
+        enemyPartyB64: null,
+      },
+    };
+    const partnerState = asm.applyRamSnapshot(partnerSnap, 2000);
+    expect(partnerState?.battle).toMatchObject({
+      kind: "trainer",
+      isDouble: true,
+      isPartner: true,
+      trainerId: 734,
+      trainerId2: 514,
+    });
+    expect(partnerState?.party).toHaveLength(1);
+    expect(partnerState?.party[0]?.speciesId).toBe(252);
   });
 });

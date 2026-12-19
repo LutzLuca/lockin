@@ -41,6 +41,24 @@ const cases = [
     cap: 14,
     next: 17,
   },
+  {
+    profile: "bped_rev0",
+    id: "em_roxanne",
+    trainerId: 265,
+    badges: 0,
+    bossProgressMask: 0,
+    cap: 15,
+    next: 19,
+  },
+  {
+    profile: "bped_rev0",
+    id: "em_rival_route119",
+    trainerId: 522,
+    badges: 0x1f,
+    bossProgressMask: 0x0f,
+    cap: 31,
+    next: 33,
+  },
 ] as const;
 
 describe.each(cases)(
@@ -48,9 +66,11 @@ describe.each(cases)(
   ({ profile, id, trainerId, badges, bossProgressMask, cap, next }) => {
     const trainer = { tid: 1, sid: 2, badges, bossProgressMask };
     const saved =
-      id === "fr_brock" || id === "pt_roark"
+      id === "fr_brock" || id === "pt_roark" || id === "em_roxanne"
         ? { ...trainer, badges: 1 }
-        : { ...trainer, bossProgressMask: 1 };
+        : id === "em_rival_route119"
+          ? { ...trainer, bossProgressMask: 0x1f }
+          : { ...trainer, bossProgressMask: 1 };
     const mon = makeTestPartyMon({ level: cap + 1 });
 
     function snapshot(
@@ -98,6 +118,29 @@ describe.each(cases)(
                   outcome: result,
                   mapGroup: 3,
                   mapNum: 2,
+                  battlersCount: 2,
+                  enemyPartyCount: 1,
+                },
+        };
+      }
+      if (profile === "bped_rev0") {
+        return {
+          ...base,
+          profile,
+          inOverworld: result === null,
+          partyCount: 1,
+          location: { mapGroup: 0, mapNum: 10, x: 10, y: 10 },
+          battle:
+            result === null
+              ? null
+              : {
+                  ...battle,
+                  trainerId2: null,
+                  battleInstanceId: 1,
+                  battleType: 8,
+                  outcome: result,
+                  mapGroup: 0,
+                  mapNum: 10,
                   battlersCount: 2,
                   enemyPartyCount: 1,
                 },
@@ -153,11 +196,13 @@ describe.each(cases)(
 
     it("uses entry levels through victory and the next cap throughout dialogue", () => {
       const asm = createLiveAssembler(profile, null);
-      // Brock exits battle before the map settles. Roark waits through dialogue for 814 frames.
+      // Roxanne's badge arrives 1,074 frames after battle exit, Roark's after 814.
       const timing =
-        profile === "bprd_rev0"
-          ? { win: 259177, exit: 261916, dialogue: 261930, recorded: 261955 }
-          : { win: 28107, exit: 28470, dialogue: 29283, recorded: 29284 };
+        id === "em_roxanne"
+          ? { win: 480690, exit: 482219, dialogue: 483292, recorded: 483293 }
+          : profile === "bprd_rev0"
+            ? { win: 259177, exit: 261916, dialogue: 261930, recorded: 261955 }
+            : { win: 28107, exit: 28470, dialogue: 29283, recorded: 29284 };
       expect(view(asm.applyRamSnapshot(snapshot(timing.win, 1)))).toMatchObject({
         capLevel: cap,
         inBattleGraceActive: true,
@@ -166,7 +211,7 @@ describe.each(cases)(
       for (const frame of [timing.exit, timing.dialogue]) {
         const snap = snapshot(frame);
         const field = asm.applyRamSnapshot(
-          snap.profile === "bprd_rev0" && frame === timing.exit
+          (snap.profile === "bprd_rev0" || snap.profile === "bped_rev0") && frame === timing.exit
             ? { ...snap, inOverworld: false }
             : snap,
         );
