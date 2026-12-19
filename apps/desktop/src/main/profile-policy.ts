@@ -18,6 +18,15 @@ const FRLG_POLICY: ProfilePolicy = {
   isE4GauntletActive: (mask) => ((mask >>> 7) & 1) === 1 && ((mask >>> 11) & 1) === 0,
 };
 
+const EMERALD_POLICY: ProfilePolicy = {
+  areaKeyNamespace: "hoenn",
+  isTrackableLocationId: (locationId) =>
+    (locationId >= 0x00 && locationId <= 0x56) || (locationId >= 0xc5 && locationId <= 0xd4),
+  isHealingBerryItem: (itemId) => itemId >= 133 && itemId <= 147,
+  // Sidney (bit 9) defeated and Champion Wallace/Game Clear (bit 13) not yet set.
+  isE4GauntletActive: (mask) => ((mask >>> 9) & 1) === 1 && ((mask >>> 13) & 1) === 0,
+};
+
 export const PROFILE_POLICIES: Readonly<Record<MemoryProfileId, ProfilePolicy>> = {
   ired_rev0: {
     areaKeyNamespace: "b2w2",
@@ -34,6 +43,7 @@ export const PROFILE_POLICIES: Readonly<Record<MemoryProfileId, ProfilePolicy>> 
   },
   bprd_rev0: FRLG_POLICY,
   bpgd_rev0: FRLG_POLICY,
+  bped_rev0: EMERALD_POLICY,
 };
 
 const POLICY_BY_LOC_PREFIX = new Map<string, ProfilePolicy>(
@@ -104,9 +114,11 @@ export function buildProfileKnownAreas(
   profile: { readonly profileId: MemoryProfileId; readonly locations: readonly string[] } | null,
 ): readonly AreaChoice[] {
   if (!profile) return [];
+  const policy = PROFILE_POLICIES[profile.profileId];
   const prefix = getAreaKeyPrefix(profile.profileId);
   const areas: AreaChoice[] = [];
-  for (let locId = 1; locId < profile.locations.length; locId++) {
+  for (let locId = 0; locId < profile.locations.length; locId++) {
+    if (!policy.isTrackableLocationId(locId)) continue;
     const label = profile.locations[locId]?.trim();
     if (!label || label === "-") continue;
     areas.push({ areaKey: `${prefix}${locId}`, areaName: label });

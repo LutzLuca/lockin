@@ -41,7 +41,7 @@ import {
 } from "../pokemon-codec-helpers.ts";
 import type { SafeRamBytePatch } from "../safe-ram.ts";
 import { decodeGen3String, encodeGen3String } from "./charmap.ts";
-import { resolveFrlgItemSpriteSlug } from "./items.ts";
+import { resolveGen3BagItemSpriteSlug } from "./items.ts";
 import {
   GEN3_PARTY_BUFFER_SIZE,
   GEN3_PARTY_MON_SIZE,
@@ -56,12 +56,9 @@ import {
   mapGen3InternalSpeciesToNational,
   mapGen3NationalSpeciesToInternal,
 } from "./decoder.ts";
-import {
-  FRLG_MAX_ITEM,
-  FRLG_MAX_MOVE,
-  FRLG_MAX_NATIONAL_SPECIES,
-  type FrlgRomProfile,
-} from "./frlg-profile.ts";
+import { EMERALD_MAX_ITEM } from "./emerald-profile.ts";
+import { FRLG_MAX_ITEM } from "./frlg-profile.ts";
+import { GEN3_MAX_MOVE, GEN3_MAX_NATIONAL_SPECIES, type Gen3RomProfile } from "./rom-profile.ts";
 
 export const FRLG_TRAINER_REGION_SIZE = 14;
 const GEN3_LANGUAGE_GERMAN = 5;
@@ -74,9 +71,12 @@ const GEN3_DEOXYS_SPECIES_ID = 386;
 
 const FRLG_INVALID_ITEM_NAMES = new Set(["????????"]);
 
-export function decodeFrlgTrainerInfo(bytes: Uint8Array): ActiveTrainerIdentity {
+export function decodeGen3TrainerInfo(
+  bytes: Uint8Array,
+  defaultTrainerName = "ROT",
+): ActiveTrainerIdentity {
   if (bytes.length < FRLG_TRAINER_REGION_SIZE) {
-    throw new Error(`Expected ${FRLG_TRAINER_REGION_SIZE} FRLG trainer bytes.`);
+    throw new Error(`Expected ${FRLG_TRAINER_REGION_SIZE} Gen III trainer bytes.`);
   }
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const decodedName = decodeGen3String(bytes.subarray(0, 8), GEN3_LANGUAGE_GERMAN);
@@ -84,20 +84,26 @@ export function decodeFrlgTrainerInfo(bytes: Uint8Array): ActiveTrainerIdentity 
   const tid = view.getUint16(0x0a, true);
   const sid = view.getUint16(0x0c, true);
   return {
-    otName: !decodedName.hasUnknown && decodedName.text.length > 0 ? decodedName.text : "ROT",
+    otName:
+      !decodedName.hasUnknown && decodedName.text.length > 0
+        ? decodedName.text
+        : defaultTrainerName,
     otGender,
     tid,
     sid,
   };
 }
 
-function getSpeciesBaseStats(speciesId: number, profile: FrlgRomProfile | null): BaseStatTuple {
+export const decodeFrlgTrainerInfo = (bytes: Uint8Array): ActiveTrainerIdentity =>
+  decodeGen3TrainerInfo(bytes, "ROT");
+
+function getSpeciesBaseStats(speciesId: number, profile: Gen3RomProfile | null): BaseStatTuple {
   const stats = profile?.speciesBaseStats[speciesId];
   if (stats && stats[0] > 0) return stats;
   return DEFAULT_FALLBACK_BASE_STATS;
 }
 
-function getSpeciesGrowthRate(speciesId: number, profile: FrlgRomProfile | null): number {
+function getSpeciesGrowthRate(speciesId: number, profile: Gen3RomProfile | null): number {
   return profile?.speciesGrowthRates[speciesId] ?? 0;
 }
 
@@ -108,23 +114,29 @@ function packGen3Ivs(ivs: PokemonIvSpread, isEgg: boolean, abilityBit: 0 | 1): n
 export function encodeGen3BoxedPokemon(params: {
   readonly input: SpawnPokemonInput;
   readonly trainer: ActiveTrainerIdentity;
-  readonly profile: FrlgRomProfile | null;
-  readonly originGame: 4 | 5;
+  readonly profile: Gen3RomProfile | null;
+  readonly originGame: 3 | 4 | 5;
+  readonly maxItemId?: number;
+  readonly defaultTrainerName?: string;
   readonly pidSeed?: number;
 }): { readonly bytes: Uint8Array; readonly decoded: DecodedPokemonSummary } {
   const { input, trainer, profile } = params;
-  if (input.speciesId < 1 || input.speciesId > FRLG_MAX_NATIONAL_SPECIES) {
+  const maxItemId =
+    params.maxItemId ?? (params.originGame === 3 ? EMERALD_MAX_ITEM : FRLG_MAX_ITEM);
+  const defaultTrainerName =
+    params.defaultTrainerName ?? (params.originGame === 3 ? "BRIX" : "ROT");
+  if (input.speciesId < 1 || input.speciesId > GEN3_MAX_NATIONAL_SPECIES) {
     throw new Error(
-      `FRLG supports National Dex species 1..${FRLG_MAX_NATIONAL_SPECIES} (got ${input.speciesId}).`,
+      `Gen III supports National Dex species 1..${GEN3_MAX_NATIONAL_SPECIES} (got ${input.speciesId}).`,
     );
   }
   const internalSpeciesId = mapGen3NationalSpeciesToInternal(input.speciesId, profile);
   if (internalSpeciesId === 0) {
-    throw new Error(`Could not map FRLG species #${input.speciesId}.`);
+    throw new Error(`Could not map Gen III species #${input.speciesId}.`);
   }
   const heldItemId = input.heldItemId ?? 0;
-  if (heldItemId < 0 || heldItemId > FRLG_MAX_ITEM) {
-    throw new Error(`Invalid FRLG held item ID: ${heldItemId}`);
+  if (heldItemId < 0 || heldItemId > maxItemId) {
+    throw new Error(`Invalid Gen III held item ID: ${heldItemId}`);
   }
 
   const ivs = input.ivs ?? DEFAULT_SPAWN_IVS;
@@ -134,10 +146,10 @@ export function encodeGen3BoxedPokemon(params: {
 
   const moves = normalizePokemonMoves({
     moves: input.moves,
-    maxMoveId: FRLG_MAX_MOVE,
+    maxMoveId: GEN3_MAX_MOVE,
     defaultMoveId: GEN3_DEFAULT_MOVE_ID,
     fallbackDefault: true,
-    gameLabel: "FRLG",
+    gameLabel: "Gen III",
   });
   const natureId = input.natureId ?? 0;
   const abilityPair = profile?.speciesAbilities[input.speciesId];
@@ -164,7 +176,7 @@ export function encodeGen3BoxedPokemon(params: {
   raw.set(encodeGen3String(effectiveNickname, 10, false), 0x08);
   raw[0x12] = GEN3_LANGUAGE_GERMAN;
   raw[0x13] = 0x02; // hasSpecies
-  raw.set(encodeGen3String(trainer.otName || "ROT", 7, false), 0x14);
+  raw.set(encodeGen3String(trainer.otName || defaultTrainerName, 7, false), 0x14);
   raw[0x1b] = 0;
 
   const blockG = new Uint8Array(12);
@@ -282,7 +294,7 @@ export function buildGen3PcSpawnPatch(
 export function decodeGen3EditablePartyPokemon(
   partyBytes: Uint8Array,
   partyCount: number,
-  profile: FrlgRomProfile | null,
+  profile: Gen3RomProfile | null,
   debugIgnoredKeys: ReadonlySet<string>,
 ): readonly EditablePartyPokemon[] {
   if (partyBytes.length < GEN3_PARTY_BUFFER_SIZE) return [];
@@ -375,9 +387,12 @@ export function patchGen3PartySlot(params: {
   readonly partyBytes: Uint8Array;
   readonly partyCount: number;
   readonly edit: EditPartyPokemonInput;
-  readonly profile: FrlgRomProfile | null;
+  readonly profile: Gen3RomProfile | null;
+  readonly maxItemId?: number;
 }): { readonly patches: readonly SafeRamBytePatch[]; readonly summary: string } {
   const { partyBytes, partyCount, edit, profile } = params;
+  const maxItemId =
+    params.maxItemId ?? (profile?.profileId === "bped_rev0" ? EMERALD_MAX_ITEM : FRLG_MAX_ITEM);
   if (partyBytes.length < GEN3_PARTY_BUFFER_SIZE) {
     throw new Error("Invalid FRLG party RAM buffer.");
   }
@@ -425,8 +440,8 @@ export function patchGen3PartySlot(params: {
 
   const curHeldItemId = viewG.getUint16(0x02, true);
   if (edit.heldItemId !== undefined) {
-    if (edit.heldItemId < 0 || edit.heldItemId > FRLG_MAX_ITEM) {
-      throw new Error(`Invalid FRLG item ID: ${edit.heldItemId}`);
+    if (edit.heldItemId < 0 || edit.heldItemId > maxItemId) {
+      throw new Error(`Invalid Gen III item ID: ${edit.heldItemId}`);
     }
     if (edit.heldItemId !== curHeldItemId) {
       viewG.setUint16(0x02, edit.heldItemId, true);
@@ -493,9 +508,9 @@ export function patchGen3PartySlot(params: {
     prevPps: [blockA[8] ?? 0, blockA[9] ?? 0, blockA[10] ?? 0, blockA[11] ?? 0],
     prevUps: [ppBonuses & 3, (ppBonuses >>> 2) & 3, (ppBonuses >>> 4) & 3, (ppBonuses >>> 6) & 3],
     editMoves: edit.moves,
-    maxMoveId: FRLG_MAX_MOVE,
+    maxMoveId: GEN3_MAX_MOVE,
     defaultMoveId: GEN3_DEFAULT_MOVE_ID,
-    gameLabel: "FRLG",
+    gameLabel: "Gen III",
     heal: edit.heal === true,
     restoreMovePp: edit.restoreMovePp === true,
     getBasePp: (moveId) => getProfileMoveBasePp(moveId, profile),
@@ -558,22 +573,23 @@ export function patchGen3PartySlot(params: {
   };
 }
 
-export function buildFrlgSpeciesCatalog(
-  profile: FrlgRomProfile | null,
+export function buildGen3SpeciesCatalog(
+  profile: Gen3RomProfile | null,
 ): readonly PokemonCatalogSpecies[] {
-  return buildSpeciesCatalog(FRLG_MAX_NATIONAL_SPECIES, profile);
+  return buildSpeciesCatalog(GEN3_MAX_NATIONAL_SPECIES, profile);
 }
 
-export function buildFrlgMoveCatalog(
-  profile: FrlgRomProfile | null,
+export function buildGen3MoveCatalog(
+  profile: Gen3RomProfile | null,
 ): readonly PokemonCatalogMove[] {
-  return buildMoveCatalog(FRLG_MAX_MOVE, profile);
+  return buildMoveCatalog(GEN3_MAX_MOVE, profile);
 }
 
-export function buildFrlgHeldItemCatalog(
-  profile: FrlgRomProfile | null,
+export function buildGen3HeldItemCatalog(
+  profile: Gen3RomProfile | null,
+  maxItemId: number,
 ): readonly PokemonCatalogItem[] {
-  return buildHeldItemCatalog(FRLG_MAX_ITEM, profile, FRLG_INVALID_ITEM_NAMES, (itemId) =>
-    resolveFrlgItemSpriteSlug(itemId, profile),
+  return buildHeldItemCatalog(maxItemId, profile, FRLG_INVALID_ITEM_NAMES, (itemId) =>
+    resolveGen3BagItemSpriteSlug(itemId, profile),
   );
 }

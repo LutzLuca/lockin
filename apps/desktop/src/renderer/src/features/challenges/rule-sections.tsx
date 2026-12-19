@@ -342,7 +342,7 @@ export function RuleSection({
         <ToggleRow
           id="rule-starter-candies"
           label="Starter Rare Candies"
-          description="Once per run, top up the Bag to 999 Rare Candies when you enter the overworld."
+          description="Once per run, top up the Bag to a full stack of Rare Candies when you enter the overworld."
           checked={rules.starterRareCandies}
           disabled={disabled}
           onCheckedChange={(v) => onUpdate("starterRareCandies", v)}

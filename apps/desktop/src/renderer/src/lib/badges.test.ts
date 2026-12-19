@@ -69,7 +69,24 @@ describe("projectBadgeProgress", () => {
     expect(badges.slice(1).every((badge) => badge.status === "locked")).toBe(true);
   });
 
-  it.each(["emerald", "unknown", null] as const)("returns no badge rows for %s", (gameId) => {
+  it("uses Hoenn badges and sequential Hoenn League progression for emerald", () => {
+    const { stage, badges, league } = projectBadgeProgress({
+      gameId: "emerald",
+      badgeMask: 0xff,
+      bossProgressMask: (1 << 9) | (1 << 10),
+      levelCap: null,
+    });
+
+    expect(stage).toBe("league");
+    expect(badges.map((badge) => badge.badgeId)).toEqual([17, 18, 19, 20, 21, 22, 23, 24]);
+    expect(badges.map((badge) => badge.aceLevel)).toEqual([15, 19, 24, 29, 31, 33, 42, 46]);
+    expect(badges[0]).toMatchObject({ badgeName: "Stone", leaderName: "Roxanne" });
+    expect(badges[7]).toMatchObject({ badgeName: "Rain", leaderName: "Juan" });
+    expect(league.map((t) => t.name)).toEqual(["Sidney", "Phoebe", "Glacia", "Drake", "Wallace"]);
+    expect(league.map((t) => t.status)).toEqual(["earned", "earned", "next", "locked", "locked"]);
+  });
+
+  it.each(["ruby", "unknown", null] as const)("returns no badge rows for %s", (gameId) => {
     expect(projectBadgeProgress({ gameId, badgeMask: 0xff, levelCap: null })).toEqual({
       stage: "gyms",
       badges: [],

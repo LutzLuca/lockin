@@ -7,6 +7,7 @@ import type { MemoryProfileId } from "@lockin/domain";
 import { Effect, Option } from "effect";
 import {
   applyPathOverrides,
+  buildGen3BridgeProfile,
   decodeJsonObjectOption,
   decodeRecordOption,
   extractZipEntryFromBuffer,
@@ -28,6 +29,19 @@ import {
 const LUA_DIR = resolve(import.meta.dirname, "..", "..", "src", "main", "lua");
 const TIMING_LUA_PATH = resolve(import.meta.dirname, "timing.lua");
 const activeChildren = new Set<ChildProcess>();
+
+export async function readBridgeProfileSource(profile: MemoryProfileId): Promise<string> {
+  const profilesDir = join(LUA_DIR, "profiles");
+  if (profile === "bprd_rev0" || profile === "bpgd_rev0" || profile === "bped_rev0") {
+    const [layout, family, source] = await Promise.all([
+      readFile(join(LUA_DIR, "layouts", `${profile}.lua`), "utf8"),
+      readFile(join(profilesDir, profile === "bped_rev0" ? "emerald.lua" : "frlg.lua"), "utf8"),
+      readFile(join(profilesDir, "gen3.lua"), "utf8"),
+    ]);
+    return buildGen3BridgeProfile(profile, layout, family, source).luaSource;
+  }
+  return readFile(join(profilesDir, `${profile}.lua`), "utf8");
+}
 
 function cleanupChildren(): void {
   for (const child of activeChildren) {
@@ -213,7 +227,7 @@ export async function runSingleBenchInstance(params: {
     } else {
       const [coreSource, profileSource] = await Promise.all([
         readFile(join(LUA_DIR, "core.lua"), "utf8"),
-        readFile(join(LUA_DIR, "profiles", `${params.profile}.lua`), "utf8"),
+        readBridgeProfileSource(params.profile),
       ]);
       await Promise.all([
         writeFile(

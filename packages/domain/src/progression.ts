@@ -34,7 +34,18 @@ const KANTO_BADGES: readonly GymBadgeDefinition[] = [
   { badgeId: 8, bit: 7, badgeName: "Earth", leaderName: "Giovanni", aceLevel: 50 },
 ];
 
-// Boss flag bits match lua/profiles/frlg.lua (7..11) and cpud_rev0.lua (14..18).
+const HOENN_BADGES: readonly GymBadgeDefinition[] = [
+  { badgeId: 17, bit: 0, badgeName: "Stone", leaderName: "Roxanne", aceLevel: 15 },
+  { badgeId: 18, bit: 1, badgeName: "Knuckle", leaderName: "Brawly", aceLevel: 19 },
+  { badgeId: 19, bit: 2, badgeName: "Dynamo", leaderName: "Wattson", aceLevel: 24 },
+  { badgeId: 20, bit: 3, badgeName: "Heat", leaderName: "Flannery", aceLevel: 29 },
+  { badgeId: 21, bit: 4, badgeName: "Balance", leaderName: "Norman", aceLevel: 31 },
+  { badgeId: 22, bit: 5, badgeName: "Feather", leaderName: "Winona", aceLevel: 33 },
+  { badgeId: 23, bit: 6, badgeName: "Mind", leaderName: "Tate & Liza", aceLevel: 42 },
+  { badgeId: 24, bit: 7, badgeName: "Rain", leaderName: "Juan", aceLevel: 46 },
+];
+
+// Boss flag bits match lua/profiles/frlg.lua (7..11), emerald.lua (9..13), and cpud_rev0.lua (14..18).
 const KANTO_LEAGUE: GameLeagueSpec = {
   order: "sequential",
   trainers: [
@@ -137,9 +148,61 @@ const PLATINUM_LEAGUE: GameLeagueSpec = {
   ],
 };
 
+const HOENN_LEAGUE: GameLeagueSpec = {
+  order: "sequential",
+  trainers: [
+    {
+      id: "em_sidney",
+      trainerSlug: "sidney-gen3",
+      name: "Sidney",
+      roleLabel: "Elite Four #1",
+      isChampion: false,
+      bit: 9,
+      aceLevel: 49,
+    },
+    {
+      id: "em_phoebe",
+      trainerSlug: "phoebe-gen3",
+      name: "Phoebe",
+      roleLabel: "Elite Four #2",
+      isChampion: false,
+      bit: 10,
+      aceLevel: 51,
+    },
+    {
+      id: "em_glacia",
+      trainerSlug: "glacia-gen3",
+      name: "Glacia",
+      roleLabel: "Elite Four #3",
+      isChampion: false,
+      bit: 11,
+      aceLevel: 53,
+    },
+    {
+      id: "em_drake",
+      trainerSlug: "drake-gen3",
+      name: "Drake",
+      roleLabel: "Elite Four #4",
+      isChampion: false,
+      bit: 12,
+      aceLevel: 55,
+    },
+    {
+      id: "em_wallace",
+      trainerSlug: "wallace-gen3",
+      name: "Wallace",
+      roleLabel: "Champion",
+      isChampion: true,
+      bit: 13,
+      aceLevel: 58,
+    },
+  ],
+};
+
 export const GYM_BADGES_BY_GAME: Partial<Record<GameId, readonly GymBadgeDefinition[]>> = {
   firered: KANTO_BADGES,
   leafgreen: KANTO_BADGES,
+  emerald: HOENN_BADGES,
   black2: [
     { badgeId: 34, bit: 0, badgeName: "Basic", leaderName: "Cheren", aceLevel: 13 },
     { badgeId: 35, bit: 1, badgeName: "Toxic", leaderName: "Roxie", aceLevel: 18 },
@@ -165,6 +228,7 @@ export const GYM_BADGES_BY_GAME: Partial<Record<GameId, readonly GymBadgeDefinit
 export const LEAGUE_SPECS_BY_GAME: Partial<Record<GameId, GameLeagueSpec>> = {
   firered: KANTO_LEAGUE,
   leafgreen: KANTO_LEAGUE,
+  emerald: HOENN_LEAGUE,
   platinum: PLATINUM_LEAGUE,
   black2: {
     order: "any_order",

@@ -49,6 +49,25 @@ describe("game profile registration and policies", () => {
     expect(PROFILE_REGISTRY.bprd_rev0.pokemon?.encodeBoxedSpawn(spawn).decoded.originGameId).toBe(
       4,
     );
+    expect(PROFILE_REGISTRY.bped_rev0.pokemon?.encodeBoxedSpawn(spawn).decoded.originGameId).toBe(
+      3,
+    );
+    expect(PROFILE_REGISTRY.bped_rev0.bag?.starterRareCandyQty).toBe(99);
+    expect(getAreaKeyNamespace("bped_rev0")).toBe("hoenn");
+    expect(isTrackableLocationId(0, "bped_rev0")).toBe(true);
+    expect(isTrackableLocationId(0x57, "bped_rev0")).toBe(false);
+    expect(isTrackableLocationId(0x58, "bped_rev0")).toBe(false);
+    expect(isTrackableLocationId(0xc5, "bped_rev0")).toBe(true);
+    expect(isE4GauntletActive("bped_rev0", 1 << 9)).toBe(true);
+    expect(isE4GauntletActive("bped_rev0", (1 << 9) | (1 << 13))).toBe(false);
+    const hoennAreas = buildProfileKnownAreas({
+      profileId: "bped_rev0",
+      locations: ["WURZELHEIM", "ROSALSTADT"],
+    });
+    expect(hoennAreas).toEqual([
+      { areaKey: "hoenn:loc:0", areaName: "WURZELHEIM" },
+      { areaKey: "hoenn:loc:1", areaName: "ROSALSTADT" },
+    ]);
   });
 
   it("registers every MemoryProfileId across metadata, policies, runtime, bridge, and milestones", () => {

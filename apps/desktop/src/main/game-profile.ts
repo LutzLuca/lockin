@@ -22,11 +22,21 @@ import {
   type LiveStateAssembler,
   type RomBossMilestoneSpec,
 } from "./game-contracts.ts";
-import { FrlgLiveAssembler, GEN3_PC_BOX_COUNT, GEN3_PC_BOX_SLOTS } from "./gen3/decoder.ts";
+import {
+  EmeraldLiveAssembler,
+  FrlgLiveAssembler,
+  GEN3_PC_BOX_COUNT,
+  GEN3_PC_BOX_SLOTS,
+} from "./gen3/decoder.ts";
+import {
+  BPED_REV0_LAYOUT,
+  EMERALD_MAX_ITEM,
+  loadEmeraldRomProfile,
+  type EmeraldLayout,
+  type EmeraldRomProfile,
+} from "./gen3/emerald-profile.ts";
 import {
   FRLG_MAX_ITEM,
-  FRLG_MAX_MOVE,
-  FRLG_MAX_NATIONAL_SPECIES,
   BPRD_REV0_LAYOUT,
   BPGD_REV0_LAYOUT,
   type FrlgLayout,
@@ -34,34 +44,46 @@ import {
   type FrlgRomProfile,
 } from "./gen3/frlg-profile.ts";
 import {
+  EMERALD_RARE_CANDY_ID,
+  EMERALD_STARTER_RARE_CANDY_QTY,
   FRLG_RARE_CANDY_ID,
   FRLG_STARTER_RARE_CANDY_QTY,
+  buildEmeraldItemCatalog,
+  buildEmeraldQuickPresets,
   buildFrlgItemCatalog,
   buildFrlgQuickPresets,
+  computeEmeraldBagPocketPatches,
   computeFrlgBagPocketPatches,
+  decodeEmeraldBagPockets,
   decodeFrlgBagPockets,
+  encodeEmeraldBagPocketPatches,
   encodeFrlgBagPocketPatches,
+  readEmeraldItemQuantity,
   readFrlgItemQuantity,
 } from "./gen3/items.ts";
 import { decodeFrlgBattleStyle, patchFrlgBattleStyle } from "./gen3/options.ts";
 import {
-  buildFrlgHeldItemCatalog,
-  buildFrlgMoveCatalog,
-  buildFrlgSpeciesCatalog,
+  buildGen3HeldItemCatalog,
+  buildGen3MoveCatalog,
+  buildGen3SpeciesCatalog,
   buildGen3PcSpawnPatch,
-  decodeFrlgTrainerInfo,
   decodeGen3EditablePartyPokemon,
+  decodeGen3TrainerInfo,
   encodeGen3BoxedPokemon,
   findGen3EmptyPcSlot,
   patchGen3PartySlot,
 } from "./gen3/pokemon-codec.ts";
-import { FRLG_BOSS_MILESTONES } from "./gen3/progression.ts";
+import { GEN3_MAX_MOVE, GEN3_MAX_NATIONAL_SPECIES } from "./gen3/rom-profile.ts";
+import { EMERALD_BOSS_MILESTONES, FRLG_BOSS_MILESTONES } from "./gen3/progression.ts";
 import {
   FRLG_MAX_REPEL_STEPS,
   decodeFrlgRepelSteps,
   encodeFrlgRepelStepsPatch,
 } from "./gen3/repel.ts";
-import { patchFrlgAttackBasedTmCompat } from "./gen3/tm-compat-patcher.ts";
+import {
+  patchEmeraldAttackBasedTmCompat,
+  patchFrlgAttackBasedTmCompat,
+} from "./gen3/tm-compat-patcher.ts";
 import {
   GEN4_PC_BOX_COUNT,
   GEN4_PC_BOX_SLOTS,
@@ -151,9 +173,17 @@ function frlgProfile(profile: GameRomProfile | null): FrlgRomProfile | null {
   return isFrlgProfile(profile) ? profile : null;
 }
 
-function requireBagKey(bagKey: number | null | undefined): number {
+function isEmeraldProfile(profile: GameRomProfile | null): profile is EmeraldRomProfile {
+  return profile?.profileId === BPED_REV0_LAYOUT.profileId;
+}
+
+function emeraldProfile(profile: GameRomProfile | null): EmeraldRomProfile | null {
+  return isEmeraldProfile(profile) ? profile : null;
+}
+
+function requireBagKey(bagKey: number | null | undefined, label = "Gen III"): number {
   if (typeof bagKey !== "number" || !Number.isInteger(bagKey) || bagKey < 0 || bagKey > 0xffff) {
-    throw new Error("Missing or invalid FRLG Bag encryption key from BizHawk.");
+    throw new Error(`Missing or invalid ${label} Bag encryption key from BizHawk.`);
   }
   return bagKey;
 }
@@ -175,14 +205,29 @@ const FRLG_BAG_ADAPTER: GameBagAdapter = {
   rareCandyItemId: FRLG_RARE_CANDY_ID,
   starterRareCandyQty: FRLG_STARTER_RARE_CANDY_QTY,
   decodePockets: (bagBytes, profile, bagKey) =>
-    decodeFrlgBagPockets(bagBytes, frlgProfile(profile), requireBagKey(bagKey)),
+    decodeFrlgBagPockets(bagBytes, frlgProfile(profile), requireBagKey(bagKey, "FRLG")),
   buildCatalog: (profile) => buildFrlgItemCatalog(frlgProfile(profile)),
   buildQuickPresets: (profile) => buildFrlgQuickPresets(frlgProfile(profile)),
   readItemQuantity: (bagBytes, itemId, bagKey) =>
-    readFrlgItemQuantity(bagBytes, itemId, requireBagKey(bagKey)),
+    readFrlgItemQuantity(bagBytes, itemId, requireBagKey(bagKey, "FRLG")),
   computeBytePatches: (bagBytes, edits, bagKey) => {
-    const key = requireBagKey(bagKey);
+    const key = requireBagKey(bagKey, "FRLG");
     return encodeFrlgBagPocketPatches(computeFrlgBagPocketPatches(bagBytes, edits, key), key);
+  },
+};
+
+const EMERALD_BAG_ADAPTER: GameBagAdapter = {
+  rareCandyItemId: EMERALD_RARE_CANDY_ID,
+  starterRareCandyQty: EMERALD_STARTER_RARE_CANDY_QTY,
+  decodePockets: (bagBytes, profile, bagKey) =>
+    decodeEmeraldBagPockets(bagBytes, emeraldProfile(profile), requireBagKey(bagKey, "Emerald")),
+  buildCatalog: (profile) => buildEmeraldItemCatalog(emeraldProfile(profile)),
+  buildQuickPresets: (profile) => buildEmeraldQuickPresets(emeraldProfile(profile)),
+  readItemQuantity: (bagBytes, itemId, bagKey) =>
+    readEmeraldItemQuantity(bagBytes, itemId, requireBagKey(bagKey, "Emerald")),
+  computeBytePatches: (bagBytes, edits, bagKey) => {
+    const key = requireBagKey(bagKey, "Emerald");
+    return encodeEmeraldBagPocketPatches(computeEmeraldBagPocketPatches(bagBytes, edits, key), key);
   },
 };
 
@@ -252,21 +297,26 @@ const PLATINUM_POKEMON_ADAPTER: GamePokemonAdapter = {
     buildPlatinumHeldItemCatalog(isPlatinumProfile(profile) ? profile : null),
 };
 
-function frlgPokemonAdapter(layout: FrlgLayout): GamePokemonAdapter {
+function gen3PokemonAdapter(layout: FrlgLayout | EmeraldLayout): GamePokemonAdapter {
+  const emerald = layout.profileId === "bped_rev0";
+  const getProfile = emerald ? emeraldProfile : frlgProfile;
+  const maxItemId = emerald ? EMERALD_MAX_ITEM : FRLG_MAX_ITEM;
   return {
     boxCount: GEN3_PC_BOX_COUNT,
     slotsPerBox: GEN3_PC_BOX_SLOTS,
-    maxSpeciesId: FRLG_MAX_NATIONAL_SPECIES,
-    maxMoveId: FRLG_MAX_MOVE,
-    maxItemId: FRLG_MAX_ITEM,
+    maxSpeciesId: GEN3_MAX_NATIONAL_SPECIES,
+    maxMoveId: GEN3_MAX_MOVE,
+    maxItemId,
     defaultTrainerName: layout.defaultTrainerName,
-    decodeTrainerInfo: decodeFrlgTrainerInfo,
+    decodeTrainerInfo: (bytes) => decodeGen3TrainerInfo(bytes, layout.defaultTrainerName),
     encodeBoxedSpawn: ({ input, trainer, profile }) =>
       encodeGen3BoxedPokemon({
         originGame: layout.gameFreakVersion,
+        defaultTrainerName: layout.defaultTrainerName,
+        maxItemId,
         input,
         trainer,
-        profile: frlgProfile(profile),
+        profile: getProfile(profile),
       }),
     findEmptyPcSlot: findGen3EmptyPcSlot,
     buildPcSpawnPatch: buildGen3PcSpawnPatch,
@@ -274,7 +324,7 @@ function frlgPokemonAdapter(layout: FrlgLayout): GamePokemonAdapter {
       decodeGen3EditablePartyPokemon(
         partyBytes,
         auxCount ?? 0,
-        frlgProfile(profile),
+        getProfile(profile),
         debugIgnoredKeys,
       ),
     patchPartySlot: ({ partyBytes, auxCount, edit, profile }) =>
@@ -282,11 +332,12 @@ function frlgPokemonAdapter(layout: FrlgLayout): GamePokemonAdapter {
         partyBytes,
         partyCount: auxCount ?? 0,
         edit,
-        profile: frlgProfile(profile),
+        profile: getProfile(profile),
+        maxItemId,
       }),
-    buildSpeciesCatalog: (profile) => buildFrlgSpeciesCatalog(frlgProfile(profile)),
-    buildMoveCatalog: (profile) => buildFrlgMoveCatalog(frlgProfile(profile)),
-    buildHeldItemCatalog: (profile) => buildFrlgHeldItemCatalog(frlgProfile(profile)),
+    buildSpeciesCatalog: (profile) => buildGen3SpeciesCatalog(getProfile(profile)),
+    buildMoveCatalog: (profile) => buildGen3MoveCatalog(getProfile(profile)),
+    buildHeldItemCatalog: (profile) => buildGen3HeldItemCatalog(getProfile(profile), maxItemId),
   };
 }
 
@@ -316,11 +367,35 @@ function frlgEntry<Id extends FrlgLayout["profileId"]>(
     bag: FRLG_BAG_ADAPTER,
     options: FRLG_OPTIONS_ADAPTER,
     repel: FRLG_REPEL_ADAPTER,
-    pokemon: frlgPokemonAdapter(layout),
+    pokemon: gen3PokemonAdapter(layout),
     romPatcher: {
       patchAttackBasedTmCompat: (params) => patchFrlgAttackBasedTmCompat(layout, params),
     },
     milestones: FRLG_BOSS_MILESTONES,
+  };
+}
+
+function emeraldEntry<Id extends EmeraldLayout["profileId"]>(
+  layout: EmeraldLayout & { readonly profileId: Id },
+): GameProfileEntry & { readonly id: Id } {
+  const id = layout.profileId;
+  return {
+    id,
+    load: (path) => loadEmeraldRomProfile(path, layout),
+    create: (profile, observer) =>
+      new EmeraldLiveAssembler(
+        id,
+        profile?.profileId === id ? emeraldProfile(profile) : null,
+        observer,
+      ),
+    bag: EMERALD_BAG_ADAPTER,
+    options: FRLG_OPTIONS_ADAPTER,
+    repel: FRLG_REPEL_ADAPTER,
+    pokemon: gen3PokemonAdapter(layout),
+    romPatcher: {
+      patchAttackBasedTmCompat: (params) => patchEmeraldAttackBasedTmCompat(layout, params),
+    },
+    milestones: EMERALD_BOSS_MILESTONES,
   };
 }
 
@@ -353,6 +428,7 @@ export const PROFILE_REGISTRY: {
   },
   bprd_rev0: frlgEntry(BPRD_REV0_LAYOUT),
   bpgd_rev0: frlgEntry(BPGD_REV0_LAYOUT),
+  bped_rev0: emeraldEntry(BPED_REV0_LAYOUT),
 };
 
 export const SUPPORTED_LIVE_GAMES_LABEL = formatMemoryProfileList(MEMORY_PROFILE_IDS);

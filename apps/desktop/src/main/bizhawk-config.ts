@@ -1,6 +1,22 @@
 import { readFile } from "node:fs/promises";
 import { inflateRawSync } from "node:zlib";
+import { MEMORY_PROFILE_META, type MemoryProfileId } from "@lockin/domain";
 import { Option, Schema } from "effect";
+
+export function buildGen3BridgeProfile(
+  id: MemoryProfileId,
+  layout: string,
+  family: string,
+  source: string,
+) {
+  const code = MEMORY_PROFILE_META[id].gameCode;
+  const errorPrefix = `${code} RAM probe error`;
+  return {
+    luaSource: `local PROFILE_ID = "${id}"\nlocal ERROR_PREFIX = "${errorPrefix}"\n${layout}\n${family}\n${source}`,
+    errorPrefix,
+    errorCode: `${code.toLowerCase()}_ram_probe_error`,
+  };
+}
 
 const JsonObjectSchema = Schema.Record(Schema.String, Schema.Unknown);
 const PathEntrySchema = Schema.Struct({

@@ -7,6 +7,7 @@ Local-first Windows desktop launcher and live companion for Pokémon **Nuzlocke*
 Lockin supports live tracking, level caps and interactive region maps for these builds.
 
 - **Pokémon FireRed (German, `BPRD` rev 0) and LeafGreen (German, `BPGD` rev 0)** via BizHawk (mGBA core)
+- **Pokémon Emerald (German, `BPED` rev 0)** via BizHawk (mGBA core)
 - **Pokémon Platinum (German, `CPUD` rev 0)** via BizHawk (melonDS core)
 - **Pokémon Black 2 (German, `IRED` rev 0)** via BizHawk (melonDS core).
 
@@ -41,7 +42,7 @@ Lockin checks [GitHub Releases](https://github.com/LutzLuca/lockin/releases) aut
 - **Built-in Randomizer Editor & `.rnqs` Support:** Configure PokeRandoZX settings directly in Lockin, save reusable presets, or import existing `.rnqs` files.
 - **Automatic Live Tracking & Inline Corrections:** Live party, PC box, location, badge, battle, level cap, region map, and trainer item-usage tracking, plus inline corrections across `Roster`, `Area Encounters`, and `Graveyard`.
 - **Rolling Auto-Checkpoints & Timeline Rewind:** Manual and milestone/interval checkpoints anchored to event history, with safe restore and wipe-rollback confirmation.
-- **Overworld Bag, Steady Repel & Pokémon Editor:** Safe overworld RAM edits (e.g. `999×` Rare Candies, randomized TM names, Steady Repel, party quick-edit/spawn with undo).
+- **Overworld Bag, Steady Repel & Pokémon Editor:** Safe overworld RAM edits (e.g. one stack of Rare Candies, randomized TM names, Steady Repel, party quick-edit/spawn with undo).
 - **Real-Time Soul Link Sync (`apps/sync-worker`):** Live lobby readiness, automatic starter & route pairing, shared dupes, linked-death propagation with mid-battle grace, broken-link warnings, inline overrides, and unanimous next-run voting.
 
 ---

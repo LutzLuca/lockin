@@ -181,7 +181,7 @@ export function formatRunRulesSummaryParts(
   }
 
   if (r.starterRareCandies) {
-    parts.push("999× Candies");
+    parts.push("Max Candies");
   }
 
   return parts;

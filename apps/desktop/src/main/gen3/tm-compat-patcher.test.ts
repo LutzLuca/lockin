@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { readBit } from "../tm-compat-core.ts";
+import { BPED_REV0_LAYOUT, EmeraldProfileError } from "./emerald-profile.ts";
 import {
   BPGD_REV0_LAYOUT,
   BPRD_REV0_LAYOUT,
@@ -7,7 +8,10 @@ import {
   FRLG_MAX_NATIONAL_SPECIES,
   FrlgProfileError,
 } from "./frlg-profile.ts";
-import { patchFrlgAttackBasedTmCompat } from "./tm-compat-patcher.ts";
+import {
+  patchEmeraldAttackBasedTmCompat,
+  patchFrlgAttackBasedTmCompat,
+} from "./tm-compat-patcher.ts";
 
 const NATIONAL_DEX_TABLE = 0x10000;
 const TM_HM_MOVES_TABLE = 0x12000;
@@ -256,3 +260,94 @@ describe.each([BPRD_REV0_LAYOUT, BPGD_REV0_LAYOUT])(
     });
   },
 );
+
+function makeSyntheticEmeraldRom(options?: {
+  readonly tmMoves?: readonly number[];
+  readonly levelUpMovesByInternal?: Readonly<Record<number, readonly number[]>>;
+}): Buffer {
+  const learnsetDataBase = 0x630000;
+  const rom = Buffer.alloc(learnsetDataBase + (FRLG_MAX_INTERNAL_SPECIES + 1) * 16);
+  rom.write("POKEMON EMER", 0xa0, "ascii");
+  rom.write("BPED", 0xac, "ascii");
+  rom.write("01", 0xb0, "ascii");
+  rom[0xbc] = 0;
+  const checksum = rom.subarray(0xa0, 0xbd).reduce((sum, byte) => sum + byte, 0x19);
+  rom[0xbd] = -checksum & 0xff;
+  rom.writeUInt32LE(BPED_REV0_LAYOUT.gameFreakVersion, 0x100);
+  rom.writeUInt32LE(BPED_REV0_LAYOUT.gameFreakLanguage, 0x104);
+
+  const natDex = BPED_REV0_LAYOUT.tableOffsets.nationalDex;
+  for (let internal = 1; internal <= 251; internal++) {
+    rom.writeUInt16LE(internal, natDex + (internal - 1) * 2);
+  }
+  for (let internal = 252; internal <= 276; internal++) {
+    rom.writeUInt16LE(387 + (internal - 252), natDex + (internal - 1) * 2);
+  }
+  for (let i = 0; i < HOENN_INTERNAL_TO_NATIONAL.length; i++) {
+    rom.writeUInt16LE(HOENN_INTERNAL_TO_NATIONAL[i] ?? 0, natDex + (277 + i - 1) * 2);
+  }
+
+  const tms = options?.tmMoves ?? Array.from({ length: 50 }, (_, i) => i + 1);
+  for (let i = 0; i < 50; i++) {
+    rom.writeUInt16LE(tms[i] ?? 1, BPED_REV0_LAYOUT.tableOffsets.tmHmMoves + i * 2);
+  }
+  for (let i = 0; i < 8; i++) {
+    rom.writeUInt16LE(15 + i, BPED_REV0_LAYOUT.tableOffsets.tmHmMoves + (50 + i) * 2);
+  }
+
+  for (let internal = 1; internal <= FRLG_MAX_INTERNAL_SPECIES; internal++) {
+    const dataOffset = learnsetDataBase + internal * 16;
+    rom.writeUInt32LE(
+      0x08000000 + dataOffset,
+      BPED_REV0_LAYOUT.tableOffsets.levelUpLearnsets + internal * 4,
+    );
+    const moves = options?.levelUpMovesByInternal?.[internal] ?? [];
+    for (let idx = 0; idx < moves.length; idx++) {
+      rom.writeUInt16LE(((idx + 1) << 9) | ((moves[idx] ?? 0) & 0x01ff), dataOffset + idx * 2);
+    }
+    rom.writeUInt16LE(0xffff, dataOffset + moves.length * 2);
+  }
+
+  return rom;
+}
+
+describe("BPED attack-based TM compatibility patcher", () => {
+  it("patches all 386 species on German Emerald (BPED rev 0) and preserves HM08 Dive under fullHMCompat", () => {
+    const baseRom = makeSyntheticEmeraldRom();
+    // TM01 = Flamethrower (53), TM02 = Thunderbolt (85), TM03 = Surf (57)
+    const randomizedRom = makeSyntheticEmeraldRom({
+      tmMoves: [53, 85, 57, ...Array.from({ length: 47 }, (_, i) => i + 1)],
+      levelUpMovesByInternal: { 129: [53] }, // Magikarp knows Flamethrower by randomized level-up
+    });
+
+    const result = patchEmeraldAttackBasedTmCompat(BPED_REV0_LAYOUT, {
+      baseRom,
+      randomizedRom,
+      options: { fullHMCompat: true, includeRandomizedLevelUpSanity: true },
+    });
+
+    expect(result.stats.speciesPatched).toBe(FRLG_MAX_NATIONAL_SPECIES);
+    const compatOf = (internal: number) =>
+      result.patchedRom.subarray(
+        BPED_REV0_LAYOUT.tableOffsets.tmHmCompat + internal * 8,
+        BPED_REV0_LAYOUT.tableOffsets.tmHmCompat + internal * 8 + 8,
+      );
+
+    // Torchic (internal 280 -> national 255) learns Flamethrower, not Surf.
+    expect(readBit(compatOf(280), 0)).toBe(true);
+    expect(readBit(compatOf(280), 2)).toBe(false);
+    // Magikarp (129) gets TM01 from randomized level-up sanity and HM08 (bit 57) from fullHMCompat.
+    expect(readBit(compatOf(129), 0)).toBe(true);
+    expect(readBit(compatOf(129), 57)).toBe(true);
+
+    const wrongRom = Buffer.from(baseRom);
+    wrongRom.write("BPRD", 0xac, "ascii");
+    expect(() =>
+      patchEmeraldAttackBasedTmCompat(BPED_REV0_LAYOUT, {
+        baseRom,
+        randomizedRom: wrongRom,
+        options: { fullHMCompat: false, includeRandomizedLevelUpSanity: false },
+      }),
+    ).toThrow(EmeraldProfileError);
+  });
+});

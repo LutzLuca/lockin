@@ -10,8 +10,17 @@ import type {
   PokemonGender,
   PokemonStatusCondition,
 } from "@lockin/domain";
-import type { BizHawkPcBoxesDelta, BizHawkRamSnapshot } from "../bridge-contracts.ts";
-import type { LiveAssemblerTraceObserver, LiveStateAssembler } from "../game-contracts.ts";
+import type {
+  BizHawkEmeraldRamSnapshot,
+  BizHawkFrlgRamSnapshot,
+  BizHawkPcBoxesDelta,
+  BizHawkRamSnapshot,
+} from "../bridge-contracts.ts";
+import type {
+  LiveAssemblerTraceObserver,
+  LiveStateAssembler,
+  RomBossMilestoneSpec,
+} from "../game-contracts.ts";
 import {
   reportDecodeDiagnostic,
   type DecodeContext,
@@ -24,15 +33,23 @@ import { assembleLiveTrainer } from "../live/trainer.ts";
 import { SnapshotStreamGuard } from "../live/stream-guard.ts";
 import { decodeGen3String } from "./charmap.ts";
 import {
+  EMERALD_MAX_ITEM,
+  isEmeraldTrackableMapsec,
+  type EmeraldRomProfile,
+} from "./emerald-profile.ts";
+import {
   FRLG_MAPSEC_END,
   FRLG_MAPSEC_START,
-  FRLG_MAX_INTERNAL_SPECIES,
   FRLG_MAX_ITEM,
-  FRLG_MAX_MOVE,
-  FRLG_MAX_NATIONAL_SPECIES,
   type FrlgRomProfile,
 } from "./frlg-profile.ts";
-import { FRLG_BOSS_MILESTONES } from "./progression.ts";
+import { EMERALD_BOSS_MILESTONES, FRLG_BOSS_MILESTONES } from "./progression.ts";
+import {
+  GEN3_MAX_INTERNAL_SPECIES,
+  GEN3_MAX_MOVE,
+  GEN3_MAX_NATIONAL_SPECIES,
+  type Gen3RomProfile,
+} from "./rom-profile.ts";
 
 export const GEN3_STORED_MON_SIZE = 80;
 export const GEN3_PARTY_MON_SIZE = 100;
@@ -88,14 +105,14 @@ const HOENN_INTERNAL_TO_NATIONAL: readonly number[] = [
 
 export function mapGen3InternalSpeciesToNational(
   internalSpeciesId: number,
-  profile?: FrlgRomProfile | null,
+  profile?: Gen3RomProfile | null,
 ): number {
-  if (internalSpeciesId < 1 || internalSpeciesId > FRLG_MAX_INTERNAL_SPECIES) {
+  if (internalSpeciesId < 1 || internalSpeciesId > GEN3_MAX_INTERNAL_SPECIES) {
     return 0;
   }
   if (profile && profile.internalToNationalSpecies.length > internalSpeciesId) {
     const mapped = profile.internalToNationalSpecies[internalSpeciesId] ?? 0;
-    return mapped >= 1 && mapped <= FRLG_MAX_NATIONAL_SPECIES ? mapped : 0;
+    return mapped >= 1 && mapped <= GEN3_MAX_NATIONAL_SPECIES ? mapped : 0;
   }
   if (internalSpeciesId <= 251) {
     return internalSpeciesId;
@@ -108,12 +125,12 @@ export function mapGen3InternalSpeciesToNational(
 
 export function mapGen3NationalSpeciesToInternal(
   nationalSpeciesId: number,
-  profile?: FrlgRomProfile | null,
+  profile?: Gen3RomProfile | null,
 ): number {
   if (
     !Number.isInteger(nationalSpeciesId) ||
     nationalSpeciesId < 1 ||
-    nationalSpeciesId > FRLG_MAX_NATIONAL_SPECIES
+    nationalSpeciesId > GEN3_MAX_NATIONAL_SPECIES
   ) {
     return 0;
   }
@@ -176,7 +193,7 @@ export function decodeGen3StatusConditions(statusRaw: number): readonly PokemonS
 export function resolveGen3Gender(
   pid: number,
   speciesId: number,
-  profile?: FrlgRomProfile | null,
+  profile?: Gen3RomProfile | null,
 ): PokemonGender {
   const ratio = profile?.speciesGenderRatios[speciesId];
   if (ratio === undefined) return null;
@@ -186,14 +203,33 @@ export function resolveGen3Gender(
   return (pid & 0xff) < ratio ? "female" : "male";
 }
 
-export function resolveFrlgLocationName(
-  locationId: number,
-  profile?: FrlgRomProfile | null,
-): string {
+function resolveGen3SpecialLocationName(locationId: number): string | null {
   if (locationId === 0xfd) return "Pokémon-Ei";
   if (locationId === 0xfe) return "Ingame-Tausch";
   if (locationId === 0xff) return "Schicksalhafte Begegnung";
+  return null;
+}
+
+export function resolveFrlgLocationName(
+  locationId: number,
+  profile?: Gen3RomProfile | null,
+): string {
+  const special = resolveGen3SpecialLocationName(locationId);
+  if (special) return special;
   if (profile && locationId >= FRLG_MAPSEC_START && locationId <= FRLG_MAPSEC_END) {
+    const name = profile.locations[locationId];
+    if (name) return name;
+  }
+  return `Location #${locationId}`;
+}
+
+export function resolveEmeraldLocationName(
+  locationId: number,
+  profile?: Gen3RomProfile | null,
+): string {
+  const special = resolveGen3SpecialLocationName(locationId);
+  if (special) return special;
+  if (profile && isEmeraldTrackableMapsec(locationId)) {
     const name = profile.locations[locationId];
     if (name) return name;
   }
@@ -207,7 +243,7 @@ export function encodeFrlgMapHeaderId(mapGroup: number, mapNum: number): number 
 export function resolveFrlgMapLocation(
   mapGroup: number,
   mapNum: number,
-  profile?: FrlgRomProfile | null,
+  profile?: Gen3RomProfile | null,
 ): { readonly mapHeaderId: number; readonly locationId: number | null; readonly name: string } {
   const mapHeaderId = encodeFrlgMapHeaderId(mapGroup, mapNum);
   const locationId = profile?.mapLocations[mapHeaderId];
@@ -221,13 +257,30 @@ export function resolveFrlgMapLocation(
   };
 }
 
+export function resolveEmeraldMapLocation(
+  mapGroup: number,
+  mapNum: number,
+  profile?: Gen3RomProfile | null,
+): { readonly mapHeaderId: number; readonly locationId: number | null; readonly name: string } {
+  const mapHeaderId = encodeFrlgMapHeaderId(mapGroup, mapNum);
+  const locationId = profile?.mapLocations[mapHeaderId];
+  if (locationId === undefined || !isEmeraldTrackableMapsec(locationId)) {
+    return { mapHeaderId, locationId: null, name: `Map ${mapGroup}:${mapNum}` };
+  }
+  return {
+    mapHeaderId,
+    locationId,
+    name: resolveEmeraldLocationName(locationId, profile),
+  };
+}
+
 function reportDiag(ctx: DecodeContext | undefined, reason: DecodeDiagnostic["reason"]): void {
   reportDecodeDiagnostic(ctx, reason);
 }
 
 export function decodeGen3StoredMon(
   raw: Uint8Array,
-  profile?: FrlgRomProfile | null,
+  profile?: Gen3RomProfile | null,
   diagCtx?: DecodeContext,
 ): DecodedPokemonSummary | "empty" | null {
   if (raw.length !== GEN3_STORED_MON_SIZE) {
@@ -281,14 +334,15 @@ export function decodeGen3StoredMon(
 
   const heldItemId = viewG.getUint16(2, true);
   const exp = viewG.getUint32(4, true);
-  if (heldItemId > FRLG_MAX_ITEM || !VALID_GEN3_LANGUAGES.has(languageId) || exp > 1_640_000) {
+  const maxItemId = profile?.profileId === "bped_rev0" ? EMERALD_MAX_ITEM : FRLG_MAX_ITEM;
+  if (heldItemId > maxItemId || !VALID_GEN3_LANGUAGES.has(languageId) || exp > 1_640_000) {
     reportDiag(diagCtx, "bad_fields");
     return null;
   }
 
   for (let i = 0; i < 4; i++) {
     const moveId = viewA.getUint16(i * 2, true);
-    if (moveId > FRLG_MAX_MOVE) {
+    if (moveId > GEN3_MAX_MOVE) {
       reportDiag(diagCtx, "bad_fields");
       return null;
     }
@@ -344,7 +398,10 @@ export function decodeGen3StoredMon(
           (pid & 3)) %
         28
       : 0;
-  const metLocationName = resolveFrlgLocationName(metLocationId, profile);
+  const metLocationName =
+    profile?.profileId === "bped_rev0"
+      ? resolveEmeraldLocationName(metLocationId, profile)
+      : resolveFrlgLocationName(metLocationId, profile);
 
   return {
     identityKey,
@@ -376,7 +433,7 @@ export function decodeGen3StoredMon(
 export function decodeGen3PartyMon(
   raw: Uint8Array,
   slot: number,
-  profile?: FrlgRomProfile | null,
+  profile?: Gen3RomProfile | null,
   diagCtx?: DecodeContext,
 ): DecodedPartyPokemon | null {
   if (raw.length !== GEN3_PARTY_MON_SIZE) {
@@ -422,7 +479,7 @@ export function decodeGen3PartyMon(
 export function decodeGen3PartyBuffer(
   buf: Uint8Array,
   count: number,
-  profile?: FrlgRomProfile | null,
+  profile?: Gen3RomProfile | null,
   options?: {
     readonly diagSource?: DecodeDiagnosticSource;
     readonly onDiagnostic?: ((diag: DecodeDiagnostic) => void) | undefined;
@@ -487,7 +544,7 @@ export function decodeGen3PcBox(
   boxBytes: Uint8Array,
   boxIndex: number,
   boxName: string,
-  profile?: FrlgRomProfile | null,
+  profile?: Gen3RomProfile | null,
   onDiagnostic?: (diag: DecodeDiagnostic) => void,
 ): readonly DecodedBoxPokemon[] | null {
   if (boxBytes.length !== GEN3_PC_BOX_BYTES) {
@@ -575,6 +632,73 @@ export function classifyFrlgBattleKind(battleType: number): BattleKind {
   return "wild";
 }
 
+// Emerald BATTLE_TYPE_* flags from pret/pokeemerald include/constants/battle.h.
+const EM_BTYPE_KYOGRE_GROUDON = 0x00001000;
+const EM_BTYPE_REGI = 0x00004000;
+const EM_BTYPE_DOME = 0x00010000;
+const EM_BTYPE_PALACE = 0x00020000;
+const EM_BTYPE_ARENA = 0x00040000;
+const EM_BTYPE_FACTORY = 0x00080000;
+const EM_BTYPE_PIKE = 0x00100000;
+const EM_BTYPE_PYRAMID = 0x00200000;
+const EM_BTYPE_INGAME_PARTNER = 0x00400000;
+const EM_BTYPE_TOWER_LINK_MULTI = 0x00800000;
+const EM_BTYPE_RECORDED = 0x01000000;
+const EM_BTYPE_RECORDED_LINK = 0x02000000;
+const EM_BTYPE_TRAINER_HILL = 0x04000000;
+const EM_BTYPE_SECRET_BASE = 0x08000000;
+const EM_BTYPE_GROUDON = 0x10000000;
+const EM_BTYPE_KYOGRE = 0x20000000;
+const EM_BTYPE_RAYQUAZA = 0x40000000;
+
+export function classifyEmeraldBattleKind(battleType: number): BattleKind {
+  if (
+    (battleType &
+      (BTYPE_LINK |
+        BTYPE_BATTLE_TOWER |
+        BTYPE_EREADER_TRAINER |
+        EM_BTYPE_DOME |
+        EM_BTYPE_PALACE |
+        EM_BTYPE_ARENA |
+        EM_BTYPE_FACTORY |
+        EM_BTYPE_PIKE |
+        EM_BTYPE_PYRAMID |
+        EM_BTYPE_TOWER_LINK_MULTI |
+        EM_BTYPE_RECORDED |
+        EM_BTYPE_RECORDED_LINK |
+        EM_BTYPE_TRAINER_HILL |
+        EM_BTYPE_SECRET_BASE)) !==
+    0
+  ) {
+    return "unsupported";
+  }
+  if ((battleType & BTYPE_OLD_MAN_TUTORIAL) !== 0) {
+    return "tutorial";
+  }
+  if ((battleType & BTYPE_TRAINER) !== 0) {
+    return "trainer";
+  }
+  if ((battleType & BTYPE_ROAMER) !== 0) {
+    return "roaming";
+  }
+  if ((battleType & BTYPE_SAFARI) !== 0) {
+    return "safari";
+  }
+  if (
+    (battleType &
+      (EM_BTYPE_KYOGRE_GROUDON |
+        BTYPE_LEGENDARY |
+        EM_BTYPE_REGI |
+        EM_BTYPE_GROUDON |
+        EM_BTYPE_KYOGRE |
+        EM_BTYPE_RAYQUAZA)) !==
+    0
+  ) {
+    return "static";
+  }
+  return "wild";
+}
+
 export function mapFrlgBattleOutcome(rawCode: number): BattleOutcome {
   // Strip bit 7 (B_OUTCOME_LINK_RAN) before switching on base outcome codes 1..10.
   const code = rawCode & 0x7f;
@@ -602,10 +726,47 @@ export function mapFrlgBattleOutcome(rawCode: number): BattleOutcome {
   }
 }
 
-export class FrlgLiveAssembler implements LiveStateAssembler {
-  readonly #profileId: FrlgRomProfile["profileId"];
-  readonly #profile: FrlgRomProfile | null;
+type Gen3RamSnapshot = BizHawkFrlgRamSnapshot | BizHawkEmeraldRamSnapshot;
+
+interface Gen3LiveFamilyConfig {
+  readonly classifyBattleKind: (battleType: number) => BattleKind;
+  readonly isPartnerBattle: (battleType: number) => boolean;
+  readonly hasIngamePartnerPartySlots: (battleType: number) => boolean;
+  readonly resolveMapLocation: (
+    mapGroup: number,
+    mapNum: number,
+    profile?: Gen3RomProfile | null,
+  ) => { readonly mapHeaderId: number; readonly locationId: number | null; readonly name: string };
+  readonly milestones: readonly RomBossMilestoneSpec[];
+}
+
+const FRLG_LIVE_FAMILY: Gen3LiveFamilyConfig = {
+  classifyBattleKind: classifyFrlgBattleKind,
+  isPartnerBattle: (battleType) => (battleType & BTYPE_MULTI) !== 0,
+  hasIngamePartnerPartySlots: () => false,
+  resolveMapLocation: resolveFrlgMapLocation,
+  milestones: FRLG_BOSS_MILESTONES,
+};
+
+const EMERALD_LIVE_FAMILY: Gen3LiveFamilyConfig = {
+  classifyBattleKind: classifyEmeraldBattleKind,
+  isPartnerBattle: (battleType) => (battleType & (BTYPE_MULTI | EM_BTYPE_INGAME_PARTNER)) !== 0,
+  hasIngamePartnerPartySlots: (battleType) => (battleType & EM_BTYPE_INGAME_PARTNER) !== 0,
+  resolveMapLocation: resolveEmeraldMapLocation,
+  milestones: EMERALD_BOSS_MILESTONES,
+};
+
+function isGen3RamSnapshot(snap: BizHawkRamSnapshot): snap is Gen3RamSnapshot {
+  return (
+    snap.profile === "bprd_rev0" || snap.profile === "bpgd_rev0" || snap.profile === "bped_rev0"
+  );
+}
+
+class Gen3LiveAssembler implements LiveStateAssembler {
+  readonly #profileId: Gen3RamSnapshot["profile"];
+  readonly #profile: Gen3RomProfile | null;
   readonly #traceObserver: LiveAssemblerTraceObserver | null;
+  readonly #family: Gen3LiveFamilyConfig;
   readonly #streamGuard = new SnapshotStreamGuard();
   readonly #pcBoxes: PcBoxCache;
   #lastConfirmedParty: readonly DecodedPartyPokemon[] = [];
@@ -619,13 +780,15 @@ export class FrlgLiveAssembler implements LiveStateAssembler {
   #lastState: LiveGameState | null = null;
 
   constructor(
-    profileId: FrlgRomProfile["profileId"],
-    profile: FrlgRomProfile | null = null,
-    traceObserver: LiveAssemblerTraceObserver | null = null,
+    profileId: Gen3RamSnapshot["profile"],
+    profile: Gen3RomProfile | null,
+    traceObserver: LiveAssemblerTraceObserver | null,
+    family: Gen3LiveFamilyConfig,
   ) {
     this.#profileId = profileId;
     this.#profile = profile;
     this.#traceObserver = traceObserver;
+    this.#family = family;
     this.#pcBoxes = new PcBoxCache({
       boxCount: GEN3_PC_BOX_COUNT,
       decodeBoxNames: (bytes, onDiagnostic) => {
@@ -726,7 +889,7 @@ export class FrlgLiveAssembler implements LiveStateAssembler {
   }
 
   applyRamSnapshot(snap: BizHawkRamSnapshot, nowMs = Date.now()): LiveGameState | null {
-    if (snap.profile !== this.#profileId) {
+    if (!isGen3RamSnapshot(snap) || snap.profile !== this.#profileId) {
       return this.#lastState;
     }
     const streamDecision = this.#streamGuard.accept("ram", snap.epoch, snap.seq);
@@ -758,11 +921,13 @@ export class FrlgLiveAssembler implements LiveStateAssembler {
 
     let battleState: LiveBattleState | null = null;
     let isTutorialBattle = false;
+    let isIngamePartnerBattle = false;
 
     if (snap.saveValid && snap.fieldActive && snap.battle) {
       const b = snap.battle;
-      const kind = classifyFrlgBattleKind(b.battleType);
+      const kind = this.#family.classifyBattleKind(b.battleType);
       isTutorialBattle = kind === "tutorial";
+      isIngamePartnerBattle = this.#family.hasIngamePartnerPartySlots(b.battleType);
       const rawOutcome = b.outcome & 0x7f;
 
       if (this.#lastBattleInstanceId !== b.battleInstanceId) {
@@ -802,7 +967,7 @@ export class FrlgLiveAssembler implements LiveStateAssembler {
       }
 
       const isDouble = (b.battleType & BTYPE_DOUBLE) !== 0;
-      const isPartner = (b.battleType & BTYPE_MULTI) !== 0;
+      const isPartner = this.#family.isPartnerBattle(b.battleType);
       let activeEnemyIndices: number[] = [];
       if (b.activeSlots && b.activeSlots.length >= 2) {
         const e0Slot = b.activeSlots[1] ?? 6;
@@ -835,7 +1000,8 @@ export class FrlgLiveAssembler implements LiveStateAssembler {
         .filter((idx) => idx < enemies.length)
         .toSorted((a, bIdx) => a - bIdx);
 
-      const battleLoc = resolveFrlgMapLocation(b.mapGroup, b.mapNum, this.#profile);
+      const battleLoc = this.#family.resolveMapLocation(b.mapGroup, b.mapNum, this.#profile);
+      const trainerId2 = "trainerId2" in b ? b.trainerId2 : undefined;
       battleState = {
         dtoAddr: b.battleInstanceId,
         kind,
@@ -854,6 +1020,7 @@ export class FrlgLiveAssembler implements LiveStateAssembler {
         activeEnemyIndices,
         seenEnemyIndices,
         trainerId: b.trainerId,
+        ...(trainerId2 !== undefined ? { trainerId2 } : {}),
         ...this.#items.observe(kind, b),
       };
     } else {
@@ -873,7 +1040,7 @@ export class FrlgLiveAssembler implements LiveStateAssembler {
       this.#unsettledPartyCount = 0;
       this.#unsettledPartySinceMs = null;
     } else if (isTutorialBattle) {
-      // Poké Dude (Teachy TV) temporarily swaps gPlayerParty with simulated Pokémon; preserve real party.
+      // Poké Dude (Teachy TV) and Wally tutorial temporarily swap gPlayerParty; preserve real party.
       party = this.#lastConfirmedParty;
     } else if (snap.partyB64) {
       const decodedParty = decodeGen3PartyBuffer(
@@ -883,8 +1050,12 @@ export class FrlgLiveAssembler implements LiveStateAssembler {
         { diagSource: "save_party", onDiagnostic },
       );
       if (decodedParty) {
-        party = decodedParty;
-        this.#lastConfirmedParty = decodedParty;
+        // In Emerald NPC partner multi-battles (e.g. Steven at Mossdeep), slots 3..5 belong to the partner.
+        const playerParty = isIngamePartnerBattle
+          ? decodedParty.filter((mon) => mon.slot < 3)
+          : decodedParty;
+        party = playerParty;
+        this.#lastConfirmedParty = playerParty;
         this.#unsettledPartyCount = 0;
         this.#unsettledPartySinceMs = null;
       } else {
@@ -908,7 +1079,7 @@ export class FrlgLiveAssembler implements LiveStateAssembler {
     const location =
       snap.saveValid && snap.location
         ? (() => {
-            const resolved = resolveFrlgMapLocation(
+            const resolved = this.#family.resolveMapLocation(
               snap.location.mapGroup,
               snap.location.mapNum,
               this.#profile,
@@ -930,7 +1101,7 @@ export class FrlgLiveAssembler implements LiveStateAssembler {
       frame: snap.frame,
       updatedAtMs: nowMs,
       scene,
-      trainer: assembleLiveTrainer(snap, scene, this.#lastState, FRLG_BOSS_MILESTONES),
+      trainer: assembleLiveTrainer(snap, scene, this.#lastState, this.#family.milestones),
       location,
       hasPokeballs: snap.hasPokeballs,
       party,
@@ -958,5 +1129,25 @@ export class FrlgLiveAssembler implements LiveStateAssembler {
       nowMs,
     );
     return state;
+  }
+}
+
+export class FrlgLiveAssembler extends Gen3LiveAssembler {
+  constructor(
+    profileId: FrlgRomProfile["profileId"],
+    profile: FrlgRomProfile | null = null,
+    traceObserver: LiveAssemblerTraceObserver | null = null,
+  ) {
+    super(profileId, profile, traceObserver, FRLG_LIVE_FAMILY);
+  }
+}
+
+export class EmeraldLiveAssembler extends Gen3LiveAssembler {
+  constructor(
+    profileId: EmeraldRomProfile["profileId"] = "bped_rev0",
+    profile: EmeraldRomProfile | null = null,
+    traceObserver: LiveAssemblerTraceObserver | null = null,
+  ) {
+    super(profileId, profile, traceObserver, EMERALD_LIVE_FAMILY);
   }
 }

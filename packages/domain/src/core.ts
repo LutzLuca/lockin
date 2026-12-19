@@ -529,7 +529,13 @@ export interface ChallengeWithAttempts extends ChallengeRecord {
 
 export type SessionState = "idle" | "launching" | "connected" | "disconnected" | "error";
 
-export const MEMORY_PROFILE_IDS = ["cpud_rev0", "bprd_rev0", "bpgd_rev0", "ired_rev0"] as const;
+export const MEMORY_PROFILE_IDS = [
+  "cpud_rev0",
+  "bprd_rev0",
+  "bpgd_rev0",
+  "bped_rev0",
+  "ired_rev0",
+] as const;
 export const MemoryProfileIdSchema = Schema.Literals(MEMORY_PROFILE_IDS);
 export type MemoryProfileId = Schema.Schema.Type<typeof MemoryProfileIdSchema>;
 
@@ -574,6 +580,14 @@ export const MEMORY_PROFILE_META: Readonly<Record<MemoryProfileId, MemoryProfile
     gameCode: "BPGD",
     revision: 0,
     displayName: "German LeafGreen (BPGD rev 0)",
+  },
+  bped_rev0: {
+    id: "bped_rev0",
+    gameId: "emerald",
+    system: "gba",
+    gameCode: "BPED",
+    revision: 0,
+    displayName: "German Emerald (BPED rev 0)",
   },
 };
 

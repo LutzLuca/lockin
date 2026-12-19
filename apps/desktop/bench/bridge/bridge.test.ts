@@ -1,7 +1,9 @@
 import { deflateRawSync } from "node:zlib";
+import { MEMORY_PROFILE_IDS } from "@lockin/domain";
 import { describe, expect, it } from "vitest";
+import { BIZHAWK_BRIDGE_PROFILES } from "../../src/main/bizhawk.ts";
 import { diffRecordedEvents, replayWireTrace, type RecordedBenchEvent } from "./replay.ts";
-import { inspectBk2PlaybackBuffer } from "./run.ts";
+import { inspectBk2PlaybackBuffer, readBridgeProfileSource } from "./run.ts";
 import {
   parseWireTraceNdjson,
   serializeWireTrace,
@@ -55,6 +57,15 @@ function frameMsg(payload: Record<string, unknown>): Buffer {
 }
 
 describe("bridge benchmark utilities", () => {
+  it.each(MEMORY_PROFILE_IDS)(
+    "replays %s with the same Lua profile as the desktop",
+    async (profile) => {
+      expect(await readBridgeProfileSource(profile)).toBe(
+        BIZHAWK_BRIDGE_PROFILES[profile].luaSource,
+      );
+    },
+  );
+
   it("inspects .bk2 Input Log frames and SyncSettings via shared ZIP helpers", () => {
     const zip = buildTestZip([
       {
