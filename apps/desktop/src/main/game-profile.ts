@@ -37,8 +37,6 @@ import {
 } from "./gen3/emerald-profile.ts";
 import {
   FRLG_MAX_ITEM,
-  FRLG_MAX_MOVE,
-  FRLG_MAX_NATIONAL_SPECIES,
   BPRD_REV0_LAYOUT,
   BPGD_REV0_LAYOUT,
   type FrlgLayout,
@@ -65,10 +63,9 @@ import {
 } from "./gen3/items.ts";
 import { decodeFrlgBattleStyle, patchFrlgBattleStyle } from "./gen3/options.ts";
 import {
-  buildEmeraldHeldItemCatalog,
-  buildFrlgHeldItemCatalog,
-  buildFrlgMoveCatalog,
-  buildFrlgSpeciesCatalog,
+  buildGen3HeldItemCatalog,
+  buildGen3MoveCatalog,
+  buildGen3SpeciesCatalog,
   buildGen3PcSpawnPatch,
   decodeGen3EditablePartyPokemon,
   decodeGen3TrainerInfo,
@@ -76,6 +73,7 @@ import {
   findGen3EmptyPcSlot,
   patchGen3PartySlot,
 } from "./gen3/pokemon-codec.ts";
+import { GEN3_MAX_MOVE, GEN3_MAX_NATIONAL_SPECIES } from "./gen3/rom-profile.ts";
 import { EMERALD_BOSS_MILESTONES, FRLG_BOSS_MILESTONES } from "./gen3/progression.ts";
 import {
   FRLG_MAX_REPEL_STEPS,
@@ -299,23 +297,26 @@ const PLATINUM_POKEMON_ADAPTER: GamePokemonAdapter = {
     buildPlatinumHeldItemCatalog(isPlatinumProfile(profile) ? profile : null),
 };
 
-function frlgPokemonAdapter(layout: FrlgLayout): GamePokemonAdapter {
+function gen3PokemonAdapter(layout: FrlgLayout | EmeraldLayout): GamePokemonAdapter {
+  const emerald = layout.profileId === "bped_rev0";
+  const getProfile = emerald ? emeraldProfile : frlgProfile;
+  const maxItemId = emerald ? EMERALD_MAX_ITEM : FRLG_MAX_ITEM;
   return {
     boxCount: GEN3_PC_BOX_COUNT,
     slotsPerBox: GEN3_PC_BOX_SLOTS,
-    maxSpeciesId: FRLG_MAX_NATIONAL_SPECIES,
-    maxMoveId: FRLG_MAX_MOVE,
-    maxItemId: FRLG_MAX_ITEM,
+    maxSpeciesId: GEN3_MAX_NATIONAL_SPECIES,
+    maxMoveId: GEN3_MAX_MOVE,
+    maxItemId,
     defaultTrainerName: layout.defaultTrainerName,
     decodeTrainerInfo: (bytes) => decodeGen3TrainerInfo(bytes, layout.defaultTrainerName),
     encodeBoxedSpawn: ({ input, trainer, profile }) =>
       encodeGen3BoxedPokemon({
         originGame: layout.gameFreakVersion,
         defaultTrainerName: layout.defaultTrainerName,
-        maxItemId: FRLG_MAX_ITEM,
+        maxItemId,
         input,
         trainer,
-        profile: frlgProfile(profile),
+        profile: getProfile(profile),
       }),
     findEmptyPcSlot: findGen3EmptyPcSlot,
     buildPcSpawnPatch: buildGen3PcSpawnPatch,
@@ -323,7 +324,7 @@ function frlgPokemonAdapter(layout: FrlgLayout): GamePokemonAdapter {
       decodeGen3EditablePartyPokemon(
         partyBytes,
         auxCount ?? 0,
-        frlgProfile(profile),
+        getProfile(profile),
         debugIgnoredKeys,
       ),
     patchPartySlot: ({ partyBytes, auxCount, edit, profile }) =>
@@ -331,53 +332,12 @@ function frlgPokemonAdapter(layout: FrlgLayout): GamePokemonAdapter {
         partyBytes,
         partyCount: auxCount ?? 0,
         edit,
-        profile: frlgProfile(profile),
-        maxItemId: FRLG_MAX_ITEM,
+        profile: getProfile(profile),
+        maxItemId,
       }),
-    buildSpeciesCatalog: (profile) => buildFrlgSpeciesCatalog(frlgProfile(profile)),
-    buildMoveCatalog: (profile) => buildFrlgMoveCatalog(frlgProfile(profile)),
-    buildHeldItemCatalog: (profile) => buildFrlgHeldItemCatalog(frlgProfile(profile)),
-  };
-}
-
-function emeraldPokemonAdapter(layout: EmeraldLayout): GamePokemonAdapter {
-  return {
-    boxCount: GEN3_PC_BOX_COUNT,
-    slotsPerBox: GEN3_PC_BOX_SLOTS,
-    maxSpeciesId: FRLG_MAX_NATIONAL_SPECIES,
-    maxMoveId: FRLG_MAX_MOVE,
-    maxItemId: EMERALD_MAX_ITEM,
-    defaultTrainerName: layout.defaultTrainerName,
-    decodeTrainerInfo: (bytes) => decodeGen3TrainerInfo(bytes, layout.defaultTrainerName),
-    encodeBoxedSpawn: ({ input, trainer, profile }) =>
-      encodeGen3BoxedPokemon({
-        originGame: layout.gameFreakVersion,
-        defaultTrainerName: layout.defaultTrainerName,
-        maxItemId: EMERALD_MAX_ITEM,
-        input,
-        trainer,
-        profile: emeraldProfile(profile),
-      }),
-    findEmptyPcSlot: findGen3EmptyPcSlot,
-    buildPcSpawnPatch: buildGen3PcSpawnPatch,
-    decodeEditableParty: (partyBytes, auxCount, profile, debugIgnoredKeys) =>
-      decodeGen3EditablePartyPokemon(
-        partyBytes,
-        auxCount ?? 0,
-        emeraldProfile(profile),
-        debugIgnoredKeys,
-      ),
-    patchPartySlot: ({ partyBytes, auxCount, edit, profile }) =>
-      patchGen3PartySlot({
-        partyBytes,
-        partyCount: auxCount ?? 0,
-        edit,
-        profile: emeraldProfile(profile),
-        maxItemId: EMERALD_MAX_ITEM,
-      }),
-    buildSpeciesCatalog: (profile) => buildFrlgSpeciesCatalog(emeraldProfile(profile)),
-    buildMoveCatalog: (profile) => buildFrlgMoveCatalog(emeraldProfile(profile)),
-    buildHeldItemCatalog: (profile) => buildEmeraldHeldItemCatalog(emeraldProfile(profile)),
+    buildSpeciesCatalog: (profile) => buildGen3SpeciesCatalog(getProfile(profile)),
+    buildMoveCatalog: (profile) => buildGen3MoveCatalog(getProfile(profile)),
+    buildHeldItemCatalog: (profile) => buildGen3HeldItemCatalog(getProfile(profile), maxItemId),
   };
 }
 
@@ -407,7 +367,7 @@ function frlgEntry<Id extends FrlgLayout["profileId"]>(
     bag: FRLG_BAG_ADAPTER,
     options: FRLG_OPTIONS_ADAPTER,
     repel: FRLG_REPEL_ADAPTER,
-    pokemon: frlgPokemonAdapter(layout),
+    pokemon: gen3PokemonAdapter(layout),
     romPatcher: {
       patchAttackBasedTmCompat: (params) => patchFrlgAttackBasedTmCompat(layout, params),
     },
@@ -431,7 +391,7 @@ function emeraldEntry<Id extends EmeraldLayout["profileId"]>(
     bag: EMERALD_BAG_ADAPTER,
     options: FRLG_OPTIONS_ADAPTER,
     repel: FRLG_REPEL_ADAPTER,
-    pokemon: emeraldPokemonAdapter(layout),
+    pokemon: gen3PokemonAdapter(layout),
     romPatcher: {
       patchAttackBasedTmCompat: (params) => patchEmeraldAttackBasedTmCompat(layout, params),
     },

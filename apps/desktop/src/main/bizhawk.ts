@@ -37,6 +37,7 @@ import {
   formatUnknownError,
 } from "./errors.ts";
 import bridgeCoreLua from "./lua/core.lua?raw";
+import gen3Lua from "./lua/profiles/gen3.lua?raw";
 import emeraldProfileLua from "./lua/profiles/emerald.lua?raw";
 import frlgProfileLua from "./lua/profiles/frlg.lua?raw";
 import bpedLayout from "./lua/layouts/bped_rev0.lua?raw";
@@ -157,7 +158,12 @@ function gen3Bridge(
   layout: string,
 ): BizHawkBridgeProfileEntry<BizHawkFrlgRamSnapshot | BizHawkEmeraldRamSnapshot> {
   return {
-    ...buildGen3BridgeProfile(id, layout, id === "bped_rev0" ? emeraldProfileLua : frlgProfileLua),
+    ...buildGen3BridgeProfile(
+      id,
+      layout,
+      id === "bped_rev0" ? emeraldProfileLua : frlgProfileLua,
+      gen3Lua,
+    ),
     estimateBattleBytes: ({ battle }) =>
       battle ? (battle.activeSlots?.length ?? 0) * 4 + (battle.enemyPartyB64?.length ?? 0) : 0,
   };
@@ -206,9 +212,8 @@ export function estimateRamSnapshotBytes(snap: BizHawkRamSnapshot): number {
       return base + BIZHAWK_BRIDGE_PROFILES.cpud_rev0.estimateBattleBytes(snap);
     case "bprd_rev0":
     case "bpgd_rev0":
-      return base + BIZHAWK_BRIDGE_PROFILES[snap.profile].estimateBattleBytes(snap);
     case "bped_rev0":
-      return base + BIZHAWK_BRIDGE_PROFILES.bped_rev0.estimateBattleBytes(snap);
+      return base + BIZHAWK_BRIDGE_PROFILES[snap.profile].estimateBattleBytes(snap);
     default: {
       const exhaustive: never = snap;
       return exhaustive;

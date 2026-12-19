@@ -573,13 +573,13 @@ export function patchGen3PartySlot(params: {
   };
 }
 
-export function buildFrlgSpeciesCatalog(
+export function buildGen3SpeciesCatalog(
   profile: Gen3RomProfile | null,
 ): readonly PokemonCatalogSpecies[] {
   return buildSpeciesCatalog(GEN3_MAX_NATIONAL_SPECIES, profile);
 }
 
-export function buildFrlgMoveCatalog(
+export function buildGen3MoveCatalog(
   profile: Gen3RomProfile | null,
 ): readonly PokemonCatalogMove[] {
   return buildMoveCatalog(GEN3_MAX_MOVE, profile);
@@ -592,16 +592,4 @@ export function buildGen3HeldItemCatalog(
   return buildHeldItemCatalog(maxItemId, profile, FRLG_INVALID_ITEM_NAMES, (itemId) =>
     resolveGen3BagItemSpriteSlug(itemId, profile),
   );
-}
-
-export function buildFrlgHeldItemCatalog(
-  profile: Gen3RomProfile | null,
-): readonly PokemonCatalogItem[] {
-  return buildGen3HeldItemCatalog(profile, FRLG_MAX_ITEM);
-}
-
-export function buildEmeraldHeldItemCatalog(
-  profile: Gen3RomProfile | null,
-): readonly PokemonCatalogItem[] {
-  return buildGen3HeldItemCatalog(profile, EMERALD_MAX_ITEM);
 }

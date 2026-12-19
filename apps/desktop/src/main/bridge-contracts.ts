@@ -129,7 +129,7 @@ const BridgeGen3LocationSchema = Schema.Struct({
   y: Schema.Number,
 });
 
-const BridgeFrlgBattleSchema = Schema.Struct({
+const gen3BattleFields = {
   battleInstanceId: Schema.Number,
   inLiveLoop: Schema.Boolean,
   battleType: Schema.Number,
@@ -144,11 +144,10 @@ const BridgeFrlgBattleSchema = Schema.Struct({
   playerBagConsumableCount: Schema.NullOr(Schema.Number),
   enemyPartyCount: Schema.Number,
   enemyPartyB64: Schema.NullOr(Schema.String),
-});
+};
 
-export const BridgeFrlgRamSnapshot = Schema.Struct({
+const gen3SnapshotFields = {
   type: Schema.Literal("ram_snapshot"),
-  profile: Schema.Literals(["bprd_rev0", "bpgd_rev0"]),
   epoch: Schema.Number,
   seq: Schema.Number,
   frame: Schema.Number,
@@ -163,46 +162,21 @@ export const BridgeFrlgRamSnapshot = Schema.Struct({
   repelSteps: Schema.NullOr(Schema.Number),
   partyCount: Schema.Number,
   partyB64: Schema.NullOr(Schema.String),
-  battle: Schema.NullOr(BridgeFrlgBattleSchema),
+};
+
+export const BridgeFrlgRamSnapshot = Schema.Struct({
+  ...gen3SnapshotFields,
+  profile: Schema.Literals(["bprd_rev0", "bpgd_rev0"]),
+  battle: Schema.NullOr(Schema.Struct(gen3BattleFields)),
 });
 export type BizHawkFrlgRamSnapshot = Schema.Schema.Type<typeof BridgeFrlgRamSnapshot>;
 
-const BridgeEmeraldBattleSchema = Schema.Struct({
-  battleInstanceId: Schema.Number,
-  inLiveLoop: Schema.Boolean,
-  battleType: Schema.Number,
-  outcome: Schema.Number,
-  mapGroup: Schema.Number,
-  mapNum: Schema.Number,
-  battlersCount: Schema.Number,
-  activeSlots: Schema.NullOr(Schema.Array(Schema.Number)),
-  caughtBattlerIdx: Schema.Number,
-  trainerId: Schema.NullOr(Schema.Number),
-  trainerId2: Schema.NullOr(Schema.Number),
-  trainerItemsUsed: Schema.NullOr(Schema.Number),
-  playerBagConsumableCount: Schema.NullOr(Schema.Number),
-  enemyPartyCount: Schema.Number,
-  enemyPartyB64: Schema.NullOr(Schema.String),
-});
-
 export const BridgeEmeraldRamSnapshot = Schema.Struct({
-  type: Schema.Literal("ram_snapshot"),
+  ...gen3SnapshotFields,
   profile: Schema.Literal("bped_rev0"),
-  epoch: Schema.Number,
-  seq: Schema.Number,
-  frame: Schema.Number,
-  reason: Schema.Literals(["init", "edge", "heartbeat", "restore"]),
-  saveValid: Schema.Boolean,
-  fieldActive: Schema.Boolean,
-  inOverworld: Schema.Boolean,
-  trainer: Schema.NullOr(BridgeTrainerSchema),
-  location: Schema.NullOr(BridgeGen3LocationSchema),
-  hasPokeballs: Schema.NullOr(Schema.Boolean),
-  e4HealingItemCount: Schema.NullOr(Schema.Number),
-  repelSteps: Schema.NullOr(Schema.Number),
-  partyCount: Schema.Number,
-  partyB64: Schema.NullOr(Schema.String),
-  battle: Schema.NullOr(BridgeEmeraldBattleSchema),
+  battle: Schema.NullOr(
+    Schema.Struct({ ...gen3BattleFields, trainerId2: Schema.NullOr(Schema.Number) }),
+  ),
 });
 export type BizHawkEmeraldRamSnapshot = Schema.Schema.Type<typeof BridgeEmeraldRamSnapshot>;
 

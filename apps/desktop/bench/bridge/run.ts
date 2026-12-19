@@ -33,11 +33,12 @@ const activeChildren = new Set<ChildProcess>();
 export async function readBridgeProfileSource(profile: MemoryProfileId): Promise<string> {
   const profilesDir = join(LUA_DIR, "profiles");
   if (profile === "bprd_rev0" || profile === "bpgd_rev0" || profile === "bped_rev0") {
-    const [layout, source] = await Promise.all([
+    const [layout, family, source] = await Promise.all([
       readFile(join(LUA_DIR, "layouts", `${profile}.lua`), "utf8"),
       readFile(join(profilesDir, profile === "bped_rev0" ? "emerald.lua" : "frlg.lua"), "utf8"),
+      readFile(join(profilesDir, "gen3.lua"), "utf8"),
     ]);
-    return buildGen3BridgeProfile(profile, layout, source).luaSource;
+    return buildGen3BridgeProfile(profile, layout, family, source).luaSource;
   }
   return readFile(join(profilesDir, `${profile}.lua`), "utf8");
 }
