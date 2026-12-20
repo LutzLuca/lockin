@@ -1,3 +1,4 @@
+import type { SoulLinkRoomSnapshot } from "@lockin/domain";
 import { ExternalLink, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Button } from "./components/ui/button.tsx";
@@ -25,106 +26,26 @@ import { TrackerPanel } from "./features/tracker/tracker-panel.tsx";
 import { useLockinApp } from "./hooks/use-lockin-app.ts";
 import { projectSoulLinkRunMismatch } from "./lib/soul-link-wipe.ts";
 
+function useAutoDismiss(value: string | null, delayMs: number, onExpire: (value: string) => void) {
+  useEffect(() => {
+    if (!value) return undefined;
+    const timer = setTimeout(() => onExpire(value), delayMs);
+    return () => clearTimeout(timer);
+  }, [delayMs, onExpire, value]);
+}
+
 export function App() {
+  const app = useLockinApp();
   const {
-    bridgeAvailable,
-    appInfo,
-    updateInfo,
-    checkingUpdates,
-    showUpdateBanner,
-    settings,
-    toolStatus,
-    romLibrary,
-    challenges,
-    rulePresets,
-    randomizerPresets,
-    unlinkedRooms,
-    activeToolDrawer,
-    setActiveToolDrawer,
-    steadyRepelBusy,
-    setOpenRoomId,
+    actions,
     session,
     liveState,
     activeTracker,
-    inspectedTracker,
-    hasTrace,
-    notice,
-    setNotice,
-    busy,
-    error,
-    setError,
-    editingChallengeRulesId,
-    setEditingChallengeRulesId,
-    activeRunning,
     activeSessionRoom,
     activeRoomBoundToAttempt,
-    activeLocalLinkedStatus,
-    partyMismatchesByInstance,
-    deadInstanceKeys,
-    linkedDeadLabelsByInstance,
-    canSaveCheckpoint,
-    inspectedIsActive,
-    syncRoomByChallengeId,
-    otherRoom,
-    workspaces,
-    currentWorkspace,
-    liveTab,
-    setLiveTab,
-    selectWorkspace,
-    openRoom,
-    handleSetLevelCapOverride,
-    handleLoadBag,
-    handleApplyBagEdits,
-    handleSetSteadyRepel,
-    handleSetE4ItemsUsed,
-    handleSaveRulePreset,
-    handleDeleteRulePreset,
-    handleSaveRandomizerPreset,
-    handleDeleteRandomizerPreset,
-    handleImportRnqsPreset,
-    handleLoadPokemonEditor,
-    handleSpawnPokemon,
-    handleEditPartyPokemon,
-    handleUndoLastPokemonEdit,
-    handleSetDebugPokemonIgnored,
-    handleCheckForUpdates,
-    handleOpenReleaseUrl,
-    handleDismissUpdateBanner,
-    handlePickTool,
-    handleSaveSettingsPatch,
-    handleAddRomToLibrary,
-    handleScanRomFolder,
-    handleRemoveRomFromLibrary,
-    handlePickPreset,
-    handleCreateChallenge,
-    handleDeleteChallenge,
-    handleExportTrace,
-    handleInspectAttempt,
-    handleCloseInspection,
-    handleApplyCorrection,
-    handleSaveCheckpoint,
-    handleListAttemptCheckpoints,
-    handleRestoreAttemptCheckpoint,
-    handleRestoreAndLaunchCheckpoint,
-    handleDeleteAttemptCheckpoint,
-    handleCloseSession,
-    handleCreateAttempt,
-    handleSetAttemptStatus,
-    handleLaunchAttempt,
-    handleSwitchToActiveRoomRun,
-    handleUpdateChallengeRules,
-    handleCreateSyncRoom,
-    handleJoinSyncRoom,
-    handleUpdateRoomSetup,
-    handlePickAndAttachRoomPreset,
-    handlePromoteSyncRoom,
-    handleKickSyncMember,
-    handleVoteNextRun,
-    handleRetryRoomProvisioning,
-    handleUpdateSyncRules,
-    handleApplySoulLinkOverride,
-    handleLeaveSyncRoom,
-  } = useLockinApp();
+    setNotice,
+    setError,
+  } = app;
 
   const [liveRoomRulesModalOpen, setLiveRoomRulesModalOpen] = useState(false);
   const [dismissedSessionError, setDismissedSessionError] = useState<string | null>(null);
@@ -135,19 +56,7 @@ export function App() {
       new URLSearchParams(window.location.search).get("scenario") === "randomizer",
     [],
   );
-  const previewReadyForRandomizer = isRandomizerPreviewScenario && romLibrary.length > 0;
-
-  useEffect(() => {
-    if (!notice) return undefined;
-    const timer = setTimeout(() => setNotice(null), 4_000);
-    return () => clearTimeout(timer);
-  }, [notice, setNotice]);
-
-  useEffect(() => {
-    if (!error) return undefined;
-    const timer = setTimeout(() => setError(null), 8_000);
-    return () => clearTimeout(timer);
-  }, [error, setError]);
+  const previewReadyForRandomizer = isRandomizerPreviewScenario && app.romLibrary.length > 0;
 
   const sessionWarnMsg =
     session?.errorMessage &&
@@ -156,17 +65,16 @@ export function App() {
       ? session.errorMessage
       : null;
 
-  useEffect(() => {
-    if (!sessionWarnMsg) return undefined;
-    const timer = setTimeout(() => setDismissedSessionError(sessionWarnMsg), 8_000);
-    return () => clearTimeout(timer);
-  }, [sessionWarnMsg]);
+  const clearNotice = useCallback(() => setNotice(null), [setNotice]);
+  const clearError = useCallback(() => setError(null), [setError]);
+  useAutoDismiss(app.notice, 4_000, clearNotice);
+  useAutoDismiss(app.error, 8_000, clearError);
+  useAutoDismiss(sessionWarnMsg, 8_000, setDismissedSessionError);
 
   const toasts = useMemo((): readonly ToastItem[] => {
     const list: ToastItem[] = [];
-    if (error) {
-      list.push({ id: "error", tone: "error", message: cleanIpcErrorMessage(error) });
-    }
+    if (app.error)
+      list.push({ id: "error", tone: "error", message: cleanIpcErrorMessage(app.error) });
     if (sessionWarnMsg) {
       list.push({
         id: "session-error",
@@ -174,15 +82,13 @@ export function App() {
         message: cleanIpcErrorMessage(sessionWarnMsg),
       });
     }
-    if (notice) {
-      list.push({ id: "notice", tone: "ok", message: notice });
-    }
+    if (app.notice) list.push({ id: "notice", tone: "ok", message: app.notice });
     return list;
-  }, [error, notice, sessionWarnMsg]);
+  }, [app.error, app.notice, sessionWarnMsg]);
 
   const activeChallenge =
-    activeRunning && session?.challengeId
-      ? (challenges.find((c) => c.id === session.challengeId) ?? null)
+    app.activeRunning && session?.challengeId
+      ? (app.challenges.find((c) => c.id === session.challengeId) ?? null)
       : null;
   const activeAttempt =
     activeChallenge && session?.attemptId
@@ -201,30 +107,36 @@ export function App() {
     () =>
       projectSoulLinkRunMismatch({
         room: activeSessionRoom,
-        playingAttemptId: activeRunning ? (session?.attemptId ?? null) : null,
+        playingAttemptId: app.activeRunning ? (session?.attemptId ?? null) : null,
         playingRunNumber: activeAttempt?.attemptNumber ?? null,
       }),
-    [activeAttempt?.attemptNumber, activeRunning, activeSessionRoom, session?.attemptId],
+    [activeAttempt?.attemptNumber, app.activeRunning, activeSessionRoom, session?.attemptId],
   );
 
   const activeSessionRoomId = activeSessionRoom?.roomId ?? null;
   const handleLiveVoteNextRun = useCallback(
-    (expectedActiveRunNumber: number, ready: boolean) => {
-      if (!activeSessionRoomId) return Promise.resolve(false);
-      return handleVoteNextRun(activeSessionRoomId, expectedActiveRunNumber, ready);
-    },
-    [activeSessionRoomId, handleVoteNextRun],
+    (expectedActiveRunNumber: number, ready: boolean) =>
+      activeSessionRoomId
+        ? actions.voteNextRun(activeSessionRoomId, expectedActiveRunNumber, ready)
+        : Promise.resolve(false),
+    [actions, activeSessionRoomId],
   );
-  const handleLiveRetryProvisioning = useCallback(() => {
-    if (!activeSessionRoomId) return Promise.resolve(false);
-    return handleRetryRoomProvisioning(activeSessionRoomId);
-  }, [activeSessionRoomId, handleRetryRoomProvisioning]);
-  const handleLiveSwitchToActiveRoomRun = useCallback(() => {
-    if (!activeSessionRoomId) return Promise.resolve(false);
-    return handleSwitchToActiveRoomRun(activeSessionRoomId);
-  }, [activeSessionRoomId, handleSwitchToActiveRoomRun]);
+  const handleLiveRetryProvisioning = useCallback(
+    () =>
+      activeSessionRoomId
+        ? actions.retryRoomProvisioning(activeSessionRoomId)
+        : Promise.resolve(false),
+    [actions, activeSessionRoomId],
+  );
+  const handleLiveSwitchToActiveRoomRun = useCallback(
+    () =>
+      activeSessionRoomId
+        ? actions.switchToActiveRoomRun(activeSessionRoomId)
+        : Promise.resolve(false),
+    [actions, activeSessionRoomId],
+  );
 
-  if (!bridgeAvailable) {
+  if (!app.bridgeAvailable) {
     return (
       <main className="mx-auto max-w-xl p-8 text-fg-muted">
         <h1 className="text-base font-semibold text-fg">Lockin</h1>
@@ -233,35 +145,83 @@ export function App() {
     );
   }
 
+  const renderSoulLinkPanel = (
+    room: SoulLinkRoomSnapshot,
+    opts: {
+      readonly embeddedInLive?: boolean;
+      readonly canLaunch: boolean;
+      readonly onClose?: () => void;
+    },
+  ) => (
+    <SoulLinkPanel
+      key={`${room.roomId}:${room.phase}:${room.activeRunNumber}`}
+      snapshot={room}
+      romLibrary={app.romLibrary}
+      rulePresets={app.rulePresets}
+      randomizerPresets={app.randomizerPresets}
+      busy={Boolean(app.busy)}
+      canLaunch={opts.canLaunch}
+      {...(opts.embeddedInLive ? { embeddedInLive: true } : {})}
+      onSaveRulePreset={actions.saveRulePreset}
+      onDeleteRulePreset={actions.deleteRulePreset}
+      onSaveRandomizerPreset={actions.saveRandomizerPreset}
+      onDeleteRandomizerPreset={actions.deleteRandomizerPreset}
+      onImportRnqsPreset={actions.importRnqsPreset}
+      onUpdateSetup={actions.updateRoomSetup}
+      onAttachPreset={() => actions.pickAndAttachRoomPreset(room)}
+      onPromoteRoom={(rev) => actions.promoteSyncRoom(room.roomId, rev)}
+      onKickMember={(memberId) => actions.kickSyncMember(room.roomId, memberId)}
+      onVoteNextRun={(runNum, ready) => actions.voteNextRun(room.roomId, runNum, ready)}
+      onRetryProvisioning={() => actions.retryRoomProvisioning(room.roomId)}
+      onLaunchAttempt={actions.launchAttempt}
+      onUpdateRules={(rules, mode) => actions.updateSyncRules(room.roomId, rules, mode)}
+      onApplyOverride={(runNum, override) =>
+        actions.applySoulLinkOverride(room.roomId, runNum, override)
+      }
+      onLeaveRoom={(forceLocal) => actions.leaveSyncRoom(room.roomId, forceLocal)}
+      onAddRomToLibrary={actions.addRomToLibrary}
+      onOpenSetup={() => actions.selectWorkspace("setup")}
+      onClose={opts.onClose}
+    />
+  );
+
   const activeTrackerTotals = activeTracker
     ? computeChallengeKilledTotals(
-        challenges,
+        app.challenges,
         activeTracker.attemptId,
         activeTracker,
-        activeLocalLinkedStatus,
+        app.activeLocalLinkedStatus,
       )
+    : null;
+  const editingChallenge = app.editingChallengeRulesId
+    ? (app.challenges.find((c) => c.id === app.editingChallengeRulesId) ?? null)
+    : null;
+  const editingChallengeAttemptId = editingChallenge
+    ? session?.challengeId === editingChallenge.id && session.attemptId
+      ? session.attemptId
+      : (editingChallenge.attempts[0]?.id ?? null)
     : null;
 
   return (
     <TooltipProvider>
       <div className="flex min-h-screen flex-col bg-bg text-fg">
         <LiveHeaderBar
-          workspaces={workspaces}
-          currentWorkspace={currentWorkspace}
-          onSelectWorkspace={selectWorkspace}
-          activeRunning={activeRunning}
+          workspaces={app.workspaces}
+          currentWorkspace={app.currentWorkspace}
+          onSelectWorkspace={actions.selectWorkspace}
+          activeRunning={app.activeRunning}
           session={session}
           gameId={activeChallenge?.gameId ?? null}
           challengeName={activeChallenge?.name}
           attemptNumber={activeAttempt?.attemptNumber ?? null}
           hasRoom={Boolean(activeSessionRoom)}
           manualRepelActive={!session?.steadyRepel.enabled && (liveState?.repelSteps ?? 0) > 0}
-          hasTrace={hasTrace}
-          steadyRepelBusy={steadyRepelBusy}
-          canSaveCheckpoint={canSaveCheckpoint}
-          pending={busy}
-          liveTab={liveTab}
-          onSelectLiveTab={setLiveTab}
+          hasTrace={app.hasTrace}
+          steadyRepelBusy={app.steadyRepelBusy}
+          canSaveCheckpoint={app.canSaveCheckpoint}
+          pending={app.busy}
+          liveTab={app.liveTab}
+          onSelectLiveTab={app.setLiveTab}
           hasActiveTracker={Boolean(activeTracker)}
           unresolvedCount={unresolvedCount}
           onOpenRules={
@@ -270,36 +230,36 @@ export function App() {
               : activeSessionRoom
                 ? null
                 : activeChallenge
-                  ? () => setEditingChallengeRulesId(activeChallenge.id)
+                  ? () => app.setEditingChallengeRulesId(activeChallenge.id)
                   : null
           }
           onToggleSteadyRepel={() => {
-            if (session) void handleSetSteadyRepel(!session.steadyRepel.enabled);
+            if (session) void actions.setSteadyRepel(!session.steadyRepel.enabled);
           }}
-          onOpenBag={() => setActiveToolDrawer("bag")}
-          onOpenSpawner={() => setActiveToolDrawer("pokemon")}
-          onSaveCheckpoint={() => void handleSaveCheckpoint()}
-          onOpenBackups={() => setActiveToolDrawer("checkpoints")}
-          onExportTrace={() => void handleExportTrace()}
-          onCloseSession={(save) => void handleCloseSession(save)}
+          onOpenBag={() => app.setActiveToolDrawer("bag")}
+          onOpenSpawner={() => app.setActiveToolDrawer("pokemon")}
+          onSaveCheckpoint={() => void actions.saveCheckpoint()}
+          onOpenBackups={() => app.setActiveToolDrawer("checkpoints")}
+          onExportTrace={() => void actions.exportTrace()}
+          onCloseSession={(save) => void actions.closeSession(save)}
         />
 
         <ToastStack
           toasts={toasts}
           onDismiss={(id) => {
-            if (id === "notice") setNotice(null);
-            else if (id === "error") setError(null);
+            if (id === "notice") app.setNotice(null);
+            else if (id === "error") app.setError(null);
             else if (id === "session-error" && session?.errorMessage) {
               setDismissedSessionError(session.errorMessage);
             }
           }}
         />
 
-        {showUpdateBanner && updateInfo?.latestVersion && updateInfo.releaseUrl && (
+        {app.showUpdateBanner && app.updateInfo?.latestVersion && app.updateInfo.releaseUrl && (
           <div className="border-b border-border bg-surface/80 px-4 py-2 text-xs text-fg">
             <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-2">
               <span>
-                Lockin <span className="font-semibold">v{updateInfo.latestVersion}</span> is
+                Lockin <span className="font-semibold">v{app.updateInfo.latestVersion}</span> is
                 available on GitHub Releases.
               </span>
               <div className="flex items-center gap-2">
@@ -307,7 +267,9 @@ export function App() {
                   size="xs"
                   variant="default"
                   onClick={() => {
-                    if (updateInfo.releaseUrl) void handleOpenReleaseUrl(updateInfo.releaseUrl);
+                    if (app.updateInfo?.releaseUrl) {
+                      void actions.openReleaseUrl(app.updateInfo.releaseUrl);
+                    }
                   }}
                 >
                   <ExternalLink className="h-3 w-3" />
@@ -317,7 +279,7 @@ export function App() {
                   type="button"
                   aria-label="Dismiss update notification"
                   className="cursor-pointer rounded p-1 text-fg-muted hover:text-fg"
-                  onClick={handleDismissUpdateBanner}
+                  onClick={app.dismissUpdateBanner}
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>
@@ -327,27 +289,27 @@ export function App() {
         )}
 
         <main className="flex flex-1 flex-col">
-          {currentWorkspace === "live" && activeRunning && session && (
+          {app.currentWorkspace === "live" && app.activeRunning && session && (
             <div className="flex flex-1 flex-col">
-              {liveTab === "live" && (
+              {app.liveTab === "live" && (
                 <LiveStatePanel
                   session={session}
-                  onSetLevelCapOverride={handleSetLevelCapOverride}
-                  onSetE4ItemsUsed={handleSetE4ItemsUsed}
-                  onOpenJournal={setLiveTab}
+                  onSetLevelCapOverride={actions.setLevelCapOverride}
+                  onSetE4ItemsUsed={actions.setE4ItemsUsed}
+                  onOpenJournal={app.setLiveTab}
                   liveState={liveState}
                   tracker={activeTracker}
                   room={activeRoomBoundToAttempt}
                   sessionRoom={activeSessionRoom}
                   roomRunMismatch={activeRoomMismatch}
-                  deadInstanceKeys={deadInstanceKeys}
-                  linkedDeadLabelsByInstance={linkedDeadLabelsByInstance}
-                  partyMismatchesByInstance={partyMismatchesByInstance}
-                  hideUnseenTrainerPokemon={settings.hideUnseenTrainerPokemon}
-                  spriteStyle={settings.spriteStyle}
+                  deadInstanceKeys={app.deadInstanceKeys}
+                  linkedDeadLabelsByInstance={app.linkedDeadLabelsByInstance}
+                  partyMismatchesByInstance={app.partyMismatchesByInstance}
+                  hideUnseenTrainerPokemon={app.settings.hideUnseenTrainerPokemon}
+                  spriteStyle={app.settings.spriteStyle}
                   gameId={activeChallenge?.gameId ?? null}
-                  busy={Boolean(busy)}
-                  canSwitchRun={canSaveCheckpoint}
+                  busy={Boolean(app.busy)}
+                  canSwitchRun={app.canSaveCheckpoint}
                   onVoteNextRun={activeRoomBoundToAttempt ? handleLiveVoteNextRun : undefined}
                   onRetryProvisioning={activeSessionRoom ? handleLiveRetryProvisioning : undefined}
                   onSwitchToActiveRoomRun={
@@ -356,210 +318,142 @@ export function App() {
                 />
               )}
 
-              {liveTab === "links" && activeSessionRoom && (
-                <SoulLinkPanel
-                  key={`${activeSessionRoom.roomId}:${activeSessionRoom.phase}:${activeSessionRoom.activeRunNumber}`}
-                  snapshot={activeSessionRoom}
-                  romLibrary={romLibrary}
-                  rulePresets={rulePresets}
-                  randomizerPresets={randomizerPresets}
-                  busy={Boolean(busy)}
-                  canLaunch={false}
-                  embeddedInLive
-                  onSaveRulePreset={handleSaveRulePreset}
-                  onDeleteRulePreset={handleDeleteRulePreset}
-                  onSaveRandomizerPreset={handleSaveRandomizerPreset}
-                  onDeleteRandomizerPreset={handleDeleteRandomizerPreset}
-                  onImportRnqsPreset={handleImportRnqsPreset}
-                  onUpdateSetup={handleUpdateRoomSetup}
-                  onAttachPreset={() => handlePickAndAttachRoomPreset(activeSessionRoom)}
-                  onPromoteRoom={(expectedSetupRevision) =>
-                    handlePromoteSyncRoom(activeSessionRoom.roomId, expectedSetupRevision)
-                  }
-                  onKickMember={(targetMemberId) =>
-                    handleKickSyncMember(activeSessionRoom.roomId, targetMemberId)
-                  }
-                  onVoteNextRun={(expectedActiveRunNumber, ready) =>
-                    handleVoteNextRun(activeSessionRoom.roomId, expectedActiveRunNumber, ready)
-                  }
-                  onRetryProvisioning={() => handleRetryRoomProvisioning(activeSessionRoom.roomId)}
-                  onLaunchAttempt={handleLaunchAttempt}
-                  onUpdateRules={(rules, applyMode) =>
-                    handleUpdateSyncRules(activeSessionRoom.roomId, rules, applyMode)
-                  }
-                  onApplyOverride={(runNumber, override) =>
-                    handleApplySoulLinkOverride(activeSessionRoom.roomId, runNumber, override)
-                  }
-                  onLeaveRoom={(forceLocal) =>
-                    handleLeaveSyncRoom(activeSessionRoom.roomId, forceLocal)
-                  }
-                  onAddRomToLibrary={handleAddRomToLibrary}
-                  onOpenSetup={() => selectWorkspace("setup")}
-                />
-              )}
+              {app.liveTab === "links" &&
+                activeSessionRoom &&
+                renderSoulLinkPanel(activeSessionRoom, { embeddedInLive: true, canLaunch: false })}
 
-              {liveTab !== "live" && liveTab !== "links" && activeTracker && (
+              {app.liveTab !== "live" && app.liveTab !== "links" && activeTracker && (
                 <TrackerPanel
-                  initialTab={liveTab}
+                  initialTab={app.liveTab}
                   title="Journal"
                   view={activeTracker}
-                  linkedStatusByPokemonId={activeLocalLinkedStatus}
+                  linkedStatusByPokemonId={app.activeLocalLinkedStatus}
                   linkedDeathDetails={activeLocalLinkedDeathDetails}
                   challengeTotals={activeTrackerTotals}
-                  busy={Boolean(busy)}
+                  busy={Boolean(app.busy)}
                   embeddedInLive
-                  onCorrect={(payload) => handleApplyCorrection(activeTracker.attemptId, payload)}
+                  onCorrect={(payload) => actions.applyCorrection(activeTracker.attemptId, payload)}
                 />
               )}
             </div>
           )}
 
-          {currentWorkspace === "room" && otherRoom && (
-            <SoulLinkPanel
-              key={`${otherRoom.roomId}:${otherRoom.phase}:${otherRoom.activeRunNumber}`}
-              snapshot={otherRoom}
-              romLibrary={romLibrary}
-              rulePresets={rulePresets}
-              randomizerPresets={randomizerPresets}
-              busy={Boolean(busy)}
-              canLaunch={!activeRunning && Boolean(toolStatus?.bizhawkOk)}
-              onSaveRulePreset={handleSaveRulePreset}
-              onDeleteRulePreset={handleDeleteRulePreset}
-              onSaveRandomizerPreset={handleSaveRandomizerPreset}
-              onDeleteRandomizerPreset={handleDeleteRandomizerPreset}
-              onImportRnqsPreset={handleImportRnqsPreset}
-              onUpdateSetup={handleUpdateRoomSetup}
-              onAttachPreset={() => handlePickAndAttachRoomPreset(otherRoom)}
-              onPromoteRoom={(expectedSetupRevision) =>
-                handlePromoteSyncRoom(otherRoom.roomId, expectedSetupRevision)
-              }
-              onKickMember={(targetMemberId) =>
-                handleKickSyncMember(otherRoom.roomId, targetMemberId)
-              }
-              onVoteNextRun={(expectedActiveRunNumber, ready) =>
-                handleVoteNextRun(otherRoom.roomId, expectedActiveRunNumber, ready)
-              }
-              onRetryProvisioning={() => handleRetryRoomProvisioning(otherRoom.roomId)}
-              onLaunchAttempt={handleLaunchAttempt}
-              onUpdateRules={(rules, applyMode) =>
-                handleUpdateSyncRules(otherRoom.roomId, rules, applyMode)
-              }
-              onApplyOverride={(runNumber, override) =>
-                handleApplySoulLinkOverride(otherRoom.roomId, runNumber, override)
-              }
-              onLeaveRoom={(forceLocal) => handleLeaveSyncRoom(otherRoom.roomId, forceLocal)}
-              onAddRomToLibrary={handleAddRomToLibrary}
-              onOpenSetup={() => selectWorkspace("setup")}
-              onClose={() => {
-                setOpenRoomId(null);
-                selectWorkspace("challenges");
-              }}
-            />
-          )}
+          {app.currentWorkspace === "room" &&
+            app.otherRoom &&
+            renderSoulLinkPanel(app.otherRoom, {
+              canLaunch: !app.activeRunning && Boolean(app.toolStatus?.bizhawkOk),
+              onClose: () => {
+                app.setOpenRoomId(null);
+                actions.selectWorkspace("challenges");
+              },
+            })}
 
-          {currentWorkspace === "inspection" && inspectedTracker && !inspectedIsActive && (
-            <TrackerPanel
-              title={inspectedTracker.label}
-              view={inspectedTracker.view}
-              linkedStatusByPokemonId={inspectedTracker.view.linkedStatusByPokemonId}
-              challengeTotals={computeChallengeKilledTotals(
-                challenges,
-                inspectedTracker.view.attemptId,
-                inspectedTracker.view,
-                inspectedTracker.view.linkedStatusByPokemonId,
-              )}
-              busy={Boolean(busy)}
-              onCorrect={(payload) =>
-                handleApplyCorrection(inspectedTracker.view.attemptId, payload)
-              }
-              onClose={handleCloseInspection}
-            />
-          )}
+          {app.currentWorkspace === "inspection" &&
+            app.inspectedTracker &&
+            !app.inspectedIsActive && (
+              <TrackerPanel
+                title={app.inspectedTracker.label}
+                view={app.inspectedTracker.view}
+                linkedStatusByPokemonId={app.inspectedTracker.view.linkedStatusByPokemonId}
+                challengeTotals={computeChallengeKilledTotals(
+                  app.challenges,
+                  app.inspectedTracker.view.attemptId,
+                  app.inspectedTracker.view,
+                  app.inspectedTracker.view.linkedStatusByPokemonId,
+                )}
+                busy={Boolean(app.busy)}
+                onCorrect={(payload) =>
+                  actions.applyCorrection(app.inspectedTracker?.view.attemptId ?? "", payload)
+                }
+                onClose={actions.closeInspection}
+              />
+            )}
 
-          {currentWorkspace === "challenges" && (
+          {app.currentWorkspace === "challenges" && (
             <ChallengesView
               key={previewReadyForRandomizer ? "preview-randomizer-ready" : "challenges-default"}
-              challenges={challenges}
-              unlinkedRooms={unlinkedRooms}
-              syncRoomByChallengeId={syncRoomByChallengeId}
-              romLibrary={romLibrary}
-              rulePresets={rulePresets}
-              randomizerPresets={randomizerPresets}
+              challenges={app.challenges}
+              unlinkedRooms={app.unlinkedRooms}
+              syncRoomByChallengeId={app.syncRoomByChallengeId}
+              romLibrary={app.romLibrary}
+              rulePresets={app.rulePresets}
+              randomizerPresets={app.randomizerPresets}
               session={session}
-              activeRunning={activeRunning}
-              canLaunchBizhawk={Boolean(toolStatus?.bizhawkOk)}
-              appInfo={appInfo}
-              randomizerReady={Boolean(toolStatus?.randomizerOk && toolStatus.javaOk)}
+              activeRunning={app.activeRunning}
+              canLaunchBizhawk={Boolean(app.toolStatus?.bizhawkOk)}
+              appInfo={app.appInfo}
+              randomizerReady={Boolean(app.toolStatus?.randomizerOk && app.toolStatus.javaOk)}
               initialSoloDialogOpen={previewReadyForRandomizer}
-              initialSoloRomId={previewReadyForRandomizer ? (romLibrary[0]?.id ?? "") : ""}
+              initialSoloRomId={previewReadyForRandomizer ? (app.romLibrary[0]?.id ?? "") : ""}
               initialRandomizerModalOpen={previewReadyForRandomizer}
               initialRandomizerPresetId={
-                previewReadyForRandomizer ? (randomizerPresets[0]?.id ?? "") : ""
+                previewReadyForRandomizer ? (app.randomizerPresets[0]?.id ?? "") : ""
               }
-              settings={settings}
-              busy={Boolean(busy)}
-              onOpenSetup={() => selectWorkspace("setup")}
-              onOpenLibrary={() => selectWorkspace("library")}
-              onAddRomToLibrary={handleAddRomToLibrary}
-              onPickPreset={handlePickPreset}
-              onSaveRulePreset={handleSaveRulePreset}
-              onDeleteRulePreset={handleDeleteRulePreset}
-              onSaveRandomizerPreset={handleSaveRandomizerPreset}
-              onDeleteRandomizerPreset={handleDeleteRandomizerPreset}
-              onImportRnqsPreset={handleImportRnqsPreset}
-              onCreateChallenge={handleCreateChallenge}
-              onEditChallengeRules={(id) => setEditingChallengeRulesId(id)}
-              onCreateAttempt={handleCreateAttempt}
-              onDeleteChallenge={handleDeleteChallenge}
-              onSetAttemptStatus={handleSetAttemptStatus}
+              settings={app.settings}
+              busy={Boolean(app.busy)}
+              onOpenSetup={() => actions.selectWorkspace("setup")}
+              onOpenLibrary={() => actions.selectWorkspace("library")}
+              onAddRomToLibrary={actions.addRomToLibrary}
+              onPickPreset={actions.pickPreset}
+              onSaveRulePreset={actions.saveRulePreset}
+              onDeleteRulePreset={actions.deleteRulePreset}
+              onSaveRandomizerPreset={actions.saveRandomizerPreset}
+              onDeleteRandomizerPreset={actions.deleteRandomizerPreset}
+              onImportRnqsPreset={actions.importRnqsPreset}
+              onCreateChallenge={actions.createChallenge}
+              onEditChallengeRules={(id) => app.setEditingChallengeRulesId(id)}
+              onCreateAttempt={actions.createAttempt}
+              onDeleteChallenge={actions.deleteChallenge}
+              onSetAttemptStatus={actions.setAttemptStatus}
               onReturnToLive={() => {
-                setLiveTab("live");
-                selectWorkspace("live");
+                app.setLiveTab("live");
+                actions.selectWorkspace("live");
               }}
-              onInspectAttempt={handleInspectAttempt}
-              onLaunchAttempt={handleLaunchAttempt}
-              onCreateSyncRoom={handleCreateSyncRoom}
-              onJoinSyncRoom={handleJoinSyncRoom}
-              onOpenRoom={openRoom}
-              onListAttemptCheckpoints={handleListAttemptCheckpoints}
-              onRestoreAttemptCheckpoint={handleRestoreAttemptCheckpoint}
-              onRestoreAndLaunchCheckpoint={handleRestoreAndLaunchCheckpoint}
-              onDeleteAttemptCheckpoint={handleDeleteAttemptCheckpoint}
+              onInspectAttempt={actions.inspectAttempt}
+              onLaunchAttempt={actions.launchAttempt}
+              onCreateSyncRoom={actions.createSyncRoom}
+              onJoinSyncRoom={actions.joinSyncRoom}
+              onOpenRoom={actions.openRoom}
+              onListAttemptCheckpoints={actions.listAttemptCheckpoints}
+              onRestoreAttemptCheckpoint={actions.restoreAttemptCheckpoint}
+              onRestoreAndLaunchCheckpoint={actions.restoreAndLaunchCheckpoint}
+              onDeleteAttemptCheckpoint={actions.deleteAttemptCheckpoint}
             />
           )}
 
-          {currentWorkspace === "setup" && (
+          {app.currentWorkspace === "setup" && (
             <SetupView
-              appInfo={appInfo}
-              updateInfo={updateInfo}
-              checkingUpdates={checkingUpdates}
-              settings={settings}
-              toolStatus={toolStatus}
-              hasTrace={hasTrace}
-              busy={Boolean(busy)}
-              onPickTool={handlePickTool}
-              onSaveSettingsPatch={handleSaveSettingsPatch}
-              onCheckForUpdates={handleCheckForUpdates}
-              onOpenReleaseUrl={handleOpenReleaseUrl}
-              onExportTrace={handleExportTrace}
+              appInfo={app.appInfo}
+              updateInfo={app.updateInfo}
+              checkingUpdates={app.checkingUpdates}
+              settings={app.settings}
+              toolStatus={app.toolStatus}
+              hasTrace={app.hasTrace}
+              busy={Boolean(app.busy)}
+              onPickTool={actions.pickTool}
+              onSaveSettingsPatch={actions.saveSettingsPatch}
+              onCheckForUpdates={actions.checkForUpdates}
+              onOpenReleaseUrl={actions.openReleaseUrl}
+              onExportTrace={actions.exportTrace}
             />
           )}
-          {currentWorkspace === "library" && (
+
+          {app.currentWorkspace === "library" && (
             <div className="workspace-page">
               <RomLibrarySection
-                romLibrary={romLibrary}
-                busy={Boolean(busy)}
-                onAddRomToLibrary={handleAddRomToLibrary}
-                onScanRomFolder={handleScanRomFolder}
-                onRemoveRomFromLibrary={handleRemoveRomFromLibrary}
+                romLibrary={app.romLibrary}
+                busy={Boolean(app.busy)}
+                onAddRomToLibrary={actions.addRomToLibrary}
+                onScanRomFolder={actions.scanRomFolder}
+                onRemoveRomFromLibrary={actions.removeRomFromLibrary}
               />
             </div>
           )}
         </main>
 
         <Sheet
-          open={activeToolDrawer === "bag" && Boolean(session?.capabilities.bagEditor)}
-          onOpenChange={(open) => setActiveToolDrawer(open ? "bag" : null)}
+          open={app.activeToolDrawer === "bag" && Boolean(session?.capabilities.bagEditor)}
+          onOpenChange={(open) => app.setActiveToolDrawer(open ? "bag" : null)}
         >
           <SheetContent className="max-w-xl">
             <SheetHeader>
@@ -567,14 +461,14 @@ export function App() {
               <SheetDescription>Safe overworld RAM bag editor</SheetDescription>
             </SheetHeader>
             <div className="@container flex-1 overflow-y-auto p-4">
-              {activeToolDrawer === "bag" && session?.capabilities.bagEditor && (
+              {app.activeToolDrawer === "bag" && session?.capabilities.bagEditor && (
                 <BagEditorDrawer
                   key={`${session.attemptId ?? "none"}:${liveState?.epoch ?? "init"}`}
                   scene={liveState?.scene ?? null}
                   challengeStarted={activeTracker?.challengeStarted ?? false}
-                  disabled={Boolean(busy) || session.state !== "connected"}
-                  onLoadBag={handleLoadBag}
-                  onApplyEdits={handleApplyBagEdits}
+                  disabled={Boolean(app.busy) || session.state !== "connected"}
+                  onLoadBag={actions.loadBag}
+                  onApplyEdits={actions.applyBagEdits}
                 />
               )}
             </div>
@@ -582,8 +476,8 @@ export function App() {
         </Sheet>
 
         <Sheet
-          open={activeToolDrawer === "pokemon" && Boolean(session?.capabilities.pokemonEditor)}
-          onOpenChange={(open) => setActiveToolDrawer(open ? "pokemon" : null)}
+          open={app.activeToolDrawer === "pokemon" && Boolean(session?.capabilities.pokemonEditor)}
+          onOpenChange={(open) => app.setActiveToolDrawer(open ? "pokemon" : null)}
         >
           <SheetContent className="max-w-xl">
             <SheetHeader>
@@ -591,16 +485,16 @@ export function App() {
               <SheetDescription>Safe overworld party editor and spawner</SheetDescription>
             </SheetHeader>
             <div className="@container flex-1 overflow-y-auto p-4">
-              {activeToolDrawer === "pokemon" && session?.capabilities.pokemonEditor && (
+              {app.activeToolDrawer === "pokemon" && session?.capabilities.pokemonEditor && (
                 <PokemonEditorDrawer
                   key={`${session.attemptId ?? "none"}:${liveState?.epoch ?? "init"}`}
                   scene={liveState?.scene ?? null}
-                  disabled={Boolean(busy) || session.state !== "connected"}
-                  onLoadEditor={handleLoadPokemonEditor}
-                  onSpawnPokemon={handleSpawnPokemon}
-                  onEditPartyPokemon={handleEditPartyPokemon}
-                  onUndoLastEdit={handleUndoLastPokemonEdit}
-                  onSetDebugIgnored={handleSetDebugPokemonIgnored}
+                  disabled={Boolean(app.busy) || session.state !== "connected"}
+                  onLoadEditor={actions.loadPokemonEditor}
+                  onSpawnPokemon={actions.spawnPokemon}
+                  onEditPartyPokemon={actions.editPartyPokemon}
+                  onUndoLastEdit={actions.undoLastPokemonEdit}
+                  onSetDebugIgnored={actions.setDebugPokemonIgnored}
                 />
               )}
             </div>
@@ -608,8 +502,8 @@ export function App() {
         </Sheet>
 
         <Sheet
-          open={activeToolDrawer === "checkpoints" && Boolean(session?.attemptId)}
-          onOpenChange={(open) => setActiveToolDrawer(open ? "checkpoints" : null)}
+          open={app.activeToolDrawer === "checkpoints" && Boolean(session?.attemptId)}
+          onOpenChange={(open) => app.setActiveToolDrawer(open ? "checkpoints" : null)}
         >
           <SheetContent className="max-w-lg">
             <SheetHeader>
@@ -617,18 +511,18 @@ export function App() {
               <SheetDescription>Restore or delete manual and rolling backups</SheetDescription>
             </SheetHeader>
             <div className="@container flex-1 overflow-y-auto p-4">
-              {activeToolDrawer === "checkpoints" && session?.attemptId && (
+              {app.activeToolDrawer === "checkpoints" && session?.attemptId && (
                 <CheckpointBackupsPanel
                   attemptId={session.attemptId}
                   isRunningAttempt
                   isConnected={session.state === "connected"}
                   canLaunch={false}
-                  busy={Boolean(busy)}
+                  busy={Boolean(app.busy)}
                   refreshKey={`${session.lastCheckpointPath ?? ""}:${session.lastCheckpointAtMs ?? ""}:${activeTracker?.lastEventSeq ?? 0}:${activeTracker?.wipes.filter((w) => w.enforced).length ?? 0}`}
-                  settings={settings}
-                  onList={handleListAttemptCheckpoints}
-                  onRestore={handleRestoreAttemptCheckpoint}
-                  onDelete={handleDeleteAttemptCheckpoint}
+                  settings={app.settings}
+                  onList={actions.listAttemptCheckpoints}
+                  onRestore={actions.restoreAttemptCheckpoint}
+                  onDelete={actions.deleteAttemptCheckpoint}
                 />
               )}
             </div>
@@ -640,14 +534,13 @@ export function App() {
             title={`Room Rules (${activeSessionRoom.roomName})`}
             mode="soul_link"
             initialRules={activeSessionRoom.projected.rules}
-            presets={rulePresets}
+            presets={app.rulePresets}
             showApplyMode={true}
-            busy={Boolean(busy) || activeSessionRoom.connectionState !== "connected"}
-            onSavePreset={handleSaveRulePreset}
-            onDeletePreset={handleDeleteRulePreset}
+            busy={Boolean(app.busy) || activeSessionRoom.connectionState !== "connected"}
+            onSavePreset={actions.saveRulePreset}
+            onDeletePreset={actions.deleteRulePreset}
             onApply={async (rules, applyMode) => {
-              const ok = await handleUpdateSyncRules(activeSessionRoom.roomId, rules, applyMode);
-              if (ok) {
+              if (await actions.updateSyncRules(activeSessionRoom.roomId, rules, applyMode)) {
                 setLiveRoomRulesModalOpen(false);
               }
             }}
@@ -655,36 +548,27 @@ export function App() {
           />
         )}
 
-        {editingChallengeRulesId &&
-          (() => {
-            const ch = challenges.find((c) => c.id === editingChallengeRulesId);
-            if (!ch) return null;
-            const activeAttemptForCh =
-              session?.challengeId === ch.id && session.attemptId
-                ? session.attemptId
-                : (ch.attempts[0]?.id ?? null);
-            return (
-              <RulesModal
-                title={`Rules (${ch.name})`}
-                mode={ch.mode}
-                initialRules={ch.rules}
-                presets={rulePresets}
-                showApplyMode={Boolean(activeAttemptForCh)}
-                busy={Boolean(busy)}
-                onSavePreset={handleSaveRulePreset}
-                onDeletePreset={handleDeleteRulePreset}
-                onApply={async (rules, applyMode) => {
-                  await handleUpdateChallengeRules({
-                    challengeId: ch.id,
-                    rules,
-                    applyMode,
-                    attemptId: activeAttemptForCh,
-                  });
-                }}
-                onClose={() => setEditingChallengeRulesId(null)}
-              />
-            );
-          })()}
+        {editingChallenge && (
+          <RulesModal
+            title={`Rules (${editingChallenge.name})`}
+            mode={editingChallenge.mode}
+            initialRules={editingChallenge.rules}
+            presets={app.rulePresets}
+            showApplyMode={Boolean(editingChallengeAttemptId)}
+            busy={Boolean(app.busy)}
+            onSavePreset={actions.saveRulePreset}
+            onDeletePreset={actions.deleteRulePreset}
+            onApply={async (rules, applyMode) => {
+              await actions.updateChallengeRules({
+                challengeId: editingChallenge.id,
+                rules,
+                applyMode,
+                attemptId: editingChallengeAttemptId,
+              });
+            }}
+            onClose={() => app.setEditingChallengeRulesId(null)}
+          />
+        )}
       </div>
     </TooltipProvider>
   );
