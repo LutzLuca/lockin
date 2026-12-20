@@ -878,12 +878,16 @@ const makeLockinDb = Effect.gen(function* () {
       });
     }
 
-    for (const ddl of SCHEMA_STATEMENTS) {
-      yield* sql.unsafe(ddl);
-    }
-    yield* repairPresetNames("rule_presets");
-    yield* repairPresetNames("randomizer_presets");
-    yield* sql`PRAGMA user_version = 3`;
+    yield* sql.withTransaction(
+      Effect.gen(function* () {
+        for (const ddl of SCHEMA_STATEMENTS) {
+          yield* sql.unsafe(ddl);
+        }
+        yield* repairPresetNames("rule_presets");
+        yield* repairPresetNames("randomizer_presets");
+        yield* sql`PRAGMA user_version = 3`;
+      }),
+    );
     return undefined;
   });
 

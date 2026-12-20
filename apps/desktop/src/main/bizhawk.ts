@@ -1403,6 +1403,15 @@ export class BizHawkSession implements SafeRamRegionClient {
         const pending = this.#pendingReplies.get(msg.reqId);
         if (pending?.kind !== "region") return;
         this.#pendingReplies.delete(msg.reqId);
+        if (msg.region !== pending.region) {
+          pending.reject(
+            new SafeRamError(
+              pending.op === "write" ? "uncertain_write" : "pre_write_rejected",
+              `Mismatched region error response: expected ${pending.region}, got ${msg.region}.`,
+            ),
+          );
+          return;
+        }
         pending.reject(new SafeRamError(msg.code, msg.message));
         return;
       }
