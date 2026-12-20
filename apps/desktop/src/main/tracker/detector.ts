@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
+  BATTLE_KIND_TO_ENCOUNTER_KIND,
+  ORIGIN_TO_ENCOUNTER_KIND,
   formatCanonicalAreaKey,
   resolveEffectiveAttemptEvents,
   type AttemptEventPayload,
@@ -117,19 +119,8 @@ function resolveOriginArea(
   return { areaKey: fallbackAreaKey, areaName: fallbackAreaName };
 }
 
-const ENCOUNTER_TRACK_KIND_MAP: Readonly<Record<BattleKind, EncounterTrackKind | null>> = {
-  wild: "wild",
-  static: "static",
-  safari: "safari",
-  roaming: "roaming",
-  trainer: null,
-  tutorial: null,
-  unsupported: null,
-  unknown: null,
-};
-
 function toEncounterTrackKind(kind: BattleKind): EncounterTrackKind | null {
-  return ENCOUNTER_TRACK_KIND_MAP[kind];
+  return BATTLE_KIND_TO_ENCOUNTER_KIND[kind];
 }
 
 const CAPTURE_ORIGIN_MAP: Readonly<Record<EncounterTrackKind, PokemonOriginKind>> = {
@@ -143,15 +134,7 @@ function toCaptureOriginKind(kind: EncounterTrackKind): PokemonOriginKind {
   return CAPTURE_ORIGIN_MAP[kind];
 }
 
-const ORIGIN_TO_AREA_KIND: Readonly<Record<PokemonOriginKind, EncounterTrackKind | null>> = {
-  wild_capture: "wild",
-  static_capture: "static",
-  safari_capture: "safari",
-  roaming_capture: "roaming",
-  starter: null,
-  shedinja_split: null,
-  unclassified: null,
-};
+const ORIGIN_TO_AREA_KIND = ORIGIN_TO_ENCOUNTER_KIND;
 
 function resolveBattleArea(
   battle: LiveBattleState,

@@ -89,10 +89,7 @@ export function sumEvs(evs: PokemonEvSpread): number {
   return evs.hp + evs.atk + evs.def + evs.spa + evs.spd + evs.spe;
 }
 
-function spreadEqual(
-  a: PokemonIvSpread | PokemonEvSpread,
-  b: PokemonIvSpread | PokemonEvSpread,
-): boolean {
+function spreadEqual(a: PokemonIvSpread, b: PokemonIvSpread): boolean {
   return (
     a.hp === b.hp &&
     a.atk === b.atk &&

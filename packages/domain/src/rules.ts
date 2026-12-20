@@ -1,6 +1,9 @@
 import { Schema } from "effect";
+import { boundedNonEmptyString, intRange, NonEmptyStringSchema } from "./schema-helpers.ts";
 
-export const NonEmptyStringSchema = Schema.String.check(Schema.isMinLength(1));
+export { NonEmptyStringSchema };
+
+const CapOffsetSchema = intRange(-20, 20);
 
 export const LevelCapRuleSchema = Schema.Union([
   Schema.Struct({
@@ -8,16 +11,13 @@ export const LevelCapRuleSchema = Schema.Union([
   }),
   Schema.Struct({
     kind: Schema.Literal("flat"),
-    offset: Schema.Int.check(Schema.isGreaterThanOrEqualTo(-20), Schema.isLessThanOrEqualTo(20)),
+    offset: CapOffsetSchema,
   }),
   Schema.Struct({
     kind: Schema.Literal("ace_plus_rest"),
-    aceCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(6)),
-    aceOffset: Schema.Int.check(Schema.isGreaterThanOrEqualTo(-20), Schema.isLessThanOrEqualTo(20)),
-    restOffset: Schema.Int.check(
-      Schema.isGreaterThanOrEqualTo(-20),
-      Schema.isLessThanOrEqualTo(20),
-    ),
+    aceCount: intRange(1, 6),
+    aceOffset: CapOffsetSchema,
+    restOffset: CapOffsetSchema,
   }),
 ]);
 export type LevelCapRule = Schema.Schema.Type<typeof LevelCapRuleSchema>;
@@ -30,27 +30,15 @@ export const LEVEL_CAP_RULE_ADJUSTED_HARDCORE: LevelCapRule = {
   restOffset: -2,
 };
 
+const levelCapRuleEquivalence = Schema.toEquivalence(LevelCapRuleSchema);
+
 export function levelCapRulesEqual(
   a: LevelCapRule | undefined,
   b: LevelCapRule | undefined,
 ): boolean {
   if (a === b) return true;
-  if (!a || !b || a.kind !== b.kind) return false;
-  switch (a.kind) {
-    case "none":
-      return true;
-    case "flat":
-      return b.kind === "flat" && a.offset === b.offset;
-    case "ace_plus_rest":
-      return (
-        b.kind === "ace_plus_rest" &&
-        a.aceCount === b.aceCount &&
-        a.aceOffset === b.aceOffset &&
-        a.restOffset === b.restOffset
-      );
-    default:
-      return false;
-  }
+  if (!a || !b) return false;
+  return levelCapRuleEquivalence(a, b);
 }
 
 export function formatLevelCapRuleLabel(rule: LevelCapRule): string {
@@ -88,25 +76,17 @@ export type RuleApplyMode = Schema.Schema.Type<typeof RuleApplyModeSchema>;
 export const RunRulesSchema = Schema.Struct({
   dupesMode: DupesModeSchema,
   sharedDupesClause: Schema.Boolean,
-  maxEncounterAttempts: Schema.NullOr(
-    Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(99)),
-  ),
+  maxEncounterAttempts: Schema.NullOr(intRange(1, 99)),
   failedEncounterExcludesSpecies: Schema.Boolean,
   exemptSpecialFromDupes: Schema.Boolean,
-  maxFossils: Schema.NullOr(
-    Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(20)),
-  ),
+  maxFossils: Schema.NullOr(intRange(0, 20)),
   shinyClause: ShinyClauseSchema,
   levelCapRule: LevelCapRuleSchema,
   levelCapScope: LevelCapScopeSchema,
   battleStyleSet: Schema.Boolean,
   inBattleItems: InBattleItemsRuleSchema,
-  eliteFourOutOfBattleItemCap: Schema.NullOr(
-    Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(99)),
-  ),
-  maxLegendariesInParty: Schema.NullOr(
-    Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(6)),
-  ),
+  eliteFourOutOfBattleItemCap: Schema.NullOr(intRange(0, 99)),
+  maxLegendariesInParty: Schema.NullOr(intRange(0, 6)),
   primaryTypeClause: Schema.Boolean,
   starterRareCandies: Schema.Boolean,
 });
@@ -189,7 +169,7 @@ export function formatRunRulesSummaryParts(
 
 export const RulePresetRecordSchema = Schema.Struct({
   id: NonEmptyStringSchema,
-  name: NonEmptyStringSchema.check(Schema.isMaxLength(80)),
+  name: boundedNonEmptyString(80),
   rules: RunRulesSchema,
   createdAtMs: Schema.Finite,
   updatedAtMs: Schema.Finite,
@@ -198,7 +178,7 @@ export type RulePresetRecord = Schema.Schema.Type<typeof RulePresetRecordSchema>
 
 export const SaveRulePresetInputSchema = Schema.Struct({
   id: Schema.optionalKey(NonEmptyStringSchema),
-  name: NonEmptyStringSchema.check(Schema.isMaxLength(80)),
+  name: boundedNonEmptyString(80),
   rules: RunRulesSchema,
 });
 export type SaveRulePresetInput = Schema.Schema.Type<typeof SaveRulePresetInputSchema>;

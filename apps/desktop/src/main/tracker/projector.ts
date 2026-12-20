@@ -1,5 +1,7 @@
 import {
+  BATTLE_KIND_TO_ENCOUNTER_KIND,
   DEFAULT_RUN_RULES,
+  ORIGIN_TO_ENCOUNTER_KIND,
   formatCanonicalAreaKey,
   resolveEffectiveAttemptEvents,
   type AreaChoice,
@@ -7,7 +9,6 @@ import {
   type AreaSlotView,
   type AttemptEventRecord,
   type AttemptTrackerView,
-  type BattleKind,
   type BattleOutcome,
   type DupeRerollView,
   type EncounterTrackKind,
@@ -115,27 +116,6 @@ interface MutableAreaSlot {
   readonly firstSeenAtMs: number;
   updatedAtMs: number;
 }
-
-const ORIGIN_TO_ENCOUNTER_KIND: Readonly<Record<PokemonOriginKind, EncounterTrackKind | null>> = {
-  wild_capture: "wild",
-  static_capture: "static",
-  safari_capture: "safari",
-  roaming_capture: "roaming",
-  starter: null,
-  shedinja_split: null,
-  unclassified: null,
-};
-
-const BATTLE_KIND_TO_ENCOUNTER_KIND: Readonly<Record<BattleKind, EncounterTrackKind | null>> = {
-  wild: "wild",
-  static: "static",
-  safari: "safari",
-  roaming: "roaming",
-  trainer: null,
-  tutorial: null,
-  unsupported: null,
-  unknown: null,
-};
 
 const CONFIRMED_NON_CAPTURE_OUTCOMES: Readonly<Record<BattleOutcome, boolean>> = {
   in_progress: false,
