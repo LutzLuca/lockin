@@ -589,7 +589,7 @@ export class LockinService {
   async #reconcileAllAttemptsOnStartup(): Promise<void> {
     const [challenges, allEvents] = await Promise.all([
       this.#runDb((db) => db.listChallengesWithAttempts),
-      this.#runDb((db) => db.listAllAttemptEvents()),
+      this.#runDb((db) => db.listAllAttemptEvents),
     ]);
     const eventsByAttempt = groupEventsByAttempt(allEvents);
     const attemptsToCheck = challenges.flatMap((ch) => ch.attempts);
@@ -1298,7 +1298,7 @@ export class LockinService {
   }
 
   async listRulePresets(): Promise<readonly RulePresetRecord[]> {
-    return this.#runDb((db) => db.listRulePresets());
+    return this.#runDb((db) => db.listRulePresets);
   }
 
   async saveRulePreset(input: SaveRulePresetInput): Promise<RulePresetRecord> {
@@ -1325,7 +1325,7 @@ export class LockinService {
   }
 
   async listRandomizerPresets(): Promise<readonly RandomizerPresetRecord[]> {
-    return this.#runDb((db) => db.listRandomizerPresets());
+    return this.#runDb((db) => db.listRandomizerPresets);
   }
 
   async saveRandomizerPreset(input: SaveRandomizerPresetInput): Promise<RandomizerPresetRecord> {
@@ -1397,7 +1397,7 @@ export class LockinService {
 
   #romLibraryStore(): RomLibraryStore {
     return {
-      listRecords: () => this.#runDb((db) => db.listRomLibraryRecords()),
+      listRecords: () => this.#runDb((db) => db.listRomLibraryRecords),
       upsertRecord: (row) => this.#runDb((db) => db.upsertRomLibraryRecord(row)),
       updateRecordIfExists: (row) => this.#runDb((db) => db.updateRomLibraryRecordIfExists(row)),
       deleteRecord: (id) => this.#runDb((db) => db.deleteRomLibraryRecord(id)),
@@ -1878,7 +1878,7 @@ export class LockinService {
     await this.#eventOps.drain();
     const [challenges, allEvents] = await Promise.all([
       this.#runDb((db) => db.listChallengesWithAttempts),
-      this.#runDb((db) => db.listAllAttemptEvents()),
+      this.#runDb((db) => db.listAllAttemptEvents),
     ]);
     const eventsByAttempt = groupEventsByAttempt(allEvents);
     const roomByChallengeId = new Map<string, SoulLinkRoomSnapshot>();

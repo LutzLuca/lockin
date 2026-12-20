@@ -1427,12 +1427,12 @@ const makeLockinDb = Effect.gen(function* () {
         SET rules = ${encodeRunRulesJson(rules)}, updatedAtMs = ${updatedAtMs}
         WHERE id = ${challengeId}
       `.pipe(Effect.asVoid),
-    listRulePresets: () => selectAllRulePresets(undefined),
+    listRulePresets: selectAllRulePresets(undefined),
     saveRulePreset: (preset: RulePresetRecord) =>
       savePreset("rule_presets", "rules", preset, encodeRunRulesJson(preset.rules)),
     deleteRulePreset: (id: string) =>
       sql`DELETE FROM rule_presets WHERE id = ${id}`.pipe(Effect.asVoid),
-    listRandomizerPresets: () => selectAllRandomizerPresets(undefined),
+    listRandomizerPresets: selectAllRandomizerPresets(undefined),
     saveRandomizerPreset: (preset: RandomizerPresetRecord) =>
       savePreset(
         "randomizer_presets",
@@ -1557,12 +1557,12 @@ const makeLockinDb = Effect.gen(function* () {
         Effect.asVoid,
       ),
     listAttemptEvents: selectAttemptEvents,
-    listAllAttemptEvents: () => selectAllAttemptEvents(undefined),
+    listAllAttemptEvents: selectAllAttemptEvents(undefined),
     listAttemptsByChallengeId: selectAttemptsByChallengeId,
     listAttemptEventsAfterSeq: (attemptId: string, afterSeq: number, limit: number) =>
       selectAttemptEventsAfterSeq({ attemptId, afterSeq, limit }),
     appendAttemptEvents,
-    listSyncRooms: () => selectAllSyncRooms(undefined),
+    listSyncRooms: selectAllSyncRooms(undefined),
     getSyncRoomById,
     getSyncRoomByChallengeId,
     listSyncRoomMembers: selectSyncRoomMembers,
@@ -1687,7 +1687,7 @@ const makeLockinDb = Effect.gen(function* () {
         DELETE FROM attempt_debug_pokemon
         WHERE attemptId = ${attemptId} AND instanceKey = ${instanceKey}
       `.pipe(Effect.asVoid),
-    listRomLibraryRecords: () => selectAllRomLibrary(undefined),
+    listRomLibraryRecords: selectAllRomLibrary(undefined),
     upsertRomLibraryRecord: (row: StoredRomLibraryRow) =>
       sql`
         INSERT INTO rom_library (

@@ -476,7 +476,7 @@ export class SoulLinkManager {
 
   async init(): Promise<void> {
     await this.#refreshLobbyEnvironmentCache();
-    const rooms = await this.#runDb((db) => db.listSyncRooms());
+    const rooms = await this.#runDb((db) => db.listSyncRooms);
     for (const room of rooms) {
       this.#createRuntime(room);
     }
@@ -776,7 +776,7 @@ export class SoulLinkManager {
     try {
       const displayName = input.displayName.trim();
 
-      const existingRooms = await this.#runDb((db) => db.listSyncRooms());
+      const existingRooms = await this.#runDb((db) => db.listSyncRooms);
       const alreadyJoined = existingRooms.find(
         (r) =>
           normalizeSyncServerUrl(r.serverUrl) === serverUrl &&

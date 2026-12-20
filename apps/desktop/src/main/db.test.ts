@@ -44,7 +44,7 @@ describe("LockinDb (Effect SqlSchema)", () => {
       ).toBe(true);
       yield* sql`INSERT INTO randomizer_presets SELECT 'c', name, settings, 1, 1 FROM randomizer_presets WHERE id = 'a'`;
       yield* db.initSchema;
-      expect(yield* db.listRandomizerPresets()).toEqual(
+      expect(yield* db.listRandomizerPresets).toEqual(
         expect.arrayContaining([
           expect.objectContaining({ id: "a", name: "Team" }),
           expect.objectContaining({ id: "b", name: "Team (2)" }),
@@ -293,13 +293,13 @@ describe("LockinDb (Effect SqlSchema)", () => {
           createdAtMs: now + 3100,
           updatedAtMs: now + 3100,
         });
-        const presets = yield* db.listRulePresets();
+        const presets = yield* db.listRulePresets;
         expect(presets).toHaveLength(1);
         expect(presets[0]?.name).toBe("My BW2 Trio");
         expect(presets[0]?.rules.dupesMode).toBe("branch");
 
         yield* db.deleteRulePreset("preset-1");
-        expect(yield* db.listRulePresets()).toHaveLength(0);
+        expect(yield* db.listRulePresets).toHaveLength(0);
 
         yield* db.saveRandomizerPreset({
           id: "rando-1",
@@ -316,14 +316,14 @@ describe("LockinDb (Effect SqlSchema)", () => {
           createdAtMs: now + 3150,
           updatedAtMs: now + 3150,
         });
-        const randoPresets = yield* db.listRandomizerPresets();
+        const randoPresets = yield* db.listRandomizerPresets;
         expect(randoPresets).toHaveLength(1);
         expect(randoPresets[0]?.name).toBe("Platinum Standard Rando");
         expect(randoPresets[0]?.settings.wildPokemonMod).toBe("area_mapping");
         expect(randoPresets[0]?.settings.trainersLevelModifier).toBe(15);
 
         yield* db.deleteRandomizerPreset("rando-1");
-        expect(yield* db.listRandomizerPresets()).toHaveLength(0);
+        expect(yield* db.listRandomizerPresets).toHaveLength(0);
 
         yield* db.upsertAttemptDebugPokemon("att-1", {
           instanceKey: "deadbeef:00010002:std",
