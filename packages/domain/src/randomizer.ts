@@ -545,18 +545,6 @@ export const SaveRandomizerPresetInputSchema = Schema.Struct({
 });
 export type SaveRandomizerPresetInput = Schema.Schema.Type<typeof SaveRandomizerPresetInputSchema>;
 
-export const DeleteRandomizerPresetInputSchema = Schema.Struct({
-  id: NonEmptyStringSchema,
-});
-export type DeleteRandomizerPresetInput = Schema.Schema.Type<
-  typeof DeleteRandomizerPresetInputSchema
->;
-
-export const ImportRnqsPresetInputSchema = Schema.Struct({
-  filePath: NonEmptyStringSchema,
-});
-export type ImportRnqsPresetInput = Schema.Schema.Type<typeof ImportRnqsPresetInputSchema>;
-
 export interface ImportedRnqsPreset {
   readonly fileName: string;
   readonly settings: RandomizerSettings;

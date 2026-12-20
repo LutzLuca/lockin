@@ -764,20 +764,6 @@ export const VoteNextRunInputSchema = Schema.Struct({
 });
 export type VoteNextRunInput = Schema.Schema.Type<typeof VoteNextRunInputSchema>;
 
-export const RetryRoomProvisioningInputSchema = Schema.Struct({
-  roomId: BoundedIdSchema,
-});
-export type RetryRoomProvisioningInput = Schema.Schema.Type<
-  typeof RetryRoomProvisioningInputSchema
->;
-
-export const SwitchToActiveRoomRunInputSchema = Schema.Struct({
-  roomId: BoundedIdSchema,
-});
-export type SwitchToActiveRoomRunInput = Schema.Schema.Type<
-  typeof SwitchToActiveRoomRunInputSchema
->;
-
 export const UpdateSyncRulesInputSchema = Schema.Struct({
   roomId: BoundedIdSchema,
   rules: RunRulesSchema,

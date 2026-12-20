@@ -183,11 +183,6 @@ export const SaveRulePresetInputSchema = Schema.Struct({
 });
 export type SaveRulePresetInput = Schema.Schema.Type<typeof SaveRulePresetInputSchema>;
 
-export const DeleteRulePresetInputSchema = Schema.Struct({
-  id: NonEmptyStringSchema,
-});
-export type DeleteRulePresetInput = Schema.Schema.Type<typeof DeleteRulePresetInputSchema>;
-
 export const UpdateChallengeRulesInputSchema = Schema.Struct({
   challengeId: NonEmptyStringSchema,
   rules: RunRulesSchema,

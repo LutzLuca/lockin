@@ -163,20 +163,17 @@ export const CreateChallengeInputSchema = Schema.Struct({
 });
 export type CreateChallengeInput = Schema.Schema.Type<typeof CreateChallengeInputSchema>;
 
-export const DeleteChallengeInputSchema = Schema.Struct({
-  challengeId: NonEmptyStringSchema,
-});
-export type DeleteChallengeInput = Schema.Schema.Type<typeof DeleteChallengeInputSchema>;
-
 export const CreateAttemptInputSchema = Schema.Struct({
   challengeId: Schema.String,
   randomize: Schema.Boolean,
 });
+export type CreateAttemptInput = Schema.Schema.Type<typeof CreateAttemptInputSchema>;
 
 export const SetAttemptStatusInputSchema = Schema.Struct({
   attemptId: Schema.String,
   status: AttemptStatusSchema,
 });
+export type SetAttemptStatusInput = Schema.Schema.Type<typeof SetAttemptStatusInputSchema>;
 
 export const BagPocketIdSchema = Schema.Literals([
   "medicine",
@@ -650,11 +647,6 @@ export const ScanRomFolderResultSchema = Schema.Struct({
   entries: Schema.Array(RomLibraryEntrySchema),
 });
 export type ScanRomFolderResult = Schema.Schema.Type<typeof ScanRomFolderResultSchema>;
-
-export const SetSteadyRepelInputSchema = Schema.Struct({
-  enabled: Schema.Boolean,
-});
-export type SetSteadyRepelInput = Schema.Schema.Type<typeof SetSteadyRepelInputSchema>;
 
 export interface SteadyRepelStatus {
   readonly enabled: boolean;

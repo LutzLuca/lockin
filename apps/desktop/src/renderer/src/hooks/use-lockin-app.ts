@@ -431,7 +431,7 @@ export function useLockinApp() {
       setBusy({ label: "Updating level cap...", kind: "other" });
       setError(null);
       try {
-        await api.setAttemptLevelCapOverride(activeSessionAttemptId, override);
+        await api.setAttemptLevelCapOverride({ attemptId: activeSessionAttemptId, override });
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err));
       } finally {
@@ -476,10 +476,13 @@ export function useLockinApp() {
       if (!api || !activeSessionAttemptId) return;
       setError(null);
       try {
-        await api.applyPlayerCorrection(activeSessionAttemptId, {
-          type: "player_correction",
-          action: "set_e4_items_used",
-          count,
+        await api.applyPlayerCorrection({
+          attemptId: activeSessionAttemptId,
+          payload: {
+            type: "player_correction",
+            action: "set_e4_items_used",
+            count,
+          },
         });
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err));
@@ -785,7 +788,7 @@ export function useLockinApp() {
       if (!api) return;
       setError(null);
       try {
-        const updated = await api.applyPlayerCorrection(attemptId, payload);
+        const updated = await api.applyPlayerCorrection({ attemptId, payload });
         setInspectedTracker((prev) =>
           prev && prev.view.attemptId === attemptId ? { ...prev, view: updated } : prev,
         );
@@ -830,11 +833,11 @@ export function useLockinApp() {
       return runAction(
         isLive ? "Loading checkpoint into BizHawk..." : "Setting active checkpoint...",
         async () => {
-          const restored = await api.restoreAttemptCheckpoint(
+          const restored = await api.restoreAttemptCheckpoint({
             attemptId,
             checkpointId,
-            confirmWipeRollback,
-          );
+            ...(confirmWipeRollback !== undefined ? { confirmWipeRollback } : {}),
+          });
           if (inspectedAttemptIdRef.current === attemptId) {
             const fresh = await api.getAttemptTrackerView(attemptId);
             setInspectedTracker((prev) =>
@@ -856,7 +859,11 @@ export function useLockinApp() {
     (attemptId: string, checkpointId: string, confirmWipeRollback?: boolean) => {
       if (!api) return Promise.resolve(false);
       return runAction("Restoring checkpoint and launching BizHawk...", async () => {
-        await api.restoreAttemptCheckpoint(attemptId, checkpointId, confirmWipeRollback);
+        await api.restoreAttemptCheckpoint({
+          attemptId,
+          checkpointId,
+          ...(confirmWipeRollback !== undefined ? { confirmWipeRollback } : {}),
+        });
         await api.launchAttempt(attemptId);
         setLiveTab("live");
         setWorkspace(null);
@@ -870,7 +877,11 @@ export function useLockinApp() {
     (attemptId: string, checkpointId: string, confirmWipeRollback?: boolean) => {
       if (!api) return Promise.resolve(false);
       return runAction("Deleting checkpoint...", async () => {
-        await api.deleteAttemptCheckpoint(attemptId, checkpointId, confirmWipeRollback);
+        await api.deleteAttemptCheckpoint({
+          attemptId,
+          checkpointId,
+          ...(confirmWipeRollback !== undefined ? { confirmWipeRollback } : {}),
+        });
         if (inspectedAttemptIdRef.current === attemptId) {
           const fresh = await api.getAttemptTrackerView(attemptId);
           setInspectedTracker((prev) =>
@@ -901,7 +912,7 @@ export function useLockinApp() {
     (challengeId: string, randomize: boolean) => {
       if (!api) return Promise.resolve(false);
       return runAction("Generating fresh randomized attempt...", async () => {
-        await api.createAttempt(challengeId, randomize);
+        await api.createAttempt({ challengeId, randomize });
       });
     },
     [api, runAction],
@@ -911,7 +922,7 @@ export function useLockinApp() {
     (attemptId: string, status: AttemptStatus) => {
       if (!api) return Promise.resolve(false);
       return runAction("Updating attempt status...", async () => {
-        await api.setAttemptStatus(attemptId, status);
+        await api.setAttemptStatus({ attemptId, status });
       });
     },
     [api, runAction],
@@ -1081,7 +1092,7 @@ export function useLockinApp() {
       return runAction(
         forceLocal ? "Removing Soul Link room locally..." : "Leaving Soul Link room...",
         async () => {
-          await api.leaveSyncRoom(roomId, forceLocal);
+          await api.leaveSyncRoom({ roomId, forceLocal });
           setOpenRoomId((id) => (id === roomId ? null : id));
         },
       );

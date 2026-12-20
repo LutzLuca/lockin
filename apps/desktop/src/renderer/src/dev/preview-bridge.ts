@@ -2118,7 +2118,7 @@ export function createPreviewApi(scenario: PreviewScenario): LockinDesktopApi {
       settings: SAMPLE_EXTERNAL_RNQS_SETTINGS,
       sourceVersion: 321,
     }),
-    createAttempt: async (challengeId, randomize) => {
+    createAttempt: async ({ challengeId, randomize }) => {
       const target = challenges.find((c) => c.id === challengeId);
       const nextNum = (target?.attempts[0]?.attemptNumber ?? 0) + 1;
       const now = Date.now();
@@ -2144,7 +2144,7 @@ export function createPreviewApi(scenario: PreviewScenario): LockinDesktopApi {
       );
       return attempt;
     },
-    setAttemptStatus: async (attemptId, status) => {
+    setAttemptStatus: async ({ attemptId, status }) => {
       challenges = challenges.map((c) => ({
         ...c,
         attempts: c.attempts.map((a) => (a.id === attemptId ? { ...a, status } : a)),
@@ -2205,7 +2205,7 @@ export function createPreviewApi(scenario: PreviewScenario): LockinDesktopApi {
     },
     listAttemptCheckpoints: async (attemptId) =>
       mockCheckpoints.filter((cp) => cp.attemptId === attemptId),
-    restoreAttemptCheckpoint: async (attemptId, checkpointId) => {
+    restoreAttemptCheckpoint: async ({ attemptId, checkpointId }) => {
       const target = mockCheckpoints.find(
         (cp) => cp.attemptId === attemptId && cp.id === checkpointId,
       );
@@ -2225,7 +2225,7 @@ export function createPreviewApi(scenario: PreviewScenario): LockinDesktopApi {
       }
       return { ...target, isLatest: true };
     },
-    deleteAttemptCheckpoint: async (attemptId, checkpointId) => {
+    deleteAttemptCheckpoint: async ({ attemptId, checkpointId }) => {
       mockCheckpoints = mockCheckpoints.filter(
         (cp) => !(cp.attemptId === attemptId && cp.id === checkpointId),
       );
@@ -2296,8 +2296,9 @@ export function createPreviewApi(scenario: PreviewScenario): LockinDesktopApi {
       return () => trackerListeners.delete(listener);
     },
     getAttemptTrackerView: async (attemptId) => buildTrackerView(attemptId, party),
-    applyPlayerCorrection: async (attemptId) => activeTracker ?? buildTrackerView(attemptId, party),
-    setAttemptLevelCapOverride: async (attemptId, override) => {
+    applyPlayerCorrection: async ({ attemptId }) =>
+      activeTracker ?? buildTrackerView(attemptId, party),
+    setAttemptLevelCapOverride: async ({ attemptId, override }) => {
       activeTracker = buildTrackerView(attemptId, party, override, scenario);
       emitTracker();
       return activeTracker;
@@ -2325,7 +2326,7 @@ export function createPreviewApi(scenario: PreviewScenario): LockinDesktopApi {
       emitRooms();
       return room;
     },
-    leaveSyncRoom: async (roomId) => {
+    leaveSyncRoom: async ({ roomId }) => {
       syncRooms = syncRooms.filter((r) => r.roomId !== roomId);
       emitRooms();
     },
