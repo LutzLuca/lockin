@@ -42,7 +42,7 @@ describe("LockinDb (Effect SqlSchema)", () => {
           yield* Effect.exit(db.saveRandomizerPreset({ ...preset, id: "b", name: "TEAM" })),
         ),
       ).toBe(true);
-      yield* sql`INSERT INTO randomizer_presets SELECT 'c', name, settings_json, 1, 1 FROM randomizer_presets WHERE id = 'a'`;
+      yield* sql`INSERT INTO randomizer_presets SELECT 'c', name, settings, 1, 1 FROM randomizer_presets WHERE id = 'a'`;
       yield* db.initSchema;
       expect(yield* db.listRandomizerPresets()).toEqual(
         expect.arrayContaining([
@@ -54,22 +54,30 @@ describe("LockinDb (Effect SqlSchema)", () => {
     }).pipe(Effect.provide(TestDbLayer)),
   );
 
-  it.effect("returns defaults for unset keys in sparse settings table", () =>
+  it.effect("returns defaults for unset or invalid fields in stored settings JSON", () =>
     Effect.gen(function* () {
       const db = yield* LockinDb;
       const sql = yield* SqliteClient.SqliteClient;
       yield* db.initSchema;
       yield* sql`
         INSERT INTO settings (key, value) VALUES
-          ('hideUnseenTrainerPokemon', 'false'),
-          ('spriteStyle', 'game-native')
+          ('toolSettings', ${JSON.stringify({
+            bizhawkPath: "C:\\BizHawk\\EmuHawk.exe",
+            hideUnseenTrainerPokemon: false,
+            spriteStyle: "game-native",
+            autoCheckpointMaxCount: 999,
+            autoCheckpointIntervalMinutes: "bad",
+          })})
       `;
 
       expect(yield* db.getToolSettings).toMatchObject({
+        bizhawkPath: "C:\\BizHawk\\EmuHawk.exe",
         hideUnseenTrainerPokemon: false,
         showStatusEffects: false,
         showAbilitiesAndItems: false,
         spriteStyle: "game-native",
+        autoCheckpointMaxCount: 20,
+        autoCheckpointIntervalMinutes: 5,
       });
     }).pipe(Effect.provide(TestDbLayer)),
   );
@@ -138,19 +146,6 @@ describe("LockinDb (Effect SqlSchema)", () => {
           spriteStyle: "game-native",
         });
 
-        expect(yield* db.hasBattleStyleSetApplied("att-1")).toBe(false);
-        yield* db.markBattleStyleSetApplied("att-1", 1_700_000_000_000);
-        expect(yield* db.hasBattleStyleSetApplied("att-1")).toBe(true);
-
-        expect(yield* db.getAttemptLevelCapOverride("att-1")).toBeNull();
-        yield* db.setAttemptLevelCapOverride("att-1", { kind: "custom", capLevel: 25 });
-        expect(yield* db.getAttemptLevelCapOverride("att-1")).toEqual({
-          kind: "custom",
-          capLevel: 25,
-        });
-        yield* db.setAttemptLevelCapOverride("att-1", null);
-        expect(yield* db.getAttemptLevelCapOverride("att-1")).toBeNull();
-
         const now = 1_700_000_000_000;
         const created = yield* db.createChallengeWithFirstAttempt(
           {
@@ -183,6 +178,19 @@ describe("LockinDb (Effect SqlSchema)", () => {
           },
         );
         expect(created.attempt.attemptNumber).toBe(1);
+
+        expect(yield* db.hasBattleStyleSetApplied("att-1")).toBe(false);
+        yield* db.markBattleStyleSetApplied("att-1", 1_700_000_000_000);
+        expect(yield* db.hasBattleStyleSetApplied("att-1")).toBe(true);
+
+        expect(yield* db.getAttemptLevelCapOverride("att-1")).toBeNull();
+        yield* db.setAttemptLevelCapOverride("att-1", { kind: "custom", capLevel: 25 });
+        expect(yield* db.getAttemptLevelCapOverride("att-1")).toEqual({
+          kind: "custom",
+          capLevel: 25,
+        });
+        yield* db.setAttemptLevelCapOverride("att-1", null);
+        expect(yield* db.getAttemptLevelCapOverride("att-1")).toBeNull();
 
         const [a2, a3] = yield* Effect.all(
           [
@@ -706,7 +714,7 @@ describe("LockinDb (Effect SqlSchema)", () => {
   );
 
   it.effect(
-    "sets user_version v2 on fresh schema, migrates populated v1 databases, rejects unexpected versions, and tracks historical Soul Link binding acks",
+    "sets user_version v3 on fresh schema, rejects unexpected versions, and tracks historical Soul Link binding acks",
     () =>
       Effect.gen(function* () {
         const sql = yield* SqliteClient.SqliteClient;
@@ -715,8 +723,8 @@ describe("LockinDb (Effect SqlSchema)", () => {
 
         yield* db.initSchema;
         const versionRows = yield* sql<{ readonly user_version: number }>`PRAGMA user_version`;
-        expect(versionRows[0]?.user_version).toBe(2);
-        // Re-running initSchema on an already v2 DB succeeds cleanly.
+        expect(versionRows[0]?.user_version).toBe(3);
+        // Re-running initSchema on an already v3 DB succeeds cleanly.
         yield* db.initSchema;
 
         // Historical Soul Link bindings preserve ack cursors across rebinds in the same run.
@@ -770,59 +778,10 @@ describe("LockinDb (Effect SqlSchema)", () => {
         );
 
         // Existing tables with a mismatched user_version fail cleanly rather than corrupting schema.
-        yield* sql`PRAGMA user_version = 99`;
-        const futureExit = yield* Effect.exit(db.initSchema);
-        expect(Exit.isFailure(futureExit)).toBe(true);
-        yield* sql`PRAGMA user_version = 0`;
-        const exit = yield* Effect.exit(db.initSchema);
-        expect(Exit.isFailure(exit)).toBe(true);
-      }).pipe(Effect.provide(TestDbLayer)),
-  );
-
-  it.effect(
-    "migrates a populated v1 database transactionally to v2 preserving existing challenges",
-    () =>
-      Effect.gen(function* () {
-        const sql = yield* SqliteClient.SqliteClient;
-        const db = yield* LockinDb;
-        const now = 1_700_000_000_000;
-
-        // Simulate an existing v1 challenges table without tm_compat_by_move.
-        yield* sql`
-        CREATE TABLE challenges (
-          id TEXT PRIMARY KEY,
-          name TEXT NOT NULL,
-          mode TEXT NOT NULL,
-          game_id TEXT NOT NULL,
-          game_code TEXT NOT NULL,
-          system TEXT NOT NULL,
-          language TEXT NOT NULL,
-          base_rom_path TEXT NOT NULL,
-          base_rom_sha256 TEXT NOT NULL,
-          preset_path TEXT,
-          rules_json TEXT NOT NULL,
-          created_at_ms INTEGER NOT NULL,
-          updated_at_ms INTEGER NOT NULL
-        )
-      `;
-        yield* sql`
-        INSERT INTO challenges (
-          id, name, mode, game_id, game_code, system, language,
-          base_rom_path, base_rom_sha256, preset_path, rules_json, created_at_ms, updated_at_ms
-        ) VALUES (
-          'ch-v1', 'Legacy Run', 'solo', 'firered', 'BPRD', 'gba', 'de',
-          'C:\\ROMs\\fr.gba', 'abc', NULL, ${JSON.stringify(DEFAULT_RUN_RULES)}, ${now}, ${now}
-        )
-      `;
-        yield* sql`PRAGMA user_version = 1`;
-
-        yield* db.initSchema;
-
-        const versionRows = yield* sql<{ readonly user_version: number }>`PRAGMA user_version`;
-        expect(versionRows[0]?.user_version).toBe(2);
-        const migrated = yield* db.getChallengeById("ch-v1");
-        expect(migrated?.name).toBe("Legacy Run");
-        expect(migrated?.tmCompatByMove).toBe(false);
+        for (const badVersion of [0, 1, 2, 99]) {
+          yield* sql.unsafe(`PRAGMA user_version = ${String(badVersion)}`);
+          expect(Exit.isFailure(yield* Effect.exit(db.initSchema))).toBe(true);
+        }
       }).pipe(Effect.provide(TestDbLayer)),
   );
 });
