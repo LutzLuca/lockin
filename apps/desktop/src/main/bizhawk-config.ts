@@ -31,9 +31,9 @@ const CheckpointSyncEnvelopeSchema = Schema.Struct({
   o: JsonObjectSchema,
 });
 
-export const decodeJsonObjectOption = Schema.decodeUnknownOption(
-  Schema.fromJsonString(JsonObjectSchema),
-);
+const JsonObjectFromString = Schema.fromJsonString(JsonObjectSchema);
+export const decodeJsonObjectOption = Schema.decodeUnknownOption(JsonObjectFromString);
+export const decodeJsonObjectEffect = Schema.decodeUnknownEffect(JsonObjectFromString);
 export const decodeRecordOption = Schema.decodeUnknownOption(JsonObjectSchema);
 const decodePathEntries = Schema.decodeUnknownOption(PathEntriesSectionSchema);
 const decodeCheckpointSyncEnvelope = Schema.decodeUnknownOption(

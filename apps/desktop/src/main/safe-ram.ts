@@ -69,13 +69,18 @@ function toSafeRamError(err: unknown, fallbackCode: SafeRamErrorCode): SafeRamEr
   return new SafeRamError(fallbackCode, formatUnknownError(err), { cause: err });
 }
 
+const NAMED_REGION_LABELS: Readonly<Partial<Record<SafeRamRegionName, string>>> = {
+  bag: "Bag",
+  options: "Options",
+  repel: "Repel",
+  trainer: "Trainer",
+  party: "Party",
+};
+
 export function formatSafeRamRegionLabel(region: SafeRamRegionName): string {
-  if (region === "bag") return "Bag";
-  if (region === "options") return "Options";
-  if (region === "repel") return "Repel";
-  if (region === "trainer") return "Trainer";
-  if (region === "party") return "Party";
-  const boxIndex = PC_BOX_REGION_NAMES.indexOf(region);
+  const named = NAMED_REGION_LABELS[region];
+  if (named) return named;
+  const boxIndex = PC_BOX_REGION_NAMES.findIndex((name) => name === region);
   return boxIndex >= 0 ? `PC Box ${boxIndex + 1}` : region;
 }
 
@@ -277,6 +282,20 @@ function verifyWriteResultEffect(
   return verifyAppliedPatchesEffect(after.bytes, patches, expectedRegion);
 }
 
+function writeAndVerifyRegionEffect(
+  client: SafeRamRegionClient,
+  params: SafeRamWriteParams,
+): Effect.Effect<SafeRamRegionReadResult, SafeRamError> {
+  return Effect.gen(function* () {
+    const after = yield* Effect.tryPromise({
+      try: () => client.writeRegion(params),
+      catch: (err) => toSafeRamError(err, "uncertain_write"),
+    });
+    yield* verifyWriteResultEffect(after, params.region, params.expectedEpoch, params.patches);
+    return after;
+  });
+}
+
 export function applySafeRegionEditEffect(params: {
   readonly client: SafeRamRegionClient;
   readonly region: SafeRamRegionName;
@@ -293,17 +312,16 @@ export function applySafeRegionEditEffect(params: {
       catch: (err) => toSafeRamError(err, "pre_write_rejected"),
     });
     if (params.expectedEpoch !== undefined && before.epoch !== params.expectedEpoch) {
-      return yield* Effect.fail(
-        new SafeRamError("cas_conflict", "Savestate changed between RAM reads. Refresh and retry."),
+      return yield* new SafeRamError(
+        "cas_conflict",
+        "Savestate changed between RAM reads. Refresh and retry.",
       );
     }
     if (!before.canEdit || !before.bytes || !before.regionHash) {
       if (params.throwIfUneditable !== false) {
-        return yield* Effect.fail(
-          new SafeRamError(
-            "uneditable",
-            before.reason ?? `Cannot edit ${formatSafeRamRegionLabel(params.region)} right now.`,
-          ),
+        return yield* new SafeRamError(
+          "uneditable",
+          before.reason ?? `Cannot edit ${formatSafeRamRegionLabel(params.region)} right now.`,
         );
       }
       return { before, after: before, changed: false, undoPatches: [] };
@@ -330,17 +348,12 @@ export function applySafeRegionEditEffect(params: {
       return { before, after: before, changed: false, undoPatches: [] };
     }
 
-    const after = yield* Effect.tryPromise({
-      try: () =>
-        params.client.writeRegion({
-          region: params.region,
-          expectedEpoch: before.epoch,
-          expectedHash,
-          patches: computed.patches,
-        }),
-      catch: (err) => toSafeRamError(err, "uncertain_write"),
+    const after = yield* writeAndVerifyRegionEffect(params.client, {
+      region: params.region,
+      expectedEpoch: before.epoch,
+      expectedHash,
+      patches: computed.patches,
     });
-    yield* verifyWriteResultEffect(after, params.region, before.epoch, computed.patches);
     return { before, after, changed: true, undoPatches: computed.undoPatches };
   });
 }
@@ -363,18 +376,12 @@ export function undoSafeRegionEditEffect(params: {
       try: () => validateNonOverlappingPatches(params.undoPatches),
       catch: (err) => toSafeRamError(err, "pre_write_rejected"),
     });
-    const after = yield* Effect.tryPromise({
-      try: () =>
-        params.client.writeRegion({
-          region: params.region,
-          expectedEpoch: params.expectedEpoch,
-          expectedHash: params.expectedHash,
-          patches: params.undoPatches,
-        }),
-      catch: (err) => toSafeRamError(err, "uncertain_write"),
+    return yield* writeAndVerifyRegionEffect(params.client, {
+      region: params.region,
+      expectedEpoch: params.expectedEpoch,
+      expectedHash: params.expectedHash,
+      patches: params.undoPatches,
     });
-    yield* verifyWriteResultEffect(after, params.region, params.expectedEpoch, params.undoPatches);
-    return after;
   });
 }
 
