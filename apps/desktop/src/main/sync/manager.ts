@@ -826,7 +826,7 @@ export class SoulLinkManager {
       if (forceLocal || rt.connectionState === "error" || rt.lastSnapshot?.phase === "closed") {
         rt.connection.dispose();
       } else {
-        await rt.connection.leaveRoom();
+        await rt.connection.mutate({ action: "leave_room" });
       }
       this.#runtimes.delete(roomId);
     }
@@ -912,7 +912,8 @@ export class SoulLinkManager {
         preset = await this.#readPresetFileForSetup(input.presetPath);
       }
 
-      await rt.connection.updateSetup({
+      await rt.connection.mutate({
+        action: "update_setup",
         expectedSetupRevision: input.expectedSetupRevision,
         gameId,
         gameLabel,
@@ -946,19 +947,29 @@ export class SoulLinkManager {
       rt.localMatchedRomPath = check.matchedRomPath;
       rt.localLobbyStateKey = JSON.stringify(check.lobbyState);
       rt.connection.publishPresence(null, check.lobbyState, true);
-      await rt.connection.promoteRoom(input.expectedSetupRevision);
+      await rt.connection.mutate({
+        action: "promote_room",
+        expectedSetupRevision: input.expectedSetupRevision,
+      });
     });
   }
 
   kickMember(input: KickSyncMemberInput): Promise<SoulLinkRoomSnapshot> {
     return this.#mutateRoom(input.roomId, async (rt) => {
-      await rt.connection.kickMember(input.targetMemberId);
+      await rt.connection.mutate({
+        action: "kick_member",
+        targetMemberId: input.targetMemberId,
+      });
     });
   }
 
   voteNextRun(input: VoteNextRunInput): Promise<SoulLinkRoomSnapshot> {
     return this.#mutateRoom(input.roomId, async (rt) => {
-      await rt.connection.voteNextRun(input.expectedActiveRunNumber, input.ready);
+      await rt.connection.mutate({
+        action: "vote_next_run",
+        expectedActiveRunNumber: input.expectedActiveRunNumber,
+        ready: input.ready,
+      });
     });
   }
 
@@ -975,13 +986,21 @@ export class SoulLinkManager {
 
   updateRules(input: UpdateSyncRulesInput): Promise<SoulLinkRoomSnapshot> {
     return this.#mutateRoom(input.roomId, async (rt) => {
-      await rt.connection.updateRules(input.rules, input.applyMode);
+      await rt.connection.mutate({
+        action: "update_rules",
+        rules: input.rules,
+        applyMode: input.applyMode,
+      });
     });
   }
 
   applyLinkOverride(input: ApplySoulLinkOverrideInput): Promise<SoulLinkRoomSnapshot> {
     return this.#mutateRoom(input.roomId, async (rt) => {
-      await rt.connection.applyLinkOverride(input.runNumber, input.override);
+      await rt.connection.mutate({
+        action: "apply_link_override",
+        runNumber: input.runNumber,
+        override: input.override,
+      });
     });
   }
 
@@ -1212,7 +1231,11 @@ export class SoulLinkManager {
           runNumber: targetRunNumber,
         });
         if (!this.#runtimes.has(room.id)) return;
-        await runtime.connection.bindAttempt(targetRunNumber, provisioned.attemptId);
+        await runtime.connection.mutate({
+          action: "bind_attempt",
+          runNumber: targetRunNumber,
+          attemptId: provisioned.attemptId,
+        });
         await runtime.connection.waitForApplied();
         runtime.localProvisioning = false;
         runtime.localProvisioningError = null;

@@ -17,11 +17,9 @@ import {
   type RoomJoinResponse,
   type RoomLogEntry,
   type RoomMemberInfo,
-  type RoomPresetPayload,
+  type RoomMutation,
   type RoomSummary,
-  type RuleApplyMode,
   type RunRules,
-  type SoulLinkOverridePayload,
   type SyncClientMessage,
   type SyncConnectionState,
   type SyncServerMessage,
@@ -341,92 +339,16 @@ export class SoulLinkRoomConnection {
     }
   }
 
-  async bindAttempt(runNumber: number, attemptId: string): Promise<number> {
-    const entryId = randomUUID();
-    return this.#sendMutation(entryId, {
-      type: "bind_attempt",
-      entryId,
-      runNumber,
-      attemptId,
-    });
-  }
-
-  async updateSetup(params: {
-    readonly expectedSetupRevision: number;
-    readonly gameId: string | null;
-    readonly gameLabel: string | null;
-    readonly preferredRomSha256: string | null;
-    readonly preset: RoomPresetPayload | null;
-    readonly rules?: RunRules;
-  }): Promise<number> {
-    const entryId = randomUUID();
-    return this.#sendMutation(entryId, {
-      type: "update_setup",
-      entryId,
-      expectedSetupRevision: params.expectedSetupRevision,
-      gameId: params.gameId,
-      gameLabel: params.gameLabel,
-      preferredRomSha256: params.preferredRomSha256,
-      preset: params.preset,
-      ...(params.rules !== undefined ? { rules: params.rules } : {}),
-    });
-  }
-
-  async promoteRoom(expectedSetupRevision: number): Promise<number> {
-    const entryId = randomUUID();
-    return this.#sendMutation(entryId, {
-      type: "promote_room",
-      entryId,
-      expectedSetupRevision,
-    });
-  }
-
-  async kickMember(targetMemberId: string): Promise<number> {
-    const entryId = randomUUID();
-    return this.#sendMutation(entryId, {
-      type: "kick_member",
-      entryId,
-      targetMemberId,
-    });
-  }
-
-  async voteNextRun(expectedActiveRunNumber: number, ready: boolean): Promise<number> {
-    const entryId = randomUUID();
-    return this.#sendMutation(entryId, {
-      type: "vote_next_run",
-      entryId,
-      expectedActiveRunNumber,
-      ready,
-    });
-  }
-
-  async updateRules(rules: RunRules, applyMode: RuleApplyMode): Promise<number> {
-    const entryId = randomUUID();
-    return this.#sendMutation(entryId, {
-      type: "update_rules",
-      entryId,
-      rules,
-      applyMode,
-    });
-  }
-
-  async applyLinkOverride(runNumber: number, override: SoulLinkOverridePayload): Promise<number> {
-    const entryId = randomUUID();
-    return this.#sendMutation(entryId, {
-      type: "apply_link_override",
-      entryId,
-      runNumber,
-      override,
-    });
-  }
-
-  async leaveRoom(): Promise<number> {
+  async mutate(mutation: RoomMutation): Promise<number> {
     const entryId = randomUUID();
     const seq = await this.#sendMutation(entryId, {
-      type: "leave_room",
+      type: "mutate",
       entryId,
+      mutation,
     });
-    this.dispose();
+    if (mutation.action === "leave_room") {
+      this.dispose();
+    }
     return seq;
   }
 

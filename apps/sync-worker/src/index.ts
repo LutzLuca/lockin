@@ -1,6 +1,6 @@
 import { MAX_HTTP_BODY_BYTES, SYNC_PROTOCOL_VERSION } from "@lockin/domain";
 import { Result, Schema } from "effect";
-import { formatRoomCode, normalizeRoomCode } from "./room-code.ts";
+import { formatRoomCode, jsonResponse, normalizeRoomCode } from "./room-code.ts";
 import { SoulLinkRoom } from "./room-do.ts";
 
 const decodeUnknownJson = Schema.decodeUnknownResult(Schema.fromJsonString(Schema.Unknown));
@@ -11,16 +11,9 @@ export interface SyncWorkerEnv {
   readonly SOUL_LINK_ROOM: DurableObjectNamespace<SoulLinkRoom>;
 }
 
-function jsonResponse(body: unknown, status = 200): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { "content-type": "application/json; charset=utf-8" },
-  });
-}
-
-function safeDecodePathSegment(raw: string): string | null {
+function resolveRoomCodeSegment(raw: string): string | null {
   try {
-    return decodeURIComponent(raw);
+    return normalizeRoomCode(decodeURIComponent(raw));
   } catch {
     return null;
   }
@@ -45,9 +38,8 @@ async function readBoundedBodyText(
     }
   }
   const reader = request.body?.getReader();
-  if (!reader) {
-    return { ok: true, text: "" };
-  }
+  if (!reader) return { ok: true, text: "" };
+
   const chunks: Uint8Array[] = [];
   let total = 0;
   const readLoop = async (): Promise<
@@ -65,9 +57,7 @@ async function readBoundedBodyText(
       return { ok: true, text: new TextDecoder().decode(merged) };
     }
     const chunk: unknown = next.value;
-    if (!(chunk instanceof Uint8Array)) {
-      return readLoop();
-    }
+    if (!(chunk instanceof Uint8Array)) return readLoop();
     total += chunk.byteLength;
     if (total > MAX_HTTP_BODY_BYTES) {
       await reader.cancel().catch(() => undefined);
@@ -86,14 +76,12 @@ async function readBoundedBodyText(
 }
 
 function getRoomStub(env: SyncWorkerEnv, normalizedCode: string): DurableObjectStub<SoulLinkRoom> {
-  const id = env.SOUL_LINK_ROOM.idFromName(normalizedCode);
-  return env.SOUL_LINK_ROOM.get(id);
+  return env.SOUL_LINK_ROOM.get(env.SOUL_LINK_ROOM.idFromName(normalizedCode));
 }
 
 const worker: ExportedHandler<SyncWorkerEnv> = {
   async fetch(request: Request, env: SyncWorkerEnv): Promise<Response> {
-    const url = new URL(request.url);
-    const { pathname } = url;
+    const { pathname } = new URL(request.url);
 
     if (request.method === "GET" && pathname === "/health") {
       return jsonResponse({ ok: true, protocolVersion: SYNC_PROTOCOL_VERSION });
@@ -102,8 +90,7 @@ const worker: ExportedHandler<SyncWorkerEnv> = {
     if (request.method === "POST" && pathname === "/api/rooms") {
       const bodyResult = await readBoundedBodyText(request);
       if (!bodyResult.ok) return bodyResult.response;
-      const bodyText = bodyResult.text;
-      const parsedBody = decodeUnknownJson(bodyText);
+      const parsedBody = decodeUnknownJson(bodyResult.text);
       if (Result.isFailure(parsedBody)) {
         return jsonResponse({ code: "invalid_message", message: "Invalid JSON body." }, 400);
       }
@@ -121,31 +108,8 @@ const worker: ExportedHandler<SyncWorkerEnv> = {
           400,
         );
       }
-
-      const formatted = formatRoomCode(requestedCode);
-      const stub = getRoomStub(env, requestedCode);
-      return stub.fetch(
-        `https://room.internal/internal/create?roomCode=${encodeURIComponent(formatted)}`,
-        {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: bodyText,
-        },
-      );
-    }
-
-    const joinMatch = /^\/api\/rooms\/([^/]+)\/join$/.exec(pathname);
-    if (request.method === "POST" && joinMatch) {
-      const rawCode = safeDecodePathSegment(joinMatch[1] ?? "");
-      const normalized = rawCode ? normalizeRoomCode(rawCode) : null;
-      if (!normalized) {
-        return jsonResponse({ code: "room_not_found", message: "Invalid room code." }, 404);
-      }
-      const bodyResult = await readBoundedBodyText(request);
-      if (!bodyResult.ok) return bodyResult.response;
-      const stub = getRoomStub(env, normalized);
-      return stub.fetch(
-        `https://room.internal/internal/join?roomCode=${encodeURIComponent(formatRoomCode(normalized))}`,
+      return getRoomStub(env, requestedCode).fetch(
+        `https://room.internal/internal/create?roomCode=${encodeURIComponent(formatRoomCode(requestedCode))}`,
         {
           method: "POST",
           headers: { "content-type": "application/json" },
@@ -154,20 +118,34 @@ const worker: ExportedHandler<SyncWorkerEnv> = {
       );
     }
 
-    const wsMatch = /^\/api\/rooms\/([^/]+)\/ws$/.exec(pathname);
-    if (request.method === "GET" && wsMatch) {
-      const rawCode = safeDecodePathSegment(wsMatch[1] ?? "");
-      const normalized = rawCode ? normalizeRoomCode(rawCode) : null;
+    const roomRoute = /^\/api\/rooms\/([^/]+)\/(join|ws)$/.exec(pathname);
+    if (roomRoute) {
+      const action = roomRoute[2];
+      const normalized = resolveRoomCodeSegment(roomRoute[1] ?? "");
       if (!normalized) {
         return jsonResponse({ code: "room_not_found", message: "Invalid room code." }, 404);
       }
       const stub = getRoomStub(env, normalized);
-      return stub.fetch(
-        new Request("https://room.internal/internal/ws", {
-          method: "GET",
-          headers: request.headers,
-        }),
-      );
+      if (action === "join" && request.method === "POST") {
+        const bodyResult = await readBoundedBodyText(request);
+        if (!bodyResult.ok) return bodyResult.response;
+        return stub.fetch(
+          `https://room.internal/internal/join?roomCode=${encodeURIComponent(formatRoomCode(normalized))}`,
+          {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: bodyResult.text,
+          },
+        );
+      }
+      if (action === "ws" && request.method === "GET") {
+        return stub.fetch(
+          new Request("https://room.internal/internal/ws", {
+            method: "GET",
+            headers: request.headers,
+          }),
+        );
+      }
     }
 
     return jsonResponse({ code: "room_not_found", message: "Not found." }, 404);

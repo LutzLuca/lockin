@@ -187,15 +187,20 @@ describe("RoomEngine state machine", () => {
     if (!ninth.ok) expect(ninth.code).toBe("room_full");
 
     // Host leaving in lobby closes the lobby.
-    const hostLeave = engine.leaveRoom({
+    const hostLeave = engine.applyMutation({
       entryId: "host-close",
       memberId: "mem-a",
+      mutation: { action: "leave_room" },
       nowMs: 1300,
     });
     expect(hostLeave.ok).toBe(true);
     if (!hostLeave.ok) return;
-    expect(hostLeave.lobbyClosed).toBe(true);
-    expect(hostLeave.room.phase).toBe("closed");
+    expect(hostLeave.membershipEffect).toEqual({
+      kind: "left",
+      memberId: "mem-a",
+      lobbyClosed: true,
+    });
+    expect(hostLeave.snapshot?.room.phase).toBe("closed");
 
     // Closed lobby rejects new joins.
     const postCloseJoin = engine.joinRoom({
@@ -235,25 +240,27 @@ describe("RoomEngine state machine", () => {
     ).toBe(true);
 
     // Gameplay mutations are rejected while in lobby.
-    const earlyBind = engine.bindAttempt({
+    const earlyBind = engine.applyMutation({
       entryId: "early-bind",
       memberId: "mem-a",
-      runNumber: 1,
-      attemptId: "att-a1",
+      mutation: { action: "bind_attempt", runNumber: 1, attemptId: "att-a1" },
       nowMs: 1015,
     });
     expect(earlyBind.ok).toBe(false);
     if (!earlyBind.ok) expect(earlyBind.code).toBe("invalid_phase");
 
     // Non-host cannot update lobby setup.
-    const nonHostSetup = engine.updateSetup({
+    const nonHostSetup = engine.applyMutation({
       entryId: "setup-bob",
       memberId: "mem-b",
-      expectedSetupRevision: 0,
-      gameId: "pokemon-platinum",
-      gameLabel: "Pokémon Platinum (DE)",
-      preferredRomSha256: "deadbeef",
-      preset: null,
+      mutation: {
+        action: "update_setup",
+        expectedSetupRevision: 0,
+        gameId: "pokemon-platinum",
+        gameLabel: "Pokémon Platinum (DE)",
+        preferredRomSha256: "deadbeef",
+        preset: null,
+      },
       nowMs: 1020,
     });
     expect(nonHostSetup.ok).toBe(false);
@@ -262,17 +269,20 @@ describe("RoomEngine state machine", () => {
     // Oversized preset (> 32 KiB decoded) is rejected.
     const oversizedBytes = Buffer.alloc(MAX_PRESET_DECODED_BYTES + 1, 0x41);
     const oversizedSha = createHash("sha256").update(oversizedBytes).digest("hex");
-    const oversizedSetup = engine.updateSetup({
+    const oversizedSetup = engine.applyMutation({
       entryId: "setup-big",
       memberId: "mem-a",
-      expectedSetupRevision: 0,
-      gameId: "pokemon-platinum",
-      gameLabel: "Pokémon Platinum (DE)",
-      preferredRomSha256: "deadbeef",
-      preset: {
-        fileName: "huge.rnqs",
-        sha256: oversizedSha,
-        bytesBase64: oversizedBytes.toString("base64"),
+      mutation: {
+        action: "update_setup",
+        expectedSetupRevision: 0,
+        gameId: "pokemon-platinum",
+        gameLabel: "Pokémon Platinum (DE)",
+        preferredRomSha256: "deadbeef",
+        preset: {
+          fileName: "huge.rnqs",
+          sha256: oversizedSha,
+          bytesBase64: oversizedBytes.toString("base64"),
+        },
       },
       nowMs: 1025,
     });
@@ -282,18 +292,21 @@ describe("RoomEngine state machine", () => {
     // Oversized opaque postOptions (> 4 KiB JSON) is rejected while valid postOptions pass through.
     const smallPresetBytes = Buffer.from("RNQS-POST-OPTS");
     const smallPresetSha = createHash("sha256").update(smallPresetBytes).digest("hex");
-    const oversizedPostOpts = engine.updateSetup({
+    const oversizedPostOpts = engine.applyMutation({
       entryId: "setup-big-post-opts",
       memberId: "mem-a",
-      expectedSetupRevision: 0,
-      gameId: "pokemon-platinum",
-      gameLabel: "Pokémon Platinum (DE)",
-      preferredRomSha256: "deadbeef",
-      preset: {
-        fileName: "opts.rnqs",
-        sha256: smallPresetSha,
-        bytesBase64: smallPresetBytes.toString("base64"),
-        postOptions: { blob: "x".repeat(5000) },
+      mutation: {
+        action: "update_setup",
+        expectedSetupRevision: 0,
+        gameId: "pokemon-platinum",
+        gameLabel: "Pokémon Platinum (DE)",
+        preferredRomSha256: "deadbeef",
+        preset: {
+          fileName: "opts.rnqs",
+          sha256: smallPresetSha,
+          bytesBase64: smallPresetBytes.toString("base64"),
+          postOptions: { blob: "x".repeat(5000) },
+        },
       },
       verifiedPresetSha256: smallPresetSha,
       nowMs: 1026,
@@ -320,41 +333,49 @@ describe("RoomEngine state machine", () => {
       bytesBase64: presetBase64,
     });
     expect(goodCheck.ok).toBe(true);
-    const setupOk = engine.updateSetup({
+    const setupOk = engine.applyMutation({
       entryId: "setup-1",
       memberId: "mem-a",
-      expectedSetupRevision: 0,
-      gameId: "pokemon-platinum",
-      gameLabel: "Pokémon Platinum (DE)",
-      preferredRomSha256: "sha-plat-de",
-      preset: {
-        fileName: "duo.rnqs",
-        sha256: presetSha,
-        bytesBase64: presetBase64,
-        postOptions: { tmCompatByVanillaLearnset: true },
+      mutation: {
+        action: "update_setup",
+        expectedSetupRevision: 0,
+        gameId: "pokemon-platinum",
+        gameLabel: "Pokémon Platinum (DE)",
+        preferredRomSha256: "sha-plat-de",
+        preset: {
+          fileName: "duo.rnqs",
+          sha256: presetSha,
+          bytesBase64: presetBase64,
+          postOptions: { tmCompatByVanillaLearnset: true },
+        },
+        rules: { ...DEFAULT_RUN_RULES, primaryTypeClause: true },
       },
       verifiedPresetSha256: presetSha,
-      rules: { ...DEFAULT_RUN_RULES, primaryTypeClause: true },
       nowMs: 1030,
     });
     expect(setupOk.ok).toBe(true);
     if (!setupOk.ok) return;
-    expect(setupOk.room.setup.setupRevision).toBe(1);
-    expect(setupOk.room.setup.preset?.fileName).toBe("duo.rnqs");
-    expect(setupOk.room.setup.preset?.postOptions).toEqual({ tmCompatByVanillaLearnset: true });
-    expect(setupOk.room.rules.primaryTypeClause).toBe(true);
+    expect(setupOk.snapshot?.room.setup.setupRevision).toBe(1);
+    expect(setupOk.snapshot?.room.setup.preset?.fileName).toBe("duo.rnqs");
+    expect(setupOk.snapshot?.room.setup.preset?.postOptions).toEqual({
+      tmCompatByVanillaLearnset: true,
+    });
+    expect(setupOk.snapshot?.room.rules.primaryTypeClause).toBe(true);
     // Preset is never written to room_log (only member_joined entries exist so far).
     expect(engine.readLogPage(0).entries).toHaveLength(2);
 
     // Stale setup revision rejected.
-    const staleSetup = engine.updateSetup({
+    const staleSetup = engine.applyMutation({
       entryId: "setup-stale",
       memberId: "mem-a",
-      expectedSetupRevision: 0,
-      gameId: "pokemon-platinum",
-      gameLabel: "Pokémon Platinum (DE)",
-      preferredRomSha256: null,
-      preset: null,
+      mutation: {
+        action: "update_setup",
+        expectedSetupRevision: 0,
+        gameId: "pokemon-platinum",
+        gameLabel: "Pokémon Platinum (DE)",
+        preferredRomSha256: null,
+        preset: null,
+      },
       nowMs: 1035,
     });
     expect(staleSetup.ok).toBe(false);
@@ -364,32 +385,41 @@ describe("RoomEngine state machine", () => {
     }
 
     // Promote rejects when not all active members are verified ready.
-    const unreadyPromote = engine.promoteRoom({
+    const unreadyPromote = engine.applyMutation({
       entryId: "promote-unready",
       memberId: "mem-a",
-      expectedSetupRevision: 1,
+      mutation: { action: "promote_room", expectedSetupRevision: 1 },
       verifiedReadyMemberIds: ["mem-a"],
       nowMs: 1040,
     });
     expect(unreadyPromote.ok).toBe(false);
     if (!unreadyPromote.ok) expect(unreadyPromote.code).toBe("not_ready");
 
-    // Promote succeeds when all active members are ready.
-    const promoted = engine.promoteRoom({
+    // Promote succeeds when all active members are ready (and duplicate replay stays idempotent after active).
+    const promoted = engine.applyMutation({
       entryId: "promote-1",
       memberId: "mem-a",
-      expectedSetupRevision: 1,
+      mutation: { action: "promote_room", expectedSetupRevision: 1 },
       verifiedReadyMemberIds: ["mem-a", "mem-b"],
       nowMs: 1050,
     });
     expect(promoted.ok).toBe(true);
     if (!promoted.ok) return;
-    expect(promoted.room.phase).toBe("active");
-    expect(promoted.room.activeRunNumber).toBe(1);
+    expect(promoted.snapshot?.room.phase).toBe("active");
+    expect(promoted.snapshot?.room.activeRunNumber).toBe(1);
     expect(promoted.entries.map((e) => e.payload.kind)).toEqual([
       "room_rules_updated",
       "run_started",
     ]);
+    const promotedReplay = engine.applyMutation({
+      entryId: "promote-1",
+      memberId: "mem-a",
+      mutation: { action: "promote_room", expectedSetupRevision: 1 },
+      verifiedReadyMemberIds: ["mem-a", "mem-b"],
+      nowMs: 1055,
+    });
+    expect(promotedReplay.ok).toBe(true);
+    if (promotedReplay.ok) expect(promotedReplay.duplicate).toBe(true);
 
     // Admissions are locked after promotion.
     const lateJoin = engine.joinRoom({
@@ -402,11 +432,10 @@ describe("RoomEngine state machine", () => {
     if (!lateJoin.ok) expect(lateJoin.code).toBe("invalid_phase");
 
     // Bind attempt #1 and push contiguous events.
-    const bindA1 = engine.bindAttempt({
+    const bindA1 = engine.applyMutation({
       entryId: "bind-a1",
       memberId: "mem-a",
-      runNumber: 1,
-      attemptId: "att-a1",
+      mutation: { action: "bind_attempt", runNumber: 1, attemptId: "att-a1" },
       nowMs: 1070,
     });
     expect(bindA1.ok).toBe(true);
@@ -480,70 +509,62 @@ describe("RoomEngine state machine", () => {
     if (retry.ok) expect(retry.newlyAppended).toHaveLength(0);
 
     // Unanimous next-run voting: Alice votes -> waits for Bob; Alice unvotes -> empty; both vote -> Run #2!
-    const voteA = engine.voteNextRun({
+    const voteA = engine.applyMutation({
       entryId: "vote-a-1",
       memberId: "mem-a",
-      expectedActiveRunNumber: 1,
-      ready: true,
+      mutation: { action: "vote_next_run", expectedActiveRunNumber: 1, ready: true },
       nowMs: 1200,
     });
     expect(voteA.ok).toBe(true);
     if (!voteA.ok) return;
-    expect(voteA.advanced).toBe(false);
-    expect(voteA.room.nextRunVotes).toEqual(["mem-a"]);
+    expect(voteA.entries).toHaveLength(0);
+    expect(voteA.snapshot?.room.nextRunVotes).toEqual(["mem-a"]);
 
-    const unvoteA = engine.voteNextRun({
+    const unvoteA = engine.applyMutation({
       entryId: "vote-a-off",
       memberId: "mem-a",
-      expectedActiveRunNumber: 1,
-      ready: false,
+      mutation: { action: "vote_next_run", expectedActiveRunNumber: 1, ready: false },
       nowMs: 1205,
     });
     expect(unvoteA.ok).toBe(true);
-    if (unvoteA.ok) expect(unvoteA.room.nextRunVotes).toEqual([]);
+    if (unvoteA.ok) expect(unvoteA.snapshot?.room.nextRunVotes).toEqual([]);
 
     expect(
-      engine.voteNextRun({
+      engine.applyMutation({
         entryId: "vote-a-2",
         memberId: "mem-a",
-        expectedActiveRunNumber: 1,
-        ready: true,
+        mutation: { action: "vote_next_run", expectedActiveRunNumber: 1, ready: true },
         nowMs: 1210,
       }).ok,
     ).toBe(true);
 
     // Reusing an existing room_log entryId (from bindAttempt) in voteNextRun must return conflict, never throw SQLite UNIQUE error.
-    const crossTableCollision = engine.voteNextRun({
+    const crossTableCollision = engine.applyMutation({
       entryId: "bind-a1",
       memberId: "mem-b",
-      expectedActiveRunNumber: 1,
-      ready: true,
+      mutation: { action: "vote_next_run", expectedActiveRunNumber: 1, ready: true },
       nowMs: 1215,
     });
     expect(crossTableCollision.ok).toBe(false);
     if (!crossTableCollision.ok) expect(crossTableCollision.code).toBe("conflict");
 
-    const voteB = engine.voteNextRun({
+    const voteB = engine.applyMutation({
       entryId: "vote-b-1",
       memberId: "mem-b",
-      expectedActiveRunNumber: 1,
-      ready: true,
+      mutation: { action: "vote_next_run", expectedActiveRunNumber: 1, ready: true },
       nowMs: 1220,
     });
     expect(voteB.ok).toBe(true);
     if (!voteB.ok) return;
-    expect(voteB.advanced).toBe(true);
-    expect(voteB.newRunNumber).toBe(2);
-    expect(voteB.room.activeRunNumber).toBe(2);
-    expect(voteB.room.nextRunVotes).toEqual([]);
+    expect(voteB.snapshot?.room.activeRunNumber).toBe(2);
+    expect(voteB.snapshot?.room.nextRunVotes).toEqual([]);
     expect(voteB.entries).toHaveLength(1);
 
     // Stale vote for Run #1 rejected.
-    const staleVote = engine.voteNextRun({
+    const staleVote = engine.applyMutation({
       entryId: "vote-stale",
       memberId: "mem-a",
-      expectedActiveRunNumber: 1,
-      ready: true,
+      mutation: { action: "vote_next_run", expectedActiveRunNumber: 1, ready: true },
       nowMs: 1225,
     });
     expect(staleVote.ok).toBe(false);
@@ -553,11 +574,10 @@ describe("RoomEngine state machine", () => {
     }
 
     // Cross-run bind rejected for already-bound attempt.
-    const crossRunBind = engine.bindAttempt({
+    const crossRunBind = engine.applyMutation({
       entryId: "bind-bad",
       memberId: "mem-a",
-      runNumber: 2,
-      attemptId: "att-a1",
+      mutation: { action: "bind_attempt", runNumber: 2, attemptId: "att-a1" },
       nowMs: 1230,
     });
     expect(crossRunBind.ok).toBe(false);
@@ -565,35 +585,34 @@ describe("RoomEngine state machine", () => {
 
     // Alice votes for Run #3, then kicks Bob -> Bob's token is revoked & Run #3 auto-advances for remaining active members.
     expect(
-      engine.voteNextRun({
+      engine.applyMutation({
         entryId: "vote-a-run3",
         memberId: "mem-a",
-        expectedActiveRunNumber: 2,
-        ready: true,
+        mutation: { action: "vote_next_run", expectedActiveRunNumber: 2, ready: true },
         nowMs: 1240,
       }).ok,
     ).toBe(true);
 
-    const nonHostKick = engine.kickMember({
+    const nonHostKick = engine.applyMutation({
       entryId: "kick-bad",
       memberId: "mem-b",
-      targetMemberId: "mem-a",
+      mutation: { action: "kick_member", targetMemberId: "mem-a" },
       nowMs: 1245,
     });
     expect(nonHostKick.ok).toBe(false);
     if (!nonHostKick.ok) expect(nonHostKick.code).toBe("forbidden");
 
-    const kickBob = engine.kickMember({
+    const kickBob = engine.applyMutation({
       entryId: "kick-bob",
       memberId: "mem-a",
-      targetMemberId: "mem-b",
+      mutation: { action: "kick_member", targetMemberId: "mem-b" },
       nowMs: 1250,
     });
     expect(kickBob.ok).toBe(true);
     if (!kickBob.ok) return;
     expect(engine.authenticateMember("mem-b", tokenB)).toBeNull();
-    expect(kickBob.room.activeRunNumber).toBe(3);
-    expect(kickBob.room.nextRunVotes).toEqual([]);
+    expect(kickBob.snapshot?.room.activeRunNumber).toBe(3);
+    expect(kickBob.snapshot?.room.nextRunVotes).toEqual([]);
   });
 
   it("preserves unknown future rule fields through schema decode, storage, and log replay", () => {
@@ -622,44 +641,49 @@ describe("RoomEngine state machine", () => {
       }).ok,
     ).toBe(true);
 
-    const setupOk = engine.updateSetup({
+    const setupOk = engine.applyMutation({
       entryId: "setup-fut",
       memberId: "mem-a",
-      expectedSetupRevision: 0,
-      gameId: "platinum",
-      gameLabel: "Pokémon Platinum (DE)",
-      preferredRomSha256: null,
-      preset: null,
+      mutation: {
+        action: "update_setup",
+        expectedSetupRevision: 0,
+        gameId: "platinum",
+        gameLabel: "Pokémon Platinum (DE)",
+        preferredRomSha256: null,
+        preset: null,
+      },
       nowMs: 1005,
     });
     expect(setupOk.ok).toBe(true);
 
-    const promoted = engine.promoteRoom({
+    const promoted = engine.applyMutation({
       entryId: "promote-fut",
       memberId: "mem-a",
-      expectedSetupRevision: 1,
+      mutation: { action: "promote_room", expectedSetupRevision: 1 },
       verifiedReadyMemberIds: ["mem-a", "mem-b"],
       nowMs: 1010,
     });
     expect(promoted.ok).toBe(true);
 
     const decodedMsg = decodeClientMsg({
-      type: "update_rules",
+      type: "mutate",
       entryId: "rules-fut-1",
-      applyMode: "retroactive",
-      rules: {
-        ...DEFAULT_RUN_RULES,
-        futureRuleFlag: { enabled: true, maxTier: 3 },
+      mutation: {
+        action: "update_rules",
+        applyMode: "retroactive",
+        rules: {
+          ...DEFAULT_RUN_RULES,
+          futureRuleFlag: { enabled: true, maxTier: 3 },
+        },
       },
     });
-    expect(decodedMsg.type).toBe("update_rules");
-    if (decodedMsg.type !== "update_rules") return;
+    expect(decodedMsg.type).toBe("mutate");
+    if (decodedMsg.type !== "mutate") return;
 
-    const updated = engine.updateRules({
+    const updated = engine.applyMutation({
       entryId: decodedMsg.entryId,
       memberId: "mem-a",
-      rules: decodedMsg.rules,
-      applyMode: decodedMsg.applyMode,
+      mutation: decodedMsg.mutation,
       nowMs: 1020,
     });
     expect(updated.ok).toBe(true);
@@ -679,12 +703,15 @@ describe("RoomEngine state machine", () => {
     const multibytePad = "é".repeat(9_000); // 9,000 UTF-16 units, 18,000 UTF-8 bytes
     expect(() =>
       decodeClientMsg({
-        type: "update_rules",
+        type: "mutate",
         entryId: "rules-too-large-utf8",
-        applyMode: "retroactive",
-        rules: {
-          ...DEFAULT_RUN_RULES,
-          futurePadding: multibytePad,
+        mutation: {
+          action: "update_rules",
+          applyMode: "retroactive",
+          rules: {
+            ...DEFAULT_RUN_RULES,
+            futurePadding: multibytePad,
+          },
         },
       }),
     ).toThrow();

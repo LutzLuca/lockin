@@ -242,10 +242,12 @@ describe("SoulLinkRoomConnection", () => {
     });
     await flushMicrotasks();
 
-    const mutPromise = conn.bindAttempt(1, "att-1").then((seq) => {
-      order.push(`mutation_acked:${seq}`);
-      return seq;
-    });
+    const mutPromise = conn
+      .mutate({ action: "bind_attempt", runNumber: 1, attemptId: "att-1" })
+      .then((seq) => {
+        order.push(`mutation_acked:${seq}`);
+        return seq;
+      });
     const sentMsg = decodeSentEntryId(ws.sent.at(-1) ?? "{}");
 
     ws.emitMessage({
