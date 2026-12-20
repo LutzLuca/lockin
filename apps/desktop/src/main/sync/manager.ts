@@ -20,12 +20,15 @@ import {
   type LiveGameState,
   type MemberLobbyState,
   type MemberPresence,
+  type MemberRunBinding,
   type MemberTelemetry,
   type MemoryProfileId,
   type PromoteSyncRoomInput,
   type RomLibraryEntry,
   type RoomJoinResponse,
+  type RoomLogEntry,
   type RoomMemberInfo,
+  type RoomMutation,
   type RoomPresetPayload,
   type RoomSummary,
   type RunRules,
@@ -51,6 +54,7 @@ import {
   projectSoulLinkState,
   projectSoulLinkWithLive,
   type PreparedSoulLinkHistory,
+  type ProjectSoulLinkHistoryInput,
 } from "../tracker/soul-link-projector.ts";
 import {
   createRemoteRoom,
@@ -147,6 +151,79 @@ function toRoomSummary(room: SyncRoomRecord): RoomSummary {
   };
 }
 
+function toDbRoomUpdate(room: RoomSummary) {
+  return {
+    roomName: room.name,
+    hostMemberId: room.hostMemberId,
+    phase: room.phase,
+    setup: room.setup,
+    rules: room.rules,
+    activeRunNumber: room.activeRunNumber,
+    nextRunVotes: room.nextRunVotes,
+    updatedAtMs: room.updatedAtMs,
+  };
+}
+
+function buildRoomRecordFromJoin(params: {
+  readonly serverUrl: string;
+  readonly memberId: string;
+  readonly memberToken: string;
+  readonly displayName: string;
+  readonly joined: RoomJoinResponse;
+}): SyncRoomRecord {
+  const { room } = params.joined;
+  return {
+    id: randomUUID(),
+    challengeId: null,
+    serverUrl: params.serverUrl,
+    roomCode: room.roomCode,
+    roomName: room.name,
+    hostMemberId: room.hostMemberId,
+    phase: room.phase,
+    setup: room.setup,
+    rules: room.rules,
+    activeRunNumber: room.activeRunNumber,
+    nextRunVotes: room.nextRunVotes,
+    localMemberId: params.memberId,
+    localMemberToken: params.memberToken,
+    localDisplayName: params.displayName,
+    appliedServerSeq: 0,
+    createdAtMs: room.createdAtMs,
+    updatedAtMs: room.updatedAtMs,
+  };
+}
+
+function buildProjectionHistoryInput(params: {
+  readonly room: SyncRoomRecord;
+  readonly runNumber: number;
+  readonly members: readonly RoomMemberInfo[];
+  readonly bindings: readonly MemberRunBinding[];
+  readonly logEntries: readonly RoomLogEntry[];
+  readonly localPendingEvents: readonly AttemptEventRecord[];
+  readonly resolveAreaName: (areaKey: string) => string | null;
+  readonly knownAreas: readonly AreaChoice[];
+  readonly areaKeyNamespace?: string | null;
+  readonly isTrackableLocationId?: (locationId: number) => boolean;
+}): ProjectSoulLinkHistoryInput {
+  return {
+    room: toRoomSummary(params.room),
+    runNumber: params.runNumber,
+    localMemberId: params.room.localMemberId,
+    localRoomKey: makeSyncRoomKey(params.room.serverUrl, params.room.roomCode),
+    members: params.members,
+    bindings: params.bindings,
+    logEntries: params.logEntries,
+    appliedServerSeq: params.room.appliedServerSeq,
+    localPendingEvents: params.localPendingEvents,
+    resolveAreaName: params.resolveAreaName,
+    knownAreas: params.knownAreas,
+    ...(params.areaKeyNamespace !== undefined ? { areaKeyNamespace: params.areaKeyNamespace } : {}),
+    ...(params.isTrackableLocationId
+      ? { isTrackableLocationId: params.isTrackableLocationId }
+      : {}),
+  };
+}
+
 const MAX_LOBBY_REASON_LENGTH = 240;
 
 function boundLobbyReason(message: string): string {
@@ -206,17 +283,24 @@ export function evaluateLocalLobbyState(
     if (availableGames.length >= 16) break;
   }
 
+  const makeLobbyResult = (
+    readiness: MemberLobbyState["readiness"],
+    matchedRomLabel: string | null,
+    missingToolsReason: string | null,
+    matchedRomPath: string | null,
+  ) => ({
+    lobbyState: {
+      availableGames,
+      readySetupRevision: room.setup.setupRevision,
+      readiness,
+      matchedRomLabel,
+      missingToolsReason,
+    },
+    matchedRomPath,
+  });
+
   if (room.setup.gameId === null) {
-    return {
-      lobbyState: {
-        availableGames,
-        readySetupRevision: room.setup.setupRevision,
-        readiness: "no_game_selected",
-        matchedRomLabel: null,
-        missingToolsReason: null,
-      },
-      matchedRomPath: null,
-    };
+    return makeLobbyResult("no_game_selected", null, null, null);
   }
 
   const matched = matchRomInLibrary(env.romLibrary, {
@@ -224,29 +308,15 @@ export function evaluateLocalLobbyState(
     preferredSha256: room.setup.preferredRomSha256,
   });
   if (!matched) {
-    return {
-      lobbyState: {
-        availableGames,
-        readySetupRevision: room.setup.setupRevision,
-        readiness: "missing_rom",
-        matchedRomLabel: null,
-        missingToolsReason: null,
-      },
-      matchedRomPath: null,
-    };
+    return makeLobbyResult("missing_rom", null, null, null);
   }
 
+  const matchedLabel = formatRomEntryLabel(matched);
   const missingTools: string[] = [];
-  if (!env.toolStatus.bizhawkOk) {
-    missingTools.push("BizHawk");
-  }
+  if (!env.toolStatus.bizhawkOk) missingTools.push("BizHawk");
   if (room.setup.preset !== null) {
-    if (!env.toolStatus.javaOk) {
-      missingTools.push("Java");
-    }
-    if (!env.toolStatus.randomizerOk) {
-      missingTools.push("Randomizer JAR");
-    }
+    if (!env.toolStatus.javaOk) missingTools.push("Java");
+    if (!env.toolStatus.randomizerOk) missingTools.push("Randomizer JAR");
     const presetBytes = Buffer.from(room.setup.preset.bytesBase64, "base64");
     const presetSha = createHash("sha256").update(presetBytes).digest("hex");
     if (
@@ -254,16 +324,12 @@ export function evaluateLocalLobbyState(
       presetBytes.byteLength > MAX_PRESET_DECODED_BYTES ||
       presetSha !== room.setup.preset.sha256.toLowerCase()
     ) {
-      return {
-        lobbyState: {
-          availableGames,
-          readySetupRevision: room.setup.setupRevision,
-          readiness: "missing_tools",
-          matchedRomLabel: formatRomEntryLabel(matched),
-          missingToolsReason: "Attached .rnqs preset checksum is invalid; ask host to re-attach it",
-        },
-        matchedRomPath: matched.filePath,
-      };
+      return makeLobbyResult(
+        "missing_tools",
+        matchedLabel,
+        "Attached .rnqs preset checksum is invalid; ask host to re-attach it",
+        matched.filePath,
+      );
     }
     const presetError = validateRoomPresetForTarget(
       room.setup.preset,
@@ -271,43 +337,20 @@ export function evaluateLocalLobbyState(
       matched.postPatchCapabilities.attackBasedTmCompat,
     );
     if (presetError !== null) {
-      return {
-        lobbyState: {
-          availableGames,
-          readySetupRevision: room.setup.setupRevision,
-          readiness: "missing_tools",
-          matchedRomLabel: formatRomEntryLabel(matched),
-          missingToolsReason: presetError,
-        },
-        matchedRomPath: matched.filePath,
-      };
+      return makeLobbyResult("missing_tools", matchedLabel, presetError, matched.filePath);
     }
   }
 
-  const matchedLabel = formatRomEntryLabel(matched);
   if (missingTools.length > 0) {
-    return {
-      lobbyState: {
-        availableGames,
-        readySetupRevision: room.setup.setupRevision,
-        readiness: "missing_tools",
-        matchedRomLabel: matchedLabel,
-        missingToolsReason: `Missing ${missingTools.join(", ")} in Tool Setup`,
-      },
-      matchedRomPath: matched.filePath,
-    };
+    return makeLobbyResult(
+      "missing_tools",
+      matchedLabel,
+      `Missing ${missingTools.join(", ")} in Tool Setup`,
+      matched.filePath,
+    );
   }
 
-  return {
-    lobbyState: {
-      availableGames,
-      readySetupRevision: room.setup.setupRevision,
-      readiness: "ready",
-      matchedRomLabel: matchedLabel,
-      missingToolsReason: null,
-    },
-    matchedRomPath: matched.filePath,
-  };
+  return makeLobbyResult("ready", matchedLabel, null, matched.filePath);
 }
 
 function buildTelemetryFromLive(
@@ -549,21 +592,20 @@ export class SoulLinkManager {
       (b) => b.memberId === room.localMemberId && b.attemptId === attemptId,
     );
     if (!binding) return null;
-    const projected = projectSoulLinkState({
-      room: toRoomSummary(room),
-      runNumber: binding.runNumber,
-      localMemberId: room.localMemberId,
-      localRoomKey: makeSyncRoomKey(room.serverUrl, room.roomCode),
-      members,
-      bindings,
-      logEntries,
-      appliedServerSeq: room.appliedServerSeq,
-      localPendingEvents,
-      resolveAreaName,
-      ...(areaKeyNamespace !== undefined ? { areaKeyNamespace } : {}),
-      ...(checkTrackableLocationId ? { isTrackableLocationId: checkTrackableLocationId } : {}),
-      knownAreas,
-    });
+    const projected = projectSoulLinkState(
+      buildProjectionHistoryInput({
+        room,
+        runNumber: binding.runNumber,
+        members,
+        bindings,
+        logEntries,
+        localPendingEvents,
+        resolveAreaName,
+        knownAreas,
+        ...(areaKeyNamespace !== undefined ? { areaKeyNamespace } : {}),
+        ...(checkTrackableLocationId ? { isTrackableLocationId: checkTrackableLocationId } : {}),
+      }),
+    );
     const localMember = projected.members.find((m) => m.isLocal);
     if (!localMember?.tracker) return null;
     return {
@@ -619,20 +661,30 @@ export class SoulLinkManager {
     }
   }
 
+  #resolveSnapshotBoundTelemetry(
+    runtime: ManagedRoomRuntime,
+    ctx: ActiveLiveContext,
+  ): { readonly bound: boolean; readonly telemetry: MemberTelemetry | null } {
+    const snap = runtime.lastSnapshot;
+    const localMember = snap?.projected.members.find((m) => m.isLocal);
+    if (
+      snap &&
+      snap.phase === "active" &&
+      ctx.attemptId &&
+      localMember?.boundAttemptId === ctx.attemptId
+    ) {
+      return { bound: true, telemetry: buildTelemetryFromLive(ctx, snap.activeRunNumber) };
+    }
+    return { bound: false, telemetry: null };
+  }
+
   notifyLiveStateUpdated(immediatePresence = false): void {
     if (this.#runtimes.size === 0) return;
     const ctx = this.#getActiveLiveContext();
     let liveKey = `${ctx.attemptId ?? ""}|${ctx.activeBattleId ?? ""}`;
     for (const rt of this.#runtimes.values()) {
-      const snap = rt.lastSnapshot;
-      const localMember = snap?.projected.members.find((m) => m.isLocal);
-      if (
-        snap &&
-        snap.phase === "active" &&
-        ctx.attemptId &&
-        localMember?.boundAttemptId === ctx.attemptId
-      ) {
-        const telemetry = buildTelemetryFromLive(ctx, snap.activeRunNumber);
+      const { bound, telemetry } = this.#resolveSnapshotBoundTelemetry(rt, ctx);
+      if (bound) {
         rt.connection.publishPresence(telemetry, rt.localLobbyState, immediatePresence);
         if (telemetry) {
           rt.hasPublishedTelemetry = true;
@@ -703,25 +755,7 @@ export class SoulLinkManager {
       });
 
       return await this.#persistAndStartRoom(
-        {
-          id: randomUUID(),
-          challengeId: null,
-          serverUrl,
-          roomCode: joined.room.roomCode,
-          roomName: joined.room.name,
-          hostMemberId: joined.room.hostMemberId,
-          phase: joined.room.phase,
-          setup: joined.room.setup,
-          rules: joined.room.rules,
-          activeRunNumber: joined.room.activeRunNumber,
-          nextRunVotes: joined.room.nextRunVotes,
-          localMemberId: memberId,
-          localMemberToken: memberToken,
-          localDisplayName: displayName,
-          appliedServerSeq: 0,
-          createdAtMs: joined.room.createdAtMs,
-          updatedAtMs: joined.room.updatedAtMs,
-        },
+        buildRoomRecordFromJoin({ serverUrl, memberId, memberToken, displayName, joined }),
         joined,
       );
     } finally {
@@ -731,9 +765,7 @@ export class SoulLinkManager {
 
   async joinRoom(input: JoinSyncRoomInput): Promise<SoulLinkRoomSnapshot> {
     const settings = await this.#runDb((db) => db.getToolSettings);
-    const serverUrl = input.serverUrl
-      ? normalizeSyncServerUrl(input.serverUrl)
-      : normalizeSyncServerUrl(settings.syncServerUrl);
+    const serverUrl = normalizeSyncServerUrl(input.serverUrl ?? settings.syncServerUrl);
     const normalizedCode =
       normalizeRoomCode(input.roomCode.trim()) ?? input.roomCode.trim().toUpperCase();
     const lockKey = `join:${serverUrl}:${normalizedCode}`;
@@ -794,25 +826,7 @@ export class SoulLinkManager {
       }
 
       return await this.#persistAndStartRoom(
-        {
-          id: randomUUID(),
-          challengeId: null,
-          serverUrl,
-          roomCode: joined.room.roomCode,
-          roomName: joined.room.name,
-          hostMemberId: joined.room.hostMemberId,
-          phase: joined.room.phase,
-          setup: joined.room.setup,
-          rules: joined.room.rules,
-          activeRunNumber: joined.room.activeRunNumber,
-          nextRunVotes: joined.room.nextRunVotes,
-          localMemberId: memberId,
-          localMemberToken: memberToken,
-          localDisplayName: displayName,
-          appliedServerSeq: 0,
-          createdAtMs: joined.room.createdAtMs,
-          updatedAtMs: joined.room.updatedAtMs,
-        },
+        buildRoomRecordFromJoin({ serverUrl, memberId, memberToken, displayName, joined }),
         joined,
       );
     } finally {
@@ -954,22 +968,24 @@ export class SoulLinkManager {
     });
   }
 
+  #sendRoomMutation(roomId: string, mutation: RoomMutation): Promise<SoulLinkRoomSnapshot> {
+    return this.#mutateRoom(roomId, async (rt) => {
+      await rt.connection.mutate(mutation);
+    });
+  }
+
   kickMember(input: KickSyncMemberInput): Promise<SoulLinkRoomSnapshot> {
-    return this.#mutateRoom(input.roomId, async (rt) => {
-      await rt.connection.mutate({
-        action: "kick_member",
-        targetMemberId: input.targetMemberId,
-      });
+    return this.#sendRoomMutation(input.roomId, {
+      action: "kick_member",
+      targetMemberId: input.targetMemberId,
     });
   }
 
   voteNextRun(input: VoteNextRunInput): Promise<SoulLinkRoomSnapshot> {
-    return this.#mutateRoom(input.roomId, async (rt) => {
-      await rt.connection.mutate({
-        action: "vote_next_run",
-        expectedActiveRunNumber: input.expectedActiveRunNumber,
-        ready: input.ready,
-      });
+    return this.#sendRoomMutation(input.roomId, {
+      action: "vote_next_run",
+      expectedActiveRunNumber: input.expectedActiveRunNumber,
+      ready: input.ready,
     });
   }
 
@@ -985,22 +1001,18 @@ export class SoulLinkManager {
   }
 
   updateRules(input: UpdateSyncRulesInput): Promise<SoulLinkRoomSnapshot> {
-    return this.#mutateRoom(input.roomId, async (rt) => {
-      await rt.connection.mutate({
-        action: "update_rules",
-        rules: input.rules,
-        applyMode: input.applyMode,
-      });
+    return this.#sendRoomMutation(input.roomId, {
+      action: "update_rules",
+      rules: input.rules,
+      applyMode: input.applyMode,
     });
   }
 
   applyLinkOverride(input: ApplySoulLinkOverrideInput): Promise<SoulLinkRoomSnapshot> {
-    return this.#mutateRoom(input.roomId, async (rt) => {
-      await rt.connection.mutate({
-        action: "apply_link_override",
-        runNumber: input.runNumber,
-        override: input.override,
-      });
+    return this.#sendRoomMutation(input.roomId, {
+      action: "apply_link_override",
+      runNumber: input.runNumber,
+      override: input.override,
     });
   }
 
@@ -1048,16 +1060,7 @@ export class SoulLinkManager {
             const res = await this.#runDb((db) =>
               db.applySyncedRoomSnapshotAndEntries({
                 roomId: room.id,
-                roomUpdate: {
-                  roomName: welcome.room.name,
-                  hostMemberId: welcome.room.hostMemberId,
-                  phase: welcome.room.phase,
-                  setup: welcome.room.setup,
-                  rules: welcome.room.rules,
-                  activeRunNumber: welcome.room.activeRunNumber,
-                  nextRunVotes: welcome.room.nextRunVotes,
-                  updatedAtMs: welcome.room.updatedAtMs,
-                },
+                roomUpdate: toDbRoomUpdate(welcome.room),
                 members: welcome.members,
                 bindings: welcome.bindings,
                 entries: welcome.entries,
@@ -1074,16 +1077,7 @@ export class SoulLinkManager {
             await this.#runDb((db) =>
               db.applySyncedRoomSnapshotAndEntries({
                 roomId: room.id,
-                roomUpdate: {
-                  roomName: state.room.name,
-                  hostMemberId: state.room.hostMemberId,
-                  phase: state.room.phase,
-                  setup: state.room.setup,
-                  rules: state.room.rules,
-                  activeRunNumber: state.room.activeRunNumber,
-                  nextRunVotes: state.room.nextRunVotes,
-                  updatedAtMs: state.room.updatedAtMs,
-                },
+                roomUpdate: toDbRoomUpdate(state.room),
                 members: state.members,
                 bindings: state.bindings,
                 entries: [],
@@ -1148,16 +1142,10 @@ export class SoulLinkManager {
                 await this.#refreshLobbyEnvironmentCache();
                 await this.recomputeAllSnapshots();
               }
-              const ctx = this.#getActiveLiveContext();
-              const snap = runtime.lastSnapshot;
-              const localMember = snap?.projected.members.find((m) => m.isLocal);
-              const telemetry =
-                snap &&
-                snap.phase === "active" &&
-                ctx.attemptId &&
-                localMember?.boundAttemptId === ctx.attemptId
-                  ? buildTelemetryFromLive(ctx, snap.activeRunNumber)
-                  : null;
+              const { telemetry } = this.#resolveSnapshotBoundTelemetry(
+                runtime,
+                this.#getActiveLiveContext(),
+              );
               runtime.hasPublishedTelemetry = telemetry !== null;
               runtime.connection.publishPresence(telemetry, runtime.localLobbyState, true);
             })();
@@ -1174,18 +1162,10 @@ export class SoulLinkManager {
             this.#scheduleRecompute();
           },
           getLatestPresence: () => {
-            const ctx = this.#getActiveLiveContext();
-            const snap = runtime.lastSnapshot;
-            const localMember = snap?.projected.members.find((m) => m.isLocal);
-            let telemetry: MemberTelemetry | null = null;
-            if (
-              snap &&
-              snap.phase === "active" &&
-              ctx.attemptId &&
-              localMember?.boundAttemptId === ctx.attemptId
-            ) {
-              telemetry = buildTelemetryFromLive(ctx, snap.activeRunNumber);
-            }
+            const { telemetry } = this.#resolveSnapshotBoundTelemetry(
+              runtime,
+              this.#getActiveLiveContext(),
+            );
             runtime.hasPublishedTelemetry = telemetry !== null;
             return { telemetry, lobbyState: runtime.localLobbyState };
           },
@@ -1393,26 +1373,26 @@ export class SoulLinkManager {
       ? await this.#runDb((db) => db.listAttemptEvents(localBinding.attemptId))
       : [];
 
-    const roomSummary = toRoomSummary(room);
-    const localRoomKey = makeSyncRoomKey(room.serverUrl, room.roomCode);
     const areaKeyNamespace = getAreaKeyNamespace(profileId);
     const checkTrackableLocation = (locId: number) => isTrackableLocationId(locId, profileId);
+    const makeRunInput = (
+      runNumber: number,
+      pendingEvents: readonly AttemptEventRecord[],
+    ): ProjectSoulLinkHistoryInput =>
+      buildProjectionHistoryInput({
+        room,
+        runNumber,
+        members,
+        bindings,
+        logEntries,
+        localPendingEvents: pendingEvents,
+        resolveAreaName: liveCtx.resolveAreaName,
+        knownAreas: liveCtx.knownAreas,
+        areaKeyNamespace,
+        isTrackableLocationId: checkTrackableLocation,
+      });
 
-    const prepared = prepareSoulLinkHistory({
-      room: roomSummary,
-      runNumber: room.activeRunNumber,
-      localMemberId: room.localMemberId,
-      localRoomKey,
-      members,
-      bindings,
-      logEntries,
-      appliedServerSeq: room.appliedServerSeq,
-      localPendingEvents,
-      resolveAreaName: liveCtx.resolveAreaName,
-      areaKeyNamespace,
-      isTrackableLocationId: checkTrackableLocation,
-      knownAreas: liveCtx.knownAreas,
-    });
+    const prepared = prepareSoulLinkHistory(makeRunInput(room.activeRunNumber, localPendingEvents));
 
     const archivedRunSummaries: SoulLinkRunSummary[] = [];
     if (room.phase === "active" && room.activeRunNumber > 1) {
@@ -1430,21 +1410,9 @@ export class SoulLinkManager {
       for (let i = 0; i < archivedRunNumbers.length; i++) {
         const runNum = archivedRunNumbers[i];
         if (runNum === undefined) continue;
-        const archivedProjected = projectSoulLinkState({
-          room: roomSummary,
-          runNumber: runNum,
-          localMemberId: room.localMemberId,
-          localRoomKey,
-          members,
-          bindings,
-          logEntries,
-          appliedServerSeq: room.appliedServerSeq,
-          localPendingEvents: archivedPendingEventsList[i] ?? [],
-          resolveAreaName: liveCtx.resolveAreaName,
-          areaKeyNamespace,
-          isTrackableLocationId: checkTrackableLocation,
-          knownAreas: liveCtx.knownAreas,
-        });
+        const archivedProjected = projectSoulLinkState(
+          makeRunInput(runNum, archivedPendingEventsList[i] ?? []),
+        );
         const rawArchivedOutcome = localAttemptStatusByRun.get(runNum);
         const archivedOutcome: AttemptStatus =
           rawArchivedOutcome === "completed" ? "completed" : "failed";
@@ -1491,24 +1459,6 @@ export class SoulLinkManager {
     const nextLobbyKey = JSON.stringify(evaluatedLobby.lobbyState);
     runtime.localLobbyState = evaluatedLobby.lobbyState;
     runtime.localMatchedRomPath = evaluatedLobby.matchedRomPath;
-    if (
-      nextLobbyKey !== runtime.localLobbyStateKey &&
-      runtime.connectionState === "connected" &&
-      runtime.catchUpCompleted
-    ) {
-      runtime.localLobbyStateKey = nextLobbyKey;
-      const isLiveBoundNow = Boolean(
-        room.phase === "active" &&
-        liveCtx.attemptId &&
-        localBindingAttemptId &&
-        localBindingAttemptId === liveCtx.attemptId,
-      );
-      const telemetry = isLiveBoundNow
-        ? buildTelemetryFromLive(liveCtx, room.activeRunNumber)
-        : null;
-      runtime.connection.publishPresence(telemetry, runtime.localLobbyState, true);
-    }
-
     const isLiveBound = Boolean(
       room.phase === "active" &&
       liveCtx.attemptId &&
@@ -1518,6 +1468,15 @@ export class SoulLinkManager {
     const localTelemetry = isLiveBound
       ? buildTelemetryFromLive(liveCtx, room.activeRunNumber)
       : null;
+
+    if (
+      nextLobbyKey !== runtime.localLobbyStateKey &&
+      runtime.connectionState === "connected" &&
+      runtime.catchUpCompleted
+    ) {
+      runtime.localLobbyStateKey = nextLobbyKey;
+      runtime.connection.publishPresence(localTelemetry, runtime.localLobbyState, true);
+    }
 
     const projectOnce = (graceRecords: readonly SoulLinkBattleGraceRecord[]) =>
       projectSoulLinkWithLive(prepared, {

@@ -94,7 +94,24 @@ async function parseErrorMessage(response: Response): Promise<string> {
 
 const HTTP_REQUEST_TIMEOUT_MS = 15_000;
 
-export async function createRemoteRoom(params: {
+async function postSyncApi(
+  serverUrl: string,
+  path: string,
+  payload: Record<string, unknown>,
+): Promise<RoomJoinResponse> {
+  const response = await fetch(`${normalizeSyncServerUrl(serverUrl)}${path}`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    signal: AbortSignal.timeout(HTTP_REQUEST_TIMEOUT_MS),
+    body: JSON.stringify({ protocolVersion: SYNC_PROTOCOL_VERSION, ...payload }),
+  });
+  if (!response.ok) {
+    throw new SyncHttpError(response.status, await parseErrorMessage(response));
+  }
+  return decodeJoinResponse(await response.json());
+}
+
+export function createRemoteRoom(params: {
   readonly serverUrl: string;
   readonly roomCode: string;
   readonly requestId: string;
@@ -104,54 +121,19 @@ export async function createRemoteRoom(params: {
   readonly memberToken: string;
   readonly rules: RunRules;
 }): Promise<RoomJoinResponse> {
-  const baseUrl = normalizeSyncServerUrl(params.serverUrl);
-  const response = await fetch(`${baseUrl}/api/rooms`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    signal: AbortSignal.timeout(HTTP_REQUEST_TIMEOUT_MS),
-    body: JSON.stringify({
-      protocolVersion: SYNC_PROTOCOL_VERSION,
-      requestId: params.requestId,
-      roomCode: params.roomCode,
-      roomName: params.roomName,
-      displayName: params.displayName,
-      memberId: params.memberId,
-      memberToken: params.memberToken,
-      rules: params.rules,
-    }),
-  });
-  if (!response.ok) {
-    throw new SyncHttpError(response.status, await parseErrorMessage(response));
-  }
-  return decodeJoinResponse(await response.json());
+  const { serverUrl, ...body } = params;
+  return postSyncApi(serverUrl, "/api/rooms", body);
 }
 
-export async function joinRemoteRoom(params: {
+export function joinRemoteRoom(params: {
   readonly serverUrl: string;
   readonly roomCode: string;
   readonly displayName: string;
   readonly memberId: string;
   readonly memberToken: string;
 }): Promise<RoomJoinResponse> {
-  const baseUrl = normalizeSyncServerUrl(params.serverUrl);
-  const response = await fetch(
-    `${baseUrl}/api/rooms/${encodeURIComponent(params.roomCode.trim())}/join`,
-    {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      signal: AbortSignal.timeout(HTTP_REQUEST_TIMEOUT_MS),
-      body: JSON.stringify({
-        protocolVersion: SYNC_PROTOCOL_VERSION,
-        displayName: params.displayName,
-        memberId: params.memberId,
-        memberToken: params.memberToken,
-      }),
-    },
-  );
-  if (!response.ok) {
-    throw new SyncHttpError(response.status, await parseErrorMessage(response));
-  }
-  return decodeJoinResponse(await response.json());
+  const { serverUrl, roomCode, ...body } = params;
+  return postSyncApi(serverUrl, `/api/rooms/${encodeURIComponent(roomCode.trim())}/join`, body);
 }
 
 export interface OutboxBindingTarget {
