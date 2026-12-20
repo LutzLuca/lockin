@@ -76,7 +76,7 @@ export function readBit(bytes: Uint8Array, bitIndex: number): boolean {
   return ((bytes[byteIndex] ?? 0) & mask) !== 0;
 }
 
-export function writeBit(bytes: Uint8Array, bitIndex: number, value: boolean): void {
+function writeBit(bytes: Uint8Array, bitIndex: number, value: boolean): void {
   const byteIndex = bitIndex >>> 3;
   const mask = 1 << (bitIndex & 7);
   const current = bytes[byteIndex] ?? 0;

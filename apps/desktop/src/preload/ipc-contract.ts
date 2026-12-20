@@ -244,7 +244,7 @@ export interface IpcInvokeContract {
   readonly "lockin:exportDebugTrace": { readonly input: undefined; readonly output: string | null };
 }
 
-export type IpcInvokeChannel = keyof IpcInvokeContract;
+type IpcInvokeChannel = keyof IpcInvokeContract;
 export type IpcVoidChannel = {
   [K in IpcInvokeChannel]: IpcInvokeContract[K]["input"] extends undefined ? K : never;
 }[IpcInvokeChannel];

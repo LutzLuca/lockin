@@ -61,22 +61,15 @@ import { closeMainWindowGracefully, hideOwnedWindowByTitle } from "./win32-windo
 export {
   BizHawkBridgeMessage,
   BizHawkFrameParser,
-  BridgeEmeraldRamSnapshot,
-  BridgeFrlgRamSnapshot,
-  BridgeCpudRamSnapshot,
-  BridgePcBoxesDelta,
-  BridgeRamSnapshot,
   type BizHawkEmeraldRamSnapshot,
   type BizHawkFrlgRamSnapshot,
   type BizHawkCpudRamSnapshot,
-  type BizHawkMemoryProfile,
   type BizHawkPcBoxesDelta,
   type BizHawkRamSnapshot,
-  type FrameParseResult,
 } from "./bridge-contracts.ts";
 
 export { BizHawkError } from "./errors.ts";
-export { readCheckpointSyncSettings, type CheckpointCoreSyncSettings } from "./bizhawk-config.ts";
+export { readCheckpointSyncSettings } from "./bizhawk-config.ts";
 
 function awaitTimedBridgeReply<A, E>(options: {
   readonly timeoutMs: number;
@@ -118,7 +111,7 @@ function awaitTimedBridgeReply<A, E>(options: {
   );
 }
 
-export type BizHawkBridgeDiagnosticEvent =
+type BizHawkBridgeDiagnosticEvent =
   | {
       readonly kind: "lifecycle";
       readonly event:
@@ -389,9 +382,10 @@ export function prepareAttemptBizHawkConfig(
     // another attempt cannot trigger BizHawk sync-settings or Waterbox MemoryBlock mismatches.
     let checkpointSyncBackup: CheckpointSyncBackup | null = null;
     if (restoreCheckpointPath) {
-      const checkpointSync = yield* Effect.promise(() =>
-        readCheckpointSyncSettings(restoreCheckpointPath),
-      );
+      const checkpointSync = yield* Effect.tryPromise({
+        try: () => readCheckpointSyncSettings(restoreCheckpointPath),
+        catch: () => null,
+      }).pipe(Effect.orElseSucceed(() => null));
       if (checkpointSync) {
         const hadCoreSyncSettings = "CoreSyncSettings" in basePrefs;
         const existingSyncOpt = decodeRecordOption(basePrefs["CoreSyncSettings"]);
@@ -547,7 +541,7 @@ export interface CheckpointSaveOptions {
   readonly label?: string | null;
 }
 
-export interface CheckpointSavedInfo {
+interface CheckpointSavedInfo {
   readonly checkpointPath: string;
   readonly sizeBytes: number;
   readonly atMs: number;
@@ -986,43 +980,45 @@ export class BizHawkSession implements SafeRamRegionClient {
     // Use a 9s Lua deadline strictly under the 10s Node timeout so paused queued commands expire safely.
     const deadlineSec = Math.floor(Date.now() / 1000) + 9;
 
-    const finalizePromise = await Effect.runPromise(
-      awaitTimedBridgeReply<Promise<string>, CheckpointError | BizHawkError>({
-        timeoutMs: 10_000,
-        register: (resolve, reject) => {
-          this.#pendingCheckpoint = {
-            reqId,
-            path: targetPath,
-            kind,
-            reason,
-            label,
-            resolve,
-            reject,
-          };
-          return () => {
-            if (this.#pendingCheckpoint?.reqId === reqId) {
-              this.#pendingCheckpoint = null;
-            }
-          };
+    const pendingSave = await Effect.runPromise(
+      awaitTimedBridgeReply<{ readonly finalize: Promise<string> }, CheckpointError | BizHawkError>(
+        {
+          timeoutMs: 10_000,
+          register: (resolve, reject) => {
+            this.#pendingCheckpoint = {
+              reqId,
+              path: targetPath,
+              kind,
+              reason,
+              label,
+              resolve: (finalize) => resolve({ finalize }),
+              reject,
+            };
+            return () => {
+              if (this.#pendingCheckpoint?.reqId === reqId) {
+                this.#pendingCheckpoint = null;
+              }
+            };
+          },
+          send: () => {
+            this.#sendCommand(`SAVE:${reqId}|${deadlineSec}|${targetPath}`);
+          },
+          onSendError: (err) =>
+            new CheckpointError({
+              code: "save_failed",
+              message: formatUnknownError(err),
+              cause: err,
+            }),
+          onTimeout: () =>
+            new CheckpointError({
+              code: "save_failed",
+              message:
+                "Checkpoint save timed out waiting for BizHawk (make sure emulation is not paused).",
+            }),
         },
-        send: () => {
-          this.#sendCommand(`SAVE:${reqId}|${deadlineSec}|${targetPath}`);
-        },
-        onSendError: (err) =>
-          new CheckpointError({
-            code: "save_failed",
-            message: formatUnknownError(err),
-            cause: err,
-          }),
-        onTimeout: () =>
-          new CheckpointError({
-            code: "save_failed",
-            message:
-              "Checkpoint save timed out waiting for BizHawk (make sure emulation is not paused).",
-          }),
-      }),
+      ),
     );
-    return finalizePromise;
+    return pendingSave.finalize;
   }
 
   async loadCheckpoint(

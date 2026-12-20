@@ -66,7 +66,7 @@ function compareBlack2TmHmSlots(a: BagPatchSlot, b: BagPatchSlot): number {
   return getBlack2TmHmSortRank(a.itemId) - getBlack2TmHmSortRank(b.itemId);
 }
 
-export const BLACK2_BAG_POCKETS: readonly BagPocketSpec[] = [
+const BLACK2_BAG_POCKETS: readonly BagPocketSpec[] = [
   { id: "medicine", label: "Medicine", offset: 0x7d8, capacity: 48, maxQuantity: 999 },
   { id: "items", label: "Items", offset: 0x000, capacity: 310, maxQuantity: 999 },
   {

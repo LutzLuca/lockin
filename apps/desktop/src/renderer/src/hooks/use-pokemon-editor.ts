@@ -48,7 +48,7 @@ export const STAT_SHORT: Readonly<Record<(typeof STAT_KEYS)[number], string>> = 
   spe: "Spe",
 };
 
-export const DEFAULT_SPAWN_IVS: PokemonIvSpread = {
+const DEFAULT_SPAWN_IVS: PokemonIvSpread = {
   hp: 15,
   atk: 15,
   def: 15,
@@ -75,7 +75,7 @@ export const GOD_SPECIAL_EVS: PokemonEvSpread = {
   spe: 252,
 };
 // Universal Gen III/IV high-power coverage moves: Earthquake, Ice Beam, Thunderbolt, Psychic.
-export const GOD_MOVES: readonly [number, number, number, number] = [89, 58, 85, 94];
+const GOD_MOVES: readonly [number, number, number, number] = [89, 58, 85, 94];
 
 export function clampInt(raw: string, min: number, max: number, fallback: number): number {
   const trimmed = raw.trim();

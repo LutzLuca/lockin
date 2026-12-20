@@ -167,7 +167,7 @@ export interface TmCompatPatchOptions {
   readonly includeRandomizedLevelUpSanity: boolean;
 }
 
-export interface TmCompatPatchStats {
+interface TmCompatPatchStats {
   readonly speciesPatched: number;
   readonly tmCount: number;
   readonly hmCount: number;

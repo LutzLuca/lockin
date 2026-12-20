@@ -1,10 +1,10 @@
-import { MemoryProfileIdSchema, type MemoryProfileId } from "@lockin/domain";
+import { MemoryProfileIdSchema } from "@lockin/domain";
 import { Option, Schema } from "effect";
 
-export const BenchModeSchema = Schema.Literals(["minimal", "current"]);
+const BenchModeSchema = Schema.Literals(["minimal", "current"]);
 export type BenchMode = Schema.Schema.Type<typeof BenchModeSchema>;
 
-export const BenchTraceHeaderSchema = Schema.Struct({
+const BenchTraceHeaderSchema = Schema.Struct({
   kind: Schema.Literal("header"),
   version: Schema.Literal(1),
   profile: MemoryProfileIdSchema,
@@ -16,23 +16,22 @@ export const BenchTraceHeaderSchema = Schema.Struct({
 });
 export type BenchTraceHeader = Schema.Schema.Type<typeof BenchTraceHeaderSchema>;
 
-export const BenchTraceChunkSchema = Schema.Struct({
+const BenchTraceChunkSchema = Schema.Struct({
   kind: Schema.Literal("chunk"),
   elapsedNs: Schema.Number,
   dataB64: Schema.String,
 });
 export type BenchTraceChunk = Schema.Schema.Type<typeof BenchTraceChunkSchema>;
 
-export const BenchTraceLineSchema = Schema.Union([BenchTraceHeaderSchema, BenchTraceChunkSchema]);
+const BenchTraceLineSchema = Schema.Union([BenchTraceHeaderSchema, BenchTraceChunkSchema]);
 
-export const LuaTimingReportSchema = Schema.Struct({
+const LuaTimingReportSchema = Schema.Struct({
   startFrame: Schema.Number,
   endFrame: Schema.Number,
   measuredFrames: Schema.Number,
   luaElapsedSec: Schema.Number,
   reason: Schema.String,
 });
-export type LuaTimingReport = Schema.Schema.Type<typeof LuaTimingReportSchema>;
 
 const decodeTraceLine = Schema.decodeUnknownOption(Schema.fromJsonString(BenchTraceLineSchema));
 export const decodeLuaTimingReport = Schema.decodeUnknownOption(
@@ -72,5 +71,3 @@ export function parseWireTraceNdjson(raw: string): ParsedWireTrace {
   }
   return { header, chunks };
 }
-
-export type BenchProfileId = MemoryProfileId;

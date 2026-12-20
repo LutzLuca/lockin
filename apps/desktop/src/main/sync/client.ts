@@ -162,7 +162,7 @@ export interface OutboxBindingTarget {
   readonly ackedClientSeq: number;
 }
 
-export interface ApplyLogEntriesResult {
+interface ApplyLogEntriesResult {
   readonly appliedServerSeq: number;
   readonly hasGap: boolean;
   readonly localBindingUpdated: boolean;

@@ -16,7 +16,7 @@ export function generateRoomCode(): string {
   return formatRoomCodeFromRandomBytes(bytes);
 }
 
-export async function sha256HexBytes(data: Uint8Array): Promise<string> {
+async function sha256HexBytes(data: Uint8Array): Promise<string> {
   const copy = new Uint8Array(data.byteLength);
   copy.set(data);
   const digest = await crypto.subtle.digest("SHA-256", copy);

@@ -51,17 +51,17 @@ const SYSTEM_FULL_LABELS: Readonly<Record<GameSystem, string>> = {
   nds: "Nintendo DS",
 };
 
-export const BROWSE_CONTROLS_THRESHOLD = 5;
+const BROWSE_CONTROLS_THRESHOLD = 5;
 
 export type RomSystemFilter = "all" | GameSystem;
 
-export interface RomFileAvailabilityView {
+interface RomFileAvailabilityView {
   readonly status: "available" | "missing";
   readonly label: string;
   readonly detail: string | null;
 }
 
-export interface RomTrackingCompatibilityView {
+interface RomTrackingCompatibilityView {
   readonly status: "supported" | "unsupported";
   readonly label: string;
   readonly profileId: MemoryProfileId | null;
@@ -69,7 +69,7 @@ export interface RomTrackingCompatibilityView {
   readonly detail: string | null;
 }
 
-export interface RomTechnicalDetailsView {
+interface RomTechnicalDetailsView {
   readonly gameCode: string;
   readonly revisionLabel: string;
   readonly headerTitle: string;
@@ -107,7 +107,7 @@ export interface RomLibraryView {
   readonly missingItems: readonly RomLibraryItemView[];
 }
 
-export type ToolReadinessTone = "ok" | "warn" | "muted";
+type ToolReadinessTone = "ok" | "warn" | "muted";
 
 export interface ToolStatusItemView {
   readonly id: "bizhawk" | "randomizer" | "java";

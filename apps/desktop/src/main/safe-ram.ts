@@ -1,7 +1,7 @@
 import { Data, Effect, Schema } from "effect";
 import { formatUnknownError } from "./errors.ts";
 
-export const PC_BOX_REGION_NAMES = [
+const PC_BOX_REGION_NAMES = [
   "pc_box_0",
   "pc_box_1",
   "pc_box_2",

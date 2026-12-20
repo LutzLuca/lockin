@@ -1,4 +1,4 @@
-export type StreamSequenceOutcome = "accepted" | "stale_epoch" | "stale_seq";
+type StreamSequenceOutcome = "accepted" | "stale_epoch" | "stale_seq";
 
 export interface StreamSequenceDecision {
   readonly outcome: StreamSequenceOutcome;

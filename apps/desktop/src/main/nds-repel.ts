@@ -1,7 +1,7 @@
 import type { SafeRamBytePatch } from "./safe-ram.ts";
 
 // Both DS profiles store the remaining Repel steps as a single byte.
-export const DS_REPEL_BYTE_SIZE = 1;
+const DS_REPEL_BYTE_SIZE = 1;
 export const DS_MAX_REPEL_STEPS = 250;
 
 export function decodeDsRepelSteps(repelBytes: Uint8Array): number {

@@ -49,7 +49,7 @@ export const GEN4_PC_BOX_NAME_BYTES = 40;
 export const PLATINUM_MAX_SPECIES = 493;
 export const PLATINUM_MAX_ITEM = 467;
 export const PLATINUM_MAX_MOVE = 467;
-export const PLATINUM_MAX_ABILITY = 123;
+const PLATINUM_MAX_ABILITY = 123;
 const SHEDINJA_SPECIES_ID = 292;
 const PLATINUM_EXTENDED_LOCATION_SENTINEL = 3002;
 
@@ -104,7 +104,7 @@ export function resolvePlatinumLocationName(
   return `Location #${locationId}`;
 }
 
-export function resolveMapHeaderLocation(
+function resolveMapHeaderLocation(
   mapHeaderId: number,
   profile?: PlatinumRomProfile | null,
 ): { readonly locationId: number | null; readonly name: string } {
@@ -118,7 +118,7 @@ export function resolveMapHeaderLocation(
   };
 }
 
-export function decodeGen4StatusConditions(statusRaw: number): readonly PokemonStatusCondition[] {
+function decodeGen4StatusConditions(statusRaw: number): readonly PokemonStatusCondition[] {
   const conditions: PokemonStatusCondition[] = [];
   if ((statusRaw & 0x07) !== 0) conditions.push("sleep");
   if ((statusRaw & 0x08) !== 0) conditions.push("poison");
@@ -132,7 +132,6 @@ export function decodeGen4StatusConditions(statusRaw: number): readonly PokemonS
 export type {
   DecodeContext,
   DecodeDiagnostic,
-  DecodeDiagnosticReason,
   DecodeDiagnosticSource,
 } from "../live/diagnostics.ts";
 
@@ -494,7 +493,7 @@ export function decodeGen4PcBox(
   return mons;
 }
 
-export function decodeGen4BoxNames(raw: Uint8Array): readonly string[] | null {
+function decodeGen4BoxNames(raw: Uint8Array): readonly string[] | null {
   if (raw.length !== GEN4_PC_BOX_COUNT * GEN4_PC_BOX_NAME_BYTES) return null;
   const names: string[] = [];
   for (let i = 0; i < GEN4_PC_BOX_COUNT; i++) {
@@ -507,9 +506,7 @@ export function decodeGen4BoxNames(raw: Uint8Array): readonly string[] | null {
   return names;
 }
 
-export function classifyBattleKind(
-  battle: NonNullable<BizHawkCpudRamSnapshot["battle"]>,
-): BattleKind {
+function classifyBattleKind(battle: NonNullable<BizHawkCpudRamSnapshot["battle"]>): BattleKind {
   const t = battle.battleType;
   if ((t & (0x004 | 0x080 | 0x200)) !== 0) return "unsupported";
   if ((t & 0x400) !== 0) return "tutorial";
@@ -542,10 +539,6 @@ export function mapNativeBattleOutcome(rawCode: number): BattleOutcome {
       return "unknown";
   }
 }
-
-export { countSetBits8 } from "../live/diagnostics.ts";
-
-export type PlatinumAssemblerTraceObserver = LiveAssemblerTraceObserver;
 
 export class PlatinumLiveAssembler implements LiveStateAssembler {
   readonly #profile: PlatinumRomProfile | null;

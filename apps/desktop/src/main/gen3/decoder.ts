@@ -58,7 +58,7 @@ export const GEN3_PC_BOX_SLOTS = 30;
 export const GEN3_PC_BOX_COUNT = 14;
 export const GEN3_PC_BOX_BYTES = GEN3_PC_BOX_SLOTS * GEN3_STORED_MON_SIZE;
 export const GEN3_PC_BOX_NAME_BYTES = 9;
-export const GEN3_PC_BOX_NAMES_BYTES = GEN3_PC_BOX_COUNT * GEN3_PC_BOX_NAME_BYTES;
+const GEN3_PC_BOX_NAMES_BYTES = GEN3_PC_BOX_COUNT * GEN3_PC_BOX_NAME_BYTES;
 
 const SHEDINJA_SPECIES_ID = 292;
 const VALID_GEN3_LANGUAGES = new Set([1, 2, 3, 4, 5, 7]);
@@ -171,7 +171,7 @@ export function gen3Checksum(plain: Uint8Array): number {
   return sum;
 }
 
-export function isGen3Shiny(pid: number, otId: number): boolean {
+function isGen3Shiny(pid: number, otId: number): boolean {
   const tid = otId & 0xffff;
   const sid = (otId >>> 16) & 0xffff;
   const pidLo = pid & 0xffff;
@@ -179,7 +179,7 @@ export function isGen3Shiny(pid: number, otId: number): boolean {
   return (tid ^ sid ^ pidLo ^ pidHi) < 8;
 }
 
-export function decodeGen3StatusConditions(statusRaw: number): readonly PokemonStatusCondition[] {
+function decodeGen3StatusConditions(statusRaw: number): readonly PokemonStatusCondition[] {
   const conditions: PokemonStatusCondition[] = [];
   if ((statusRaw & 0x07) !== 0) conditions.push("sleep");
   if ((statusRaw & 0x08) !== 0) conditions.push("poison");
@@ -190,7 +190,7 @@ export function decodeGen3StatusConditions(statusRaw: number): readonly PokemonS
   return conditions;
 }
 
-export function resolveGen3Gender(
+function resolveGen3Gender(
   pid: number,
   speciesId: number,
   profile?: Gen3RomProfile | null,
@@ -210,10 +210,7 @@ function resolveGen3SpecialLocationName(locationId: number): string | null {
   return null;
 }
 
-export function resolveFrlgLocationName(
-  locationId: number,
-  profile?: Gen3RomProfile | null,
-): string {
+function resolveFrlgLocationName(locationId: number, profile?: Gen3RomProfile | null): string {
   const special = resolveGen3SpecialLocationName(locationId);
   if (special) return special;
   if (profile && locationId >= FRLG_MAPSEC_START && locationId <= FRLG_MAPSEC_END) {
@@ -223,10 +220,7 @@ export function resolveFrlgLocationName(
   return `Location #${locationId}`;
 }
 
-export function resolveEmeraldLocationName(
-  locationId: number,
-  profile?: Gen3RomProfile | null,
-): string {
+function resolveEmeraldLocationName(locationId: number, profile?: Gen3RomProfile | null): string {
   const special = resolveGen3SpecialLocationName(locationId);
   if (special) return special;
   if (profile && isEmeraldTrackableMapsec(locationId)) {
@@ -236,11 +230,11 @@ export function resolveEmeraldLocationName(
   return `Location #${locationId}`;
 }
 
-export function encodeFrlgMapHeaderId(mapGroup: number, mapNum: number): number {
+function encodeFrlgMapHeaderId(mapGroup: number, mapNum: number): number {
   return ((mapGroup & 0xff) << 8) | (mapNum & 0xff);
 }
 
-export function resolveFrlgMapLocation(
+function resolveFrlgMapLocation(
   mapGroup: number,
   mapNum: number,
   profile?: Gen3RomProfile | null,
@@ -257,7 +251,7 @@ export function resolveFrlgMapLocation(
   };
 }
 
-export function resolveEmeraldMapLocation(
+function resolveEmeraldMapLocation(
   mapGroup: number,
   mapNum: number,
   profile?: Gen3RomProfile | null,
@@ -476,7 +470,7 @@ export function decodeGen3PartyMon(
   };
 }
 
-export function decodeGen3PartyBuffer(
+function decodeGen3PartyBuffer(
   buf: Uint8Array,
   count: number,
   profile?: Gen3RomProfile | null,
@@ -540,7 +534,7 @@ export function decodeGen3PartyBuffer(
   return party;
 }
 
-export function decodeGen3PcBox(
+function decodeGen3PcBox(
   boxBytes: Uint8Array,
   boxIndex: number,
   boxName: string,
@@ -571,7 +565,7 @@ export function decodeGen3PcBox(
   return mons;
 }
 
-export function decodeGen3BoxNames(raw: Uint8Array): readonly string[] | null {
+function decodeGen3BoxNames(raw: Uint8Array): readonly string[] | null {
   if (raw.length !== GEN3_PC_BOX_NAMES_BYTES) return null;
   const names: string[] = [];
   for (let i = 0; i < GEN3_PC_BOX_COUNT; i++) {

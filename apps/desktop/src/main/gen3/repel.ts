@@ -2,8 +2,7 @@ import type { SafeRamBytePatch } from "../safe-ram.ts";
 
 // pret/pokefirered include/global.h struct SaveBlock1 (+0x1000 vars[]) + include/constants/vars.h:
 // VAR_REPEL_STEP_COUNT = 0x4020 (VARS_START = 0x4000 -> vars[0x20] -> SaveBlock1 + 0x1040, u16 LE).
-export const FRLG_REPEL_SB1_OFFSET = 0x1040;
-export const FRLG_REPEL_BYTE_SIZE = 2;
+const FRLG_REPEL_BYTE_SIZE = 2;
 export const FRLG_MAX_REPEL_STEPS = 250;
 
 export function decodeFrlgRepelSteps(repelBytes: Uint8Array): number {

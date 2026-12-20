@@ -1,0 +1,20 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "ignoreDependencies": ["@effect/language-service", "electron-builder", "tailwindcss"],
+  "workspaces": {
+    ".": {
+      "entry": ["oxlint-plugin-lockin/*.test.ts"],
+      "project": ["oxlint-plugin-lockin/**/*.ts"]
+    },
+    "packages/domain": {
+      "project": ["src/**/*.ts"]
+    },
+    "apps/desktop": {
+      "entry": ["src/renderer/src/main.tsx", "scripts/generate-vanilla-learnsets.ts"],
+      "project": ["src/**/*.{ts,tsx}", "bench/**/*.ts", "scripts/**/*.ts"]
+    },
+    "apps/sync-worker": {
+      "project": ["src/**/*.ts"]
+    }
+  }
+}

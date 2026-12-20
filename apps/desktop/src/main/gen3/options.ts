@@ -4,9 +4,8 @@ import type { GameBattleStyle, OptionsPatchResult } from "../game-contracts.ts";
 // bits 0..2: optionsTextSpeed, bits 3..7: optionsWindowFrameType,
 // bit 8: optionsSound, bit 9: optionsBattleStyle (0=SHIFT, 1=SET),
 // bit 10: optionsBattleSceneOff, bit 11: regionMapZoom.
-export const FRLG_OPTIONS_SB2_OFFSET = 0x14;
-export const FRLG_OPTIONS_BYTE_SIZE = 2;
-export const FRLG_BATTLE_STYLE_BIT = 9;
+const FRLG_OPTIONS_BYTE_SIZE = 2;
+const FRLG_BATTLE_STYLE_BIT = 9;
 export const FRLG_BATTLE_STYLE_MASK = 1 << FRLG_BATTLE_STYLE_BIT;
 
 function readOptionsU16(optionsBytes: Uint8Array): number {

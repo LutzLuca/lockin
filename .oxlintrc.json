@@ -64,7 +64,10 @@
     "lockin/no-section-banner-comments": "error",
     "lockin/require-disable-reason": "error",
     "lockin/no-inline-schema-codec": "error",
-    "lockin/no-typographic-dash-copy": "error"
+    "lockin/no-typographic-dash-copy": "error",
+    "lockin/no-effect-promise": "error",
+    "lockin/no-throw-in-effect-gen": "error",
+    "lockin/no-effect-run-outside-boundary": "error"
   },
   "ignorePatterns": ["tmp/**", "dist/**", "out/**", "node_modules/**", ".wrangler/**"],
   "overrides": [
@@ -302,13 +305,30 @@
       }
     },
     {
+      "files": [
+        "apps/desktop/src/main/index.ts",
+        "apps/desktop/src/main/service.ts",
+        "apps/desktop/src/main/bizhawk.ts",
+        "apps/desktop/src/main/pokemon-editor-controller.ts",
+        "apps/desktop/src/main/rom-library.ts",
+        "apps/desktop/src/main/safe-ram.ts",
+        "apps/desktop/bench/**/*.ts",
+        "apps/desktop/scripts/**/*.ts"
+      ],
+      "rules": {
+        "lockin/no-effect-run-outside-boundary": "off"
+      }
+    },
+    {
       "files": ["**/*.test.ts", "**/*.test.tsx"],
       "rules": {
         "no-console": "off",
         "no-restricted-imports": "off",
         "no-restricted-properties": "off",
         "lockin/no-typographic-dash-copy": "off",
-        "lockin/no-inline-schema-codec": "off"
+        "lockin/no-inline-schema-codec": "off",
+        "lockin/no-effect-promise": "off",
+        "lockin/no-effect-run-outside-boundary": "off"
       }
     }
   ]

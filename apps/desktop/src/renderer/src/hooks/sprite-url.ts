@@ -2,7 +2,7 @@ import type { GameId, SpriteStyle } from "@lockin/domain";
 
 export type PokemonSpriteMode = "animated" | "static" | "icon";
 
-export function resolvePokemonSpriteVariant(params: {
+function resolvePokemonSpriteVariant(params: {
   readonly mode: PokemonSpriteMode;
   readonly spriteStyle?: SpriteStyle | undefined;
   readonly gameId?: GameId | null | undefined;

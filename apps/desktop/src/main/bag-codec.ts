@@ -31,7 +31,7 @@ export interface BagQuickPresetDef {
   readonly fallbackLabel: string;
 }
 
-export interface RawBagSlot {
+interface RawBagSlot {
   readonly slotIndex: number;
   readonly itemId: number;
   readonly quantity: number;
@@ -111,7 +111,7 @@ export function buildBagQuickPresets(params: {
   }));
 }
 
-export function readRawBagPocketSlots(
+function readRawBagPocketSlots(
   bagBytes: Uint8Array,
   spec: BagPocketSpec,
   xorKey = 0,

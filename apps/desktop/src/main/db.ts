@@ -224,7 +224,6 @@ const SyncBindingRowSchema = Schema.Struct({
   attemptId: Schema.String,
   updatedAtMs: Schema.Number,
 });
-export type SyncRoomBindingRecord = Schema.Schema.Type<typeof SyncBindingRowSchema>;
 
 const SyncLogRowSchema = Schema.Struct({
   serverSeq: Schema.Number,
@@ -247,7 +246,7 @@ const PendingSyncJoinRowSchema = Schema.Struct({
   memberToken: Schema.String,
   createdAtMs: Schema.Number,
 });
-export type PendingSyncJoinRecord = Schema.Schema.Type<typeof PendingSyncJoinRowSchema>;
+type PendingSyncJoinRecord = Schema.Schema.Type<typeof PendingSyncJoinRowSchema>;
 
 const DebugPokemonRowSchema = Schema.Struct({
   instanceKey: Schema.String,
@@ -285,7 +284,7 @@ const encodeRandomizerSettingsJson = Schema.encodeSync(
   Schema.fromJsonString(RandomizerSettingsSchema),
 );
 
-export interface NewAttemptEventInput {
+interface NewAttemptEventInput {
   readonly id: string;
   readonly source: AttemptEventSource;
   readonly epoch: number | null;
@@ -296,7 +295,7 @@ export interface NewAttemptEventInput {
   readonly payload: AttemptEventPayload;
 }
 
-export interface NewAttemptPayload {
+interface NewAttemptPayload {
   readonly id: string;
   readonly challengeId: string;
   readonly attemptNumber?: number;
@@ -1056,11 +1055,9 @@ const makeLockinDb = Effect.gen(function* () {
         }),
       );
     } else if (existingTables > 0 && currentVersion !== DB_SCHEMA_VERSION) {
-      yield* Effect.fail(
-        new InvalidOperationError({
-          message: `Unsupported local database schema version (${currentVersion}; expected v${DB_SCHEMA_VERSION}).`,
-        }),
-      );
+      return yield* new InvalidOperationError({
+        message: `Unsupported local database schema version (${currentVersion}; expected v${DB_SCHEMA_VERSION}).`,
+      });
     }
 
     yield* sql`
@@ -1280,6 +1277,7 @@ const makeLockinDb = Effect.gen(function* () {
     `;
 
     yield* sql`PRAGMA user_version = 2`;
+    return undefined;
   });
 
   const getToolSettings = selectToolSettings(undefined).pipe(
@@ -1389,7 +1387,11 @@ const makeLockinDb = Effect.gen(function* () {
         const parentRowOpt = yield* selectChallengeById(payload.challengeId);
         const parent = Option.getOrNull(parentRowOpt);
         if (!parent) {
-          return yield* Effect.fail(new Error(`Challenge ${payload.challengeId} does not exist.`));
+          return yield* new EntityNotFoundError({
+            entity: "challenge",
+            id: payload.challengeId,
+            message: `Challenge ${payload.challengeId} does not exist.`,
+          });
         }
         const initialRules = payload.initialRules ?? parent.rules;
         const record: AttemptRecord = {
@@ -1429,14 +1431,16 @@ const makeLockinDb = Effect.gen(function* () {
           const roomOpt = yield* selectSyncRoomById(options.linkSyncRoomId);
           const room = Option.getOrNull(roomOpt);
           if (!room) {
-            return yield* Effect.fail(
-              new Error(`Sync room ${options.linkSyncRoomId} no longer exists.`),
-            );
+            return yield* new EntityNotFoundError({
+              entity: "room",
+              id: options.linkSyncRoomId,
+              message: `Sync room ${options.linkSyncRoomId} no longer exists.`,
+            });
           }
           if (room.challengeId) {
-            return yield* Effect.fail(
-              new Error(`Sync room ${options.linkSyncRoomId} is already linked to a challenge.`),
-            );
+            return yield* new InvalidOperationError({
+              message: `Sync room ${options.linkSyncRoomId} is already linked to a challenge.`,
+            });
           }
         }
         yield* insertChallengeQuery(challenge);
@@ -1523,10 +1527,11 @@ const makeLockinDb = Effect.gen(function* () {
       const rows = yield* presetNames(table);
       const key = presetNameKey(preset.name);
       if (rows.some((row) => row.id !== preset.id && presetNameKey(row.name) === key)) {
-        yield* Effect.fail(
-          new InvalidOperationError({ message: "A preset with this name already exists." }),
-        );
+        return yield* new InvalidOperationError({
+          message: "A preset with this name already exists.",
+        });
       }
+      return undefined;
     });
 
   const listRulePresets = selectAllRulePresets(undefined);
@@ -1664,11 +1669,9 @@ const makeLockinDb = Effect.gen(function* () {
     Effect.gen(function* () {
       const existingEvents = yield* selectAttemptEvents(input.attemptId);
       if (!isValidRewindTargetSeq(existingEvents, input.targetEventSeq)) {
-        return yield* Effect.fail(
-          new Error(
-            `Invalid rewind target sequence ${String(input.targetEventSeq)} for attempt ${input.attemptId}.`,
-          ),
-        );
+        return yield* new InvalidOperationError({
+          message: `Invalid rewind target sequence ${String(input.targetEventSeq)} for attempt ${input.attemptId}.`,
+        });
       }
       const current = resolveAttemptTimeline(existingEvents);
       const target = resolveAttemptTimelineAtSeq(existingEvents, input.targetEventSeq);

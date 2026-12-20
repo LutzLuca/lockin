@@ -56,7 +56,6 @@ import {
   computeFrlgBagPocketPatches,
   decodeEmeraldBagPockets,
   decodeFrlgBagPockets,
-  encodeEmeraldBagPocketPatches,
   encodeFrlgBagPocketPatches,
   readEmeraldItemQuantity,
   readFrlgItemQuantity,
@@ -128,10 +127,7 @@ import { inspectRomHeader, type RomHeaderInfo } from "./rom.ts";
 
 export {
   encodeOptionsU16Patch,
-  type BagPatchSlot,
-  type BagPocketPatch,
   type GameBagAdapter,
-  type GameBattleStyle,
   type GameOptionsAdapter,
   type GamePokemonAdapter,
   type GameRepelAdapter,
@@ -139,23 +135,16 @@ export {
   type GameRomProfile,
   type LiveAssemblerTraceObserver,
   type LiveStateAssembler,
-  type OptionsPatchResult,
-  type RomBossMilestoneSpec,
-  type TmCompatPatchOptions,
-  type TmCompatPatchResult,
-  type TmCompatPatchStats,
 } from "./game-contracts.ts";
 export {
   PROFILE_POLICIES,
   buildProfileKnownAreas,
   getAreaKeyNamespace,
-  getAreaKeyPrefix,
   isE4GauntletActive,
   isHealingBerryItem,
   isTrackableLocationId,
   isTrackableLocationIdForPrefix,
   resolveProfileAreaName,
-  type ProfilePolicy,
 } from "./profile-policy.ts";
 
 function isPlatinumProfile(profile: GameRomProfile | null): profile is PlatinumRomProfile {
@@ -227,7 +216,7 @@ const EMERALD_BAG_ADAPTER: GameBagAdapter = {
     readEmeraldItemQuantity(bagBytes, itemId, requireBagKey(bagKey, "Emerald")),
   computeBytePatches: (bagBytes, edits, bagKey) => {
     const key = requireBagKey(bagKey, "Emerald");
-    return encodeEmeraldBagPocketPatches(computeEmeraldBagPocketPatches(bagBytes, edits, key), key);
+    return encodeFrlgBagPocketPatches(computeEmeraldBagPocketPatches(bagBytes, edits, key), key);
   },
 };
 

@@ -17,7 +17,7 @@ const MAX_SPRITE_BYTES = 2 * 1024 * 1024; // 2 MiB safety cap
 const FETCH_TIMEOUT_MS = 8_000;
 const FAILURE_COOLDOWN_MS = 30_000;
 
-export type SpriteVariant = "gen5-ani" | "gen5" | "frlg" | "emerald" | "platinum" | "icon";
+type SpriteVariant = "gen5-ani" | "gen5" | "frlg" | "emerald" | "platinum" | "icon";
 
 export interface ParsedPokemonSpriteRequest {
   readonly variant: SpriteVariant;

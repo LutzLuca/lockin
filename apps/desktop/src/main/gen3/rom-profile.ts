@@ -3,7 +3,7 @@ import type { GameRomProfile } from "../game-contracts.ts";
 import { parseGbaHeader } from "../rom.ts";
 import { decodeGen3RomText } from "./charmap.ts";
 
-export class Gen3ProfileError extends Data.TaggedError("Gen3ProfileError")<{
+class Gen3ProfileError extends Data.TaggedError("Gen3ProfileError")<{
   readonly message: string;
   readonly cause?: unknown;
 }> {}
@@ -97,7 +97,7 @@ function readNames(table: Buffer, stride: number, nameLength = stride): string[]
   });
 }
 
-export function readGen3RomSlice(
+function readGen3RomSlice(
   rom: Buffer,
   offset: number,
   size: number,

@@ -57,7 +57,7 @@ export function getAreaKeyNamespace(profileId?: MemoryProfileId | null): string 
   return profileId ? PROFILE_POLICIES[profileId].areaKeyNamespace : null;
 }
 
-export function getAreaKeyPrefix(profileId?: MemoryProfileId | null): string {
+function getAreaKeyPrefix(profileId?: MemoryProfileId | null): string {
   const ns = getAreaKeyNamespace(profileId);
   return ns ? `${ns}:loc:` : "loc:";
 }

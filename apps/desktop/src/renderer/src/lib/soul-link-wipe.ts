@@ -11,7 +11,7 @@ export interface SoulLinkNextRunVoteView {
   readonly localProvisioning: boolean;
 }
 
-export interface SoulLinkMemberWipe {
+interface SoulLinkMemberWipe {
   readonly memberId: string;
   readonly displayName: string;
   readonly isLocal: boolean;

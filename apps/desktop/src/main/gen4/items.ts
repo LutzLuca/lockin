@@ -17,7 +17,7 @@ import {
   type BagPocketSpec,
   type BagQuickPresetDef,
 } from "../bag-codec.ts";
-import type { BagPatchSlot, BagPocketPatch } from "../game-contracts.ts";
+import type { BagPocketPatch } from "../game-contracts.ts";
 import { resolveGen4ItemSpriteSlug } from "../item-sprites.ts";
 import type { SafeRamBytePatch } from "../safe-ram.ts";
 import type { PlatinumRomProfile } from "./platinum-profile.ts";
@@ -25,14 +25,13 @@ import type { PlatinumRomProfile } from "./platinum-profile.ts";
 export const PLATINUM_BAG_BYTE_SIZE = 0x770;
 export const PLATINUM_RARE_CANDY_ID = 50;
 export const PLATINUM_STARTER_RARE_CANDY_QTY = 999;
-export const PLATINUM_HM_MIN_ID = 420;
-export const PLATINUM_HM_MAX_ID = 427;
+const PLATINUM_HM_MIN_ID = 420;
+const PLATINUM_HM_MAX_ID = 427;
 
-export type PlatinumBagPocketSpec = BagPocketSpec;
-export type PlatinumBagPatchSlot = BagPatchSlot;
+type PlatinumBagPocketSpec = BagPocketSpec;
 export type PlatinumBagPocketPatch = BagPocketPatch;
 
-export const PLATINUM_BAG_POCKETS: readonly PlatinumBagPocketSpec[] = [
+const PLATINUM_BAG_POCKETS: readonly PlatinumBagPocketSpec[] = [
   { id: "medicine", label: "Medicine", offset: 0x51c, capacity: 40, maxQuantity: 999 },
   { id: "items", label: "Items", offset: 0x000, capacity: 165, maxQuantity: 999 },
   { id: "pokeballs", label: "Poké Balls", offset: 0x6bc, capacity: 15, maxQuantity: 999 },
@@ -115,7 +114,7 @@ function isPlatinumHm(itemId: number): boolean {
   return itemId >= PLATINUM_HM_MIN_ID && itemId <= PLATINUM_HM_MAX_ID;
 }
 
-export function resolvePlatinumItemName(
+function resolvePlatinumItemName(
   itemId: number,
   profile?: PlatinumRomProfile | null,
   fallback?: string,
@@ -142,10 +141,6 @@ export function resolvePlatinumItemSpriteSlug(
       ? profile.tmHmMoves[itemId - 328]
       : undefined;
   return resolveGen4ItemSpriteSlug(itemId, tmMoveId);
-}
-
-export function getPlatinumItemPocket(itemId: number): BagPocketId | null {
-  return editablePocketByItemId.get(itemId) ?? null;
 }
 
 export function buildPlatinumItemCatalog(

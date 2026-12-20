@@ -3,13 +3,9 @@ import { Data, Effect } from "effect";
 import { decodeGen3RomText, GEN3_TERMINATOR } from "./charmap.ts";
 import {
   GEN3_GF_HEADER_POINTERS,
-  GEN3_HM_COUNT,
-  GEN3_MAX_ABILITY,
   GEN3_MAX_INTERNAL_SPECIES,
-  GEN3_MAX_MOVE,
   GEN3_MAX_NATIONAL_SPECIES,
   GEN3_ROM_BASE_ADDRESS,
-  GEN3_TM_COUNT,
   GEN3_TM_HM_COUNT,
   assertGen3GbaRom,
   parseGen3CoreCatalogs,
@@ -27,13 +23,8 @@ export class FrlgProfileError extends Data.TaggedError("FrlgProfileError")<{
 export const FRLG_MAX_INTERNAL_SPECIES = GEN3_MAX_INTERNAL_SPECIES;
 export const FRLG_MAX_NATIONAL_SPECIES = GEN3_MAX_NATIONAL_SPECIES;
 export const FRLG_MAX_ITEM = 374;
-export const FRLG_MAX_MOVE = GEN3_MAX_MOVE;
-export const FRLG_MAX_ABILITY = GEN3_MAX_ABILITY;
 export const FRLG_MAPSEC_START = 0x58;
 export const FRLG_MAPSEC_END = 0xc4;
-export const FRLG_MAPSEC_NONE = 0xc5;
-export const FRLG_TM_COUNT = GEN3_TM_COUNT;
-export const FRLG_HM_COUNT = GEN3_HM_COUNT;
 
 const TRAINER_COUNT = 743;
 

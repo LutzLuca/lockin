@@ -1,8 +1,8 @@
 import type { GameBattleStyle, OptionsPatchResult } from "./game-contracts.ts";
 
 // Platinum PlayerSave and Black 2 TrainerData both store battle style in bit 6.
-export const DS_OPTIONS_BYTE_SIZE = 2;
-export const DS_BATTLE_STYLE_BIT = 6;
+const DS_OPTIONS_BYTE_SIZE = 2;
+const DS_BATTLE_STYLE_BIT = 6;
 export const DS_BATTLE_STYLE_MASK = 1 << DS_BATTLE_STYLE_BIT;
 
 function readOptionsU16(optionsBytes: Uint8Array): number {
