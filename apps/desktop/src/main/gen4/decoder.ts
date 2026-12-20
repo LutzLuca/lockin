@@ -16,6 +16,8 @@ import type {
   BizHawkRamSnapshot,
 } from "../bridge-contracts.ts";
 import type { LiveAssemblerTraceObserver, LiveStateAssembler } from "../game-contracts.ts";
+import { LiveAssemblerShell } from "../live/assembler.ts";
+import { BattleItemCounter } from "../live/battle-items.ts";
 import {
   reportDecodeDiagnostic,
   type DecodeContext,
@@ -23,10 +25,7 @@ import {
   type DecodeDiagnosticReason,
   type DecodeDiagnosticSource,
 } from "../live/diagnostics.ts";
-import { PcBoxCache, mergePcBoxesIntoLiveState } from "../live/pc-box-cache.ts";
-import { BattleItemCounter } from "../live/battle-items.ts";
 import { assembleLiveTrainer } from "../live/trainer.ts";
-import { SnapshotStreamGuard } from "../live/stream-guard.ts";
 import {
   DS_BLOCK_POSITIONS as GEN4_BLOCK_POSITIONS,
   cryptDsPokemon as gen4Crypt,
@@ -542,9 +541,7 @@ export function mapNativeBattleOutcome(rawCode: number): BattleOutcome {
 
 export class PlatinumLiveAssembler implements LiveStateAssembler {
   readonly #profile: PlatinumRomProfile | null;
-  readonly #traceObserver: LiveAssemblerTraceObserver | null;
-  readonly #streamGuard = new SnapshotStreamGuard();
-  readonly #pcBoxes: PcBoxCache;
+  readonly #shell: LiveAssemblerShell;
   #lastConfirmedParty: readonly DecodedPartyPokemon[] = [];
   #unsettledPartyCount = 0;
   #unsettledPartySinceMs: number | null = null;
@@ -553,34 +550,34 @@ export class PlatinumLiveAssembler implements LiveStateAssembler {
   #lastActiveEnemyIndices: readonly number[] = [];
   #seenEnemyIndices = new Set<number>();
   readonly #items = new BattleItemCounter();
-  #lastState: LiveGameState | null = null;
 
   constructor(
     profile: PlatinumRomProfile | null = null,
     traceObserver: LiveAssemblerTraceObserver | null = null,
   ) {
     this.#profile = profile;
-    this.#traceObserver = traceObserver;
-    this.#pcBoxes = new PcBoxCache({
-      boxCount: GEN4_PC_BOX_COUNT,
-      decodeBoxNames: (bytes, onDiagnostic) => {
-        const names = decodeGen4BoxNames(bytes);
-        if (!names) {
-          onDiagnostic?.({ source: "pc_box_names", reason: "bad_text" });
-        }
-        return names;
+    this.#shell = new LiveAssemblerShell({
+      profileId: "cpud_rev0",
+      traceObserver,
+      onEpochReset: () => this.#resetForEpoch(),
+      pcBoxOptions: {
+        boxCount: GEN4_PC_BOX_COUNT,
+        decodeBoxNames: (bytes, onDiagnostic) => {
+          const names = decodeGen4BoxNames(bytes);
+          if (!names) onDiagnostic?.({ source: "pc_box_names", reason: "bad_text" });
+          return names;
+        },
+        decodeBox: (bytes, boxIndex, boxName, onDiagnostic) =>
+          decodeGen4PcBox(bytes, boxIndex, boxName, this.#profile, onDiagnostic),
       },
-      decodeBox: (bytes, boxIndex, boxName, onDiagnostic) =>
-        decodeGen4PcBox(bytes, boxIndex, boxName, this.#profile, onDiagnostic),
     });
   }
 
   get state(): LiveGameState | null {
-    return this.#lastState;
+    return this.#shell.state;
   }
 
   #resetForEpoch(): void {
-    this.#pcBoxes.reset();
     this.#lastConfirmedParty = [];
     this.#unsettledPartyCount = 0;
     this.#unsettledPartySinceMs = null;
@@ -589,103 +586,22 @@ export class PlatinumLiveAssembler implements LiveStateAssembler {
     this.#lastActiveEnemyIndices = [];
     this.#seenEnemyIndices.clear();
     this.#items.reset();
-    this.#lastState = null;
   }
 
-  applyPcBoxesDelta(
-    delta: BizHawkPcBoxesDelta,
-    nowMs = Date.now(),
-  ): {
-    readonly state: LiveGameState | null;
-    readonly needsResync: boolean;
-    readonly ignored?: boolean;
-  } {
-    if (delta.profile !== "cpud_rev0") {
-      return { state: this.#lastState, needsResync: false, ignored: true };
-    }
-    const streamDecision = this.#streamGuard.accept("pc", delta.epoch, delta.seq);
-    if (streamDecision.outcome !== "accepted") {
-      this.#traceObserver?.onPcDecision?.(
-        delta,
-        {
-          outcome: streamDecision.outcome,
-          appliedBoxes: [],
-          retainedBoxes: [],
-          needsResync: false,
-          diagnostics: [],
-        },
-        nowMs,
-      );
-      return { state: this.#lastState, needsResync: false, ignored: true };
-    }
-    if (streamDecision.epochChanged) {
-      this.#resetForEpoch();
-    }
-
-    const diagnostics: DecodeDiagnostic[] | null = this.#traceObserver ? [] : null;
-    const onDiagnostic = diagnostics
-      ? (diag: DecodeDiagnostic) => {
-          diagnostics.push(diag);
-        }
-      : undefined;
-
-    const pcResult = this.#pcBoxes.applyDelta(delta, {
-      collectBoxIndices: this.#traceObserver !== null,
-      onDiagnostic,
-    });
-
-    this.#traceObserver?.onPcDecision?.(
-      delta,
-      {
-        outcome: "accepted",
-        appliedBoxes: pcResult.appliedBoxes,
-        retainedBoxes: pcResult.retainedBoxes,
-        needsResync: pcResult.needsResync,
-        diagnostics: diagnostics ?? [],
-      },
-      nowMs,
-    );
-
-    if (!this.#lastState) {
-      return { state: null, needsResync: pcResult.needsResync };
-    }
-
-    this.#lastState = mergePcBoxesIntoLiveState(
-      this.#lastState,
-      delta,
-      this.#pcBoxes,
-      pcResult,
-      nowMs,
-    );
-    return { state: this.#lastState, needsResync: pcResult.needsResync };
+  applyPcBoxesDelta(delta: BizHawkPcBoxesDelta, nowMs = Date.now()) {
+    return this.#shell.applyPcBoxesDelta(delta, nowMs);
   }
 
   applyRamSnapshot(snap: BizHawkRamSnapshot, nowMs = Date.now()): LiveGameState | null {
     if (snap.profile !== "cpud_rev0") {
-      return this.#lastState;
+      return this.#shell.state;
     }
-    const streamDecision = this.#streamGuard.accept("ram", snap.epoch, snap.seq);
-    if (streamDecision.outcome !== "accepted") {
-      this.#traceObserver?.onRamDecision?.(
-        snap,
-        {
-          outcome: streamDecision.outcome,
-          scene: this.#lastState?.scene ?? null,
-          usedBattleParty: false,
-          retainedSavedParty: false,
-          effectiveBattleOutcomeCode: null,
-          diagnostics: [],
-        },
-        nowMs,
-      );
-      return this.#lastState;
-    }
-    if (streamDecision.epochChanged) {
-      this.#resetForEpoch();
+    if (!this.#shell.acceptRamSnapshot(snap, nowMs).accepted) {
+      return this.#shell.state;
     }
 
     const diagnostics: DecodeDiagnostic[] = [];
-    const onDiagnostic = this.#traceObserver
+    const onDiagnostic = this.#shell.hasTraceObserver
       ? (diag: DecodeDiagnostic) => {
           diagnostics.push(diag);
         }
@@ -879,7 +795,7 @@ export class PlatinumLiveAssembler implements LiveStateAssembler {
           })()
         : null;
 
-    const boxedPokemon = this.#pcBoxes.flatten();
+    const boxedPokemon = this.#shell.pcBoxes.flatten();
     const state: LiveGameState = {
       profile: "cpud_rev0",
       epoch: snap.epoch,
@@ -887,33 +803,24 @@ export class PlatinumLiveAssembler implements LiveStateAssembler {
       frame: snap.frame,
       updatedAtMs: nowMs,
       scene,
-      trainer: assembleLiveTrainer(snap, scene, this.#lastState, PLATINUM_BOSS_MILESTONES),
+      trainer: assembleLiveTrainer(snap, scene, this.#shell.state, PLATINUM_BOSS_MILESTONES),
       location,
       hasPokeballs: snap.hasPokeballs,
       party,
       boxedCount: boxedPokemon.length,
-      currentBox: this.#pcBoxes.currentBox,
+      currentBox: this.#shell.pcBoxes.currentBox,
       boxedPokemon,
       battle: battleState,
       e4HealingItemCount: snap.e4HealingItemCount,
       repelSteps: snap.repelSteps,
       warning,
       partyUnsettled: !usedBattleParty && warning !== null,
-      pcUnsettled: this.#pcBoxes.hasUnsettledState,
+      pcUnsettled: this.#shell.pcBoxes.hasUnsettledState,
     };
-    this.#lastState = state;
-    this.#traceObserver?.onRamDecision?.(
-      snap,
-      {
-        outcome: "accepted",
-        scene,
-        usedBattleParty,
-        retainedSavedParty,
-        effectiveBattleOutcomeCode: battleState ? battleState.rawOutcomeCode : null,
-        diagnostics,
-      },
-      nowMs,
-    );
-    return state;
+    return this.#shell.commitRamState(snap, state, nowMs, {
+      usedBattleParty,
+      retainedSavedParty,
+      diagnostics,
+    });
   }
 }

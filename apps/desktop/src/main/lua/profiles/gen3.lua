@@ -782,6 +782,8 @@ return function(host)
     then
       return saveLayout, false, "Close in-game menus, shops, or dialogues before " .. action .. "."
     end
+    saveLayout.epoch = host.getEpoch()
+    saveLayout.repelHash = gHashRegion(saveLayout.repel, REPEL_BYTE_SIZE)
     return saveLayout, true, nil
   end
 
@@ -1088,7 +1090,16 @@ return function(host)
         return gr16(saveLayout.repel)
       end,
       writeSteps = function(saveLayout, steps)
-        if type(steps) ~= "number" or steps < 0 or steps > 255 or math.floor(steps) ~= steps then
+        if
+          type(steps) ~= "number"
+          or steps < 0
+          or steps > 255
+          or math.floor(steps) ~= steps
+          or saveLayout.epoch ~= host.getEpoch()
+          or not saveLayout.repelHash
+          or saveLayout.repelHash == ""
+          or gHashRegion(saveLayout.repel, REPEL_BYTE_SIZE) ~= saveLayout.repelHash
+        then
           return false
         end
         local bytes = string.char(steps % 256, math.floor(steps / 256))

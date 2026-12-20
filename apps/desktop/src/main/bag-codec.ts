@@ -7,7 +7,12 @@ import type {
   QuickItemPreset,
 } from "@lockin/domain";
 import { InvalidOperationError } from "./errors.ts";
-import type { BagPatchSlot, BagPocketPatch } from "./game-contracts.ts";
+import type {
+  BagPatchSlot,
+  BagPocketPatch,
+  GameBagAdapter,
+  GameRomProfile,
+} from "./game-contracts.ts";
 import type { SafeRamBytePatch } from "./safe-ram.ts";
 
 export interface BagPocketSpec {
@@ -49,7 +54,7 @@ export function expandItemIdRanges(
   return ids;
 }
 
-export function buildBagPocketMaps<TSpec extends BagPocketSpec>(
+function buildBagPocketMaps<TSpec extends BagPocketSpec>(
   pockets: readonly TSpec[],
   editableIdsByPocket: Readonly<Partial<Record<BagPocketId, readonly number[]>>>,
 ): {
@@ -72,7 +77,7 @@ export function buildBagPocketMaps<TSpec extends BagPocketSpec>(
   return { specById, editablePocketByItemId, getPhysicalSpec };
 }
 
-export function buildBagItemCatalog(params: {
+function buildBagItemCatalog(params: {
   readonly pockets: readonly BagPocketSpec[];
   readonly editableIdsByPocket: Readonly<Partial<Record<BagPocketId, readonly number[]>>>;
   readonly resolveName: (itemId: number) => string;
@@ -96,7 +101,7 @@ export function buildBagItemCatalog(params: {
   return entries;
 }
 
-export function buildBagQuickPresets(params: {
+function buildBagQuickPresets(params: {
   readonly defs: readonly BagQuickPresetDef[];
   readonly resolveName: (itemId: number, fallback: string) => string;
   readonly resolveSpriteSlug: (itemId: number) => string | null;
@@ -135,7 +140,7 @@ function readRawBagPocketSlots(
   return items;
 }
 
-export function decodeBagPockets(params: {
+function decodeBagPockets(params: {
   readonly bagBytes: Uint8Array;
   readonly expectedByteSize: number;
   readonly pockets: readonly BagPocketSpec[];
@@ -181,7 +186,7 @@ export function decodeBagPockets(params: {
   });
 }
 
-export function readBagItemQuantity(params: {
+function readBagItemQuantity(params: {
   readonly bagBytes: Uint8Array;
   readonly itemId: number;
   readonly editablePocketByItemId: ReadonlyMap<number, BagPocketId>;
@@ -202,7 +207,7 @@ export function readBagItemQuantity(params: {
   return total;
 }
 
-export function computeBagPocketPatches(params: {
+function computeBagPocketPatches(params: {
   readonly gameLabel: string;
   readonly bagBytes: Uint8Array;
   readonly expectedByteSize: number;
@@ -334,7 +339,7 @@ export function computeBagPocketPatches(params: {
   return patches;
 }
 
-export function encodeBagPocketPatches(
+function encodeBagPocketPatches(
   patches: readonly BagPocketPatch[],
   xorKey = 0,
 ): readonly SafeRamBytePatch[] {
@@ -351,4 +356,145 @@ export function encodeBagPocketPatches(
     }
     return { offset: patch.offset, bytes: buf };
   });
+}
+
+function requireBagXorKey(bagKey: number | null | undefined, label: string): number {
+  if (typeof bagKey !== "number" || !Number.isInteger(bagKey) || bagKey < 0 || bagKey > 0xffff) {
+    throw new Error(`Missing or invalid ${label} Bag encryption key from BizHawk.`);
+  }
+  return bagKey;
+}
+
+export interface BagCodecSpec<P extends GameRomProfile> {
+  readonly gameLabel: string;
+  readonly expectedByteSize: number;
+  readonly rareCandyItemId: number;
+  readonly starterRareCandyQty: number;
+  readonly pockets: readonly BagPocketSpec[];
+  readonly editableIdsByPocket: Readonly<Partial<Record<BagPocketId, readonly number[]>>>;
+  readonly quickPresetDefs: readonly BagQuickPresetDef[];
+  readonly maxItemId?: number;
+  readonly usesXorKey?: boolean;
+  readonly narrowProfile?: (profile: GameRomProfile | null) => P | null;
+  readonly isHmItem?: (itemId: number) => boolean;
+  readonly classifySlotPocket?: (itemId: number, physicalPocketId: BagPocketId) => BagPocketId;
+  readonly getLockedReason?: (
+    pocketId: BagPocketId,
+    bagBytes: Uint8Array,
+    xorKey: number,
+  ) => string | null;
+  readonly resolveName: (itemId: number, profile?: P | null, fallback?: string) => string;
+  readonly resolveSpriteSlug: (itemId: number, profile?: P | null) => string | null;
+}
+
+export function createBagCodec<P extends GameRomProfile>(spec: BagCodecSpec<P>) {
+  const { specById, editablePocketByItemId, getPhysicalSpec } = buildBagPocketMaps(
+    spec.pockets,
+    spec.editableIdsByPocket,
+  );
+  const narrow = spec.narrowProfile ?? (() => null);
+
+  const buildCatalog = (profile?: P | null): readonly ItemCatalogEntry[] =>
+    buildBagItemCatalog({
+      pockets: spec.pockets,
+      editableIdsByPocket: spec.editableIdsByPocket,
+      resolveName: (itemId) => spec.resolveName(itemId, profile),
+      resolveSpriteSlug: (itemId) => spec.resolveSpriteSlug(itemId, profile),
+    });
+
+  const buildQuickPresets = (profile?: P | null): readonly QuickItemPreset[] =>
+    buildBagQuickPresets({
+      defs: spec.quickPresetDefs,
+      resolveName: (itemId, fallback) => spec.resolveName(itemId, profile, fallback),
+      resolveSpriteSlug: (itemId) => spec.resolveSpriteSlug(itemId, profile),
+    });
+
+  const decodePockets = (
+    bagBytes: Uint8Array,
+    profile?: P | null,
+    xorKey = 0,
+  ): readonly BagPocketState[] =>
+    decodeBagPockets({
+      bagBytes,
+      expectedByteSize: spec.expectedByteSize,
+      pockets: spec.pockets,
+      getPhysicalSpec,
+      editablePocketByItemId,
+      ...(spec.isHmItem ? { isHmItem: spec.isHmItem } : {}),
+      ...(spec.classifySlotPocket ? { classifySlotPocket: spec.classifySlotPocket } : {}),
+      resolveName: (itemId) => spec.resolveName(itemId, profile),
+      resolveSpriteSlug: (itemId) => spec.resolveSpriteSlug(itemId, profile),
+      xorKey,
+      ...(spec.getLockedReason
+        ? (() => {
+            const getLocked = spec.getLockedReason;
+            return {
+              getLockedReason: (pocketId: BagPocketId) => getLocked(pocketId, bagBytes, xorKey),
+            };
+          })()
+        : {}),
+    });
+
+  const readItemQuantity = (bagBytes: Uint8Array, itemId: number, xorKey = 0): number =>
+    readBagItemQuantity({
+      bagBytes,
+      itemId,
+      editablePocketByItemId,
+      getPhysicalSpec,
+      xorKey,
+    });
+
+  const computePocketPatches = (
+    bagBytes: Uint8Array,
+    edits: readonly BagItemEdit[],
+    xorKey = 0,
+  ): readonly BagPocketPatch[] =>
+    computeBagPocketPatches({
+      gameLabel: spec.gameLabel,
+      bagBytes,
+      expectedByteSize: spec.expectedByteSize,
+      edits,
+      specById,
+      getPhysicalSpec,
+      editablePocketByItemId,
+      ...(spec.maxItemId !== undefined ? { maxItemId: spec.maxItemId } : {}),
+      xorKey,
+      ...(spec.getLockedReason
+        ? (() => {
+            const getLocked = spec.getLockedReason;
+            return {
+              getLockedReason: (pocketId: BagPocketId) => getLocked(pocketId, bagBytes, xorKey),
+            };
+          })()
+        : {}),
+    });
+
+  const resolveKey = (bagKey: number | null | undefined): number =>
+    spec.usesXorKey ? requireBagXorKey(bagKey, spec.gameLabel) : 0;
+
+  const adapter: GameBagAdapter = {
+    rareCandyItemId: spec.rareCandyItemId,
+    starterRareCandyQty: spec.starterRareCandyQty,
+    decodePockets: (bagBytes, profile, bagKey) =>
+      decodePockets(bagBytes, narrow(profile), resolveKey(bagKey)),
+    buildCatalog: (profile) => buildCatalog(narrow(profile)),
+    buildQuickPresets: (profile) => buildQuickPresets(narrow(profile)),
+    readItemQuantity: (bagBytes, itemId, bagKey) =>
+      readItemQuantity(bagBytes, itemId, resolveKey(bagKey)),
+    computeBytePatches: (bagBytes, edits, bagKey) => {
+      const key = resolveKey(bagKey);
+      return encodeBagPocketPatches(computePocketPatches(bagBytes, edits, key), key);
+    },
+  };
+
+  return {
+    editablePocketByItemId,
+    buildCatalog,
+    buildQuickPresets,
+    decodePockets,
+    readItemQuantity,
+    computePocketPatches,
+    encodePocketPatches: encodeBagPocketPatches,
+    adapter,
+  };
 }

@@ -196,3 +196,58 @@ export function encodeOptionsU16Patch(rawU16: number): SafeRamBytePatch {
     bytes: Uint8Array.from([rawU16 & 0xff, (rawU16 >>> 8) & 0xff]),
   };
 }
+
+export function createU16BattleStyleOptions(label: string, battleStyleBit: number) {
+  const mask = 1 << battleStyleBit;
+  const readU16 = (optionsBytes: Uint8Array): number => {
+    if (optionsBytes.length !== 2) {
+      throw new Error(`Expected 2 ${label} options bytes, got ${optionsBytes.length}.`);
+    }
+    return (optionsBytes[0] ?? 0) | ((optionsBytes[1] ?? 0) << 8);
+  };
+  const decodeBattleStyle = (optionsBytes: Uint8Array): GameBattleStyle =>
+    (readU16(optionsBytes) & mask) !== 0 ? "set" : "shift";
+  const patchBattleStyle = (
+    optionsBytes: Uint8Array,
+    style: GameBattleStyle,
+  ): OptionsPatchResult => {
+    const current = readU16(optionsBytes);
+    const next = style === "set" ? current | mask : current & ~mask & 0xffff;
+    return { rawU16: next, changed: next !== current };
+  };
+  const adapter: GameOptionsAdapter = {
+    decodeBattleStyle,
+    patchBattleStyle,
+    computeBattleStylePatches: (optionsBytes, style) => {
+      const patch = patchBattleStyle(optionsBytes, style);
+      return patch.changed ? [encodeOptionsU16Patch(patch.rawU16)] : [];
+    },
+  };
+  return { mask, decodeBattleStyle, patchBattleStyle, adapter };
+}
+
+export function createRepelStepsCodec(label: string, byteSize: 1 | 2, maxRepelSteps = 250) {
+  const decodeSteps = (repelBytes: Uint8Array): number => {
+    if (repelBytes.length !== byteSize) {
+      const unit = byteSize === 1 ? "byte" : "bytes";
+      throw new Error(`Expected ${byteSize} ${label} repel ${unit}, got ${repelBytes.length}.`);
+    }
+    return byteSize === 1
+      ? (repelBytes[0] ?? 0)
+      : (repelBytes[0] ?? 0) | ((repelBytes[1] ?? 0) << 8);
+  };
+  const encodeStepsPatch = (steps: number): SafeRamBytePatch => {
+    if (!Number.isInteger(steps) || steps < 0 || steps > 0xff) {
+      throw new Error(`Invalid ${label} repel step count: ${steps}`);
+    }
+    return {
+      offset: 0,
+      bytes:
+        byteSize === 1
+          ? Uint8Array.from([steps & 0xff])
+          : Uint8Array.from([steps & 0xff, (steps >>> 8) & 0xff]),
+    };
+  };
+  const adapter: GameRepelAdapter = { maxRepelSteps, decodeSteps, encodeStepsPatch };
+  return { maxRepelSteps, decodeSteps, encodeStepsPatch, adapter };
+}

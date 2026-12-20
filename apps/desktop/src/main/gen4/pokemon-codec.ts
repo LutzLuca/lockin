@@ -1,9 +1,4 @@
-import type {
-  PokemonCatalogItem,
-  PokemonCatalogMove,
-  PokemonCatalogSpecies,
-  SpawnPokemonInput,
-} from "@lockin/domain";
+import type { SpawnPokemonInput } from "@lockin/domain";
 import {
   DEFAULT_FALLBACK_BASE_STATS,
   getNatureIdFromPid,
@@ -15,11 +10,14 @@ import {
   buildMoveCatalog,
   buildSpeciesCatalog,
 } from "../pokemon-codec-helpers.ts";
+import type { GamePokemonAdapter, GameRomProfile } from "../game-contracts.ts";
+import { buildDsPcSpawnPatch, encodeDsBoxedPokemon, findDsEmptyPcSlot } from "../nds-box-editor.ts";
 import { createDsPartyEditor } from "../nds-party-editor.ts";
-import { encodeDsBoxedPokemon } from "../nds-box-editor.ts";
 import {
   GEN4_PARTY_MON_SIZE,
   GEN4_PARTY_STRUCT_SIZE,
+  GEN4_PC_BOX_COUNT,
+  GEN4_PC_BOX_SLOTS,
   GEN4_STORED_MON_SIZE,
   PLATINUM_MAX_ITEM,
   PLATINUM_MAX_MOVE,
@@ -187,22 +185,42 @@ export const {
   baseStats: getSpeciesBaseStats,
 });
 
-export function buildPlatinumSpeciesCatalog(
-  profile: PlatinumRomProfile | null,
-): readonly PokemonCatalogSpecies[] {
-  return buildSpeciesCatalog(PLATINUM_MAX_SPECIES, profile);
+function isPlatinumProfile(profile: GameRomProfile | null): profile is PlatinumRomProfile {
+  return profile !== null && profile.profileId === "cpud_rev0";
 }
 
-export function buildPlatinumMoveCatalog(
-  profile: PlatinumRomProfile | null,
-): readonly PokemonCatalogMove[] {
-  return buildMoveCatalog(PLATINUM_MAX_MOVE, profile);
-}
-
-export function buildPlatinumHeldItemCatalog(
-  profile: PlatinumRomProfile | null,
-): readonly PokemonCatalogItem[] {
-  return buildHeldItemCatalog(PLATINUM_MAX_ITEM, profile, PLATINUM_INVALID_ITEM_NAMES, (itemId) =>
-    resolvePlatinumItemSpriteSlug(itemId, profile),
-  );
-}
+export const PLATINUM_POKEMON_ADAPTER: GamePokemonAdapter = {
+  boxCount: GEN4_PC_BOX_COUNT,
+  slotsPerBox: GEN4_PC_BOX_SLOTS,
+  maxSpeciesId: PLATINUM_MAX_SPECIES,
+  maxMoveId: PLATINUM_MAX_MOVE,
+  maxItemId: PLATINUM_MAX_ITEM,
+  defaultTrainerName: "LUCIA",
+  decodeTrainerInfo: decodePlatinumTrainerInfo,
+  encodeBoxedSpawn: ({ input, trainer, profile }) =>
+    encodeGen4BoxedPokemon({
+      input,
+      trainer,
+      profile: isPlatinumProfile(profile) ? profile : null,
+    }),
+  findEmptyPcSlot: findDsEmptyPcSlot,
+  buildPcSpawnPatch: buildDsPcSpawnPatch,
+  decodeEditableParty: (partyBytes, _auxCount, profile, debugIgnoredKeys) =>
+    decodeGen4EditablePartyPokemon(
+      partyBytes,
+      isPlatinumProfile(profile) ? profile : null,
+      debugIgnoredKeys,
+    ),
+  patchPartySlot: ({ partyBytes, edit, profile }) =>
+    patchGen4PartySlot({ partyBytes, edit, profile: isPlatinumProfile(profile) ? profile : null }),
+  buildSpeciesCatalog: (profile) =>
+    buildSpeciesCatalog(PLATINUM_MAX_SPECIES, isPlatinumProfile(profile) ? profile : null),
+  buildMoveCatalog: (profile) =>
+    buildMoveCatalog(PLATINUM_MAX_MOVE, isPlatinumProfile(profile) ? profile : null),
+  buildHeldItemCatalog: (profile) => {
+    const plat = isPlatinumProfile(profile) ? profile : null;
+    return buildHeldItemCatalog(PLATINUM_MAX_ITEM, plat, PLATINUM_INVALID_ITEM_NAMES, (itemId) =>
+      resolvePlatinumItemSpriteSlug(itemId, plat),
+    );
+  },
+};

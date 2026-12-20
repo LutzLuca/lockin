@@ -11,11 +11,10 @@ import type {
   BizHawkRamSnapshot,
 } from "../bridge-contracts.ts";
 import type { LiveAssemblerTraceObserver, LiveStateAssembler } from "../game-contracts.ts";
-import type { DecodeDiagnostic } from "../live/diagnostics.ts";
-import { PcBoxCache, mergePcBoxesIntoLiveState } from "../live/pc-box-cache.ts";
+import { LiveAssemblerShell } from "../live/assembler.ts";
 import { BattleItemCounter } from "../live/battle-items.ts";
+import type { DecodeDiagnostic } from "../live/diagnostics.ts";
 import { assembleLiveTrainer } from "../live/trainer.ts";
-import { SnapshotStreamGuard } from "../live/stream-guard.ts";
 import { decodeGen5String, type Black2RomProfile } from "./black2-profile.ts";
 import { BOX_COUNT, decodeGen5Box, decodeGen5Party } from "./pokemon.ts";
 import { BLACK2_BOSS_MILESTONES } from "./progression.ts";
@@ -58,78 +57,46 @@ function withLiveHp(
 
 export class Black2LiveAssembler implements LiveStateAssembler {
   readonly #profile: Black2RomProfile | null;
-  readonly #trace: LiveAssemblerTraceObserver | null;
   readonly #items = new BattleItemCounter();
-  readonly #stream = new SnapshotStreamGuard();
-  readonly #pc: PcBoxCache;
-  #state: LiveGameState | null = null;
+  readonly #shell: LiveAssemblerShell;
 
   constructor(profile: Black2RomProfile | null, trace: LiveAssemblerTraceObserver | null = null) {
     this.#profile = profile;
-    this.#trace = trace;
-    this.#pc = new PcBoxCache({
-      boxCount: BOX_COUNT,
-      requireCompleteBaseline: true,
-      resyncOnBadBoxNames: true,
-      decodeBoxNames: (bytes, report) => {
-        if (bytes.length !== BOX_COUNT * 40) {
-          report?.({ source: "pc_box_names", reason: "bad_length" });
-          return null;
-        }
-        return Array.from(
-          { length: BOX_COUNT },
-          (_, i) => decodeGen5String(bytes.subarray(i * 40, i * 40 + 40)) || `BOX ${i + 1}`,
-        );
+    this.#shell = new LiveAssemblerShell({
+      profileId: "ired_rev0",
+      traceObserver: trace,
+      onEpochReset: () => {
+        this.#items.reset();
       },
-      decodeBox: (bytes, box, name, report) => {
-        const mons = decodeGen5Box(bytes, box, name, profile);
-        if (!mons) report?.({ source: "pc_box", box, reason: "bad_fields" });
-        return mons;
+      pcBoxOptions: {
+        boxCount: BOX_COUNT,
+        requireCompleteBaseline: true,
+        resyncOnBadBoxNames: true,
+        decodeBoxNames: (bytes, report) => {
+          if (bytes.length !== BOX_COUNT * 40) {
+            report?.({ source: "pc_box_names", reason: "bad_length" });
+            return null;
+          }
+          return Array.from(
+            { length: BOX_COUNT },
+            (_, i) => decodeGen5String(bytes.subarray(i * 40, i * 40 + 40)) || `BOX ${i + 1}`,
+          );
+        },
+        decodeBox: (bytes, box, name, report) => {
+          const mons = decodeGen5Box(bytes, box, name, profile);
+          if (!mons) report?.({ source: "pc_box", box, reason: "bad_fields" });
+          return mons;
+        },
       },
     });
   }
 
   get state() {
-    return this.#state;
-  }
-
-  #accept(stream: "ram" | "pc", epoch: number, seq: number) {
-    const decision = this.#stream.accept(stream, epoch, seq);
-    if (decision.epochChanged) {
-      this.#state = null;
-      this.#pc.reset();
-    }
-    return decision.outcome;
+    return this.#shell.state;
   }
 
   applyPcBoxesDelta(delta: BizHawkPcBoxesDelta, now = Date.now()) {
-    if (delta.profile !== "ired_rev0")
-      return { state: this.#state, needsResync: false, ignored: true };
-    const outcome = this.#accept("pc", delta.epoch, delta.seq);
-    const diagnostics: DecodeDiagnostic[] = [];
-    const result =
-      outcome === "accepted"
-        ? this.#pc.applyDelta(delta, {
-            collectBoxIndices: this.#trace !== null,
-            onDiagnostic: this.#trace ? (diag) => diagnostics.push(diag) : undefined,
-          })
-        : null;
-    if (result && this.#state) {
-      this.#state = mergePcBoxesIntoLiveState(this.#state, delta, this.#pc, result, now);
-    }
-    const needsResync = result?.needsResync ?? false;
-    this.#trace?.onPcDecision?.(
-      delta,
-      {
-        outcome,
-        needsResync,
-        appliedBoxes: result?.appliedBoxes ?? [],
-        retainedBoxes: result?.retainedBoxes ?? [],
-        diagnostics,
-      },
-      now,
-    );
-    return { state: this.#state, needsResync, ignored: outcome !== "accepted" };
+    return this.#shell.applyPcBoxesDelta(delta, now);
   }
 
   #location(zone: number, settled: boolean) {
@@ -139,7 +106,8 @@ export class Black2LiveAssembler implements LiveStateAssembler {
   }
 
   #battle(b: Battle, diagnostics: DecodeDiagnostic[]): LiveBattleState {
-    const previous = this.#state?.battle?.dtoAddr === b.setup ? this.#state.battle : null;
+    const prevState = this.#shell.state;
+    const previous = prevState?.battle?.dtoAddr === b.setup ? prevState.battle : null;
     if (!previous) this.#items.reset();
     const kind = battleKind(b);
     const decoded = decodeGen5Party(Buffer.from(b.enemyPartyB64, "base64"), this.#profile, true);
@@ -186,96 +154,77 @@ export class Black2LiveAssembler implements LiveStateAssembler {
   }
 
   applyRamSnapshot(snap: BizHawkRamSnapshot, now = Date.now()) {
-    if (snap.profile !== "ired_rev0") return this.#state;
-    const outcome = this.#accept("ram", snap.epoch, snap.seq);
+    if (snap.profile !== "ired_rev0") return this.#shell.state;
+    if (!this.#shell.acceptRamSnapshot(snap, now).accepted) return this.#shell.state;
+
+    const prevState = this.#shell.state;
     const diagnostics: DecodeDiagnostic[] = [];
-    let usedBattleParty = false,
-      retainedSavedParty = false;
-    if (outcome === "accepted") {
-      const saved =
-        snap.saveValid && snap.partyB64
-          ? decodeGen5Party(Buffer.from(snap.partyB64, "base64"), this.#profile)
-          : null;
-      if (snap.saveValid && !saved) {
-        diagnostics.push({ source: "save_party", reason: "bad_fields" });
-        retainedSavedParty = true;
-      }
-      let party = saved ?? (snap.saveValid ? (this.#state?.party ?? []) : []);
-      const b = snap.battle;
-      // Keep the owned battle across the short gap between overlays 167 and 166.
-      const battle = b
-        ? this.#battle(b, diagnostics)
-        : snap.saveValid && !snap.fieldActive
-          ? (this.#state?.battle ?? null)
-          : null;
-      if (battle && !b && this.#state) party = this.#state.party;
-      if (b) {
-        const previousParty =
-          this.#state?.battle?.dtoAddr === b.setup ? this.#state.party : undefined;
-        const players = decodeGen5Party(
-          Buffer.from(b.playerPartyB64, "base64"),
-          this.#profile,
-          true,
-        );
-        if (!players) diagnostics.push({ source: "battle_player", reason: "bad_fields" });
-        // The saved party can still have pre-battle HP during a torn battle read.
-        const live = players ? withLiveHp(players, b, 0, previousParty) : previousParty;
-        if (live) {
-          party = party.map((mon) => {
-            const match = live.find((other) => other.instanceKey === mon.instanceKey);
-            return match ? { ...match, slot: mon.slot } : mon;
-          });
-          usedBattleParty = players !== null;
-        }
-      }
-      // The field overlay is unloaded during menus, starter selection and warps.
-      const inGame = snap.fieldActive || this.#state?.scene === "overworld";
-      const scene = !snap.saveValid
-        ? "booting"
-        : battle
-          ? "battle"
-          : inGame
-            ? "overworld"
-            : "title";
-      const location = snap.zone === null ? null : this.#location(snap.zone, snap.fieldActive);
-      const boxedPokemon = this.#state?.boxedPokemon ?? this.#pc.flatten();
-      this.#state = {
-        profile: snap.profile,
-        epoch: snap.epoch,
-        seq: snap.seq,
-        frame: snap.frame,
-        updatedAtMs: now,
-        scene,
-        trainer: assembleLiveTrainer(snap, scene, this.#state, BLACK2_BOSS_MILESTONES),
-        location:
-          !snap.fieldActive && scene === "overworld" && this.#state?.location
-            ? { ...this.#state.location, settled: false }
-            : location,
-        hasPokeballs: snap.hasPokeballs,
-        party,
-        currentBox: this.#pc.currentBox,
-        boxedCount: boxedPokemon.length,
-        boxedPokemon,
-        partyUnsettled: retainedSavedParty,
-        pcUnsettled: this.#pc.hasUnsettledState,
-        battle,
-        e4HealingItemCount: battle ? null : snap.e4HealingItemCount,
-        repelSteps: snap.repelSteps,
-        warning: retainedSavedParty ? "Waiting for a valid Black 2 party snapshot." : null,
-      };
+    let usedBattleParty = false;
+    let retainedSavedParty = false;
+    const saved =
+      snap.saveValid && snap.partyB64
+        ? decodeGen5Party(Buffer.from(snap.partyB64, "base64"), this.#profile)
+        : null;
+    if (snap.saveValid && !saved) {
+      diagnostics.push({ source: "save_party", reason: "bad_fields" });
+      retainedSavedParty = true;
     }
-    this.#trace?.onRamDecision?.(
-      snap,
-      {
-        outcome,
-        scene: this.#state?.scene ?? null,
-        usedBattleParty,
-        retainedSavedParty,
-        effectiveBattleOutcomeCode: this.#state?.battle?.rawOutcomeCode ?? null,
-        diagnostics,
-      },
-      now,
-    );
-    return this.#state;
+    let party = saved ?? (snap.saveValid ? (prevState?.party ?? []) : []);
+    const b = snap.battle;
+    // Keep the owned battle across the short gap between overlays 167 and 166.
+    const battle = b
+      ? this.#battle(b, diagnostics)
+      : snap.saveValid && !snap.fieldActive
+        ? (prevState?.battle ?? null)
+        : null;
+    if (battle && !b && prevState) party = prevState.party;
+    if (b) {
+      const previousParty = prevState?.battle?.dtoAddr === b.setup ? prevState.party : undefined;
+      const players = decodeGen5Party(Buffer.from(b.playerPartyB64, "base64"), this.#profile, true);
+      if (!players) diagnostics.push({ source: "battle_player", reason: "bad_fields" });
+      // The saved party can still have pre-battle HP during a torn battle read.
+      const live = players ? withLiveHp(players, b, 0, previousParty) : previousParty;
+      if (live) {
+        party = party.map((mon) => {
+          const match = live.find((other) => other.instanceKey === mon.instanceKey);
+          return match ? { ...match, slot: mon.slot } : mon;
+        });
+        usedBattleParty = players !== null;
+      }
+    }
+    // The field overlay is unloaded during menus, starter selection and warps.
+    const inGame = snap.fieldActive || prevState?.scene === "overworld";
+    const scene = !snap.saveValid ? "booting" : battle ? "battle" : inGame ? "overworld" : "title";
+    const location = snap.zone === null ? null : this.#location(snap.zone, snap.fieldActive);
+    const boxedPokemon = prevState?.boxedPokemon ?? this.#shell.pcBoxes.flatten();
+    const state: LiveGameState = {
+      profile: snap.profile,
+      epoch: snap.epoch,
+      seq: snap.seq,
+      frame: snap.frame,
+      updatedAtMs: now,
+      scene,
+      trainer: assembleLiveTrainer(snap, scene, prevState, BLACK2_BOSS_MILESTONES),
+      location:
+        !snap.fieldActive && scene === "overworld" && prevState?.location
+          ? { ...prevState.location, settled: false }
+          : location,
+      hasPokeballs: snap.hasPokeballs,
+      party,
+      currentBox: this.#shell.pcBoxes.currentBox,
+      boxedCount: boxedPokemon.length,
+      boxedPokemon,
+      partyUnsettled: retainedSavedParty,
+      pcUnsettled: this.#shell.pcBoxes.hasUnsettledState,
+      battle,
+      e4HealingItemCount: battle ? null : snap.e4HealingItemCount,
+      repelSteps: snap.repelSteps,
+      warning: retainedSavedParty ? "Waiting for a valid Black 2 party snapshot." : null,
+    };
+    return this.#shell.commitRamState(snap, state, now, {
+      usedBattleParty,
+      retainedSavedParty,
+      diagnostics,
+    });
   }
 }

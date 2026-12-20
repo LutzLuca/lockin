@@ -11,7 +11,6 @@ import {
 } from "@lockin/domain";
 import { Effect } from "effect";
 import {
-  encodeOptionsU16Patch,
   type GameBagAdapter,
   type GameOptionsAdapter,
   type GamePokemonAdapter,
@@ -36,83 +35,37 @@ import {
   type EmeraldRomProfile,
 } from "./gen3/emerald-profile.ts";
 import {
-  FRLG_MAX_ITEM,
-  BPRD_REV0_LAYOUT,
   BPGD_REV0_LAYOUT,
-  type FrlgLayout,
+  BPRD_REV0_LAYOUT,
+  FRLG_MAX_ITEM,
   loadFrlgRomProfile,
+  type FrlgLayout,
   type FrlgRomProfile,
 } from "./gen3/frlg-profile.ts";
-import {
-  EMERALD_RARE_CANDY_ID,
-  EMERALD_STARTER_RARE_CANDY_QTY,
-  FRLG_RARE_CANDY_ID,
-  FRLG_STARTER_RARE_CANDY_QTY,
-  buildEmeraldItemCatalog,
-  buildEmeraldQuickPresets,
-  buildFrlgItemCatalog,
-  buildFrlgQuickPresets,
-  computeEmeraldBagPocketPatches,
-  computeFrlgBagPocketPatches,
-  decodeEmeraldBagPockets,
-  decodeFrlgBagPockets,
-  encodeFrlgBagPocketPatches,
-  readEmeraldItemQuantity,
-  readFrlgItemQuantity,
-} from "./gen3/items.ts";
-import { decodeFrlgBattleStyle, patchFrlgBattleStyle } from "./gen3/options.ts";
+import { EMERALD_BAG_ADAPTER, FRLG_BAG_ADAPTER } from "./gen3/items.ts";
+import { FRLG_OPTIONS_ADAPTER } from "./gen3/options.ts";
 import {
   buildGen3HeldItemCatalog,
   buildGen3MoveCatalog,
-  buildGen3SpeciesCatalog,
   buildGen3PcSpawnPatch,
+  buildGen3SpeciesCatalog,
   decodeGen3EditablePartyPokemon,
   decodeGen3TrainerInfo,
   encodeGen3BoxedPokemon,
   findGen3EmptyPcSlot,
   patchGen3PartySlot,
 } from "./gen3/pokemon-codec.ts";
-import { GEN3_MAX_MOVE, GEN3_MAX_NATIONAL_SPECIES } from "./gen3/rom-profile.ts";
 import { EMERALD_BOSS_MILESTONES, FRLG_BOSS_MILESTONES } from "./gen3/progression.ts";
-import {
-  FRLG_MAX_REPEL_STEPS,
-  decodeFrlgRepelSteps,
-  encodeFrlgRepelStepsPatch,
-} from "./gen3/repel.ts";
+import { FRLG_REPEL_ADAPTER } from "./gen3/repel.ts";
+import { GEN3_MAX_MOVE, GEN3_MAX_NATIONAL_SPECIES } from "./gen3/rom-profile.ts";
 import {
   patchEmeraldAttackBasedTmCompat,
   patchFrlgAttackBasedTmCompat,
 } from "./gen3/tm-compat-patcher.ts";
-import {
-  GEN4_PC_BOX_COUNT,
-  GEN4_PC_BOX_SLOTS,
-  PLATINUM_MAX_ITEM,
-  PLATINUM_MAX_MOVE,
-  PLATINUM_MAX_SPECIES,
-  PlatinumLiveAssembler,
-} from "./gen4/decoder.ts";
-import {
-  PLATINUM_RARE_CANDY_ID,
-  PLATINUM_STARTER_RARE_CANDY_QTY,
-  buildPlatinumItemCatalog,
-  buildPlatinumQuickPresets,
-  computePlatinumBagPocketPatches,
-  decodePlatinumBagPockets,
-  encodePlatinumBagPocketPatches,
-  readPlatinumItemQuantity,
-} from "./gen4/items.ts";
+import { PlatinumLiveAssembler } from "./gen4/decoder.ts";
+import { PLATINUM_BAG_ADAPTER } from "./gen4/items.ts";
 import { loadPlatinumRomProfile, type PlatinumRomProfile } from "./gen4/platinum-profile.ts";
-import {
-  buildGen4PcSpawnPatch,
-  buildPlatinumHeldItemCatalog,
-  buildPlatinumMoveCatalog,
-  buildPlatinumSpeciesCatalog,
-  decodeGen4EditablePartyPokemon,
-  decodePlatinumTrainerInfo,
-  encodeGen4BoxedPokemon,
-  findGen4EmptyPcSlot,
-  patchGen4PartySlot,
-} from "./gen4/pokemon-codec.ts";
+import { PLATINUM_POKEMON_ADAPTER } from "./gen4/pokemon-codec.ts";
 import { PLATINUM_BOSS_MILESTONES } from "./gen4/progression.ts";
 import { PLATINUM_ROM_PATCH_ADAPTER } from "./gen4/tm-compat-patcher.ts";
 import { isBlack2Profile, loadBlack2RomProfile } from "./gen5/black2-profile.ts";
@@ -121,8 +74,8 @@ import { BLACK2_BAG_ADAPTER } from "./gen5/items.ts";
 import { BLACK2_POKEMON_ADAPTER } from "./gen5/pokemon-codec.ts";
 import { BLACK2_BOSS_MILESTONES } from "./gen5/progression.ts";
 import { BLACK2_ROM_PATCH_ADAPTER } from "./gen5/tm-compat-patcher.ts";
-import { decodeDsBattleStyle, patchDsBattleStyle } from "./nds-options.ts";
-import { DS_MAX_REPEL_STEPS, decodeDsRepelSteps, encodeDsRepelStepsPatch } from "./nds-repel.ts";
+import { DS_OPTIONS_ADAPTER } from "./nds-options.ts";
+import { DS_REPEL_ADAPTER } from "./nds-repel.ts";
 import { inspectRomHeader, type RomHeaderInfo } from "./rom.ts";
 
 export {
@@ -169,122 +122,6 @@ function isEmeraldProfile(profile: GameRomProfile | null): profile is EmeraldRom
 function emeraldProfile(profile: GameRomProfile | null): EmeraldRomProfile | null {
   return isEmeraldProfile(profile) ? profile : null;
 }
-
-function requireBagKey(bagKey: number | null | undefined, label = "Gen III"): number {
-  if (typeof bagKey !== "number" || !Number.isInteger(bagKey) || bagKey < 0 || bagKey > 0xffff) {
-    throw new Error(`Missing or invalid ${label} Bag encryption key from BizHawk.`);
-  }
-  return bagKey;
-}
-
-const PLATINUM_BAG_ADAPTER: GameBagAdapter = {
-  rareCandyItemId: PLATINUM_RARE_CANDY_ID,
-  starterRareCandyQty: PLATINUM_STARTER_RARE_CANDY_QTY,
-  decodePockets: (bagBytes, profile) =>
-    decodePlatinumBagPockets(bagBytes, isPlatinumProfile(profile) ? profile : null),
-  buildCatalog: (profile) => buildPlatinumItemCatalog(isPlatinumProfile(profile) ? profile : null),
-  buildQuickPresets: (profile) =>
-    buildPlatinumQuickPresets(isPlatinumProfile(profile) ? profile : null),
-  readItemQuantity: (bagBytes, itemId) => readPlatinumItemQuantity(bagBytes, itemId),
-  computeBytePatches: (bagBytes, edits) =>
-    encodePlatinumBagPocketPatches(computePlatinumBagPocketPatches(bagBytes, edits)),
-};
-
-const FRLG_BAG_ADAPTER: GameBagAdapter = {
-  rareCandyItemId: FRLG_RARE_CANDY_ID,
-  starterRareCandyQty: FRLG_STARTER_RARE_CANDY_QTY,
-  decodePockets: (bagBytes, profile, bagKey) =>
-    decodeFrlgBagPockets(bagBytes, frlgProfile(profile), requireBagKey(bagKey, "FRLG")),
-  buildCatalog: (profile) => buildFrlgItemCatalog(frlgProfile(profile)),
-  buildQuickPresets: (profile) => buildFrlgQuickPresets(frlgProfile(profile)),
-  readItemQuantity: (bagBytes, itemId, bagKey) =>
-    readFrlgItemQuantity(bagBytes, itemId, requireBagKey(bagKey, "FRLG")),
-  computeBytePatches: (bagBytes, edits, bagKey) => {
-    const key = requireBagKey(bagKey, "FRLG");
-    return encodeFrlgBagPocketPatches(computeFrlgBagPocketPatches(bagBytes, edits, key), key);
-  },
-};
-
-const EMERALD_BAG_ADAPTER: GameBagAdapter = {
-  rareCandyItemId: EMERALD_RARE_CANDY_ID,
-  starterRareCandyQty: EMERALD_STARTER_RARE_CANDY_QTY,
-  decodePockets: (bagBytes, profile, bagKey) =>
-    decodeEmeraldBagPockets(bagBytes, emeraldProfile(profile), requireBagKey(bagKey, "Emerald")),
-  buildCatalog: (profile) => buildEmeraldItemCatalog(emeraldProfile(profile)),
-  buildQuickPresets: (profile) => buildEmeraldQuickPresets(emeraldProfile(profile)),
-  readItemQuantity: (bagBytes, itemId, bagKey) =>
-    readEmeraldItemQuantity(bagBytes, itemId, requireBagKey(bagKey, "Emerald")),
-  computeBytePatches: (bagBytes, edits, bagKey) => {
-    const key = requireBagKey(bagKey, "Emerald");
-    return encodeFrlgBagPocketPatches(computeEmeraldBagPocketPatches(bagBytes, edits, key), key);
-  },
-};
-
-const DS_OPTIONS_ADAPTER: GameOptionsAdapter = {
-  decodeBattleStyle: decodeDsBattleStyle,
-  patchBattleStyle: patchDsBattleStyle,
-  computeBattleStylePatches: (optionsBytes, style) => {
-    const patch = patchDsBattleStyle(optionsBytes, style);
-    return patch.changed ? [encodeOptionsU16Patch(patch.rawU16)] : [];
-  },
-};
-
-const FRLG_OPTIONS_ADAPTER: GameOptionsAdapter = {
-  decodeBattleStyle: decodeFrlgBattleStyle,
-  patchBattleStyle: patchFrlgBattleStyle,
-  computeBattleStylePatches: (optionsBytes, style) => {
-    const patch = patchFrlgBattleStyle(optionsBytes, style);
-    return patch.changed ? [encodeOptionsU16Patch(patch.rawU16)] : [];
-  },
-};
-
-const DS_REPEL_ADAPTER: GameRepelAdapter = {
-  maxRepelSteps: DS_MAX_REPEL_STEPS,
-  decodeSteps: decodeDsRepelSteps,
-  encodeStepsPatch: encodeDsRepelStepsPatch,
-};
-
-const FRLG_REPEL_ADAPTER: GameRepelAdapter = {
-  maxRepelSteps: FRLG_MAX_REPEL_STEPS,
-  decodeSteps: decodeFrlgRepelSteps,
-  encodeStepsPatch: encodeFrlgRepelStepsPatch,
-};
-
-const PLATINUM_POKEMON_ADAPTER: GamePokemonAdapter = {
-  boxCount: GEN4_PC_BOX_COUNT,
-  slotsPerBox: GEN4_PC_BOX_SLOTS,
-  maxSpeciesId: PLATINUM_MAX_SPECIES,
-  maxMoveId: PLATINUM_MAX_MOVE,
-  maxItemId: PLATINUM_MAX_ITEM,
-  defaultTrainerName: "LUCIA",
-  decodeTrainerInfo: decodePlatinumTrainerInfo,
-  encodeBoxedSpawn: ({ input, trainer, profile }) =>
-    encodeGen4BoxedPokemon({
-      input,
-      trainer,
-      profile: isPlatinumProfile(profile) ? profile : null,
-    }),
-  findEmptyPcSlot: findGen4EmptyPcSlot,
-  buildPcSpawnPatch: buildGen4PcSpawnPatch,
-  decodeEditableParty: (partyBytes, _auxCount, profile, debugIgnoredKeys) =>
-    decodeGen4EditablePartyPokemon(
-      partyBytes,
-      isPlatinumProfile(profile) ? profile : null,
-      debugIgnoredKeys,
-    ),
-  patchPartySlot: ({ partyBytes, edit, profile }) =>
-    patchGen4PartySlot({
-      partyBytes,
-      edit,
-      profile: isPlatinumProfile(profile) ? profile : null,
-    }),
-  buildSpeciesCatalog: (profile) =>
-    buildPlatinumSpeciesCatalog(isPlatinumProfile(profile) ? profile : null),
-  buildMoveCatalog: (profile) =>
-    buildPlatinumMoveCatalog(isPlatinumProfile(profile) ? profile : null),
-  buildHeldItemCatalog: (profile) =>
-    buildPlatinumHeldItemCatalog(isPlatinumProfile(profile) ? profile : null),
-};
 
 function gen3PokemonAdapter(layout: FrlgLayout | EmeraldLayout): GamePokemonAdapter {
   const emerald = layout.profileId === "bped_rev0";
@@ -423,9 +260,7 @@ export const PROFILE_REGISTRY: {
 export const SUPPORTED_LIVE_GAMES_LABEL = formatMemoryProfileList(MEMORY_PROFILE_IDS);
 
 export function getSessionCapabilities(profileId: MemoryProfileId | null): SessionCapabilities {
-  if (profileId === null) {
-    return EMPTY_SESSION_CAPABILITIES;
-  }
+  if (profileId === null) return EMPTY_SESSION_CAPABILITIES;
   const entry = PROFILE_REGISTRY[profileId];
   return {
     bagEditor: entry.bag !== null,
@@ -438,35 +273,29 @@ export function getSessionCapabilities(profileId: MemoryProfileId | null): Sessi
 export function getRomPostPatchCapabilities(
   profileId: MemoryProfileId | null,
 ): RomPostPatchCapabilities {
-  if (profileId === null) {
-    return EMPTY_ROM_POST_PATCH_CAPABILITIES;
-  }
-  return {
-    attackBasedTmCompat: PROFILE_REGISTRY[profileId].romPatcher !== null,
-  };
+  if (profileId === null) return EMPTY_ROM_POST_PATCH_CAPABILITIES;
+  return { attackBasedTmCompat: PROFILE_REGISTRY[profileId].romPatcher !== null };
 }
 
 export function formatSupportedGamesForCapability(capability?: keyof SessionCapabilities): string {
-  if (!capability) {
-    return SUPPORTED_LIVE_GAMES_LABEL;
-  }
-  const matching = MEMORY_PROFILE_IDS.filter((id) => getSessionCapabilities(id)[capability]);
-  return formatMemoryProfileList(matching);
+  if (!capability) return SUPPORTED_LIVE_GAMES_LABEL;
+  return formatMemoryProfileList(
+    MEMORY_PROFILE_IDS.filter((id) => getSessionCapabilities(id)[capability]),
+  );
 }
 
 export function detectMemoryProfile(header: RomHeaderInfo | null): MemoryProfileId | null {
   if (!header) return null;
-  for (const id of MEMORY_PROFILE_IDS) {
-    const meta = MEMORY_PROFILE_META[id];
-    if (
-      meta.system === header.system &&
-      meta.gameCode === header.gameCode &&
-      meta.revision === header.revision
-    ) {
-      return id;
-    }
-  }
-  return null;
+  return (
+    MEMORY_PROFILE_IDS.find((id) => {
+      const meta = MEMORY_PROFILE_META[id];
+      return (
+        meta.system === header.system &&
+        meta.gameCode === header.gameCode &&
+        meta.revision === header.revision
+      );
+    }) ?? null
+  );
 }
 
 export function loadGameRomProfile(
@@ -478,12 +307,10 @@ export function loadGameRomProfile(
       profileId !== undefined
         ? profileId
         : detectMemoryProfile(
-            yield* inspectRomHeader(romPath).pipe(Effect.catch(() => Effect.succeed(null))),
+            yield* inspectRomHeader(romPath).pipe(Effect.orElseSucceed(() => null)),
           );
     if (!resolvedId) return null;
-    return yield* PROFILE_REGISTRY[resolvedId]
-      .load(romPath)
-      .pipe(Effect.catch(() => Effect.succeed(null)));
+    return yield* PROFILE_REGISTRY[resolvedId].load(romPath).pipe(Effect.orElseSucceed(() => null));
   });
 }
 

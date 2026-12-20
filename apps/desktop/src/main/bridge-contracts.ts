@@ -102,22 +102,26 @@ const BridgeBattleSchema = Schema.Struct({
   enemy2PartyB64: Schema.NullOr(Schema.String),
 });
 
-const BridgeCpudRamSnapshot = Schema.Struct({
+const baseRamSnapshotFields = {
   type: Schema.Literal("ram_snapshot"),
-  profile: Schema.Literal("cpud_rev0"),
   epoch: Schema.Number,
   seq: Schema.Number,
   frame: Schema.Number,
   reason: Schema.Literals(["init", "edge", "heartbeat", "restore"]),
   saveValid: Schema.Boolean,
   fieldActive: Schema.Boolean,
-  runningFieldMap: Schema.Number,
   trainer: Schema.NullOr(BridgeTrainerSchema),
-  location: Schema.NullOr(BridgeLocationSchema),
   hasPokeballs: Schema.NullOr(Schema.Boolean),
   e4HealingItemCount: Schema.NullOr(Schema.Number),
   repelSteps: Schema.NullOr(Schema.Number),
   partyB64: Schema.NullOr(Schema.String),
+};
+
+const BridgeCpudRamSnapshot = Schema.Struct({
+  ...baseRamSnapshotFields,
+  profile: Schema.Literal("cpud_rev0"),
+  runningFieldMap: Schema.Number,
+  location: Schema.NullOr(BridgeLocationSchema),
   battle: Schema.NullOr(BridgeBattleSchema),
 });
 export type BizHawkCpudRamSnapshot = Schema.Schema.Type<typeof BridgeCpudRamSnapshot>;
@@ -147,21 +151,10 @@ const gen3BattleFields = {
 };
 
 const gen3SnapshotFields = {
-  type: Schema.Literal("ram_snapshot"),
-  epoch: Schema.Number,
-  seq: Schema.Number,
-  frame: Schema.Number,
-  reason: Schema.Literals(["init", "edge", "heartbeat", "restore"]),
-  saveValid: Schema.Boolean,
-  fieldActive: Schema.Boolean,
+  ...baseRamSnapshotFields,
   inOverworld: Schema.Boolean,
-  trainer: Schema.NullOr(BridgeTrainerSchema),
   location: Schema.NullOr(BridgeGen3LocationSchema),
-  hasPokeballs: Schema.NullOr(Schema.Boolean),
-  e4HealingItemCount: Schema.NullOr(Schema.Number),
-  repelSteps: Schema.NullOr(Schema.Number),
   partyCount: Schema.Number,
-  partyB64: Schema.NullOr(Schema.String),
 };
 
 const BridgeFrlgRamSnapshot = Schema.Struct({
@@ -197,23 +190,17 @@ const BridgeIredBattle = Schema.Struct({
   hp: Schema.Array(Schema.Int),
 });
 const BridgeIredRamSnapshot = Schema.Struct({
-  type: Schema.Literal("ram_snapshot"),
+  ...baseRamSnapshotFields,
   profile: Schema.Literal("ired_rev0"),
   epoch: Schema.Int,
   seq: Schema.Int,
   frame: Schema.Int,
-  reason: Schema.Literals(["init", "edge", "heartbeat", "restore"]),
-  saveValid: Schema.Boolean,
-  fieldActive: Schema.Boolean,
-  trainer: Schema.NullOr(BridgeTrainerSchema),
   overlay: Schema.NullOr(Schema.Int),
   callback: Schema.NullOr(Schema.Int),
   event: Schema.NullOr(Schema.Int),
   e4HealingItemCount: Schema.NullOr(Schema.Int),
   repelSteps: Schema.NullOr(Schema.Int),
   zone: Schema.NullOr(Schema.Int),
-  hasPokeballs: Schema.NullOr(Schema.Boolean),
-  partyB64: Schema.NullOr(Schema.String),
   battle: Schema.NullOr(BridgeIredBattle),
 });
 export type BizHawkIredRamSnapshot = Schema.Schema.Type<typeof BridgeIredRamSnapshot>;
