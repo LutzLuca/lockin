@@ -18,8 +18,6 @@ import {
 import {
   AlertTriangle,
   BarChart3,
-  Check,
-  Copy,
   Link2Off,
   LogOut,
   ChevronDown,
@@ -50,6 +48,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "../../components/ui/too
 import { formatGameName, formatPokemonDisplayName } from "../../lib/pokemon-display.ts";
 import { projectSoulLinkNextRunVote } from "../../lib/soul-link-wipe.ts";
 import { RulesModal } from "../challenges/rules-modal.tsx";
+import { RoomCodeCopyButton } from "./room-code-copy-button.tsx";
 import { SoulLinkLobby } from "./soul-link-lobby.tsx";
 
 type PairFilter = "linked" | "waiting" | "retired" | "all";
@@ -370,7 +369,6 @@ export function SoulLinkPanel({
   readonly onOpenSetup: () => void;
   readonly onClose?: (() => void) | undefined;
 }) {
-  const [copied, setCopied] = useState(false);
   const [confirmLeave, setConfirmLeave] = useState(false);
   const [rulesModalOpen, setRulesModalOpen] = useState(false);
   const [pairFilter, setPairFilter] = useState<PairFilter | null>(null);
@@ -431,13 +429,6 @@ export function SoulLinkPanel({
 
   const canShowCustomLink = Boolean(localMember?.boundAttemptId && localUnignoredMons.length > 0);
 
-  const handleCopyCode = () => {
-    void navigator.clipboard.writeText(snapshot.roomCode).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
-    });
-  };
-
   const handleCreateCustomGroup = async () => {
     if (!localMember?.boundAttemptId || !customMonId) return;
     const label = customLabel.trim() || "Custom Link";
@@ -463,15 +454,7 @@ export function SoulLinkPanel({
           <h1 className="truncate text-2xl font-semibold tracking-tight text-fg">
             {snapshot.roomName}
           </h1>
-          <button
-            type="button"
-            onClick={handleCopyCode}
-            title="Copy room invite code"
-            className="inline-flex cursor-pointer items-center gap-1 rounded bg-surface-2 px-2 py-0.5 font-mono text-xs text-fg-muted hover:bg-surface-3 hover:text-fg"
-          >
-            <span>{snapshot.roomCode}</span>
-            {copied ? <Check className="h-3 w-3 text-ok" /> : <Copy className="h-3 w-3" />}
-          </button>
+          <RoomCodeCopyButton roomCode={snapshot.roomCode} />
           <span className="font-mono text-xs text-fg-subtle">Run #{snapshot.activeRunNumber}</span>
           {isOffline && (
             <span className="inline-flex items-center gap-1 text-xs text-warn-fg">

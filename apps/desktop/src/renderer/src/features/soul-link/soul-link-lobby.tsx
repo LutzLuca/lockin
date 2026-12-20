@@ -23,7 +23,6 @@ import { Schema } from "effect";
 import {
   AlertTriangle,
   Check,
-  Copy,
   Crown,
   Eye,
   FolderPlus,
@@ -40,6 +39,7 @@ import { Button } from "../../components/ui/button.tsx";
 import { cn } from "../../components/ui/cn.ts";
 import { RulesModal } from "../challenges/rules-modal.tsx";
 import { RandomizerModal } from "../randomizer/randomizer-modal.tsx";
+import { RoomCodeCopyButton } from "./room-code-copy-button.tsx";
 
 const decodeWirePostOptionsJson = Schema.decodeUnknownSync(
   Schema.fromJsonString(WireRandomizerPostOptionsSchema),
@@ -181,7 +181,6 @@ export function SoulLinkLobby({
   readonly onOpenSetup: () => void;
   readonly onClose?: (() => void) | undefined;
 }) {
-  const [copied, setCopied] = useState(false);
   const [confirmLeave, setConfirmLeave] = useState(false);
   const [editor, setEditor] = useState<{
     readonly kind: "rules" | "randomizer";
@@ -297,13 +296,6 @@ export function SoulLinkLobby({
     snapshot.setup.setupRevision,
   ]);
 
-  const handleCopyCode = () => {
-    void navigator.clipboard.writeText(snapshot.roomCode).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
-    });
-  };
-
   const handleSelectGame = (option: LobbyGameOption) => {
     void onUpdateSetup({
       roomId: snapshot.roomId,
@@ -380,19 +372,7 @@ export function SoulLinkLobby({
           <h2 className="truncate text-2xl font-semibold tracking-tight text-fg">
             {snapshot.roomName}
           </h2>
-          <button
-            type="button"
-            onClick={handleCopyCode}
-            title="Copy room invite code"
-            className="inline-flex cursor-pointer items-center gap-1.5 rounded bg-surface-2 px-2.5 py-1 font-mono text-xs text-fg hover:bg-surface-3"
-          >
-            <span>{snapshot.roomCode}</span>
-            {copied ? (
-              <Check className="h-3.5 w-3.5 text-ok" />
-            ) : (
-              <Copy className="h-3.5 w-3.5 text-fg-muted" />
-            )}
-          </button>
+          <RoomCodeCopyButton roomCode={snapshot.roomCode} size="md" />
           {isOffline && (
             <span className="inline-flex items-center gap-1 text-xs text-warn-fg">
               <WifiOff className="h-3.5 w-3.5" />

@@ -8,7 +8,8 @@ import type {
   SpawnPokemonResult,
   UndoPokemonEditResult,
 } from "@lockin/domain";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
+import { useLiveRamResource } from "./use-live-ram-resource.ts";
 
 export const NATURE_LABELS: readonly string[] = [
   "Hardy (Neutral)",
@@ -150,11 +151,6 @@ export function makeDraftFromPartyMon(mon: EditablePartyPokemon): PartyEditDraft
   };
 }
 
-export interface PokemonEditorStatusMessage {
-  readonly tone: "ok" | "err";
-  readonly text: string;
-}
-
 export interface UsePokemonEditorParams {
   readonly scene: string | null;
   readonly disabled: boolean;
@@ -177,11 +173,24 @@ export function usePokemonEditor({
   onUndoLastEdit,
   onSetDebugIgnored,
 }: UsePokemonEditorParams) {
-  const [editor, setEditor] = useState<LivePokemonEditorState | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [saving, setSaving] = useState(false);
   const [tab, setTab] = useState<"party" | "spawn">("spawn");
-  const [statusMessage, setStatusMessage] = useState<PokemonEditorStatusMessage | null>(null);
+  const {
+    data: editor,
+    loading,
+    saving,
+    statusMessage,
+    setStatusMessage,
+    effectiveCanEdit,
+    effectiveDisabledReason,
+    canWrite,
+    refresh: refreshEditor,
+    runMutation,
+  } = useLiveRamResource({
+    scene,
+    disabled,
+    battleReason: "Finish the current battle before editing Pokemon.",
+    onLoad: onLoadEditor,
+  });
 
   const [speciesId, setSpeciesId] = useState<number>(6);
   const [spawnLevel, setSpawnLevel] = useState<string>("50");
@@ -203,61 +212,6 @@ export function usePokemonEditor({
   const [partyDraft, setPartyDraft] = useState<PartyEditDraft | null>(null);
   const [showPartyStats, setShowPartyStats] = useState(false);
 
-  const refreshEditor = useCallback(async () => {
-    setLoading(true);
-    try {
-      const next = await onLoadEditor();
-      setEditor(next);
-    } catch (err) {
-      setStatusMessage({
-        tone: "err",
-        text: err instanceof Error ? err.message : String(err),
-      });
-    } finally {
-      setLoading(false);
-    }
-  }, [onLoadEditor]);
-
-  useEffect(() => {
-    if (scene === "battle") return undefined;
-    let cancelled = false;
-    void onLoadEditor()
-      .then((next) => {
-        if (!cancelled) setEditor(next);
-      })
-      .catch((err: unknown) => {
-        if (cancelled) return;
-        setStatusMessage({
-          tone: "err",
-          text: err instanceof Error ? err.message : String(err),
-        });
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [onLoadEditor, scene]);
-
-  const inBattle = scene === "battle";
-  const waitingForMenuClose = Boolean(
-    editor?.supported && !editor.canEdit && scene === "overworld",
-  );
-
-  useEffect(() => {
-    if (!waitingForMenuClose || disabled || saving) return undefined;
-    let cancelled = false;
-    const timer = setInterval(() => {
-      void onLoadEditor()
-        .then((next) => {
-          if (!cancelled) setEditor(next);
-        })
-        .catch(() => undefined);
-    }, 1500);
-    return () => {
-      cancelled = true;
-      clearInterval(timer);
-    };
-  }, [disabled, onLoadEditor, saving, waitingForMenuClose]);
-
   const effectiveSpeciesId = useMemo(() => {
     const catalog = editor?.speciesCatalog ?? [];
     if (catalog.some((s) => s.speciesId === speciesId)) return speciesId;
@@ -276,26 +230,23 @@ export function usePokemonEditor({
     return editor.boxes.find((b) => b.boxIndex === idx) ?? null;
   }, [editor, spawnBoxIdx]);
 
-  const effectiveCanEdit = Boolean(editor?.supported && editor.canEdit && !inBattle);
-  const effectiveDisabledReason = inBattle
-    ? "Finish the current battle before editing Pokemon."
-    : (editor?.disabledReason ?? null);
-  const canWrite = effectiveCanEdit && !disabled && !saving && !loading;
-
-  const applyGodPreset = useCallback((mode: "physical" | "special") => {
-    setSpawnLevel("100");
-    setShiny(true);
-    setNatureId(mode === "physical" ? 3 : 15);
-    setSpawnIvs(MAX_IVS);
-    setSpawnEvs(mode === "physical" ? GOD_PHYSICAL_EVS : GOD_SPECIAL_EVS);
-    setSpawnMoves(GOD_MOVES);
-    setIgnoreInTracker(true);
-    setShowSpawnStats(true);
-    setStatusMessage({
-      tone: "ok",
-      text: `Loaded ${mode === "physical" ? "GOD Physical (Adamant)" : "GOD Special (Modest)"} Lv.100 preset.`,
-    });
-  }, []);
+  const applyGodPreset = useCallback(
+    (mode: "physical" | "special") => {
+      setSpawnLevel("100");
+      setShiny(true);
+      setNatureId(mode === "physical" ? 3 : 15);
+      setSpawnIvs(MAX_IVS);
+      setSpawnEvs(mode === "physical" ? GOD_PHYSICAL_EVS : GOD_SPECIAL_EVS);
+      setSpawnMoves(GOD_MOVES);
+      setIgnoreInTracker(true);
+      setShowSpawnStats(true);
+      setStatusMessage({
+        tone: "ok",
+        text: `Loaded ${mode === "physical" ? "GOD Physical (Adamant)" : "GOD Special (Modest)"} Lv.100 preset.`,
+      });
+    },
+    [setStatusMessage],
+  );
 
   const applyStandardPreset = useCallback(() => {
     setSpawnLevel("5");
@@ -309,7 +260,7 @@ export function usePokemonEditor({
     setNickname("");
     setIgnoreInTracker(true);
     setStatusMessage(null);
-  }, []);
+  }, [setStatusMessage]);
 
   const handleSpawn = useCallback(async () => {
     const level = clampInt(spawnLevel, 1, 100, -1);
@@ -321,40 +272,31 @@ export function usePokemonEditor({
       setStatusMessage({ tone: "err", text: "Total EVs cannot exceed 510." });
       return;
     }
-    setSaving(true);
-    setStatusMessage(null);
-    try {
-      const boxIndex = spawnBoxIdx === "auto" ? null : Number(spawnBoxIdx);
-      const slotIndex = boxIndex !== null && spawnSlotIdx !== "auto" ? Number(spawnSlotIdx) : null;
-      const nonZeroMoves = spawnMoves.filter((m) => m > 0);
-      const res = await onSpawnPokemon({
-        speciesId: effectiveSpeciesId,
-        level,
-        nickname: nickname.trim() ? nickname.trim() : null,
-        shiny,
-        natureId,
-        abilitySlot: effectiveAbilitySlot,
-        heldItemId: spawnHeldItemId,
-        ...(nonZeroMoves.length > 0 ? { moves: nonZeroMoves } : {}),
-        ivs: spawnIvs,
-        evs: spawnEvs,
-        boxIndex,
-        slotIndex,
-        ignoreInTracker,
-      });
-      setEditor(res.state);
-      setStatusMessage({
-        tone: "ok",
-        text: `Spawned ${res.spawned.displayName} (Lv.${level}) into Box ${res.spawned.boxIndex + 1} Slot ${res.spawned.slotIndex + 1}${ignoreInTracker ? " (ignored in tracker)" : ""}.`,
-      });
-    } catch (err) {
-      setStatusMessage({
-        tone: "err",
-        text: err instanceof Error ? err.message : String(err),
-      });
-    } finally {
-      setSaving(false);
-    }
+    const boxIndex = spawnBoxIdx === "auto" ? null : Number(spawnBoxIdx);
+    const slotIndex = boxIndex !== null && spawnSlotIdx !== "auto" ? Number(spawnSlotIdx) : null;
+    const nonZeroMoves = spawnMoves.filter((m) => m > 0);
+    await runMutation(
+      () =>
+        onSpawnPokemon({
+          speciesId: effectiveSpeciesId,
+          level,
+          nickname: nickname.trim() ? nickname.trim() : null,
+          shiny,
+          natureId,
+          abilitySlot: effectiveAbilitySlot,
+          heldItemId: spawnHeldItemId,
+          ...(nonZeroMoves.length > 0 ? { moves: nonZeroMoves } : {}),
+          ivs: spawnIvs,
+          evs: spawnEvs,
+          boxIndex,
+          slotIndex,
+          ignoreInTracker,
+        }),
+      (res) => ({
+        next: res.state,
+        message: `Spawned ${res.spawned.displayName} (Lv.${level}) into Box ${res.spawned.boxIndex + 1} Slot ${res.spawned.slotIndex + 1}${ignoreInTracker ? " (ignored in tracker)" : ""}.`,
+      }),
+    );
   }, [
     effectiveAbilitySlot,
     effectiveSpeciesId,
@@ -362,6 +304,8 @@ export function usePokemonEditor({
     natureId,
     nickname,
     onSpawnPokemon,
+    runMutation,
+    setStatusMessage,
     shiny,
     spawnBoxIdx,
     spawnEvs,
@@ -373,30 +317,20 @@ export function usePokemonEditor({
   ]);
 
   const handleQuickHeal = useCallback(
-    async (mon: EditablePartyPokemon) => {
-      setSaving(true);
-      setStatusMessage(null);
-      try {
-        const next = await onEditPartyPokemon({
-          slot: mon.slot,
-          expectedInstanceKey: mon.instanceKey,
-          heal: true,
-        });
-        setEditor(next);
-        setStatusMessage({
-          tone: "ok",
-          text: `Healed ${mon.displayName} (full HP, status cleared, PP restored).`,
-        });
-      } catch (err) {
-        setStatusMessage({
-          tone: "err",
-          text: err instanceof Error ? err.message : String(err),
-        });
-      } finally {
-        setSaving(false);
-      }
-    },
-    [onEditPartyPokemon],
+    (mon: EditablePartyPokemon) =>
+      runMutation(
+        () =>
+          onEditPartyPokemon({
+            slot: mon.slot,
+            expectedInstanceKey: mon.instanceKey,
+            heal: true,
+          }),
+        (next) => ({
+          next,
+          message: `Healed ${mon.displayName} (full HP, status cleared, PP restored).`,
+        }),
+      ),
+    [onEditPartyPokemon, runMutation],
   );
 
   const handleApplyPartyDraft = useCallback(
@@ -443,84 +377,58 @@ export function usePokemonEditor({
         return;
       }
 
-      setSaving(true);
-      setStatusMessage(null);
-      try {
-        const next = await onEditPartyPokemon({
-          slot,
-          expectedInstanceKey: partyDraft.expectedInstanceKey,
-          ...(levelChanged ? { level } : {}),
-          ...(heldItemChanged ? { heldItemId: partyDraft.heldItemId } : {}),
-          ...(movesChanged ? { moves, restoreMovePp: partyDraft.restoreMovePp } : {}),
-          ...(ppNeedsRestore ? { restoreMovePp: true } : {}),
-          ...(ivsChanged ? { ivs: partyDraft.ivs } : {}),
-          ...(evsChanged ? { evs: partyDraft.evs } : {}),
-          ...(alsoHeal ? { heal: true } : {}),
-        });
-        setEditor(next);
-        const updatedMon = next.party.find((p) => p.instanceKey === partyDraft.expectedInstanceKey);
-        setPartyDraft(updatedMon ? makeDraftFromPartyMon(updatedMon) : null);
-        setStatusMessage({
-          tone: "ok",
-          text: `Updated Slot ${slot + 1}${alsoHeal ? " and healed" : ""}.`,
-        });
-      } catch (err) {
-        setStatusMessage({
-          tone: "err",
-          text: err instanceof Error ? err.message : String(err),
-        });
-      } finally {
-        setSaving(false);
-      }
+      const targetKey = partyDraft.expectedInstanceKey;
+      await runMutation(
+        () =>
+          onEditPartyPokemon({
+            slot,
+            expectedInstanceKey: targetKey,
+            ...(levelChanged ? { level } : {}),
+            ...(heldItemChanged ? { heldItemId: partyDraft.heldItemId } : {}),
+            ...(movesChanged ? { moves, restoreMovePp: partyDraft.restoreMovePp } : {}),
+            ...(ppNeedsRestore ? { restoreMovePp: true } : {}),
+            ...(ivsChanged ? { ivs: partyDraft.ivs } : {}),
+            ...(evsChanged ? { evs: partyDraft.evs } : {}),
+            ...(alsoHeal ? { heal: true } : {}),
+          }),
+        (next) => {
+          const updatedMon = next.party.find((p) => p.instanceKey === targetKey);
+          setPartyDraft(updatedMon ? makeDraftFromPartyMon(updatedMon) : null);
+          return { next, message: `Updated Slot ${slot + 1}${alsoHeal ? " and healed" : ""}.` };
+        },
+      );
     },
-    [editor, onEditPartyPokemon, partyDraft],
+    [editor, onEditPartyPokemon, partyDraft, runMutation, setStatusMessage],
   );
 
-  const handleUndo = useCallback(async () => {
-    setSaving(true);
-    setStatusMessage(null);
-    try {
-      const res = await onUndoLastEdit();
-      setEditor(res.state);
-      if (partyDraft !== null) {
-        const refreshed = res.state.party.find(
-          (p) => p.instanceKey === partyDraft.expectedInstanceKey,
-        );
-        setPartyDraft(refreshed ? makeDraftFromPartyMon(refreshed) : null);
-      }
-      setStatusMessage({ tone: "ok", text: `Undone: ${res.undoneSummary}.` });
-    } catch (err) {
-      setStatusMessage({
-        tone: "err",
-        text: err instanceof Error ? err.message : String(err),
-      });
-      void refreshEditor();
-    } finally {
-      setSaving(false);
-    }
-  }, [onUndoLastEdit, partyDraft, refreshEditor]);
+  const handleUndo = useCallback(
+    () =>
+      runMutation(
+        () => onUndoLastEdit(),
+        (res) => {
+          if (partyDraft !== null) {
+            const refreshed = res.state.party.find(
+              (p) => p.instanceKey === partyDraft.expectedInstanceKey,
+            );
+            setPartyDraft(refreshed ? makeDraftFromPartyMon(refreshed) : null);
+          }
+          return { next: res.state, message: `Undone: ${res.undoneSummary}.` };
+        },
+        () => void refreshEditor(),
+      ),
+    [onUndoLastEdit, partyDraft, refreshEditor, runMutation],
+  );
 
   const handleTrackDebugMon = useCallback(
-    async (instanceKey: string, displayName: string) => {
-      setSaving(true);
-      setStatusMessage(null);
-      try {
-        const next = await onSetDebugIgnored(instanceKey, false);
-        setEditor(next);
-        setStatusMessage({
-          tone: "ok",
-          text: `${displayName} is no longer debug-ignored and will be tracked normally.`,
-        });
-      } catch (err) {
-        setStatusMessage({
-          tone: "err",
-          text: err instanceof Error ? err.message : String(err),
-        });
-      } finally {
-        setSaving(false);
-      }
-    },
-    [onSetDebugIgnored],
+    (instanceKey: string, displayName: string) =>
+      runMutation(
+        () => onSetDebugIgnored(instanceKey, false),
+        (next) => ({
+          next,
+          message: `${displayName} is no longer debug-ignored and will be tracked normally.`,
+        }),
+      ),
+    [onSetDebugIgnored, runMutation],
   );
 
   const spawnEvTotal = sumEvs(spawnEvs);

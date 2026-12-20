@@ -1,5 +1,5 @@
 import type { BagItemEdit, LiveBagState } from "@lockin/domain";
-import { Check, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { Check, Plus, Trash2 } from "lucide-react";
 import { memo, useMemo } from "react";
 import { ItemGlyph } from "../../components/item-glyph.tsx";
 import { formatGameName } from "../../lib/pokemon-display.ts";
@@ -8,6 +8,7 @@ import { cn } from "../../components/ui/cn.ts";
 import { Combobox, type ComboboxOption } from "../../components/ui/combobox.tsx";
 import { Input } from "../../components/ui/input.tsx";
 import { useBagEditor } from "../../hooks/use-bag-editor.ts";
+import { RamEditorChrome } from "./pokemon-stat-fields.tsx";
 
 export interface BagEditorDrawerProps {
   readonly scene: string | null;
@@ -76,43 +77,17 @@ export const BagEditorDrawer = memo(function BagEditorDrawer({
 
   return (
     <div className="space-y-4 text-[13px]">
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-xs text-fg-muted">
-          Overworld RAM edits persist in checkpoints &amp; saves.
-        </span>
-        <Button
-          size="sm"
-          variant="secondary"
-          disabled={loading || saving}
-          onClick={() => void refreshBag()}
-        >
-          <RefreshCw className="h-3.5 w-3.5" />
-          {loading ? "Reading…" : "Refresh"}
-        </Button>
-      </div>
-
-      {!effectiveCanEdit && effectiveDisabledReason && (
-        <div className="rounded-md border border-warn-border bg-warn-surface px-3 py-2 text-xs text-warn-fg">
-          {effectiveDisabledReason}
-        </div>
-      )}
-
-      {!bag && !effectiveDisabledReason && !statusMessage && (
-        <p className="text-xs text-fg-subtle">Reading Bag from RAM…</p>
-      )}
-
-      {statusMessage && (
-        <div
-          className={cn(
-            "rounded-md border px-3 py-2 text-xs",
-            statusMessage.tone === "ok"
-              ? "border-ok-border bg-ok-surface text-ok-fg"
-              : "border-danger-border bg-danger-surface text-danger-fg",
-          )}
-        >
-          {statusMessage.text}
-        </div>
-      )}
+      <RamEditorChrome
+        subtitle="Overworld RAM edits persist in checkpoints & saves."
+        loading={loading}
+        saving={saving}
+        hasData={bag !== null}
+        loadingLabel="Reading Bag from RAM…"
+        effectiveCanEdit={effectiveCanEdit}
+        effectiveDisabledReason={effectiveDisabledReason}
+        statusMessage={statusMessage}
+        onRefresh={() => void refreshBag()}
+      />
 
       {bag && bag.supported && (
         <>

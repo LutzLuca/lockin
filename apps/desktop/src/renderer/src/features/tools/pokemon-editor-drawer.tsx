@@ -5,7 +5,7 @@ import type {
   SpawnPokemonResult,
   UndoPokemonEditResult,
 } from "@lockin/domain";
-import { RefreshCw, Undo2 } from "lucide-react";
+import { Undo2 } from "lucide-react";
 import { memo, useMemo } from "react";
 import { ItemGlyph } from "../../components/item-glyph.tsx";
 import { formatGameName } from "../../lib/pokemon-display.ts";
@@ -15,18 +15,9 @@ import { Checkbox } from "../../components/ui/checkbox.tsx";
 import { cn } from "../../components/ui/cn.ts";
 import { Combobox, type ComboboxOption } from "../../components/ui/combobox.tsx";
 import { Input, Select } from "../../components/ui/input.tsx";
-import {
-  clampInt,
-  GOD_PHYSICAL_EVS,
-  GOD_SPECIAL_EVS,
-  MAX_IVS,
-  NATURE_LABELS,
-  STAT_KEYS,
-  STAT_SHORT,
-  usePokemonEditor,
-  ZERO_EVS,
-} from "../../hooks/use-pokemon-editor.ts";
+import { NATURE_LABELS, usePokemonEditor } from "../../hooks/use-pokemon-editor.ts";
 import { PartyQuickEditTab } from "./party-quick-edit-tab.tsx";
+import { IvEvGrid, MoveSlotsGrid, RamEditorChrome } from "./pokemon-stat-fields.tsx";
 
 export interface PokemonEditorDrawerProps {
   readonly scene: string | null;
@@ -159,12 +150,18 @@ export const PokemonEditorDrawer = memo(function PokemonEditorDrawer({
 
   return (
     <div className="space-y-4 text-[13px]">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="text-xs text-fg-muted">
-          Overworld-only CAS RAM edits with byte-exact undo.
-        </span>
-        <div className="flex items-center gap-1.5">
-          {editor?.pendingUndo && (
+      <RamEditorChrome
+        subtitle="Overworld-only CAS RAM edits with byte-exact undo."
+        loading={loading}
+        saving={saving}
+        hasData={editor !== null}
+        loadingLabel="Reading Pokémon data from RAM…"
+        effectiveCanEdit={effectiveCanEdit}
+        effectiveDisabledReason={effectiveDisabledReason}
+        statusMessage={statusMessage}
+        onRefresh={() => void refreshEditor()}
+        extraActions={
+          editor?.pendingUndo ? (
             <Button
               size="sm"
               variant="warn"
@@ -175,41 +172,9 @@ export const PokemonEditorDrawer = memo(function PokemonEditorDrawer({
               <Undo2 className="h-3.5 w-3.5" />
               Undo{editor.undoDepth > 1 ? ` (${editor.undoDepth})` : ""}
             </Button>
-          )}
-          <Button
-            size="sm"
-            variant="secondary"
-            disabled={loading || saving}
-            onClick={() => void refreshEditor()}
-          >
-            <RefreshCw className="h-3.5 w-3.5" />
-            {loading ? "Reading…" : "Refresh"}
-          </Button>
-        </div>
-      </div>
-
-      {!effectiveCanEdit && effectiveDisabledReason && (
-        <div className="rounded-md border border-warn-border bg-warn-surface px-3 py-2 text-xs text-warn-fg">
-          {effectiveDisabledReason}
-        </div>
-      )}
-
-      {!editor && !effectiveDisabledReason && !statusMessage && (
-        <p className="text-xs text-fg-subtle">Reading Pokémon data from RAM…</p>
-      )}
-
-      {statusMessage && (
-        <div
-          className={cn(
-            "rounded-md border px-3 py-2 text-xs",
-            statusMessage.tone === "ok"
-              ? "border-ok-border bg-ok-surface text-ok-fg"
-              : "border-danger-border bg-danger-surface text-danger-fg",
-          )}
-        >
-          {statusMessage.text}
-        </div>
-      )}
+          ) : undefined
+        }
+      />
 
       {editor && editor.supported && (
         <>
@@ -346,31 +311,23 @@ export const PokemonEditorDrawer = memo(function PokemonEditorDrawer({
 
               <div className="space-y-2 rounded-md border border-border bg-bg p-3">
                 <div className="text-xs font-medium text-fg-muted">Moves (up to 4)</div>
-                <div className="grid grid-cols-1 gap-2 @sm:grid-cols-2">
-                  {[0, 1, 2, 3].map((idx) => (
-                    <Combobox
-                      key={idx}
-                      ariaLabel={`Spawn Move ${idx + 1}`}
-                      options={moveOptions}
-                      value={String(spawnMoves[idx] ?? 0)}
-                      onValueChange={(val) => {
-                        const parsed = Number(val);
-                        setSpawnMoves((prev) => {
-                          const copy: [number, number, number, number] = [
-                            prev[0],
-                            prev[1],
-                            prev[2],
-                            prev[3],
-                          ];
-                          copy[idx] = parsed;
-                          return copy;
-                        });
-                      }}
-                      placeholder={`Move ${idx + 1}`}
-                      searchPlaceholder="Fuzzy search move…"
-                    />
-                  ))}
-                </div>
+                <MoveSlotsGrid
+                  ariaPrefix="Spawn"
+                  moves={spawnMoves}
+                  options={moveOptions}
+                  onChangeMove={(idx, moveId) =>
+                    setSpawnMoves((prev) => {
+                      const copy: [number, number, number, number] = [
+                        prev[0],
+                        prev[1],
+                        prev[2],
+                        prev[3],
+                      ];
+                      copy[idx] = moveId;
+                      return copy;
+                    })
+                  }
+                />
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -398,72 +355,15 @@ export const PokemonEditorDrawer = memo(function PokemonEditorDrawer({
               </div>
 
               {showSpawnStats && (
-                <div className="space-y-2.5 rounded-md border border-border bg-bg p-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-xs text-fg-muted">
-                      IVs (top) &amp; EVs (bottom · {spawnEvTotal}/510)
-                    </span>
-                    <div className="flex flex-wrap gap-1">
-                      <Button size="xs" variant="outline" onClick={() => setSpawnIvs(MAX_IVS)}>
-                        31 IVs
-                      </Button>
-                      <Button
-                        size="xs"
-                        variant="outline"
-                        onClick={() => setSpawnEvs(GOD_PHYSICAL_EVS)}
-                      >
-                        252 Atk/Spe
-                      </Button>
-                      <Button
-                        size="xs"
-                        variant="outline"
-                        onClick={() => setSpawnEvs(GOD_SPECIAL_EVS)}
-                      >
-                        252 SpA/Spe
-                      </Button>
-                      <Button size="xs" variant="ghost" onClick={() => setSpawnEvs(ZERO_EVS)}>
-                        0 EVs
-                      </Button>
-                    </div>
-                  </div>
-                  <div className="grid grid-cols-6 gap-1.5">
-                    {STAT_KEYS.map((key) => (
-                      <div key={key} className="flex flex-col gap-1">
-                        <span className="text-center text-[11px] font-medium text-fg-subtle">
-                          {STAT_SHORT[key]}
-                        </span>
-                        <Input
-                          type="number"
-                          aria-label={`Spawn ${STAT_SHORT[key]} IV`}
-                          min={0}
-                          max={31}
-                          value={spawnIvs[key]}
-                          onChange={(e) =>
-                            setSpawnIvs((prev) => ({
-                              ...prev,
-                              [key]: clampInt(e.target.value, 0, 31, 0),
-                            }))
-                          }
-                          className="h-7 px-1 text-center font-mono text-xs tabular-nums"
-                        />
-                        <Input
-                          type="number"
-                          aria-label={`Spawn ${STAT_SHORT[key]} EV`}
-                          min={0}
-                          max={255}
-                          value={spawnEvs[key]}
-                          onChange={(e) =>
-                            setSpawnEvs((prev) => ({
-                              ...prev,
-                              [key]: clampInt(e.target.value, 0, 255, 0),
-                            }))
-                          }
-                          className="h-7 px-1 text-center font-mono text-xs text-ok-fg tabular-nums"
-                        />
-                      </div>
-                    ))}
-                  </div>
-                </div>
+                <IvEvGrid
+                  ariaPrefix="Spawn"
+                  headerLabel={`IVs (top) & EVs (bottom · ${spawnEvTotal}/510)`}
+                  ivs={spawnIvs}
+                  evs={spawnEvs}
+                  showEvPresets
+                  onChangeIvs={setSpawnIvs}
+                  onChangeEvs={setSpawnEvs}
+                />
               )}
 
               <div className="sticky bottom-0 z-10 -mx-4 -mb-4 flex flex-wrap items-center justify-between gap-2 bg-surface px-4 py-3">
