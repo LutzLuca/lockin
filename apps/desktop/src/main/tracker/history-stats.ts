@@ -48,6 +48,57 @@ export function summarizeAttemptTracker(
   };
 }
 
+function maxNullable(a: number | null, b: number | null): number | null {
+  if (a === null) return b;
+  if (b === null) return a;
+  return Math.max(a, b);
+}
+
+interface MutableAttribution {
+  readonly memberId: string;
+  displayName: string;
+  directDeaths: number;
+  partnerLossesCaused: number;
+  linkedLossesSuffered: number;
+}
+
+function ensureAttribution(
+  map: Map<string, MutableAttribution>,
+  memberId: string,
+  displayName: string,
+): MutableAttribution {
+  const existing = map.get(memberId);
+  if (existing) {
+    if (displayName.length > 0 && existing.displayName === existing.memberId) {
+      existing.displayName = displayName;
+    }
+    return existing;
+  }
+  const created: MutableAttribution = {
+    memberId,
+    displayName,
+    directDeaths: 0,
+    partnerLossesCaused: 0,
+    linkedLossesSuffered: 0,
+  };
+  map.set(memberId, created);
+  return created;
+}
+
+function toAttributionList(map: ReadonlyMap<string, MutableAttribution>): MemberDeathAttribution[] {
+  const list: MemberDeathAttribution[] = [];
+  for (const m of map.values()) {
+    list.push({
+      memberId: m.memberId,
+      displayName: m.displayName,
+      directDeaths: m.directDeaths,
+      partnerLossesCaused: m.partnerLossesCaused,
+      linkedLossesSuffered: m.linkedLossesSuffered,
+    });
+  }
+  return list;
+}
+
 export function aggregateChallengeHistoryStats(
   attempts: readonly AttemptRecord[],
 ): ChallengeHistoryStats {
@@ -63,12 +114,7 @@ export function aggregateChallengeHistoryStats(
     if (att.status === "failed") failedAttempts += 1;
     const summary = att.summary;
     if (!summary) continue;
-    if (summary.badgesReached !== null) {
-      bestBadgesReached =
-        bestBadgesReached === null
-          ? summary.badgesReached
-          : Math.max(bestBadgesReached, summary.badgesReached);
-    }
+    bestBadgesReached = maxNullable(bestBadgesReached, summary.badgesReached);
     totalDirectDeaths += summary.directDeaths;
     totalLinkedLosses += summary.linkedLosses;
     totalWipes += summary.wipeCount;
@@ -85,14 +131,6 @@ export function aggregateChallengeHistoryStats(
   };
 }
 
-interface MutableAttribution {
-  readonly memberId: string;
-  displayName: string;
-  directDeaths: number;
-  partnerLossesCaused: number;
-  linkedLossesSuffered: number;
-}
-
 export function computeSoulLinkRunSummary(params: {
   readonly runNumber: number;
   readonly isActive: boolean;
@@ -102,30 +140,9 @@ export function computeSoulLinkRunSummary(params: {
   const { runNumber, isActive, outcome, projected } = params;
   const byMember = new Map<string, MutableAttribution>();
 
-  const ensureMember = (memberId: string, displayName: string): MutableAttribution => {
-    const existing = byMember.get(memberId);
-    if (existing) {
-      if (displayName.length > 0 && existing.displayName === existing.memberId) {
-        existing.displayName = displayName;
-      }
-      return existing;
-    }
-    const created: MutableAttribution = {
-      memberId,
-      displayName,
-      directDeaths: 0,
-      partnerLossesCaused: 0,
-      linkedLossesSuffered: 0,
-    };
-    byMember.set(memberId, created);
-    return created;
-  };
-
   for (const member of projected.members) {
-    const participated =
-      member.leftAtMs === null || member.boundAttemptId !== null || member.tracker !== null;
-    if (participated) {
-      ensureMember(member.memberId, member.displayName);
+    if (member.leftAtMs === null || member.boundAttemptId !== null || member.tracker !== null) {
+      ensureAttribution(byMember, member.memberId, member.displayName);
     }
   }
 
@@ -134,7 +151,6 @@ export function computeSoulLinkRunSummary(params: {
 
   for (const member of projected.members) {
     const tracker = member.tracker;
-    const trackerBadges = tracker?.badgesReached ?? null;
     const telemetry = member.telemetry;
     const liveBadges =
       telemetry !== null &&
@@ -142,13 +158,10 @@ export function computeSoulLinkRunSummary(params: {
       (member.boundAttemptId === null || telemetry.attemptId === member.boundAttemptId)
         ? telemetry.badgeCount
         : null;
-    const memberBadges =
-      trackerBadges !== null && liveBadges !== null
-        ? Math.max(trackerBadges, liveBadges)
-        : (trackerBadges ?? liveBadges);
-    if (memberBadges !== null) {
-      badgesReached = badgesReached === null ? memberBadges : Math.max(badgesReached, memberBadges);
-    }
+    badgesReached = maxNullable(
+      badgesReached,
+      maxNullable(tracker?.badgesReached ?? null, liveBadges),
+    );
 
     if (!tracker) continue;
     wipeCount += tracker.wipes.filter((w) => w.enforced).length;
@@ -156,28 +169,25 @@ export function computeSoulLinkRunSummary(params: {
     for (const mon of tracker.pokemon) {
       if (mon.status === "ignored") continue;
       if (mon.status === "dead") {
-        ensureMember(member.memberId, member.displayName).directDeaths += 1;
+        ensureAttribution(byMember, member.memberId, member.displayName).directDeaths += 1;
         continue;
       }
       const effective = member.pokemonEffectiveStatus[mon.pokemonId];
       if (effective === "linked_dead" || effective === "linked_dead_grace") {
-        ensureMember(member.memberId, member.displayName).linkedLossesSuffered += 1;
+        ensureAttribution(byMember, member.memberId, member.displayName).linkedLossesSuffered += 1;
         const detail = member.linkedDeathDetails[mon.pokemonId];
         if (detail && detail.sourceMemberId !== member.memberId) {
-          ensureMember(detail.sourceMemberId, detail.sourceMemberName).partnerLossesCaused += 1;
+          ensureAttribution(
+            byMember,
+            detail.sourceMemberId,
+            detail.sourceMemberName,
+          ).partnerLossesCaused += 1;
         }
       }
     }
   }
 
-  const memberAttribution: MemberDeathAttribution[] = [...byMember.values()].map((m) => ({
-    memberId: m.memberId,
-    displayName: m.displayName,
-    directDeaths: m.directDeaths,
-    partnerLossesCaused: m.partnerLossesCaused,
-    linkedLossesSuffered: m.linkedLossesSuffered,
-  }));
-
+  const memberAttribution = toAttributionList(byMember);
   let totalDirectDeaths = 0;
   let totalLinkedLosses = 0;
   for (const m of memberAttribution) {
@@ -211,13 +221,7 @@ export function computeSoulLinkRoomStats(params: {
   const totalsByMember = new Map<string, MutableAttribution>();
   for (const m of memberOrder) {
     if (m.leftAtMs === null) {
-      totalsByMember.set(m.memberId, {
-        memberId: m.memberId,
-        displayName: m.displayName,
-        directDeaths: 0,
-        partnerLossesCaused: 0,
-        linkedLossesSuffered: 0,
-      });
+      ensureAttribution(totalsByMember, m.memberId, m.displayName);
     }
   }
 
@@ -226,39 +230,16 @@ export function computeSoulLinkRoomStats(params: {
   let totalLinkedLosses = 0;
 
   for (const run of runs) {
-    if (run.badgesReached !== null) {
-      bestBadgesReached =
-        bestBadgesReached === null
-          ? run.badgesReached
-          : Math.max(bestBadgesReached, run.badgesReached);
-    }
+    bestBadgesReached = maxNullable(bestBadgesReached, run.badgesReached);
     totalDirectDeaths += run.totalDirectDeaths;
     totalLinkedLosses += run.totalLinkedLosses;
     for (const m of run.memberAttribution) {
-      let agg = totalsByMember.get(m.memberId);
-      if (!agg) {
-        agg = {
-          memberId: m.memberId,
-          displayName: m.displayName,
-          directDeaths: 0,
-          partnerLossesCaused: 0,
-          linkedLossesSuffered: 0,
-        };
-        totalsByMember.set(m.memberId, agg);
-      }
+      const agg = ensureAttribution(totalsByMember, m.memberId, m.displayName);
       agg.directDeaths += m.directDeaths;
       agg.partnerLossesCaused += m.partnerLossesCaused;
       agg.linkedLossesSuffered += m.linkedLossesSuffered;
     }
   }
-
-  const memberAttribution: MemberDeathAttribution[] = [...totalsByMember.values()].map((m) => ({
-    memberId: m.memberId,
-    displayName: m.displayName,
-    directDeaths: m.directDeaths,
-    partnerLossesCaused: m.partnerLossesCaused,
-    linkedLossesSuffered: m.linkedLossesSuffered,
-  }));
 
   return {
     currentRun: params.currentRun,
@@ -268,7 +249,7 @@ export function computeSoulLinkRoomStats(params: {
       totalDirectDeaths,
       totalLinkedLosses,
       totalKilledMons: totalDirectDeaths + totalLinkedLosses,
-      memberAttribution,
+      memberAttribution: toAttributionList(totalsByMember),
     },
     runs,
   };
