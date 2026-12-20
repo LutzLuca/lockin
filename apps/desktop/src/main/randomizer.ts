@@ -78,7 +78,7 @@ export function detectJavaVersion(javaPath: string): Effect.Effect<string | null
       return firstLine?.trim() ?? null;
     },
     catch: () => null,
-  }).pipe(Effect.catch(() => Effect.succeed(null)));
+  }).pipe(Effect.orElseSucceed(() => null));
 }
 
 export function runRandomizer(

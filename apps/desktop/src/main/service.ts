@@ -67,8 +67,12 @@ import {
   type UpdateSyncRulesInput,
   type VoteNextRunInput,
 } from "@lockin/domain";
-import { Data, Effect, Layer, ManagedRuntime } from "effect";
-import { AutoBattleStyleController } from "./battle-style-auto.ts";
+import { Effect, Layer, ManagedRuntime } from "effect";
+import {
+  AutoBattleStyleController,
+  NonTransientRamEffectError,
+  OneShotOverworldRamEffect,
+} from "./battle-style-auto.ts";
 import {
   BizHawkSession,
   createIdleSessionStatus,
@@ -138,9 +142,17 @@ import {
 } from "./tracker/history-stats.ts";
 import { projectAttemptState, resolveLocalEffectiveRules } from "./tracker/projector.ts";
 
-class NonTransientBagPatchError extends Data.TaggedError("NonTransientBagPatchError")<{
-  readonly message: string;
-}> {}
+function groupEventsByAttempt(
+  allEvents: readonly AttemptEventRecord[],
+): Map<string, AttemptEventRecord[]> {
+  const byAttempt = new Map<string, AttemptEventRecord[]>();
+  for (const ev of allEvents) {
+    const list = byAttempt.get(ev.attemptId);
+    if (list) list.push(ev);
+    else byAttempt.set(ev.attemptId, [ev]);
+  }
+  return byAttempt;
+}
 
 function liveGameStateFingerprint(state: LiveGameState | null): string {
   if (!state) return "null";
@@ -195,6 +207,32 @@ interface PendingRoomRunSwitch {
   sourceClosed: boolean;
 }
 
+type BufferedPostRestoreMessage =
+  | { readonly kind: "ram"; readonly snapshot: BizHawkRamSnapshot }
+  | { readonly kind: "pc"; readonly delta: BizHawkPcBoxesDelta };
+
+type LiveTimelineState =
+  | { readonly kind: "synced" }
+  | { readonly kind: "buffering"; readonly messages: BufferedPostRestoreMessage[] }
+  | { readonly kind: "desynced" };
+
+interface ActiveSessionContext {
+  readonly session: BizHawkSessionLike;
+  readonly challengeId: string;
+  readonly attemptId: string;
+  readonly initialRules: RunRules;
+  detector: LiveObservationDetector | null;
+  readonly romProfile: GameRomProfile | null;
+  events: AttemptEventRecord[];
+  effectiveEvents: AttemptEventRecord[];
+  effectiveTipSeq: number;
+  timeline: LiveTimelineState;
+  readonly onRamSnapshot: (snapshot: BizHawkRamSnapshot) => void;
+  readonly onPcBoxesDelta: (delta: BizHawkPcBoxesDelta) => void;
+  levelCapOverride: LevelCapOverride | null;
+  lastOverLevelCapKey: string;
+}
+
 export class LockinService {
   readonly #dataDir: string;
   readonly #createBizHawkSession: (options: BizHawkLaunchOptions) => BizHawkSessionLike;
@@ -205,13 +243,7 @@ export class LockinService {
   readonly #eventListeners = new Set<
     (attemptId: string, appended: readonly AttemptEventRecord[]) => void
   >();
-  #activeSession: BizHawkSessionLike | null = null;
-  #activeAttemptId: string | null = null;
-  #activeDetector: LiveObservationDetector | null = null;
-  #activeRomProfile: GameRomProfile | null = null;
-  #activeEvents: AttemptEventRecord[] = [];
-  #activeEffectiveEvents: AttemptEventRecord[] = [];
-  #activeEffectiveTipSeq = 0;
+  #active: ActiveSessionContext | null = null;
   #sessionReserved = false;
   #launchingAttemptId: string | null = null;
   #lastStatus: LiveSessionStatus = createIdleSessionStatus();
@@ -220,37 +252,23 @@ export class LockinService {
   #lastGameStateFingerprint = "null";
   #lastTrackerView: AttemptTrackerView | null = null;
   #debugTrace: DebugTraceRecorder | null = null;
-  #eventWriteChain: Promise<void> = Promise.resolve();
+  // Two independent ordered lanes: session/RAM ops may drain eventOps during restore without deadlock.
+  readonly #eventOps = new SerialWorkQueue();
   readonly #sessionOps = new SerialWorkQueue();
-  #roomRunSwitchChain: Promise<void> = Promise.resolve();
+  readonly #roomRunSwitchOps = new SerialWorkQueue();
   #pendingRoomRunSwitch: PendingRoomRunSwitch | null = null;
   #nextRoomRunSwitchId = 0;
   #closingSwitchId: number | null = null;
   #closeInFlight: Promise<void> | null = null;
   #disposed = false;
   readonly #pendingCheckpointSaves = new Set<Promise<void>>();
-  #liveRestoreBuffering = false;
-  #liveTimelineDesynced = false;
-  #bufferedPostRestoreMessages: (
-    | { readonly kind: "ram"; readonly snapshot: BizHawkRamSnapshot }
-    | { readonly kind: "pc"; readonly delta: BizHawkPcBoxesDelta }
-  )[] = [];
-  #activeRamSnapshotHandler: ((snapshot: BizHawkRamSnapshot) => void) | null = null;
-  #activePcBoxesDeltaHandler: ((delta: BizHawkPcBoxesDelta) => void) | null = null;
   #autoCheckpointPolicy: AutoCheckpointPolicy = DEFAULT_AUTO_CHECKPOINT_POLICY;
   readonly #autoCheckpointTracker = new AutoCheckpointTracker();
   #autoCheckpointTimer: NodeJS.Timeout | null = null;
-  readonly #starterCandyPersistedAttempts = new Set<string>();
-  readonly #starterCandyGrantedInSession = new Set<string>();
-  readonly #starterCandyFailedAttempts = new Set<string>();
-  readonly #starterCandyInFlight = new Set<string>();
+  readonly #starterRareCandies: OneShotOverworldRamEffect;
   readonly #autoBattleStyle: AutoBattleStyleController;
   readonly #pokemonEditor: PokemonEditorController;
   readonly #soulLink: SoulLinkManager;
-  #activeChallengeId: string | null = null;
-  #activeAttemptInitialRules: RunRules = DEFAULT_RUN_RULES;
-  #activeLevelCapOverride: LevelCapOverride | null = null;
-  #lastOverLevelCapKey = "";
   #battleEntryEpoch: number | null = null;
   #sawNonBattleInEpoch = false;
   #battleEntryKey: string | null = null;
@@ -266,6 +284,12 @@ export class LockinService {
       Layer.orDie,
     );
     this.#runtime = ManagedRuntime.make(dbLayer);
+    this.#starterRareCandies = new OneShotOverworldRamEffect({
+      hasPersisted: (attemptId) => this.#runDb((db) => db.hasStarterRareCandiesGranted(attemptId)),
+      markPersisted: (attemptId, atMs) =>
+        this.#runDb((db) => db.markStarterRareCandiesGranted(attemptId, atMs)),
+      enqueueRamOp: (fn) => this.#serializeRamOp(fn),
+    });
     this.#autoBattleStyle = new AutoBattleStyleController({
       hasPersisted: (attemptId) => this.#runDb((db) => db.hasBattleStyleSetApplied(attemptId)),
       markPersisted: (attemptId, atMs) =>
@@ -275,19 +299,18 @@ export class LockinService {
     this.#pokemonEditor = new PokemonEditorController({
       enqueueRamOp: (fn) => this.#serializeRamOp(fn),
       getSessionContext: () => {
-        const session = this.#activeSession;
-        const attemptId = this.#activeAttemptId;
-        if (!session || !attemptId) return null;
+        const active = this.#active;
+        if (!active) return null;
         return {
-          attemptId,
-          memoryProfile: session.status.capabilities.pokemonEditor
-            ? session.status.memoryProfile
+          attemptId: active.attemptId,
+          memoryProfile: active.session.status.capabilities.pokemonEditor
+            ? active.session.status.memoryProfile
             : null,
-          connected: session.status.state === "connected",
-          ramClient: session,
-          romProfile: this.#activeRomProfile,
+          connected: active.session.status.state === "connected",
+          ramClient: active.session,
+          romProfile: active.romProfile,
           liveState: this.#lastGameState,
-          detector: this.#activeDetector,
+          detector: active.detector,
         };
       },
       upsertDebugPokemon: (attemptId, record) =>
@@ -306,29 +329,30 @@ export class LockinService {
     });
     this.#soulLink = new SoulLinkManager({
       runDb: (fn) => this.#runDb(fn),
-      getActiveLiveContext: () => ({
-        attemptId: this.#activeAttemptId,
-        liveState: this.#lastStatus.state === "connected" ? this.#lastGameState : null,
-        memoryProfile: this.#lastStatus.memoryProfile,
-        romProfile: this.#activeRomProfile,
-        activeBattleId:
-          this.#lastStatus.state === "connected"
-            ? (this.#activeDetector?.getActiveBattleId() ?? null)
-            : null,
-        overLevelCapInstanceKeys:
-          this.#lastStatus.state === "connected"
+      getActiveLiveContext: () => {
+        const active = this.#active;
+        const connected = this.#lastStatus.state === "connected";
+        return {
+          attemptId: active?.attemptId ?? null,
+          liveState: connected ? this.#lastGameState : null,
+          memoryProfile: this.#lastStatus.memoryProfile,
+          romProfile: active?.romProfile ?? null,
+          activeBattleId: connected ? (active?.detector?.getActiveBattleId() ?? null) : null,
+          overLevelCapInstanceKeys: connected
             ? (this.#lastTrackerView?.levelCap?.violations.map((v) => v.instanceKey) ?? [])
             : [],
-        debugIgnoredInstanceKeys: this.#pokemonEditor.debugIgnoredInstanceKeys,
-        resolveAreaName: (areaKey) => resolveProfileAreaName(this.#activeRomProfile, areaKey),
-        knownAreas: buildProfileKnownAreas(this.#activeRomProfile),
-      }),
+          debugIgnoredInstanceKeys: this.#pokemonEditor.debugIgnoredInstanceKeys,
+          resolveAreaName: (areaKey) => resolveProfileAreaName(active?.romProfile ?? null, areaKey),
+          knownAreas: buildProfileKnownAreas(active?.romProfile ?? null),
+        };
+      },
       onPartnerStateChanged: () => {
         this.#syncActiveDetectorWithSoulLink();
-        if (this.#activeAttemptId) {
-          const eff = this.#resolveEffectiveRulesForActiveAttempt(this.#activeAttemptId);
+        const active = this.#active;
+        if (active) {
+          const eff = this.#resolveEffectiveRulesForActiveAttempt(active);
           this.#autoBattleStyle.setDefaultEnabled(eff.rules.battleStyleSet);
-          const prevOverCapKey = this.#lastOverLevelCapKey;
+          const prevOverCapKey = active.lastOverLevelCapKey;
           const nextView = this.#recomputeActiveTrackerView();
           const overCapKey =
             nextView?.levelCap?.violations.map((v) => v.instanceKey).join(",") ?? "";
@@ -336,8 +360,8 @@ export class LockinService {
             this.#soulLink.notifyLiveStateUpdated(true);
           }
           if (this.#lastGameState) {
-            this.#maybeAutoGrantStarterRareCandies(this.#activeAttemptId, this.#lastGameState);
-            this.#maybeAutoApplyDefaultBattleStyle(this.#activeAttemptId, this.#lastGameState);
+            this.#maybeAutoGrantStarterRareCandies(active.attemptId, this.#lastGameState);
+            this.#maybeAutoApplyDefaultBattleStyle(active.attemptId, this.#lastGameState);
           }
         }
       },
@@ -355,10 +379,11 @@ export class LockinService {
   }
 
   #syncActiveDetectorWithSoulLink(): void {
-    if (!this.#activeAttemptId || !this.#activeDetector) return;
-    const ctx = this.#soulLink.getSharedDupesContextForAttempt(this.#activeAttemptId);
-    this.#activeDetector.setExternalExcludedFamilies(ctx.externalExcludedFamilies);
-    this.#activeDetector.setDisableGrindingSuppression(ctx.boundToSharedDupesRoom);
+    const active = this.#active;
+    if (!active?.detector) return;
+    const ctx = this.#soulLink.getSharedDupesContextForAttempt(active.attemptId);
+    active.detector.setExternalExcludedFamilies(ctx.externalExcludedFamilies);
+    active.detector.setDisableGrindingSuppression(ctx.boundToSharedDupesRoom);
   }
 
   #runDb<A, E>(fn: (db: LockinDbService) => Effect.Effect<A, E>): Promise<A> {
@@ -395,34 +420,54 @@ export class LockinService {
   }
 
   #setActiveEvents(
+    active: ActiveSessionContext,
     allEvents: readonly AttemptEventRecord[],
     precomputedEffective?: readonly AttemptEventRecord[],
   ): void {
-    this.#activeEvents = [...allEvents];
+    active.events = [...allEvents];
     const effective = precomputedEffective
       ? [...precomputedEffective]
       : [...resolveEffectiveAttemptEvents(allEvents)];
-    this.#activeEffectiveEvents = effective;
-    this.#activeEffectiveTipSeq = effective.at(-1)?.seq ?? 0;
+    active.effectiveEvents = effective;
+    active.effectiveTipSeq = effective.at(-1)?.seq ?? 0;
   }
 
-  #appendActiveEvents(rows: readonly AttemptEventRecord[]): void {
+  #appendActiveEvents(active: ActiveSessionContext, rows: readonly AttemptEventRecord[]): void {
     if (rows.length === 0) return;
-    this.#activeEvents.push(...rows);
-    let hasRewind = false;
-    for (const row of rows) {
-      if (row.payload.type === "timeline_rewound") {
-        hasRewind = true;
-        break;
-      }
-    }
-    if (hasRewind) {
-      const resolved = resolveAttemptTimeline(this.#activeEvents);
-      this.#activeEffectiveEvents = [...resolved.effectiveEvents];
-      this.#activeEffectiveTipSeq = resolved.activeTipSeq;
+    active.events.push(...rows);
+    if (rows.some((row) => row.payload.type === "timeline_rewound")) {
+      const resolved = resolveAttemptTimeline(active.events);
+      active.effectiveEvents = [...resolved.effectiveEvents];
+      active.effectiveTipSeq = resolved.activeTipSeq;
     } else {
-      this.#activeEffectiveEvents.push(...rows);
-      this.#activeEffectiveTipSeq = rows.at(-1)?.seq ?? this.#activeEffectiveTipSeq;
+      active.effectiveEvents.push(...rows);
+      active.effectiveTipSeq = rows.at(-1)?.seq ?? active.effectiveTipSeq;
+    }
+  }
+
+  #emitRewoundEvent(
+    attemptId: string,
+    rewoundEvent: AttemptEventRecord,
+    reason: TimelineRewindReason,
+    targetSeq: number,
+    discardedEventCount: number,
+    checkpointLabel: string | null,
+    emitNotice: boolean,
+  ): void {
+    this.#soulLink.notifyLocalEventsAppended(attemptId);
+    for (const listener of this.#eventListeners) {
+      listener(attemptId, [rewoundEvent]);
+    }
+    if (emitNotice) {
+      this.#recordRewindNotice({
+        id: rewoundEvent.id,
+        attemptId,
+        reason,
+        targetSeq,
+        discardedEventCount,
+        checkpointLabel,
+        atMs: rewoundEvent.createdAtMs,
+      });
     }
   }
 
@@ -546,21 +591,8 @@ export class LockinService {
       this.#runDb((db) => db.listChallengesWithAttempts),
       this.#runDb((db) => db.listAllAttemptEvents()),
     ]);
-    const eventsByAttempt = new Map<string, AttemptEventRecord[]>();
-    for (const ev of allEvents) {
-      const list = eventsByAttempt.get(ev.attemptId);
-      if (list) {
-        list.push(ev);
-      } else {
-        eventsByAttempt.set(ev.attemptId, [ev]);
-      }
-    }
-    const attemptsToCheck: AttemptRecord[] = [];
-    for (const ch of challenges) {
-      for (const att of ch.attempts) {
-        attemptsToCheck.push(att);
-      }
-    }
+    const eventsByAttempt = groupEventsByAttempt(allEvents);
+    const attemptsToCheck = challenges.flatMap((ch) => ch.attempts);
     await attemptsToCheck.reduce(
       (chain, att) =>
         chain.then(async () => {
@@ -677,39 +709,28 @@ export class LockinService {
     }
 
     if (result.rewoundEvent) {
-      this.#soulLink.notifyLocalEventsAppended(params.attemptId);
-      for (const listener of this.#eventListeners) {
-        listener(params.attemptId, [result.rewoundEvent]);
-      }
-      if (params.emitRewindNotice !== false) {
-        this.#recordRewindNotice({
-          id: result.rewoundEvent.id,
-          attemptId: params.attemptId,
-          reason: params.reason,
-          targetSeq: result.targetSeq,
-          discardedEventCount: result.discardedEventCount,
-          checkpointLabel,
-          atMs: result.rewoundEvent.createdAtMs,
-        });
-      }
+      this.#emitRewoundEvent(
+        params.attemptId,
+        result.rewoundEvent,
+        params.reason,
+        result.targetSeq,
+        result.discardedEventCount,
+        checkpointLabel,
+        params.emitRewindNotice !== false,
+      );
     }
 
     return result;
   }
 
   #enqueueUnsavedExitReconcile(attemptId: string): void {
-    const reconcilePromise = this.#eventWriteChain
-      .catch(() => undefined)
-      .then(async () => {
+    void this.#eventOps
+      .enqueue(async () => {
         await this.#drainPendingCheckpointSaves();
-        if (this.#activeAttemptId === attemptId) return;
-        await this.#reconcileAttemptInDb({
-          attemptId,
-          reason: "unsaved_exit",
-        });
+        if (this.#active?.attemptId === attemptId) return;
+        await this.#reconcileAttemptInDb({ attemptId, reason: "unsaved_exit" });
       })
       .catch(() => undefined);
-    this.#eventWriteChain = reconcilePromise;
   }
 
   async #buildDetectorForAttempt(params: {
@@ -765,24 +786,9 @@ export class LockinService {
   #resetActiveSessionState(): void {
     this.#stopAutoCheckpointTimer();
     this.#autoCheckpointTracker.reset();
-    this.#activeSession = null;
-    this.#activeChallengeId = null;
-    this.#activeAttemptId = null;
-    this.#activeAttemptInitialRules = DEFAULT_RUN_RULES;
-    this.#activeDetector = null;
-    this.#activeRomProfile = null;
-    this.#activeEvents = [];
-    this.#activeEffectiveEvents = [];
-    this.#activeEffectiveTipSeq = 0;
-    this.#liveRestoreBuffering = false;
-    this.#liveTimelineDesynced = false;
-    this.#bufferedPostRestoreMessages = [];
-    this.#activeRamSnapshotHandler = null;
-    this.#activePcBoxesDeltaHandler = null;
-    this.#starterCandyGrantedInSession.clear();
-    this.#starterCandyFailedAttempts.clear();
+    this.#active = null;
+    this.#starterRareCandies.onSessionEnded();
     this.#autoBattleStyle.onSessionEnded();
-    this.#activeLevelCapOverride = null;
     this.#pokemonEditor.onSessionEnded();
     this.#resetBattleEntryTracking();
     this.#sessionReserved = false;
@@ -791,27 +797,24 @@ export class LockinService {
   }
 
   #cleanupFailedLaunch(session: BizHawkSessionLike | null): void {
-    if (session !== null && this.#activeSession === session) {
+    if (session !== null && this.#active?.session === session) {
       this.#resetActiveSessionState();
     } else {
       this.#sessionReserved = false;
     }
   }
 
-  #resolveEffectiveRulesForActiveAttempt(attemptId: string): {
+  #resolveEffectiveRulesForActiveAttempt(active: ActiveSessionContext): {
     readonly source: "room" | "local";
     readonly rules: RunRules;
   } {
-    const roomRules = this.#soulLink.getEffectiveRulesForAttempt(attemptId);
+    const roomRules = this.#soulLink.getEffectiveRulesForAttempt(active.attemptId);
     if (roomRules.boundToRoom && roomRules.rules) {
       return { source: "room", rules: roomRules.rules };
     }
     return {
       source: "local",
-      rules: resolveLocalEffectiveRules(
-        this.#activeAttemptInitialRules,
-        this.#activeEffectiveEvents,
-      ),
+      rules: resolveLocalEffectiveRules(active.initialRules, active.effectiveEvents),
     };
   }
 
@@ -819,23 +822,20 @@ export class LockinService {
     this.#disposed = true;
     this.#pendingRoomRunSwitch = null;
     this.#stopAutoCheckpointTimer();
-    await this.#roomRunSwitchChain.catch(() => undefined);
-    const session = this.#activeSession;
-    const attemptId = this.#activeAttemptId;
-    if (session) {
-      await session.close(false).catch(() => undefined);
-      if (this.#activeSession === session) {
+    await this.#roomRunSwitchOps.drain();
+    const active = this.#active;
+    if (active) {
+      await active.session.close(false).catch(() => undefined);
+      if (this.#active?.session === active.session) {
         this.#resetActiveSessionState();
-        if (attemptId) {
-          this.#enqueueUnsavedExitReconcile(attemptId);
-        }
+        this.#enqueueUnsavedExitReconcile(active.attemptId);
       }
     }
     this.#sessionReserved = false;
     this.#launchingAttemptId = null;
     await this.#sessionOps.drain();
     await this.#drainPendingCheckpointSaves();
-    await this.#eventWriteChain.catch(() => undefined);
+    await this.#eventOps.drain();
     await this.#drainPendingCheckpointSaves();
     this.#soulLink.dispose();
     await this.#runtime.dispose();
@@ -879,17 +879,20 @@ export class LockinService {
 
   #publishTrackerView(next: AttemptTrackerView | null): void {
     this.#lastTrackerView = next;
-    this.#lastOverLevelCapKey =
-      next?.levelCap?.violations.map((v) => v.instanceKey).join(",") ?? "";
-    if (next && this.#activeDetector && next.attemptId === this.#activeAttemptId) {
-      this.#activeDetector.setSuppressedSlots(
-        next.areaSlots
-          .filter((slot) => slot.status === "caught")
-          .map((slot) => ({
-            areaKindKey: `${slot.areaKey}:${slot.encounterKind}`,
-            primaryPokemonId: slot.primaryPokemonId,
-          })),
-      );
+    const active = this.#active;
+    if (active) {
+      active.lastOverLevelCapKey =
+        next?.levelCap?.violations.map((v) => v.instanceKey).join(",") ?? "";
+      if (next && active.detector && next.attemptId === active.attemptId) {
+        active.detector.setSuppressedSlots(
+          next.areaSlots
+            .filter((slot) => slot.status === "caught")
+            .map((slot) => ({
+              areaKindKey: `${slot.areaKey}:${slot.encounterKind}`,
+              primaryPokemonId: slot.primaryPokemonId,
+            })),
+        );
+      }
     }
     for (const listener of this.#trackerListeners) {
       listener(next);
@@ -897,22 +900,17 @@ export class LockinService {
   }
 
   #computeActiveLevelCapView(): LiveLevelCapView | null {
-    const attemptId = this.#activeAttemptId;
-    if (!attemptId) return null;
-    const profileId =
-      this.#activeSession?.status.memoryProfile ?? this.#activeRomProfile?.profileId ?? null;
-    const milestones = getGameBossMilestones(profileId, this.#activeRomProfile);
+    const active = this.#active;
+    if (!active) return null;
+    const profileId = active.session.status.memoryProfile ?? active.romProfile?.profileId ?? null;
+    const milestones = getGameBossMilestones(profileId, active.romProfile);
     if (milestones.length === 0) return null;
 
-    const resolved = this.#resolveEffectiveRulesForActiveAttempt(attemptId);
-    const rule = resolved.rules.levelCapRule;
-    const ruleSource = resolved.source;
+    const resolved = this.#resolveEffectiveRulesForActiveAttempt(active);
     const state = this.#lastGameState;
 
     const battleTrainerIds: number[] = [];
-    if (typeof state?.battle?.trainerId === "number") {
-      battleTrainerIds.push(state.battle.trainerId);
-    }
+    if (typeof state?.battle?.trainerId === "number") battleTrainerIds.push(state.battle.trainerId);
     if (typeof state?.battle?.trainerId2 === "number") {
       battleTrainerIds.push(state.battle.trainerId2);
     }
@@ -920,10 +918,10 @@ export class LockinService {
     const view = resolveLiveLevelCapView({
       milestones,
       progress: state?.trainer ?? null,
-      override: this.#activeLevelCapOverride,
-      rule,
+      override: active.levelCapOverride,
+      rule: resolved.rules.levelCapRule,
       scope: resolved.rules.levelCapScope,
-      ruleSource,
+      ruleSource: resolved.source,
       party: (state?.party ?? []).filter(
         (mon) => !this.#pokemonEditor.debugIgnoredInstanceKeys.has(mon.instanceKey),
       ),
@@ -931,43 +929,40 @@ export class LockinService {
       battleTrainerIds,
       battleEntryLevels: this.#battleEntryLevels,
     });
-    if (this.#activeLevelCapOverride?.kind === "milestone" && view.override === null) {
-      this.#activeLevelCapOverride = null;
-      this.#enqueueClearDefeatedMilestoneOverride(attemptId);
+    if (active.levelCapOverride?.kind === "milestone" && view.override === null) {
+      active.levelCapOverride = null;
+      this.#enqueueClearDefeatedMilestoneOverride(active.attemptId);
     }
     return view;
   }
 
   #enqueueClearDefeatedMilestoneOverride(attemptId: string): void {
-    const clearPromise = this.#eventWriteChain
-      .catch(() => undefined)
-      .then(async () => {
-        if (this.#activeAttemptId === attemptId && this.#activeLevelCapOverride !== null) {
-          return;
-        }
+    void this.#eventOps
+      .enqueue(async () => {
+        if (this.#active?.attemptId === attemptId && this.#active.levelCapOverride !== null) return;
         await this.#runDb((db) => db.setAttemptLevelCapOverride(attemptId, null));
       })
       .catch(() => undefined);
-    this.#eventWriteChain = clearPromise;
   }
 
   #recomputeActiveTrackerView(): AttemptTrackerView | null {
-    if (!this.#activeAttemptId) {
+    const active = this.#active;
+    if (!active) {
       this.#publishTrackerView(null);
       return null;
     }
     const levelCap = this.#computeActiveLevelCapView();
-    const soulLinkTracker = this.#soulLink.getProjectedTrackerForAttempt(this.#activeAttemptId);
+    const soulLinkTracker = this.#soulLink.getProjectedTrackerForAttempt(active.attemptId);
     if (soulLinkTracker) {
       const nextView: AttemptTrackerView = { ...soulLinkTracker, levelCap };
       this.#publishTrackerView(nextView);
       return nextView;
     }
-    const profile = this.#activeRomProfile;
+    const profile = active.romProfile;
     const profileId = profile?.profileId ?? this.#lastStatus.memoryProfile;
     const view: AttemptTrackerView = {
-      ...projectAttemptState(this.#activeAttemptId, this.#activeEffectiveEvents, {
-        rules: this.#activeAttemptInitialRules,
+      ...projectAttemptState(active.attemptId, active.effectiveEvents, {
+        rules: active.initialRules,
         liveState: this.#lastGameState,
         debugIgnoredInstanceKeys: this.#pokemonEditor.debugIgnoredInstanceKeys,
         resolveAreaName: (areaKey) => resolveProfileAreaName(profile, areaKey),
@@ -1021,18 +1016,9 @@ export class LockinService {
     return this.#soulLink.retryProvisioning(roomId);
   }
 
-  async switchToActiveRoomRun(roomId: string): Promise<LiveSessionStatus> {
-    if (this.#isDisposed()) {
-      throw new ServiceDisposedError();
-    }
-    const task = this.#roomRunSwitchChain
-      .catch(() => undefined)
-      .then(() => this.#runManualSwitchToActiveRoomRun(roomId));
-    this.#roomRunSwitchChain = task.then(
-      () => undefined,
-      () => undefined,
-    );
-    return task;
+  switchToActiveRoomRun(roomId: string): Promise<LiveSessionStatus> {
+    if (this.#isDisposed()) return Promise.reject(new ServiceDisposedError());
+    return this.#roomRunSwitchOps.enqueue(() => this.#runManualSwitchToActiveRoomRun(roomId));
   }
 
   updateSyncRules(input: UpdateSyncRulesInput): Promise<SoulLinkRoomSnapshot> {
@@ -1044,16 +1030,17 @@ export class LockinService {
   }
 
   async getAttemptTrackerView(attemptId: string): Promise<AttemptTrackerView> {
-    await this.#eventWriteChain.catch(() => undefined);
-    if (this.#activeAttemptId === attemptId) {
+    await this.#eventOps.drain();
+    const active = this.#active;
+    if (active?.attemptId === attemptId) {
       return (
         this.#recomputeActiveTrackerView() ??
-        projectAttemptState(attemptId, this.#activeEffectiveEvents, {
-          rules: this.#activeAttemptInitialRules,
+        projectAttemptState(attemptId, active.effectiveEvents, {
+          rules: active.initialRules,
           liveState: this.#lastGameState,
           debugIgnoredInstanceKeys: this.#pokemonEditor.debugIgnoredInstanceKeys,
-          resolveAreaName: (areaKey) => resolveProfileAreaName(this.#activeRomProfile, areaKey),
-          knownAreas: buildProfileKnownAreas(this.#activeRomProfile),
+          resolveAreaName: (areaKey) => resolveProfileAreaName(active.romProfile, areaKey),
+          knownAreas: buildProfileKnownAreas(active.romProfile),
         })
       );
     }
@@ -1113,64 +1100,56 @@ export class LockinService {
   }
 
   async listAttemptEvents(attemptId: string): Promise<readonly AttemptEventRecord[]> {
-    await this.#eventWriteChain.catch(() => undefined);
+    await this.#eventOps.drain();
     return this.#runDb((db) => db.listAttemptEvents(attemptId));
   }
 
-  async appendPlayerCorrection(
+  appendPlayerCorrection(
     attemptId: string,
     payload: PlayerCorrectionPayload,
   ): Promise<AttemptEventRecord> {
     // Capture session membership synchronously when the correction is submitted so a subsequent
     // Alt+F4 before the queued write runs never reclassifies an in-session correction as offline.
     const isLiveAtSubmission =
-      this.#activeAttemptId === attemptId || this.#launchingAttemptId === attemptId;
+      this.#active?.attemptId === attemptId || this.#launchingAttemptId === attemptId;
     const observation = this.#soulLink.getObservationCursorForAttempt(attemptId);
-    const resultPromise = this.#eventWriteChain
-      .catch(() => undefined)
-      .then(async () => {
-        const rows = await this.#runDb((db) =>
-          db.appendAttemptEvents(
-            attemptId,
-            [
-              {
-                id: randomUUID(),
-                source: "player",
-                epoch: null,
-                frame: null,
-                observedServerSeq: observation.observedServerSeq,
-                observedRoomKey: observation.observedRoomKey,
-                createdAtMs: Date.now(),
-                payload,
-              },
-            ],
-            { syncCheckpointAnchor: !isLiveAtSubmission },
-          ),
-        );
-        const inserted = rows[0];
-        if (!inserted) {
-          throw new InvalidOperationError({
-            message: "Failed to persist player correction event.",
-          });
-        }
-        if (this.#activeAttemptId === attemptId) {
-          this.#appendActiveEvents([inserted]);
-          if (this.#activeDetector) {
-            this.#activeDetector.applyPlayerCorrection(payload);
-          }
-          this.#recomputeActiveTrackerView();
-        }
-        this.#soulLink.notifyLocalEventsAppended(attemptId);
-        for (const listener of this.#eventListeners) {
-          listener(attemptId, rows);
-        }
-        return inserted;
-      });
-    this.#eventWriteChain = resultPromise.then(
-      () => undefined,
-      () => undefined,
-    );
-    return resultPromise;
+    return this.#eventOps.enqueue(async () => {
+      const rows = await this.#runDb((db) =>
+        db.appendAttemptEvents(
+          attemptId,
+          [
+            {
+              id: randomUUID(),
+              source: "player",
+              epoch: null,
+              frame: null,
+              observedServerSeq: observation.observedServerSeq,
+              observedRoomKey: observation.observedRoomKey,
+              createdAtMs: Date.now(),
+              payload,
+            },
+          ],
+          { syncCheckpointAnchor: !isLiveAtSubmission },
+        ),
+      );
+      const inserted = rows[0];
+      if (!inserted) {
+        throw new InvalidOperationError({
+          message: "Failed to persist player correction event.",
+        });
+      }
+      const active = this.#active;
+      if (active?.attemptId === attemptId) {
+        this.#appendActiveEvents(active, [inserted]);
+        active.detector?.applyPlayerCorrection(payload);
+        this.#recomputeActiveTrackerView();
+      }
+      this.#soulLink.notifyLocalEventsAppended(attemptId);
+      for (const listener of this.#eventListeners) {
+        listener(attemptId, rows);
+      }
+      return inserted;
+    });
   }
 
   async applyPlayerCorrectionAndProject(
@@ -1188,9 +1167,8 @@ export class LockinService {
   ): void {
     if (events.length === 0) return;
     const observation = this.#soulLink.getObservationCursorForAttempt(attemptId);
-    this.#eventWriteChain = this.#eventWriteChain
-      .catch(() => undefined)
-      .then(async () => {
+    void this.#eventOps
+      .enqueue(async () => {
         const rows = await this.#runDb((db) =>
           db.appendAttemptEvents(
             attemptId,
@@ -1207,8 +1185,9 @@ export class LockinService {
           ),
         );
         if (rows.length > 0) {
-          if (this.#activeAttemptId === attemptId) {
-            this.#appendActiveEvents(rows);
+          const active = this.#active;
+          if (active?.attemptId === attemptId) {
+            this.#appendActiveEvents(active, rows);
             this.#recomputeActiveTrackerView();
             this.#autoCheckpointTracker.observeAppendedEvents(
               rows,
@@ -1239,28 +1218,21 @@ export class LockinService {
     attemptId: string,
     override: LevelCapOverride | null,
   ): Promise<AttemptTrackerView> {
-    const opPromise = this.#eventWriteChain
-      .catch(() => undefined)
-      .then(async () => {
-        await this.#runDb((db) => db.setAttemptLevelCapOverride(attemptId, override));
-        if (this.#activeAttemptId === attemptId) {
-          const prevOverCapKey = this.#lastOverLevelCapKey;
-          this.#activeLevelCapOverride = override;
-          const view = this.#recomputeActiveTrackerView();
-          const nextOverCapKey =
-            view?.levelCap?.violations.map((v) => v.instanceKey).join(",") ?? "";
-          if (nextOverCapKey !== prevOverCapKey) {
-            this.#soulLink.notifyLiveStateUpdated(true);
-          }
-          if (view) return view;
+    const activeView = await this.#eventOps.enqueue(async () => {
+      await this.#runDb((db) => db.setAttemptLevelCapOverride(attemptId, override));
+      const active = this.#active;
+      if (active?.attemptId === attemptId) {
+        const prevOverCapKey = active.lastOverLevelCapKey;
+        active.levelCapOverride = override;
+        const view = this.#recomputeActiveTrackerView();
+        const nextOverCapKey = view?.levelCap?.violations.map((v) => v.instanceKey).join(",") ?? "";
+        if (nextOverCapKey !== prevOverCapKey) {
+          this.#soulLink.notifyLiveStateUpdated(true);
         }
-        return null;
-      });
-    this.#eventWriteChain = opPromise.then(
-      () => undefined,
-      () => undefined,
-    );
-    const activeView = await opPromise;
+        if (view) return view;
+      }
+      return null;
+    });
     return activeView ?? this.getAttemptTrackerView(attemptId);
   }
 
@@ -1292,7 +1264,7 @@ export class LockinService {
         this.#battleEntryLevels = null;
       } else {
         const battleId =
-          this.#activeDetector?.getActiveBattleId() ?? `${next.epoch}:${next.battle.dtoAddr}`;
+          this.#active?.detector?.getActiveBattleId() ?? `${next.epoch}:${next.battle.dtoAddr}`;
         const battleKey = `${next.epoch}:${battleId}:${next.battle.trainerId ?? ""}:${next.battle.trainerId2 ?? ""}`;
         if (battleKey !== this.#battleEntryKey) {
           this.#battleEntryKey = battleKey;
@@ -1307,7 +1279,7 @@ export class LockinService {
     for (const listener of this.#gameStateListeners) {
       listener(next);
     }
-    if (this.#activeAttemptId) {
+    if (this.#active) {
       this.#recomputeActiveTrackerView();
     }
     const sceneChanged = prevScene !== (next?.scene ?? null);
@@ -1398,11 +1370,12 @@ export class LockinService {
 
   async updateChallengeRules(input: UpdateChallengeRulesInput): Promise<void> {
     await this.#runDb((db) => db.updateChallengeRules(input.challengeId, input.rules, Date.now()));
+    const active = this.#active;
     const targetAttemptId =
       input.attemptId !== undefined
         ? input.attemptId
-        : this.#activeChallengeId === input.challengeId
-          ? this.#activeAttemptId
+        : active?.challengeId === input.challengeId
+          ? active.attemptId
           : null;
     if (targetAttemptId) {
       await this.appendPlayerCorrection(targetAttemptId, {
@@ -1411,8 +1384,8 @@ export class LockinService {
         rules: input.rules,
         applyMode: input.applyMode,
       });
-      if (this.#activeAttemptId === targetAttemptId) {
-        const eff = this.#resolveEffectiveRulesForActiveAttempt(targetAttemptId);
+      if (this.#active?.attemptId === targetAttemptId) {
+        const eff = this.#resolveEffectiveRulesForActiveAttempt(this.#active);
         this.#autoBattleStyle.setDefaultEnabled(eff.rules.battleStyleSet);
         if (this.#lastGameState) {
           this.#maybeAutoGrantStarterRareCandies(targetAttemptId, this.#lastGameState);
@@ -1604,18 +1577,22 @@ export class LockinService {
   }
 
   #hasSessionBusy(): boolean {
-    return this.#activeSession !== null || this.#sessionReserved;
+    return this.#active !== null || this.#sessionReserved;
   }
 
   #isPendingRoomRunSwitchActive(id: number): boolean {
     return this.#pendingRoomRunSwitch?.id === id;
   }
 
+  #isLiveTimelineDesynced(): boolean {
+    return this.#active?.timeline.kind === "desynced";
+  }
+
   #isSessionSaveReady(session: BizHawkSessionLike): boolean {
     return (
       session.status.state === "connected" &&
       !session.status.restoreFailed &&
-      !this.#liveTimelineDesynced
+      !this.#isLiveTimelineDesynced()
     );
   }
 
@@ -1648,20 +1625,18 @@ export class LockinService {
         return;
       }
 
-      const session = this.#activeSession;
-      const attemptId = this.#activeAttemptId;
+      const active = this.#active;
       if (
-        session &&
-        attemptId &&
-        this.#activeChallengeId === event.challengeId &&
-        attemptId !== event.boundAttemptId
+        active &&
+        active.challengeId === event.challengeId &&
+        active.attemptId !== event.boundAttemptId
       ) {
         this.#pendingRoomRunSwitch = {
           id: ++this.#nextRoomRunSwitchId,
           roomId: event.roomId,
           challengeId: event.challengeId,
-          sourceSession: session,
-          sourceAttemptId: attemptId,
+          sourceSession: active.session,
+          sourceAttemptId: active.attemptId,
           mode: "auto",
           targetRunNumber: event.runNumber,
           targetAttemptId: event.boundAttemptId,
@@ -1686,13 +1661,9 @@ export class LockinService {
 
   #schedulePendingRoomRunSwitch(): void {
     if (this.#isDisposed() || !this.#pendingRoomRunSwitch) return;
-    const task = this.#roomRunSwitchChain
-      .catch(() => undefined)
-      .then(() => this.#executePendingRoomRunSwitch(false));
-    this.#roomRunSwitchChain = task.then(
-      () => undefined,
-      () => undefined,
-    );
+    void this.#roomRunSwitchOps
+      .enqueue(() => this.#executePendingRoomRunSwitch(false))
+      .catch(() => undefined);
   }
 
   async #runManualSwitchToActiveRoomRun(roomId: string): Promise<LiveSessionStatus> {
@@ -1715,12 +1686,11 @@ export class LockinService {
       });
     }
 
-    const session = this.#activeSession;
-    const currentAttemptId = this.#activeAttemptId;
-    if (session && currentAttemptId === targetAttemptId) {
+    const active = this.#active;
+    if (active?.attemptId === targetAttemptId) {
       return this.getSessionStatus();
     }
-    if (!session || !currentAttemptId || this.#activeChallengeId !== roomRow.challengeId) {
+    if (!active || active.challengeId !== roomRow.challengeId) {
       if (this.#hasSessionBusy()) {
         throw new SessionAlreadyRunningError(
           "An emulator session for another challenge is running. Close it before switching.",
@@ -1728,7 +1698,7 @@ export class LockinService {
       }
       return this.launchAttempt(targetAttemptId);
     }
-    if (!this.#isSessionSaveReady(session)) {
+    if (!this.#isSessionSaveReady(active.session)) {
       throw new SessionNotConnectedError(
         "Cannot save and switch while BizHawk is disconnected or out of sync. Reconnect or close without saving first.",
       );
@@ -1738,8 +1708,8 @@ export class LockinService {
       id: ++this.#nextRoomRunSwitchId,
       roomId: roomRow.id,
       challengeId: roomRow.challengeId,
-      sourceSession: session,
-      sourceAttemptId: currentAttemptId,
+      sourceSession: active.session,
+      sourceAttemptId: active.attemptId,
       mode: "manual",
       targetRunNumber: roomRow.activeRunNumber,
       targetAttemptId,
@@ -1791,15 +1761,16 @@ export class LockinService {
       }
 
       if (!pending.sourceClosed) {
-        const session = this.#activeSession;
+        const active = this.#active;
         if (
-          !session ||
-          session !== pending.sourceSession ||
-          this.#activeAttemptId !== pending.sourceAttemptId
+          !active ||
+          active.session !== pending.sourceSession ||
+          active.attemptId !== pending.sourceAttemptId
         ) {
           this.#pendingRoomRunSwitch = null;
           return;
         }
+        const session = active.session;
 
         if (pending.mode === "auto") {
           const currentAttempt = await this.#runDb((db) =>
@@ -1904,20 +1875,12 @@ export class LockinService {
   }
 
   async listChallenges(): Promise<readonly ChallengeWithAttempts[]> {
-    await this.#eventWriteChain.catch(() => undefined);
+    await this.#eventOps.drain();
     const [challenges, allEvents] = await Promise.all([
       this.#runDb((db) => db.listChallengesWithAttempts),
       this.#runDb((db) => db.listAllAttemptEvents()),
     ]);
-    const eventsByAttempt = new Map<string, AttemptEventRecord[]>();
-    for (const ev of allEvents) {
-      const list = eventsByAttempt.get(ev.attemptId);
-      if (list) {
-        list.push(ev);
-      } else {
-        eventsByAttempt.set(ev.attemptId, [ev]);
-      }
-    }
+    const eventsByAttempt = groupEventsByAttempt(allEvents);
     const roomByChallengeId = new Map<string, SoulLinkRoomSnapshot>();
     for (const room of this.#soulLink.getSnapshots()) {
       if (room.challengeId) {
@@ -2358,7 +2321,7 @@ export class LockinService {
   }
 
   async deleteChallenge(challengeId: string): Promise<void> {
-    if (this.#activeChallengeId === challengeId) {
+    if (this.#active?.challengeId === challengeId) {
       throw new InvalidOperationError({
         message: "Close the running BizHawk session before deleting this challenge.",
       });
@@ -2380,7 +2343,7 @@ export class LockinService {
     if (this.#isDisposed()) {
       throw new ServiceDisposedError();
     }
-    if (this.#sessionReserved || this.#activeSession) {
+    if (this.#hasSessionBusy()) {
       throw new SessionAlreadyRunningError();
     }
     this.#sessionReserved = true;
@@ -2390,7 +2353,7 @@ export class LockinService {
     try {
       await this.#sessionOps.drain();
       await this.#drainPendingCheckpointSaves();
-      await this.#eventWriteChain.catch(() => undefined);
+      await this.#eventOps.drain();
       if (this.#isDisposed()) {
         throw new ServiceDisposedError();
       }
@@ -2447,7 +2410,7 @@ export class LockinService {
         }
       };
       const schedulePcResync = () => {
-        if (this.#activeSession !== session || !session) return;
+        if (!session || this.#active?.session !== session) return;
         const now = Date.now();
         const elapsed = now - lastResyncAtMs;
         if (elapsed >= 2000) {
@@ -2459,7 +2422,7 @@ export class LockinService {
         if (!resyncRetryTimer) {
           resyncRetryTimer = setTimeout(() => {
             resyncRetryTimer = null;
-            if (this.#activeSession === session && session) {
+            if (session && this.#active?.session === session) {
               lastResyncAtMs = Date.now();
               session.requestResync();
             }
@@ -2468,13 +2431,15 @@ export class LockinService {
       };
 
       const processRamSnapshot = (snapshot: BizHawkRamSnapshot): void => {
-        if (!assembler || this.#activeSession !== session || this.#liveTimelineDesynced) return;
+        const active = this.#active;
+        if (!assembler || active?.session !== session || active.timeline.kind === "desynced") {
+          return;
+        }
         const prevState = this.#lastGameState;
         const decoded = assembler.applyRamSnapshot(snapshot);
         if (!decoded || decoded === prevState) return;
         if (snapshot.reason === "restore") {
-          this.#starterCandyGrantedInSession.delete(attemptId);
-          this.#starterCandyFailedAttempts.delete(attemptId);
+          this.#starterRareCandies.onEpochRestored(attemptId);
           this.#autoBattleStyle.onEpochRestored(attemptId);
           this.#pokemonEditor.onEpochRestored(snapshot.epoch);
         }
@@ -2489,9 +2454,8 @@ export class LockinService {
           this.#maybeAutoApplyDefaultBattleStyle(attemptId, decoded);
           return;
         }
-        const activeDetector = this.#activeDetector;
-        if (activeDetector) {
-          this.#enqueueDetectedEvents(attemptId, activeDetector.observe(decoded), traceRecorder);
+        if (active.detector) {
+          this.#enqueueDetectedEvents(attemptId, active.detector.observe(decoded), traceRecorder);
         }
         this.#publishGameState(decoded, fp);
         this.#maybeAutoGrantStarterRareCandies(attemptId, decoded);
@@ -2499,20 +2463,19 @@ export class LockinService {
       };
 
       const processPcBoxesDelta = (delta: BizHawkPcBoxesDelta): void => {
-        if (!assembler || this.#activeSession !== session || this.#liveTimelineDesynced) return;
+        const active = this.#active;
+        if (!assembler || active?.session !== session || active.timeline.kind === "desynced") {
+          return;
+        }
         const result = assembler.applyPcBoxesDelta(delta);
         if (result.ignored) return;
-        if (result.needsResync) {
-          schedulePcResync();
-        } else {
-          clearResyncTimer();
-        }
+        if (result.needsResync) schedulePcResync();
+        else clearResyncTimer();
         if (result.state) {
-          const activeDetector = this.#activeDetector;
-          if (activeDetector) {
+          if (active.detector) {
             this.#enqueueDetectedEvents(
               attemptId,
-              activeDetector.observe(result.state),
+              active.detector.observe(result.state),
               traceRecorder,
             );
           }
@@ -2527,228 +2490,216 @@ export class LockinService {
       await this.#sessionOps.drain();
       await this.#drainPendingCheckpointSaves();
 
-      const installPromise = this.#eventWriteChain
-        .catch(() => undefined)
-        .then(async () => {
-          const attempt = await this.#runDb((db) => db.getAttemptById(attemptId));
-          if (!attempt) {
-            throw new EntityNotFoundError({
-              entity: "attempt",
-              id: attemptId,
-              message: `Attempt not found: ${attemptId}`,
-            });
-          }
-          const validCheckpoint = await this.#resolveValidCheckpointForAttempt(attempt);
-          if (validCheckpoint.checkpointPath === null) {
-            await this.#clearUncheckpointedSaveRam(attempt.attemptDir);
-          }
-
-          const [reconciled, savedDebugPokemon] = await Promise.all([
-            this.#reconcileAttemptInDb({
-              attemptId: attempt.id,
-              reason: "launch_reconcile",
-              targetEventSeq: validCheckpoint.eventSeq,
-              checkpointId: validCheckpoint.checkpointId,
-              checkpointLabel: validCheckpoint.checkpointLabel,
-              ...(validCheckpoint.needsLatestRepair
-                ? {
-                    updateLatestCheckpoint: {
-                      checkpointPath: validCheckpoint.checkpointPath,
-                      checkpointAtMs: validCheckpoint.checkpointAtMs,
-                    },
-                  }
-                : {}),
-            }),
-            this.#runDb((db) => db.listAttemptDebugPokemon(attempt.id)),
-          ]);
-          const allEvents = reconciled
-            ? [...reconciled.allEvents]
-            : [...(await this.#runDb((db) => db.listAttemptEvents(attempt.id)))];
-          const effectiveEvents = reconciled
-            ? reconciled.effectiveEvents
-            : resolveEffectiveAttemptEvents(allEvents);
-          if (reconciled?.rewoundEvent) {
-            await this.#soulLink.recomputeAllSnapshots();
-          }
-
-          if (this.#isDisposed()) {
-            throw new ServiceDisposedError();
-          }
-          const createdSession = this.#createBizHawkSession({
-            bizhawkExePath,
-            dataDir: this.#dataDir,
-            challengeId: attempt.challengeId,
-            attemptId: attempt.id,
-            attemptDir: attempt.attemptDir,
-            romPath: attempt.romPath,
-            restoreCheckpointPath: validCheckpoint.checkpointPath,
-            memoryProfile,
-            capabilities,
-            initialSteadyRepelMode: savedSteadyRepel,
-            headlessMute,
-            onStatusChange: (status) => {
-              if (this.#activeSession !== createdSession) return;
-              const prevStatusState = this.#lastStatus.state;
-              const exitedAttemptId = this.#activeAttemptId;
-              if (status.state === "idle" || status.state === "error") {
-                clearResyncTimer();
-                traceRecorder.recordLifecycle("session_closed", { detail: status.state });
-                const pending = this.#pendingRoomRunSwitch;
-                if (
-                  pending &&
-                  !pending.sourceClosed &&
-                  pending.sourceSession === createdSession &&
-                  this.#closingSwitchId !== pending.id
-                ) {
-                  this.#pendingRoomRunSwitch = null;
-                }
-                this.#resetActiveSessionState();
-                if (exitedAttemptId) {
-                  this.#enqueueUnsavedExitReconcile(exitedAttemptId);
-                }
-              } else if (
-                prevStatusState !== status.state &&
-                (prevStatusState === "connected" || status.state === "connected")
-              ) {
-                this.#soulLink.notifyLiveStateUpdated(true);
-              }
-              this.#emitSessionStatus(status);
-              if (
-                status.state === "connected" &&
-                !status.restoreFailed &&
-                this.#pendingRoomRunSwitch &&
-                !this.#pendingRoomRunSwitch.sourceClosed &&
-                this.#pendingRoomRunSwitch.sourceSession === createdSession
-              ) {
-                this.#schedulePendingRoomRunSwitch();
-              }
-            },
-            captureCheckpointEventSeq: () => {
-              const barrier = this.#eventWriteChain
-                .catch(() => undefined)
-                .then(async () => {
-                  if (this.#activeAttemptId === attempt.id) {
-                    return this.#activeEffectiveTipSeq;
-                  }
-                  const rows = await this.#runDb((db) => db.listAttemptEvents(attempt.id));
-                  return resolveAttemptTimeline(rows).activeTipSeq;
-                });
-              this.#eventWriteChain = barrier.then(
-                () => undefined,
-                () => undefined,
-              );
-              return barrier;
-            },
-            onCheckpointSaveQueued: (finalizePromise) => {
-              this.#registerPendingCheckpointSave(finalizePromise);
-            },
-            onCheckpointSaved: async (info) => {
-              await this.#runDb((db) =>
-                db.recordAttemptCheckpoint({
-                  id: randomUUID(),
-                  attemptId: attempt.id,
-                  kind: info.kind,
-                  reason: info.reason,
-                  label: info.label,
-                  filePath: info.checkpointPath,
-                  fileSizeBytes: info.sizeBytes,
-                  eventSeq: info.eventSeq,
-                  createdAtMs: info.atMs,
-                }),
-              );
-              if (this.#activeSession === createdSession) {
-                this.#autoCheckpointTracker.onCheckpointSaved(info.atMs, info.frame);
-              }
-              if (this.#starterCandyGrantedInSession.has(attempt.id)) {
-                await this.#runDb((db) => db.markStarterRareCandiesGranted(attempt.id, info.atMs));
-                this.#starterCandyPersistedAttempts.add(attempt.id);
-              }
-              await this.#autoBattleStyle.onCheckpointSaved(attempt.id, info.atMs);
-              const { enabled, pending } = createdSession.status.steadyRepel;
-              const persistedMode = enabled ? "on" : pending ? "pending_clear" : "off";
-              await this.#runDb((db) => db.setAttemptSteadyRepel(attempt.id, persistedMode));
-              if (info.kind === "auto") {
-                await this.#pruneAutoCheckpoints(attempt.id, info.checkpointPath);
-              }
-            },
-            onRamSnapshot: (snapshot) => {
-              if (this.#activeSession !== createdSession) return;
-              if (this.#liveTimelineDesynced) return;
-              if (this.#liveRestoreBuffering) {
-                this.#bufferedPostRestoreMessages.push({ kind: "ram", snapshot });
-                return;
-              }
-              processRamSnapshot(snapshot);
-            },
-            onPcBoxesDelta: (delta) => {
-              if (this.#activeSession !== createdSession) return;
-              if (this.#liveTimelineDesynced) return;
-              if (this.#liveRestoreBuffering) {
-                this.#bufferedPostRestoreMessages.push({ kind: "pc", delta });
-                return;
-              }
-              processPcBoxesDelta(delta);
-            },
-            onBridgeEvent: (ev) => {
-              if (this.#activeSession !== createdSession) return;
-              if (ev.kind === "lifecycle") {
-                traceRecorder.recordLifecycle(ev.event, {
-                  ...(ev.frame !== undefined ? { frame: ev.frame } : {}),
-                  ...(ev.detail !== undefined ? { detail: ev.detail } : {}),
-                });
-              } else {
-                traceRecorder.recordParserDrop(ev.reason, ev.overflow, ev.droppedFrames);
-              }
-            },
+      const activeSession = await this.#eventOps.enqueue(async () => {
+        const attempt = await this.#runDb((db) => db.getAttemptById(attemptId));
+        if (!attempt) {
+          throw new EntityNotFoundError({
+            entity: "attempt",
+            id: attemptId,
+            message: `Attempt not found: ${attemptId}`,
           });
-          session = createdSession;
+        }
+        const validCheckpoint = await this.#resolveValidCheckpointForAttempt(attempt);
+        if (validCheckpoint.checkpointPath === null) {
+          await this.#clearUncheckpointedSaveRam(attempt.attemptDir);
+        }
 
-          const detector =
-            assembler !== null
-              ? await this.#buildDetectorForAttempt({
-                  attemptId: attempt.id,
-                  challengeId: attempt.challengeId,
-                  memoryProfile,
-                  romProfile: loadedProfile,
-                  effectiveEvents,
-                  savedDebugPokemon,
-                })
-              : null;
-          const roomRulesAtLaunch = this.#soulLink.getEffectiveRulesForAttempt(attempt.id);
-          const launchRules =
-            roomRulesAtLaunch.boundToRoom && roomRulesAtLaunch.rules
-              ? roomRulesAtLaunch.rules
-              : resolveLocalEffectiveRules(attempt.initialRules, effectiveEvents);
-          const [savedLevelCapOverride] = await Promise.all([
-            this.#runDb((db) => db.getAttemptLevelCapOverride(attempt.id)),
-            this.#autoBattleStyle.prepareAttemptSession({
-              attemptId: attempt.id,
-              defaultEnabled: launchRules.battleStyleSet,
+        const [reconciled, savedDebugPokemon] = await Promise.all([
+          this.#reconcileAttemptInDb({
+            attemptId: attempt.id,
+            reason: "launch_reconcile",
+            targetEventSeq: validCheckpoint.eventSeq,
+            checkpointId: validCheckpoint.checkpointId,
+            checkpointLabel: validCheckpoint.checkpointLabel,
+            ...(validCheckpoint.needsLatestRepair
+              ? {
+                  updateLatestCheckpoint: {
+                    checkpointPath: validCheckpoint.checkpointPath,
+                    checkpointAtMs: validCheckpoint.checkpointAtMs,
+                  },
+                }
+              : {}),
+          }),
+          this.#runDb((db) => db.listAttemptDebugPokemon(attempt.id)),
+        ]);
+        const allEvents = reconciled
+          ? [...reconciled.allEvents]
+          : [...(await this.#runDb((db) => db.listAttemptEvents(attempt.id)))];
+        const effectiveEvents = reconciled
+          ? reconciled.effectiveEvents
+          : resolveEffectiveAttemptEvents(allEvents);
+        if (reconciled?.rewoundEvent) {
+          await this.#soulLink.recomputeAllSnapshots();
+        }
+
+        if (this.#isDisposed()) {
+          throw new ServiceDisposedError();
+        }
+        const createdSession = this.#createBizHawkSession({
+          bizhawkExePath,
+          dataDir: this.#dataDir,
+          challengeId: attempt.challengeId,
+          attemptId: attempt.id,
+          attemptDir: attempt.attemptDir,
+          romPath: attempt.romPath,
+          restoreCheckpointPath: validCheckpoint.checkpointPath,
+          memoryProfile,
+          capabilities,
+          initialSteadyRepelMode: savedSteadyRepel,
+          headlessMute,
+          onStatusChange: (status) => {
+            const active = this.#active;
+            if (active?.session !== createdSession) return;
+            const prevStatusState = this.#lastStatus.state;
+            if (status.state === "idle" || status.state === "error") {
+              clearResyncTimer();
+              traceRecorder.recordLifecycle("session_closed", { detail: status.state });
+              const pending = this.#pendingRoomRunSwitch;
+              if (
+                pending &&
+                !pending.sourceClosed &&
+                pending.sourceSession === createdSession &&
+                this.#closingSwitchId !== pending.id
+              ) {
+                this.#pendingRoomRunSwitch = null;
+              }
+              this.#resetActiveSessionState();
+              this.#enqueueUnsavedExitReconcile(active.attemptId);
+            } else if (
+              prevStatusState !== status.state &&
+              (prevStatusState === "connected" || status.state === "connected")
+            ) {
+              this.#soulLink.notifyLiveStateUpdated(true);
+            }
+            this.#emitSessionStatus(status);
+            if (
+              status.state === "connected" &&
+              !status.restoreFailed &&
+              this.#pendingRoomRunSwitch &&
+              !this.#pendingRoomRunSwitch.sourceClosed &&
+              this.#pendingRoomRunSwitch.sourceSession === createdSession
+            ) {
+              this.#schedulePendingRoomRunSwitch();
+            }
+          },
+          captureCheckpointEventSeq: () =>
+            this.#eventOps.enqueue(async () => {
+              if (this.#active?.attemptId === attempt.id) {
+                return this.#active.effectiveTipSeq;
+              }
+              const rows = await this.#runDb((db) => db.listAttemptEvents(attempt.id));
+              return resolveAttemptTimeline(rows).activeTipSeq;
             }),
-          ]);
-          this.#activeChallengeId = attempt.challengeId;
-          this.#activeAttemptInitialRules = attempt.initialRules;
-          this.#activeLevelCapOverride = savedLevelCapOverride;
-          this.#pokemonEditor.prepareAttemptSession(savedDebugPokemon);
-          this.#autoCheckpointTracker.reset(effectiveEvents);
-          this.#resetBattleEntryTracking();
-          this.#liveTimelineDesynced = false;
-          this.#activeSession = createdSession;
-          this.#activeAttemptId = attempt.id;
-          this.#activeDetector = detector;
-          this.#activeRomProfile = loadedProfile;
-          this.#setActiveEvents(allEvents, effectiveEvents);
-          this.#activeRamSnapshotHandler = processRamSnapshot;
-          this.#activePcBoxesDeltaHandler = processPcBoxesDelta;
-          this.#recomputeActiveTrackerView();
-          this.#soulLink.notifyLiveStateUpdated(true);
-          return createdSession;
+          onCheckpointSaveQueued: (finalizePromise) => {
+            this.#registerPendingCheckpointSave(finalizePromise);
+          },
+          onCheckpointSaved: async (info) => {
+            await this.#runDb((db) =>
+              db.recordAttemptCheckpoint({
+                id: randomUUID(),
+                attemptId: attempt.id,
+                kind: info.kind,
+                reason: info.reason,
+                label: info.label,
+                filePath: info.checkpointPath,
+                fileSizeBytes: info.sizeBytes,
+                eventSeq: info.eventSeq,
+                createdAtMs: info.atMs,
+              }),
+            );
+            if (this.#active?.session === createdSession) {
+              this.#autoCheckpointTracker.onCheckpointSaved(info.atMs, info.frame);
+            }
+            await this.#starterRareCandies.onCheckpointSaved(attempt.id, info.atMs);
+            await this.#autoBattleStyle.onCheckpointSaved(attempt.id, info.atMs);
+            const { enabled, pending } = createdSession.status.steadyRepel;
+            const persistedMode = enabled ? "on" : pending ? "pending_clear" : "off";
+            await this.#runDb((db) => db.setAttemptSteadyRepel(attempt.id, persistedMode));
+            if (info.kind === "auto") {
+              await this.#pruneAutoCheckpoints(attempt.id, info.checkpointPath);
+            }
+          },
+          onRamSnapshot: (snapshot) => {
+            const active = this.#active;
+            if (active?.session !== createdSession) return;
+            if (active.timeline.kind === "desynced") return;
+            if (active.timeline.kind === "buffering") {
+              active.timeline.messages.push({ kind: "ram", snapshot });
+              return;
+            }
+            processRamSnapshot(snapshot);
+          },
+          onPcBoxesDelta: (delta) => {
+            const active = this.#active;
+            if (active?.session !== createdSession) return;
+            if (active.timeline.kind === "desynced") return;
+            if (active.timeline.kind === "buffering") {
+              active.timeline.messages.push({ kind: "pc", delta });
+              return;
+            }
+            processPcBoxesDelta(delta);
+          },
+          onBridgeEvent: (ev) => {
+            if (this.#active?.session !== createdSession) return;
+            if (ev.kind === "lifecycle") {
+              traceRecorder.recordLifecycle(ev.event, {
+                ...(ev.frame !== undefined ? { frame: ev.frame } : {}),
+                ...(ev.detail !== undefined ? { detail: ev.detail } : {}),
+              });
+            } else {
+              traceRecorder.recordParserDrop(ev.reason, ev.overflow, ev.droppedFrames);
+            }
+          },
         });
-      this.#eventWriteChain = installPromise.then(
-        () => undefined,
-        () => undefined,
-      );
-      const activeSession = await installPromise;
+        session = createdSession;
+
+        const detector =
+          assembler !== null
+            ? await this.#buildDetectorForAttempt({
+                attemptId: attempt.id,
+                challengeId: attempt.challengeId,
+                memoryProfile,
+                romProfile: loadedProfile,
+                effectiveEvents,
+                savedDebugPokemon,
+              })
+            : null;
+        const roomRulesAtLaunch = this.#soulLink.getEffectiveRulesForAttempt(attempt.id);
+        const launchRules =
+          roomRulesAtLaunch.boundToRoom && roomRulesAtLaunch.rules
+            ? roomRulesAtLaunch.rules
+            : resolveLocalEffectiveRules(attempt.initialRules, effectiveEvents);
+        const [savedLevelCapOverride] = await Promise.all([
+          this.#runDb((db) => db.getAttemptLevelCapOverride(attempt.id)),
+          this.#autoBattleStyle.prepareAttemptSession({
+            attemptId: attempt.id,
+            defaultEnabled: launchRules.battleStyleSet,
+          }),
+        ]);
+        const nextActive: ActiveSessionContext = {
+          session: createdSession,
+          challengeId: attempt.challengeId,
+          attemptId: attempt.id,
+          initialRules: attempt.initialRules,
+          detector,
+          romProfile: loadedProfile,
+          events: [...allEvents],
+          effectiveEvents: [...effectiveEvents],
+          effectiveTipSeq: effectiveEvents.at(-1)?.seq ?? 0,
+          timeline: { kind: "synced" },
+          onRamSnapshot: processRamSnapshot,
+          onPcBoxesDelta: processPcBoxesDelta,
+          levelCapOverride: savedLevelCapOverride,
+          lastOverLevelCapKey: "",
+        };
+        this.#pokemonEditor.prepareAttemptSession(savedDebugPokemon);
+        this.#autoCheckpointTracker.reset(effectiveEvents);
+        this.#resetBattleEntryTracking();
+        this.#active = nextActive;
+        this.#recomputeActiveTrackerView();
+        this.#soulLink.notifyLiveStateUpdated(true);
+        return createdSession;
+      });
       session = activeSession;
       if (this.#isDisposed()) {
         throw new ServiceDisposedError();
@@ -2778,17 +2729,18 @@ export class LockinService {
 
   saveCheckpoint(): Promise<string> {
     return this.#serializeCheckpointOp(async () => {
-      if (!this.#activeSession) {
+      const active = this.#active;
+      if (!active) {
         throw new SessionNotConnectedError("No active emulator session.");
       }
-      if (this.#liveTimelineDesynced) {
+      if (active.timeline.kind === "desynced") {
         throw new CheckpointError({
           code: "restore_failed",
           message:
             "Tracker is out of sync after a failed checkpoint restore. Retry restoring a checkpoint or close BizHawk without saving.",
         });
       }
-      return this.#activeSession.saveCheckpoint({
+      return active.session.saveCheckpoint({
         kind: "manual",
         reason: "manual",
         label: "Manual",
@@ -2798,7 +2750,7 @@ export class LockinService {
 
   async listAttemptCheckpoints(attemptId: string): Promise<readonly AttemptCheckpointRecord[]> {
     await this.#drainPendingCheckpointSaves();
-    await this.#eventWriteChain.catch(() => undefined);
+    await this.#eventOps.drain();
     const [rows, attempt, events] = await Promise.all([
       this.#runDb((db) => db.listAttemptCheckpoints(attemptId)),
       this.#runDb((db) => db.getAttemptById(attemptId)),
@@ -2813,7 +2765,7 @@ export class LockinService {
       if (!cp || !info?.isFile() || info.size === 0) continue;
       validRows.push({ cp, size: info.size });
     }
-    const isOffline = this.#activeAttemptId !== attemptId;
+    const isOffline = this.#active?.attemptId !== attemptId;
     const result: AttemptCheckpointRecord[] = [];
     for (const { cp, size } of validRows) {
       const rewindsPastWipe = this.#wouldTargetSeqRewindPastEnforcedWipe(
@@ -2832,20 +2784,7 @@ export class LockinService {
           fallback?.eventSeq ?? 0,
         );
       }
-      result.push({
-        id: cp.id,
-        attemptId: cp.attemptId,
-        kind: cp.kind,
-        reason: cp.reason,
-        label: cp.label,
-        filePath: cp.filePath,
-        fileSizeBytes: size,
-        eventSeq: cp.eventSeq,
-        createdAtMs: cp.createdAtMs,
-        isLatest: cp.isLatest,
-        rewindsPastWipe,
-        deleteRewindsPastWipe,
-      });
+      result.push({ ...cp, fileSizeBytes: size, rewindsPastWipe, deleteRewindsPastWipe });
     }
     return result;
   }
@@ -2863,7 +2802,7 @@ export class LockinService {
         });
       }
       await this.#drainPendingCheckpointSaves();
-      await this.#eventWriteChain.catch(() => undefined);
+      await this.#eventOps.drain();
 
       const [cp, attempt, currentEvents] = await Promise.all([
         this.#runDb((db) => db.getAttemptCheckpointById(attemptId, checkpointId)),
@@ -2901,8 +2840,9 @@ export class LockinService {
       }
 
       let resolvedEventSeq = cp.eventSeq;
-      const session = this.#activeSession;
-      if (session && this.#activeAttemptId === attemptId) {
+      const active = this.#active;
+      if (active?.attemptId === attemptId) {
+        const session = active.session;
         if (session.status.state !== "connected") {
           throw new SessionNotConnectedError(
             "Reconnect or close the active BizHawk session before changing its checkpoint.",
@@ -2916,122 +2856,15 @@ export class LockinService {
             label: cp.label,
             createdAtMs: cp.createdAtMs,
             onLoadedSync: () => {
-              if (this.#activeSession === session) {
+              if (this.#active?.session === session) {
                 loadConfirmedOrUncertain = true;
-                this.#liveRestoreBuffering = true;
-                this.#bufferedPostRestoreMessages = [];
+                this.#active.timeline = { kind: "buffering", messages: [] };
               }
             },
           });
           loadConfirmedOrUncertain = true;
 
-          const rewindOp = this.#eventWriteChain
-            .catch(() => undefined)
-            .then(async () => {
-              const reconciled = await this.#reconcileAttemptInDb({
-                attemptId,
-                reason: "checkpoint_restore",
-                resolveTargetFromCheckpointId: cp.id,
-                checkpointId: cp.id,
-                checkpointLabel: cp.label,
-                updateLatestCheckpoint: {
-                  checkpointPath: cp.filePath,
-                  checkpointAtMs: cp.createdAtMs,
-                },
-              });
-              if (reconciled) {
-                resolvedEventSeq = reconciled.targetSeq;
-              }
-              if (this.#activeSession === session && this.#activeAttemptId === attemptId) {
-                const effectiveEvents = reconciled
-                  ? reconciled.effectiveEvents
-                  : resolveEffectiveAttemptEvents(this.#activeEvents);
-                if (reconciled) {
-                  this.#setActiveEvents(reconciled.allEvents, reconciled.effectiveEvents);
-                }
-                this.#publishGameState(null);
-                await this.#soulLink.recomputeAllSnapshots();
-                if (this.#activeDetector !== null) {
-                  const savedDebugPokemon = await this.#runDb((db) =>
-                    db.listAttemptDebugPokemon(attemptId),
-                  );
-                  if (this.#activeSession === session && this.#activeAttemptId === attemptId) {
-                    this.#activeDetector = await this.#buildDetectorForAttempt({
-                      attemptId,
-                      challengeId: this.#activeChallengeId ?? "",
-                      memoryProfile: session.status.memoryProfile,
-                      romProfile: this.#activeRomProfile,
-                      effectiveEvents,
-                      savedDebugPokemon,
-                    });
-                  }
-                }
-                this.#autoCheckpointTracker.reset(effectiveEvents);
-                this.#autoCheckpointTracker.onCheckpointRestored(loaded.atMs, loaded.frame);
-                this.#starterCandyGrantedInSession.delete(attemptId);
-                this.#starterCandyFailedAttempts.delete(attemptId);
-                this.#liveTimelineDesynced = false;
-                this.#recomputeActiveTrackerView();
-                if (this.#lastStatus.restoreFailed) {
-                  this.#emitSessionStatus({
-                    ...this.#lastStatus,
-                    restoreFailed: false,
-                    errorMessage: null,
-                  });
-                }
-                if (
-                  this.#pendingRoomRunSwitch &&
-                  !this.#pendingRoomRunSwitch.sourceClosed &&
-                  this.#pendingRoomRunSwitch.sourceSession === session
-                ) {
-                  this.#schedulePendingRoomRunSwitch();
-                }
-              }
-            });
-          this.#eventWriteChain = rewindOp.then(
-            () => undefined,
-            () => undefined,
-          );
-          await rewindOp;
-          rewindCommitted = true;
-        } catch (err) {
-          if (
-            this.#activeSession === session &&
-            (loadConfirmedOrUncertain || session.status.restoreFailed)
-          ) {
-            this.#liveTimelineDesynced = true;
-            this.#bufferedPostRestoreMessages = [];
-            this.#liveRestoreBuffering = false;
-            const detail = err instanceof Error ? err.message : String(err);
-            this.#emitSessionStatus({
-              ...this.#lastStatus,
-              restoreFailed: true,
-              errorMessage: `Checkpoint restore failed to synchronize tracker (${detail}). Retry restoring a checkpoint or close BizHawk without saving.`,
-            });
-          }
-          throw err;
-        } finally {
-          if (rewindCommitted && this.#activeSession === session) {
-            const buffered = this.#bufferedPostRestoreMessages;
-            this.#bufferedPostRestoreMessages = [];
-            this.#liveRestoreBuffering = false;
-            for (const msg of buffered) {
-              if (this.#activeSession !== session || this.#liveTimelineDesynced) break;
-              if (msg.kind === "ram") {
-                this.#activeRamSnapshotHandler?.(msg.snapshot);
-              } else {
-                this.#activePcBoxesDeltaHandler?.(msg.delta);
-              }
-            }
-          } else {
-            this.#bufferedPostRestoreMessages = [];
-            this.#liveRestoreBuffering = false;
-          }
-        }
-      } else {
-        const offlineOp = this.#eventWriteChain
-          .catch(() => undefined)
-          .then(async () => {
+          await this.#eventOps.enqueue(async () => {
             const reconciled = await this.#reconcileAttemptInDb({
               attemptId,
               reason: "checkpoint_restore",
@@ -3046,23 +2879,104 @@ export class LockinService {
             if (reconciled) {
               resolvedEventSeq = reconciled.targetSeq;
             }
+            const cur = this.#active;
+            if (cur?.session === session && cur.attemptId === attemptId) {
+              const effectiveEvents = reconciled
+                ? reconciled.effectiveEvents
+                : resolveEffectiveAttemptEvents(cur.events);
+              if (reconciled) {
+                this.#setActiveEvents(cur, reconciled.allEvents, reconciled.effectiveEvents);
+              }
+              this.#publishGameState(null);
+              await this.#soulLink.recomputeAllSnapshots();
+              if (cur.detector !== null) {
+                const savedDebugPokemon = await this.#runDb((db) =>
+                  db.listAttemptDebugPokemon(attemptId),
+                );
+                if (this.#active === cur) {
+                  cur.detector = await this.#buildDetectorForAttempt({
+                    attemptId,
+                    challengeId: cur.challengeId,
+                    memoryProfile: session.status.memoryProfile,
+                    romProfile: cur.romProfile,
+                    effectiveEvents,
+                    savedDebugPokemon,
+                  });
+                }
+              }
+              this.#autoCheckpointTracker.reset(effectiveEvents);
+              this.#autoCheckpointTracker.onCheckpointRestored(loaded.atMs, loaded.frame);
+              this.#starterRareCandies.onEpochRestored(attemptId);
+              this.#recomputeActiveTrackerView();
+              if (this.#lastStatus.restoreFailed) {
+                this.#emitSessionStatus({
+                  ...this.#lastStatus,
+                  restoreFailed: false,
+                  errorMessage: null,
+                });
+              }
+              if (
+                this.#pendingRoomRunSwitch &&
+                !this.#pendingRoomRunSwitch.sourceClosed &&
+                this.#pendingRoomRunSwitch.sourceSession === session
+              ) {
+                this.#schedulePendingRoomRunSwitch();
+              }
+            }
           });
-        this.#eventWriteChain = offlineOp.then(
-          () => undefined,
-          () => undefined,
-        );
-        await offlineOp;
+          rewindCommitted = true;
+        } catch (err) {
+          if (
+            this.#active?.session === session &&
+            (loadConfirmedOrUncertain || session.status.restoreFailed)
+          ) {
+            this.#active.timeline = { kind: "desynced" };
+            const detail = err instanceof Error ? err.message : String(err);
+            this.#emitSessionStatus({
+              ...this.#lastStatus,
+              restoreFailed: true,
+              errorMessage: `Checkpoint restore failed to synchronize tracker (${detail}). Retry restoring a checkpoint or close BizHawk without saving.`,
+            });
+          }
+          throw err;
+        } finally {
+          const cur = this.#active;
+          if (cur?.session === session) {
+            if (rewindCommitted) {
+              const buffered = cur.timeline.kind === "buffering" ? cur.timeline.messages : [];
+              cur.timeline = { kind: "synced" };
+              for (const msg of buffered) {
+                if (this.#active !== cur) break;
+                if (msg.kind === "ram") cur.onRamSnapshot(msg.snapshot);
+                else cur.onPcBoxesDelta(msg.delta);
+              }
+            } else if (cur.timeline.kind === "buffering") {
+              cur.timeline = { kind: "synced" };
+            }
+          }
+        }
+      } else {
+        await this.#eventOps.enqueue(async () => {
+          const reconciled = await this.#reconcileAttemptInDb({
+            attemptId,
+            reason: "checkpoint_restore",
+            resolveTargetFromCheckpointId: cp.id,
+            checkpointId: cp.id,
+            checkpointLabel: cp.label,
+            updateLatestCheckpoint: {
+              checkpointPath: cp.filePath,
+              checkpointAtMs: cp.createdAtMs,
+            },
+          });
+          if (reconciled) {
+            resolvedEventSeq = reconciled.targetSeq;
+          }
+        });
       }
       return {
-        id: cp.id,
-        attemptId: cp.attemptId,
-        kind: cp.kind,
-        reason: cp.reason,
-        label: cp.label,
-        filePath: cp.filePath,
+        ...cp,
         fileSizeBytes: info.size,
         eventSeq: resolvedEventSeq,
-        createdAtMs: cp.createdAtMs,
         isLatest: true,
         rewindsPastWipe: false,
         deleteRewindsPastWipe: false,
@@ -3083,7 +2997,7 @@ export class LockinService {
         });
       }
       await this.#drainPendingCheckpointSaves();
-      await this.#eventWriteChain.catch(() => undefined);
+      await this.#eventOps.drain();
       const [cp, attempt, currentEvents] = await Promise.all([
         this.#runDb((db) => db.getAttemptCheckpointById(attemptId, checkpointId)),
         this.#runDb((db) => db.getAttemptById(attemptId)),
@@ -3096,7 +3010,7 @@ export class LockinService {
         const remaining = await this.listAttemptCheckpoints(attemptId);
         nextLatest = remaining.find((item) => item.id !== checkpointId) ?? null;
       }
-      const isOfflineBeforeDelete = this.#activeAttemptId !== attemptId;
+      const isOfflineBeforeDelete = this.#active?.attemptId !== attemptId;
       if (
         cp.isLatest &&
         isOfflineBeforeDelete &&
@@ -3117,57 +3031,46 @@ export class LockinService {
 
       // Surface real filesystem errors (e.g. locked file) and keep the DB row tracked until removal succeeds.
       await rm(cp.filePath, { force: true });
-      const deleteOp = this.#eventWriteChain
-        .catch(() => undefined)
-        .then(async () => {
-          const isOffline = this.#activeAttemptId !== attemptId;
-          const observation = this.#soulLink.getObservationCursorForAttempt(attemptId);
-          const rewound = await this.#runDb((db) =>
-            db.deleteAttemptCheckpointWithLatest({
-              attemptId,
-              checkpointId,
-              updateLatest: cp.isLatest,
-              nextLatestId: nextLatest?.id ?? null,
-              nextLatestLabel: nextLatest?.label ?? null,
-              nextLatestPath: nextLatest?.filePath ?? null,
-              nextLatestAtMs: nextLatest?.createdAtMs ?? null,
-              nextLatestEventSeq: nextLatest?.eventSeq ?? 0,
-              updatedAtMs: Date.now(),
-              ...(cp.isLatest && isOffline
-                ? {
-                    rewindOffline: {
-                      eventId: randomUUID(),
-                      observedServerSeq: observation.observedServerSeq,
-                      observedRoomKey: observation.observedRoomKey,
-                    },
-                  }
-                : {}),
-            }),
+      await this.#eventOps.enqueue(async () => {
+        const isOffline = this.#active?.attemptId !== attemptId;
+        const observation = this.#soulLink.getObservationCursorForAttempt(attemptId);
+        const rewound = await this.#runDb((db) =>
+          db.deleteAttemptCheckpointWithLatest({
+            attemptId,
+            checkpointId,
+            updateLatest: cp.isLatest,
+            nextLatestId: nextLatest?.id ?? null,
+            nextLatestLabel: nextLatest?.label ?? null,
+            nextLatestPath: nextLatest?.filePath ?? null,
+            nextLatestAtMs: nextLatest?.createdAtMs ?? null,
+            nextLatestEventSeq: nextLatest?.eventSeq ?? 0,
+            updatedAtMs: Date.now(),
+            ...(cp.isLatest && isOffline
+              ? {
+                  rewindOffline: {
+                    eventId: randomUUID(),
+                    observedServerSeq: observation.observedServerSeq,
+                    observedRoomKey: observation.observedRoomKey,
+                  },
+                }
+              : {}),
+          }),
+        );
+        if (cp.isLatest && isOffline && nextLatest === null) {
+          await this.#clearUncheckpointedSaveRam(attempt.attemptDir);
+        }
+        if (rewound?.rewoundEvent) {
+          this.#emitRewoundEvent(
+            attemptId,
+            rewound.rewoundEvent,
+            "checkpoint_restore",
+            rewound.targetSeq,
+            rewound.discardedEventCount,
+            nextLatest?.label ?? null,
+            true,
           );
-          if (cp.isLatest && isOffline && nextLatest === null) {
-            await this.#clearUncheckpointedSaveRam(attempt.attemptDir);
-          }
-          if (rewound?.rewoundEvent) {
-            this.#soulLink.notifyLocalEventsAppended(attemptId);
-            for (const listener of this.#eventListeners) {
-              listener(attemptId, [rewound.rewoundEvent]);
-            }
-            this.#recordRewindNotice({
-              id: rewound.rewoundEvent.id,
-              attemptId,
-              reason: "checkpoint_restore",
-              targetSeq: rewound.targetSeq,
-              discardedEventCount: rewound.discardedEventCount,
-              checkpointLabel: nextLatest?.label ?? null,
-              atMs: rewound.rewoundEvent.createdAtMs,
-            });
-          }
-        });
-      this.#eventWriteChain = deleteOp.then(
-        () => undefined,
-        () => undefined,
-      );
-      await deleteOp;
+        }
+      });
     });
   }
 
@@ -3200,8 +3103,9 @@ export class LockinService {
   }
 
   #maybeRunAutoCheckpoint(): void {
-    const session = this.#activeSession;
-    if (!session || !this.#activeAttemptId || this.#liveTimelineDesynced) return;
+    const active = this.#active;
+    if (!active || active.timeline.kind === "desynced") return;
+    const session = active.session;
     const decision = this.#autoCheckpointTracker.evaluate({
       nowMs: Date.now(),
       policy: this.#autoCheckpointPolicy,
@@ -3211,9 +3115,7 @@ export class LockinService {
     });
     if (!decision) return;
     void this.#serializeCheckpointOp(async () => {
-      if (this.#activeSession !== session || !this.#activeAttemptId || this.#liveTimelineDesynced) {
-        return;
-      }
+      if (this.#active !== active || active.timeline.kind === "desynced") return;
       const recheck = this.#autoCheckpointTracker.evaluate({
         nowMs: Date.now(),
         policy: this.#autoCheckpointPolicy,
@@ -3229,7 +3131,7 @@ export class LockinService {
           label: recheck.label,
         });
       } catch {
-        if (this.#activeSession === session) {
+        if (this.#active === active) {
           this.#autoCheckpointTracker.onAutoSaveFailed(Date.now());
         }
       }
@@ -3237,7 +3139,7 @@ export class LockinService {
   }
 
   #buildLiveBagState(bagAdapter: GameBagAdapter, read: SafeRamRegionReadResult): LiveBagState {
-    const profile = this.#activeRomProfile;
+    const profile = this.#active?.romProfile ?? null;
     const pockets = read.bytes ? bagAdapter.decodePockets(read.bytes, profile, read.auxKey) : [];
     return {
       supported: true,
@@ -3258,7 +3160,7 @@ export class LockinService {
 
   getLiveBag(): Promise<LiveBagState> {
     return this.#serializeRamOp(async () => {
-      const session = this.#activeSession;
+      const session = this.#active?.session;
       if (!session || session.status.state !== "connected") {
         return {
           supported: false,
@@ -3291,29 +3193,27 @@ export class LockinService {
     return this.#serializeRamOp(() =>
       Effect.runPromise(
         Effect.gen({ self: this }, function* () {
-          const session = this.#activeSession;
-          if (!session || session.status.state !== "connected") {
-            return yield* Effect.fail(new SessionNotConnectedError());
+          const active = this.#active;
+          if (!active || active.session.status.state !== "connected") {
+            return yield* new SessionNotConnectedError();
           }
-          const bagAdapter = session.status.capabilities.bagEditor
-            ? getGameBagAdapter(session.status.memoryProfile)
+          const bagAdapter = active.session.status.capabilities.bagEditor
+            ? getGameBagAdapter(active.session.status.memoryProfile)
             : null;
           if (!bagAdapter) {
-            return yield* Effect.fail(
-              new CapabilityUnsupportedError({
-                capability: "bagEditor",
-                message: `Bag editing currently supports ${formatSupportedGamesForCapability("bagEditor")}.`,
-              }),
-            );
+            return yield* new CapabilityUnsupportedError({
+              capability: "bagEditor",
+              message: `Bag editing currently supports ${formatSupportedGamesForCapability("bagEditor")}.`,
+            });
           }
           const res = yield* applySafeRegionEditEffect({
-            client: session,
+            client: active.session,
             region: "bag",
             computePatches: ({ bytes, auxKey }) =>
               bagAdapter.computeBytePatches(bytes, input.edits, auxKey),
           });
-          if (res.changed && this.#activeAttemptId) {
-            this.#starterCandyFailedAttempts.delete(this.#activeAttemptId);
+          if (res.changed) {
+            this.#starterRareCandies.clearFailed(active.attemptId);
           }
           return this.#buildLiveBagState(bagAdapter, res.after);
         }),
@@ -3323,7 +3223,7 @@ export class LockinService {
 
   setSteadyRepel(enabled: boolean): Promise<SteadyRepelStatus> {
     return this.#serializeRamOp(async () => {
-      const session = this.#activeSession;
+      const session = this.#active?.session;
       if (!session || session.status.state !== "connected") {
         throw new SessionNotConnectedError();
       }
@@ -3341,13 +3241,11 @@ export class LockinService {
   }
 
   async #ignoreTrackedSpawnIfRecorded(attemptId: string, instanceKey: string): Promise<void> {
-    await this.#eventWriteChain.catch(() => undefined);
-    const trackedEvent = this.#activeEffectiveEvents.find(
+    await this.#eventOps.drain();
+    const trackedEvent = this.#active?.effectiveEvents.find(
       (ev) => ev.payload.type === "pokemon_obtained" && ev.payload.instanceKey === instanceKey,
     );
-    if (!trackedEvent || trackedEvent.payload.type !== "pokemon_obtained") {
-      return;
-    }
+    if (!trackedEvent || trackedEvent.payload.type !== "pokemon_obtained") return;
     const trackedPokemonId = trackedEvent.payload.pokemonId;
     const alreadyIgnored =
       this.#lastTrackerView?.pokemon.find((p) => p.pokemonId === trackedPokemonId)?.status ===
@@ -3386,124 +3284,56 @@ export class LockinService {
   }
 
   #maybeAutoGrantStarterRareCandies(attemptId: string, state: LiveGameState): void {
-    if (
-      state.scene !== "overworld" ||
-      !state.trainer ||
-      state.battle !== null ||
-      this.#activeAttemptId !== attemptId ||
-      this.#starterCandyPersistedAttempts.has(attemptId) ||
-      this.#starterCandyGrantedInSession.has(attemptId) ||
-      this.#starterCandyFailedAttempts.has(attemptId) ||
-      this.#starterCandyInFlight.has(attemptId)
-    ) {
-      return;
-    }
-    const session = this.#activeSession;
-    const bagAdapter =
-      session && session.status.capabilities.bagEditor
-        ? getGameBagAdapter(session.status.memoryProfile)
-        : null;
-    if (
-      !session ||
-      !bagAdapter ||
-      session.status.state !== "connected" ||
-      session.status.restoreFailed
-    ) {
-      return;
-    }
-    if (!this.#resolveEffectiveRulesForActiveAttempt(attemptId).rules.starterRareCandies) {
-      return;
-    }
-    this.#starterCandyInFlight.add(attemptId);
-    void this.#serializeRamOp(() =>
-      Effect.runPromise(
-        Effect.gen({ self: this }, function* () {
-          const stillAuthorized = () =>
-            this.#activeSession === session &&
-            this.#activeAttemptId === attemptId &&
-            session.status.state === "connected" &&
-            !session.status.restoreFailed &&
-            this.#resolveEffectiveRulesForActiveAttempt(attemptId).rules.starterRareCandies;
+    const active = this.#active;
+    if (active?.attemptId !== attemptId) return;
+    const session = active.session;
+    const bagAdapter = session.status.capabilities.bagEditor
+      ? getGameBagAdapter(session.status.memoryProfile)
+      : null;
+    if (!bagAdapter) return;
 
-          if (!stillAuthorized()) return;
-          const alreadyPersisted = yield* Effect.tryPromise({
-            try: () => this.#runDb((db) => db.hasStarterRareCandiesGranted(attemptId)),
-            catch: (cause) =>
-              new InvalidOperationError({ message: formatUnknownError(cause), cause }),
-          });
-          if (alreadyPersisted) {
-            this.#starterCandyPersistedAttempts.add(attemptId);
-            return;
-          }
-          if (!stillAuthorized()) return;
-          const res = yield* applySafeRegionEditEffect({
-            client: session,
-            region: "bag",
-            throwIfUneditable: false,
-            computePatches: ({ bytes, auxKey }) => {
-              if (!stillAuthorized()) return [];
-              const existingQty = bagAdapter.readItemQuantity(
-                bytes,
-                bagAdapter.rareCandyItemId,
-                auxKey,
-              );
-              if (existingQty >= bagAdapter.starterRareCandyQty) return [];
-              try {
-                return bagAdapter.computeBytePatches(
-                  bytes,
-                  [
-                    {
-                      itemId: bagAdapter.rareCandyItemId,
-                      quantity: bagAdapter.starterRareCandyQty,
-                    },
-                  ],
-                  auxKey,
-                );
-              } catch (err) {
-                // Non-transient pocket error (e.g. pocket full or malformed RAM): stop retrying until bag changes.
-                throw new NonTransientBagPatchError({ message: formatUnknownError(err) });
-              }
-            },
-          });
-          if (!res.before.canEdit || !res.before.bytes || !res.before.regionHash) {
-            // Player may be in a menu, shop, dialogue, or battle; retry next overworld frame.
-            return;
-          }
-          if (!stillAuthorized()) return;
-          // Mark granted in-session now; persist to SQLite once a checkpoint is saved so Close Without Saving doesn't burn it.
-          this.#starterCandyGrantedInSession.add(attemptId);
-        }).pipe(
-          Effect.catchTag("SafeRamError", (err) => {
-            if (err.cause instanceof NonTransientBagPatchError) {
-              this.#starterCandyFailedAttempts.add(attemptId);
-            }
-            return Effect.void;
-          }),
-        ),
-      ),
-    )
-      .catch(() => undefined)
-      .finally(() => {
-        this.#starterCandyInFlight.delete(attemptId);
-      });
+    void this.#starterRareCandies.maybeApply({
+      attemptId,
+      state,
+      region: "bag",
+      ramClient: session,
+      isAuthorized: () =>
+        this.#active === active &&
+        session.status.state === "connected" &&
+        !session.status.restoreFailed &&
+        this.#resolveEffectiveRulesForActiveAttempt(active).rules.starterRareCandies,
+      computePatches: ({ bytes, auxKey }) => {
+        if (
+          bagAdapter.readItemQuantity(bytes, bagAdapter.rareCandyItemId, auxKey) >=
+          bagAdapter.starterRareCandyQty
+        ) {
+          return [];
+        }
+        try {
+          return bagAdapter.computeBytePatches(
+            bytes,
+            [{ itemId: bagAdapter.rareCandyItemId, quantity: bagAdapter.starterRareCandyQty }],
+            auxKey,
+          );
+        } catch (err) {
+          throw new NonTransientRamEffectError({ message: formatUnknownError(err) });
+        }
+      },
+    });
   }
 
   #maybeAutoApplyDefaultBattleStyle(attemptId: string, state: LiveGameState): void {
-    const session = this.#activeSession;
-    if (
-      !session ||
-      !session.status.capabilities.autoBattleStyle ||
-      this.#activeAttemptId !== attemptId
-    ) {
+    const active = this.#active;
+    if (active?.attemptId !== attemptId || !active.session.status.capabilities.autoBattleStyle) {
       return;
     }
+    const session = active.session;
     void this.#autoBattleStyle.maybeApply({
       attemptId,
       state,
       profileId: session.status.memoryProfile,
       isSessionActive: () =>
-        this.#activeSession === session &&
-        this.#activeAttemptId === attemptId &&
+        this.#active === active &&
         session.status.state === "connected" &&
         !session.status.restoreFailed,
       ramClient: session,
@@ -3520,22 +3350,21 @@ export class LockinService {
     if (this.#closeInFlight) {
       await this.#closeInFlight.catch(() => undefined);
     }
-    const session = this.#activeSession;
-    if (!session) return;
-    if (saveBeforeClose && this.#liveTimelineDesynced) {
+    const active = this.#active;
+    if (!active) return;
+    if (saveBeforeClose && active.timeline.kind === "desynced") {
       throw new CheckpointError({
         code: "restore_failed",
         message:
           "Tracker is out of sync after a failed checkpoint restore. Retry restoring a checkpoint or close BizHawk without saving.",
       });
     }
-    const attemptId = this.#activeAttemptId;
     this.#stopAutoCheckpointTimer();
     const run = (async () => {
       try {
         if (saveBeforeClose) {
           await this.#sessionOps.drain();
-          if (this.#liveTimelineDesynced) {
+          if (active.timeline.kind === "desynced") {
             throw new CheckpointError({
               code: "restore_failed",
               message:
@@ -3543,18 +3372,16 @@ export class LockinService {
             });
           }
         }
-        if (this.#activeSession !== session) return;
-        await session.close(saveBeforeClose);
-        if (this.#activeSession === session) {
+        if (this.#active !== active) return;
+        await active.session.close(saveBeforeClose);
+        if (this.#active === active) {
           this.#resetActiveSessionState();
-          if (attemptId) {
-            this.#enqueueUnsavedExitReconcile(attemptId);
-          }
+          this.#enqueueUnsavedExitReconcile(active.attemptId);
         }
         await this.#drainPendingCheckpointSaves();
-        await this.#eventWriteChain.catch(() => undefined);
+        await this.#eventOps.drain();
       } catch (err) {
-        if (this.#activeSession === session) {
+        if (this.#active === active) {
           this.#startAutoCheckpointTimer();
         }
         throw err;
