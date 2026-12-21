@@ -51,17 +51,17 @@ const SYSTEM_FULL_LABELS: Readonly<Record<GameSystem, string>> = {
   nds: "Nintendo DS",
 };
 
-export const BROWSE_CONTROLS_THRESHOLD = 5;
+const BROWSE_CONTROLS_THRESHOLD = 5;
 
 export type RomSystemFilter = "all" | GameSystem;
 
-export interface RomFileAvailabilityView {
+interface RomFileAvailabilityView {
   readonly status: "available" | "missing";
   readonly label: string;
   readonly detail: string | null;
 }
 
-export interface RomTrackingCompatibilityView {
+interface RomTrackingCompatibilityView {
   readonly status: "supported" | "unsupported";
   readonly label: string;
   readonly profileId: MemoryProfileId | null;
@@ -69,7 +69,7 @@ export interface RomTrackingCompatibilityView {
   readonly detail: string | null;
 }
 
-export interface RomTechnicalDetailsView {
+interface RomTechnicalDetailsView {
   readonly gameCode: string;
   readonly revisionLabel: string;
   readonly headerTitle: string;
@@ -107,7 +107,7 @@ export interface RomLibraryView {
   readonly missingItems: readonly RomLibraryItemView[];
 }
 
-export type ToolReadinessTone = "ok" | "warn" | "muted";
+type ToolReadinessTone = "ok" | "warn" | "muted";
 
 export interface ToolStatusItemView {
   readonly id: "bizhawk" | "randomizer" | "java";
@@ -169,24 +169,21 @@ export function parseSpriteStyle(value: string): SpriteStyle {
   return "gen5-animated";
 }
 
+function withCustomOption(
+  base: readonly SelectOption<number>[],
+  value: number,
+  formatLabel: (v: number) => string,
+): readonly SelectOption<number>[] {
+  if (base.some((option) => option.value === value)) return base;
+  return [...base, { value, label: formatLabel(value) }].toSorted((a, b) => a.value - b.value);
+}
+
 export function buildIntervalOptions(currentMinutes: number): readonly SelectOption<number>[] {
-  if (BASE_INTERVAL_OPTIONS.some((option) => option.value === currentMinutes)) {
-    return BASE_INTERVAL_OPTIONS;
-  }
-  return [
-    ...BASE_INTERVAL_OPTIONS,
-    { value: currentMinutes, label: `Every ${currentMinutes} min` },
-  ].toSorted((a, b) => a.value - b.value);
+  return withCustomOption(BASE_INTERVAL_OPTIONS, currentMinutes, (v) => `Every ${v} min`);
 }
 
 export function buildRetentionOptions(currentCount: number): readonly SelectOption<number>[] {
-  if (BASE_RETENTION_OPTIONS.some((option) => option.value === currentCount)) {
-    return BASE_RETENTION_OPTIONS;
-  }
-  return [
-    ...BASE_RETENTION_OPTIONS,
-    { value: currentCount, label: `Keep ${currentCount}` },
-  ].toSorted((a, b) => a.value - b.value);
+  return withCustomOption(BASE_RETENTION_OPTIONS, currentCount, (v) => `Keep ${v}`);
 }
 
 export function resolveSyncServerDraft(draft: string): string {
@@ -355,37 +352,44 @@ export function buildRomLibraryView(
   };
 }
 
+function resolveToolReadiness(
+  toolStatus: ToolStatus | null,
+  ok: boolean,
+  configured: boolean,
+  missingLabel: string,
+  unset: { readonly label: string; readonly tone: ToolReadinessTone },
+): { readonly label: string; readonly tone: ToolReadinessTone } {
+  if (toolStatus === null) return { label: "Checking...", tone: "muted" };
+  if (ok) return { label: "Ready", tone: "ok" };
+  return configured ? { label: missingLabel, tone: "warn" } : unset;
+}
+
 export function buildToolsView(
   settings: ToolSettings,
   toolStatus: ToolStatus | null,
 ): readonly ToolStatusItemView[] {
-  const bizhawkStatus =
-    toolStatus === null
-      ? { label: "Checking...", tone: "muted" as const }
-      : toolStatus.bizhawkOk
-        ? { label: "Ready", tone: "ok" as const }
-        : settings.bizhawkPath
-          ? { label: "File not found", tone: "warn" as const }
-          : { label: "Required to play", tone: "warn" as const };
-
-  const randomizerStatus =
-    toolStatus === null
-      ? { label: "Checking...", tone: "muted" as const }
-      : toolStatus.randomizerOk
-        ? { label: "Ready", tone: "ok" as const }
-        : settings.randomizerJarPath
-          ? { label: "File not found", tone: "warn" as const }
-          : { label: "Optional", tone: "muted" as const };
-
   const hasRandomizerConfigured = Boolean(settings.randomizerJarPath);
-  const javaStatus =
-    toolStatus === null
-      ? { label: "Checking...", tone: "muted" as const }
-      : toolStatus.javaOk
-        ? { label: "Ready", tone: "ok" as const }
-        : hasRandomizerConfigured
-          ? { label: "Required for randomizer", tone: "warn" as const }
-          : { label: "Not detected", tone: "muted" as const };
+  const bizhawkStatus = resolveToolReadiness(
+    toolStatus,
+    Boolean(toolStatus?.bizhawkOk),
+    Boolean(settings.bizhawkPath),
+    "File not found",
+    { label: "Required to play", tone: "warn" },
+  );
+  const randomizerStatus = resolveToolReadiness(
+    toolStatus,
+    Boolean(toolStatus?.randomizerOk),
+    hasRandomizerConfigured,
+    "File not found",
+    { label: "Optional", tone: "muted" },
+  );
+  const javaStatus = resolveToolReadiness(
+    toolStatus,
+    Boolean(toolStatus?.javaOk),
+    hasRandomizerConfigured,
+    "Required for randomizer",
+    { label: "Not detected", tone: "muted" },
+  );
 
   return [
     {

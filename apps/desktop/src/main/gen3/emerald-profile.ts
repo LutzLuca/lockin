@@ -3,12 +3,9 @@ import { Data, Effect } from "effect";
 import { decodeGen3RomText, GEN3_TERMINATOR } from "./charmap.ts";
 import {
   GEN3_GF_HEADER_POINTERS,
-  GEN3_HM_COUNT,
   GEN3_MAX_ABILITY,
   GEN3_MAX_INTERNAL_SPECIES,
   GEN3_MAX_MOVE,
-  GEN3_MAX_NATIONAL_SPECIES,
-  GEN3_TM_COUNT,
   assertGen3GbaRom,
   parseGen3CoreCatalogs,
   readGen3MapLocations,
@@ -23,16 +20,12 @@ export class EmeraldProfileError extends Data.TaggedError("EmeraldProfileError")
 }> {}
 
 export const EMERALD_MAX_INTERNAL_SPECIES = GEN3_MAX_INTERNAL_SPECIES;
-export const EMERALD_MAX_NATIONAL_SPECIES = GEN3_MAX_NATIONAL_SPECIES;
 export const EMERALD_MAX_ITEM = 376;
 export const EMERALD_MAX_MOVE = GEN3_MAX_MOVE;
 export const EMERALD_MAX_ABILITY = GEN3_MAX_ABILITY;
-export const EMERALD_TM_COUNT = GEN3_TM_COUNT;
-export const EMERALD_HM_COUNT = GEN3_HM_COUNT;
 
-export const EMERALD_HOENN_MAPSEC_END = 0x56;
-export const EMERALD_MAPSEC_DYNAMIC = 0x57;
-export const EMERALD_EXTRA_MAPSEC_START = 0xc5;
+const EMERALD_HOENN_MAPSEC_END = 0x56;
+const EMERALD_EXTRA_MAPSEC_START = 0xc5;
 export const EMERALD_EXTRA_MAPSEC_END = 0xd4;
 
 const REGION_MAP_ENTRY_SIZE = 8;

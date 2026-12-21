@@ -351,9 +351,9 @@ describe("Cloudflare Worker + Durable Object local integration", () => {
 
       // 5. Alice kicks Charlie -> Charlie receives error and closes with 4003 immediately.
       aliceWs.send({
-        type: "kick_member",
+        type: "mutate",
         entryId: "kick-charlie",
-        targetMemberId: "charlie",
+        mutation: { action: "kick_member", targetMemberId: "charlie" },
       });
       expect(await charlieWs.waitForClose()).toBe(4003);
       await aliceWs.waitFor((m) => m.type === "mutation_ack" && m.entryId === "kick-charlie");
@@ -363,16 +363,19 @@ describe("Cloudflare Worker + Durable Object local integration", () => {
       const presetSha = createHash("sha256").update(presetBytes).digest("hex");
       const presetBase64 = presetBytes.toString("base64");
       aliceWs.send({
-        type: "update_setup",
+        type: "mutate",
         entryId: "setup-bad-preset",
-        expectedSetupRevision: 0,
-        gameId: "pokemon-platinum",
-        gameLabel: "Pokémon Platinum (DE)",
-        preferredRomSha256: "sha-plat",
-        preset: {
-          fileName: "duo.rnqs",
-          sha256: "0".repeat(64),
-          bytesBase64: presetBase64,
+        mutation: {
+          action: "update_setup",
+          expectedSetupRevision: 0,
+          gameId: "pokemon-platinum",
+          gameLabel: "Pokémon Platinum (DE)",
+          preferredRomSha256: "sha-plat",
+          preset: {
+            fileName: "duo.rnqs",
+            sha256: "0".repeat(64),
+            bytesBase64: presetBase64,
+          },
         },
       });
       const badPresetErr = await aliceWs.waitFor(
@@ -382,16 +385,19 @@ describe("Cloudflare Worker + Durable Object local integration", () => {
       if (badPresetErr.type === "error") expect(badPresetErr.code).toBe("invalid_message");
 
       aliceWs.send({
-        type: "update_setup",
+        type: "mutate",
         entryId: "setup-1",
-        expectedSetupRevision: 0,
-        gameId: "pokemon-platinum",
-        gameLabel: "Pokémon Platinum (DE)",
-        preferredRomSha256: "sha-plat",
-        preset: {
-          fileName: "duo.rnqs",
-          sha256: presetSha,
-          bytesBase64: presetBase64,
+        mutation: {
+          action: "update_setup",
+          expectedSetupRevision: 0,
+          gameId: "pokemon-platinum",
+          gameLabel: "Pokémon Platinum (DE)",
+          preferredRomSha256: "sha-plat",
+          preset: {
+            fileName: "duo.rnqs",
+            sha256: presetSha,
+            bytesBase64: presetBase64,
+          },
         },
       });
       const bobState = await bobWs.waitFor(
@@ -401,9 +407,9 @@ describe("Cloudflare Worker + Durable Object local integration", () => {
 
       // 7. Promote fails before both players report ready for setupRevision 1.
       aliceWs.send({
-        type: "promote_room",
+        type: "mutate",
         entryId: "promote-early",
-        expectedSetupRevision: 1,
+        mutation: { action: "promote_room", expectedSetupRevision: 1 },
       });
       const earlyPromoteErr = await aliceWs.waitFor(
         (m) => m.type === "error" && m.entryId === "promote-early",
@@ -432,9 +438,9 @@ describe("Cloudflare Worker + Durable Object local integration", () => {
       );
 
       aliceWs.send({
-        type: "promote_room",
+        type: "mutate",
         entryId: "promote-ok",
-        expectedSetupRevision: 1,
+        mutation: { action: "promote_room", expectedSetupRevision: 1 },
       });
       const bobPromoted = await bobWs.waitFor(
         (m) => m.type === "room_state" && m.room.phase === "active" && m.room.activeRunNumber === 1,
@@ -457,10 +463,9 @@ describe("Cloudflare Worker + Durable Object local integration", () => {
 
       // 10. Alice binds Run #1 attempt and pushes an event -> Bob receives it.
       aliceWs.send({
-        type: "bind_attempt",
+        type: "mutate",
         entryId: "bind-alice-1",
-        runNumber: 1,
-        attemptId: "alice-att-1",
+        mutation: { action: "bind_attempt", runNumber: 1, attemptId: "alice-att-1" },
       });
       await aliceWs.waitFor((m) => m.type === "mutation_ack" && m.entryId === "bind-alice-1");
 
@@ -495,18 +500,16 @@ describe("Cloudflare Worker + Durable Object local integration", () => {
 
       // 11. Unanimous next-run vote advances to Run #2.
       aliceWs.send({
-        type: "vote_next_run",
+        type: "mutate",
         entryId: "vote-a",
-        expectedActiveRunNumber: 1,
-        ready: true,
+        mutation: { action: "vote_next_run", expectedActiveRunNumber: 1, ready: true },
       });
       await bobWs.waitFor((m) => m.type === "room_state" && m.room.nextRunVotes.includes("alice"));
 
       bobWs.send({
-        type: "vote_next_run",
+        type: "mutate",
         entryId: "vote-b",
-        expectedActiveRunNumber: 1,
-        ready: true,
+        mutation: { action: "vote_next_run", expectedActiveRunNumber: 1, ready: true },
       });
       await aliceWs.waitFor((m) => m.type === "room_state" && m.room.activeRunNumber === 2);
 

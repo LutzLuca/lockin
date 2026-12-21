@@ -187,6 +187,148 @@ interface ActivePartyEntry {
   readonly kindLabel: string | null;
 }
 
+function pushToListMap<K, V>(map: Map<K, V[]>, key: K, value: V): void {
+  const existing = map.get(key);
+  if (existing) {
+    existing.push(value);
+  } else {
+    map.set(key, [value]);
+  }
+}
+
+function mergeDupesInto(
+  target: {
+    readonly excludedFamilyRoots: Set<number>;
+    readonly lockedBranchKeys: Set<number>;
+    readonly occupiedSharedBaseRoots: Set<number>;
+  },
+  source: DupesExclusionState,
+): void {
+  for (const id of source.excludedFamilyRoots) target.excludedFamilyRoots.add(id);
+  for (const id of source.lockedBranchKeys) target.lockedBranchKeys.add(id);
+  for (const id of source.occupiedSharedBaseRoots) target.occupiedSharedBaseRoots.add(id);
+}
+
+function resolveMemberTelemetry(
+  memberId: string,
+  boundAttemptId: string,
+  history: Pick<PreparedSoulLinkHistory, "localMemberId" | "runNumber">,
+  live: ProjectSoulLinkLiveInput,
+): MemberTelemetry | null {
+  const telemetry =
+    memberId === history.localMemberId
+      ? (live.localTelemetry ?? null)
+      : live.presences?.get(memberId)?.connected
+        ? (live.presences.get(memberId)?.telemetry ?? null)
+        : null;
+  if (
+    !telemetry ||
+    telemetry.runNumber !== history.runNumber ||
+    telemetry.attemptId !== boundAttemptId
+  ) {
+    return null;
+  }
+  return telemetry;
+}
+
+interface LivePartyMonSummary {
+  readonly instanceKey: string;
+  readonly speciesId: number;
+  readonly displayName: string;
+  readonly isEgg: boolean;
+}
+
+function resolveMemberLiveParty(
+  memberId: string,
+  boundAttemptId: string,
+  history: Pick<PreparedSoulLinkHistory, "localMemberId" | "runNumber">,
+  live: ProjectSoulLinkLiveInput,
+  requireGameplayScene: boolean,
+): readonly LivePartyMonSummary[] | null {
+  if (memberId === history.localMemberId) {
+    const ls = live.localLiveState;
+    if (
+      ls &&
+      ls.warning === null &&
+      (!requireGameplayScene || (isLiveGameplayScene(ls.scene) && ls.party.length > 0))
+    ) {
+      return ls.party;
+    }
+  }
+  const tel = resolveMemberTelemetry(memberId, boundAttemptId, history, live);
+  if (!tel) return null;
+  if (requireGameplayScene && (!isLiveGameplayScene(tel.scene) || tel.party.length === 0)) {
+    return null;
+  }
+  return tel.party;
+}
+
+function resolveActiveGroupForTrackedMon(
+  refKey: string,
+  tracked: TrackedPokemonView,
+  finalGroupState: PreparedSoulLinkHistory["finalGroupState"],
+  groupById: ReadonlyMap<string, SoulLinkGroupView>,
+): SoulLinkGroupView | null {
+  let groupId = finalGroupState.groupByPokemonKey.get(refKey) ?? null;
+  if (
+    !groupId &&
+    !finalGroupState.explicitlyUnlinkedKeys.has(refKey) &&
+    tracked.assignedSlot?.isAlternative &&
+    tracked.assignedSlot.slotKind !== "shiny_standalone"
+  ) {
+    const candidateId = `slot:${tracked.assignedSlot.slotKey}`;
+    const candidateGroup = groupById.get(candidateId);
+    if (
+      candidateGroup &&
+      candidateGroup.status !== "ignored" &&
+      candidateGroup.slotKey === tracked.assignedSlot.slotKey
+    ) {
+      groupId = candidateId;
+    }
+  }
+  if (!groupId) return null;
+  const group = groupById.get(groupId);
+  if (!group || (group.status !== "linked" && group.status !== "waiting_partner")) {
+    return null;
+  }
+  return group;
+}
+
+function makeMemberSlot(
+  member: Pick<RoomMemberInfo, "memberId" | "displayName">,
+  attemptId: string | null,
+  status: SoulLinkGroupMemberSlot["status"],
+  overrides: Partial<SoulLinkGroupMemberSlot> = {},
+): SoulLinkGroupMemberSlot {
+  return {
+    memberId: member.memberId,
+    displayName: member.displayName,
+    attemptId,
+    pokemonId: null,
+    displayNameMon: null,
+    speciesName: null,
+    speciesId: null,
+    isShiny: false,
+    status,
+    failedSpeciesName: null,
+    failedOutcome: null,
+    isManualOverride: false,
+    linkedDeathSourceMemberName: null,
+    linkedDeathSourceMonName: null,
+    linkedDeathEventId: null,
+    ...overrides,
+  };
+}
+
+function buildAreaProjectionOptions(input: ProjectSoulLinkHistoryInput) {
+  return {
+    ...(input.resolveAreaName ? { resolveAreaName: input.resolveAreaName } : {}),
+    ...(input.areaKeyNamespace !== undefined ? { areaKeyNamespace: input.areaKeyNamespace } : {}),
+    ...(input.isTrackableLocationId ? { isTrackableLocationId: input.isTrackableLocationId } : {}),
+    ...(input.knownAreas ? { knownAreas: input.knownAreas } : {}),
+  };
+}
+
 function isLiveGameplayScene(scene: LiveGameState["scene"]): boolean {
   return scene === "overworld" || scene === "battle";
 }
@@ -244,66 +386,14 @@ function evaluatePartyLinkMismatches(params: {
   readonly partyLinkCoveragePartial: boolean;
 } {
   const { history, live, finalTrackers, effectiveStatusByPokemonKey, groupViews } = params;
-  const livePartyByMember = new Map<
-    string,
-    readonly { readonly instanceKey: string; readonly displayName: string }[]
-  >();
+  const livePartyByMember = new Map<string, readonly LivePartyMonSummary[]>();
 
   for (const member of history.activeMembers) {
     const boundAtt = history.boundAttemptByMember.get(member.memberId) ?? null;
     if (!boundAtt) continue;
-    if (member.memberId === history.localMemberId) {
-      const liveState = live.localLiveState;
-      if (
-        liveState &&
-        liveState.warning === null &&
-        isLiveGameplayScene(liveState.scene) &&
-        liveState.party.length > 0
-      ) {
-        livePartyByMember.set(
-          member.memberId,
-          liveState.party.map((mon) => ({
-            instanceKey: mon.instanceKey,
-            displayName: mon.displayName,
-          })),
-        );
-      } else {
-        const tel = live.localTelemetry;
-        if (
-          tel &&
-          tel.runNumber === history.runNumber &&
-          tel.attemptId === boundAtt &&
-          isLiveGameplayScene(tel.scene) &&
-          tel.party.length > 0
-        ) {
-          livePartyByMember.set(
-            member.memberId,
-            tel.party.map((mon) => ({
-              instanceKey: mon.instanceKey,
-              displayName: mon.displayName,
-            })),
-          );
-        }
-      }
-      continue;
-    }
-
-    const presence = live.presences?.get(member.memberId);
-    if (
-      presence?.connected &&
-      presence.telemetry &&
-      presence.telemetry.runNumber === history.runNumber &&
-      presence.telemetry.attemptId === boundAtt &&
-      isLiveGameplayScene(presence.telemetry.scene) &&
-      presence.telemetry.party.length > 0
-    ) {
-      livePartyByMember.set(
-        member.memberId,
-        presence.telemetry.party.map((mon) => ({
-          instanceKey: mon.instanceKey,
-          displayName: mon.displayName,
-        })),
-      );
+    const party = resolveMemberLiveParty(member.memberId, boundAtt, history, live, true);
+    if (party) {
+      livePartyByMember.set(member.memberId, party);
     }
   }
 
@@ -333,27 +423,13 @@ function evaluatePartyLinkMismatches(params: {
       const effectiveStatus = effectiveStatusByPokemonKey.get(refKey) ?? tracked.status;
       if (effectiveStatus !== "alive") continue;
 
-      let groupId = history.finalGroupState.groupByPokemonKey.get(refKey) ?? null;
-      if (
-        !groupId &&
-        !history.finalGroupState.explicitlyUnlinkedKeys.has(refKey) &&
-        tracked.assignedSlot?.isAlternative &&
-        tracked.assignedSlot.slotKind !== "shiny_standalone"
-      ) {
-        const candidateId = `slot:${tracked.assignedSlot.slotKey}`;
-        const candidateGroup = groupById.get(candidateId);
-        if (
-          candidateGroup &&
-          candidateGroup.status !== "ignored" &&
-          candidateGroup.slotKey === tracked.assignedSlot.slotKey
-        ) {
-          groupId = candidateId;
-        }
-      }
-
-      if (!groupId) continue;
-      const group = groupById.get(groupId);
-      if (!group || (group.status !== "linked" && group.status !== "waiting_partner")) continue;
+      const group = resolveActiveGroupForTrackedMon(
+        refKey,
+        tracked,
+        history.finalGroupState,
+        groupById,
+      );
+      if (!group) continue;
 
       const entry: ActivePartyEntry = {
         memberId: member.memberId,
@@ -361,28 +437,16 @@ function evaluatePartyLinkMismatches(params: {
         instanceKey: pMon.instanceKey,
         pokemonId: tracked.pokemonId,
         displayName: pMon.displayName || tracked.displayName,
-        groupId,
+        groupId: group.groupId,
         groupLabel: group.label,
         areaKey: group.areaKey,
         areaName: tracked.assignedSlot?.areaName ?? tracked.areaName,
         kindLabel: deriveGroupKindLabel(group.label, tracked.assignedSlot?.slotKind),
       };
 
-      const mgKey = `${member.memberId}::${groupId}`;
-      const existingMg = entriesByMemberGroup.get(mgKey);
-      if (existingMg) {
-        existingMg.push(entry);
-      } else {
-        entriesByMemberGroup.set(mgKey, [entry]);
-      }
-
+      pushToListMap(entriesByMemberGroup, `${member.memberId}::${group.groupId}`, entry);
       if (group.areaKey && group.areaKey !== "starter") {
-        const existingArea = entriesByArea.get(group.areaKey);
-        if (existingArea) {
-          existingArea.push(entry);
-        } else {
-          entriesByArea.set(group.areaKey, [entry]);
-        }
+        pushToListMap(entriesByArea, group.areaKey, entry);
       }
     }
   }
@@ -1000,9 +1064,11 @@ export function prepareSoulLinkHistory(
       const rulesAtCutoff = getRulesAt(effectiveCutoff);
       if (!rulesAtCutoff.sharedDupesClause || rulesAtCutoff.dupesMode === "off") return null;
 
-      const excludedFamilyRoots = new Set<number>();
-      const lockedBranchKeys = new Set<number>();
-      const occupiedSharedBaseRoots = new Set<number>();
+      const merged = {
+        excludedFamilyRoots: new Set<number>(),
+        lockedBranchKeys: new Set<number>(),
+        occupiedSharedBaseRoots: new Set<number>(),
+      };
       for (const other of memberOrder) {
         if (other.memberId === memberId) continue;
         if (!isMemberActiveAt(other, effectiveCutoff)) continue;
@@ -1010,12 +1076,9 @@ export function prepareSoulLinkHistory(
         if (!otherAttempt) continue;
         const otherView = projectMemberAttemptPrefix(other.memberId, otherAttempt, effectiveCutoff);
         if (!otherView) continue;
-        const otherDupes = computeDupesStateFromTrackerView(otherView);
-        for (const id of otherDupes.excludedFamilyRoots) excludedFamilyRoots.add(id);
-        for (const id of otherDupes.lockedBranchKeys) lockedBranchKeys.add(id);
-        for (const id of otherDupes.occupiedSharedBaseRoots) occupiedSharedBaseRoots.add(id);
+        mergeDupesInto(merged, computeDupesStateFromTrackerView(otherView));
       }
-      return { excludedFamilyRoots, lockedBranchKeys, occupiedSharedBaseRoots };
+      return merged;
     };
   };
 
@@ -1048,12 +1111,7 @@ export function prepareSoulLinkHistory(
       getRulesAtEvent: buildRulesAtEventLookup(cutoffServerSeq, serverSeqByRecordId),
       liveRules: getRulesAt(cutoffServerSeq),
       liveState: null,
-      ...(input.resolveAreaName ? { resolveAreaName: input.resolveAreaName } : {}),
-      ...(input.areaKeyNamespace !== undefined ? { areaKeyNamespace: input.areaKeyNamespace } : {}),
-      ...(input.isTrackableLocationId
-        ? { isTrackableLocationId: input.isTrackableLocationId }
-        : {}),
-      ...(input.knownAreas ? { knownAreas: input.knownAreas } : {}),
+      ...buildAreaProjectionOptions(input),
       getExternalDupesState: buildExternalDupesLookup(
         memberId,
         cutoffServerSeq,
@@ -1106,28 +1164,19 @@ export function prepareSoulLinkHistory(
   const currentRoomRules = getRulesAt(Number.POSITIVE_INFINITY);
 
   // Compute live external dupes state for the local member's live encounter hint.
-  const liveExternalExcludedFamilyRoots = new Set<number>();
-  const liveExternalLockedBranchKeys = new Set<number>();
-  const liveExternalOccupiedSharedBaseRoots = new Set<number>();
+  let liveExternalDupesForLocal: DupesExclusionState | null = null;
   if (currentRoomRules.sharedDupesClause && currentRoomRules.dupesMode !== "off") {
+    const merged = {
+      excludedFamilyRoots: new Set<number>(),
+      lockedBranchKeys: new Set<number>(),
+      occupiedSharedBaseRoots: new Set<number>(),
+    };
     for (const [memberId, { view }] of baseTrackers.entries()) {
       if (memberId === input.localMemberId) continue;
-      const partnerDupes = computeDupesStateFromTrackerView(view);
-      for (const id of partnerDupes.excludedFamilyRoots) liveExternalExcludedFamilyRoots.add(id);
-      for (const id of partnerDupes.lockedBranchKeys) liveExternalLockedBranchKeys.add(id);
-      for (const id of partnerDupes.occupiedSharedBaseRoots) {
-        liveExternalOccupiedSharedBaseRoots.add(id);
-      }
+      mergeDupesInto(merged, computeDupesStateFromTrackerView(view));
     }
+    liveExternalDupesForLocal = merged;
   }
-  const liveExternalDupesForLocal: DupesExclusionState | null =
-    currentRoomRules.sharedDupesClause && currentRoomRules.dupesMode !== "off"
-      ? {
-          excludedFamilyRoots: liveExternalExcludedFamilyRoots,
-          lockedBranchKeys: liveExternalLockedBranchKeys,
-          occupiedSharedBaseRoots: liveExternalOccupiedSharedBaseRoots,
-        }
-      : null;
 
   // Build final groups from active members and all overrides.
   const finalGroupState = applyOverridesToGroups({
@@ -1418,12 +1467,7 @@ export function prepareSoulLinkHistory(
       liveRules: currentRoomRules,
       liveState,
       ...(debugIgnoredInstanceKeys ? { debugIgnoredInstanceKeys } : {}),
-      ...(input.resolveAreaName ? { resolveAreaName: input.resolveAreaName } : {}),
-      ...(input.areaKeyNamespace !== undefined ? { areaKeyNamespace: input.areaKeyNamespace } : {}),
-      ...(input.isTrackableLocationId
-        ? { isTrackableLocationId: input.isTrackableLocationId }
-        : {}),
-      ...(input.knownAreas ? { knownAreas: input.knownAreas } : {}),
+      ...buildAreaProjectionOptions(input),
       getExternalDupesState: localExternalDupesLookup,
       liveExternalDupesState: liveExternalDupesForLocal,
     });
@@ -1612,23 +1656,19 @@ export function projectSoulLinkWithLive(
           if (mon.status === "dead" && history.unsuppressedDeadPokemonKeys.has(refKey)) {
             anyUnsuppressedDead = true;
           }
-          memberSlots.push({
-            memberId: member.memberId,
-            displayName: member.displayName,
-            attemptId: selected.attemptId,
-            pokemonId: mon.pokemonId,
-            displayNameMon: mon.displayName,
-            speciesName: mon.currentSpeciesName,
-            speciesId: mon.currentSpeciesId,
-            isShiny: mon.isShiny,
-            status: effectiveStatus,
-            failedSpeciesName: null,
-            failedOutcome: null,
-            isManualOverride: group.manualMembers.has(member.memberId),
-            linkedDeathSourceMemberName: cause?.sourceMemberName ?? null,
-            linkedDeathSourceMonName: cause?.sourcePokemonName ?? null,
-            linkedDeathEventId: cause?.deathEventId ?? null,
-          });
+          memberSlots.push(
+            makeMemberSlot(member, selected.attemptId, effectiveStatus, {
+              pokemonId: mon.pokemonId,
+              displayNameMon: mon.displayName,
+              speciesName: mon.currentSpeciesName,
+              speciesId: mon.currentSpeciesId,
+              isShiny: mon.isShiny,
+              isManualOverride: group.manualMembers.has(member.memberId),
+              linkedDeathSourceMemberName: cause?.sourceMemberName ?? null,
+              linkedDeathSourceMonName: cause?.sourcePokemonName ?? null,
+              linkedDeathEventId: cause?.deathEventId ?? null,
+            }),
+          );
           continue;
         }
       }
@@ -1644,43 +1684,17 @@ export function projectSoulLinkWithLive(
               )
             : `${member.displayName} failed this encounter`;
         }
-        memberSlots.push({
-          memberId: member.memberId,
-          displayName: member.displayName,
-          attemptId: trackerEntry?.attemptId ?? null,
-          pokemonId: null,
-          displayNameMon: null,
-          speciesName: null,
-          speciesId: areaSlot.failedEncounter?.speciesId ?? null,
-          isShiny: false,
-          status: "failed",
-          failedSpeciesName: areaSlot.failedEncounter?.speciesName ?? null,
-          failedOutcome: areaSlot.failedEncounter?.outcome ?? null,
-          isManualOverride: false,
-          linkedDeathSourceMemberName: null,
-          linkedDeathSourceMonName: null,
-          linkedDeathEventId: null,
-        });
+        memberSlots.push(
+          makeMemberSlot(member, trackerEntry?.attemptId ?? null, "failed", {
+            speciesId: areaSlot.failedEncounter?.speciesId ?? null,
+            failedSpeciesName: areaSlot.failedEncounter?.speciesName ?? null,
+            failedOutcome: areaSlot.failedEncounter?.outcome ?? null,
+          }),
+        );
         continue;
       }
 
-      memberSlots.push({
-        memberId: member.memberId,
-        displayName: member.displayName,
-        attemptId: trackerEntry?.attemptId ?? null,
-        pokemonId: null,
-        displayNameMon: null,
-        speciesName: null,
-        speciesId: null,
-        isShiny: false,
-        status: "empty",
-        failedSpeciesName: null,
-        failedOutcome: null,
-        isManualOverride: false,
-        linkedDeathSourceMemberName: null,
-        linkedDeathSourceMonName: null,
-        linkedDeathEventId: null,
-      });
+      memberSlots.push(makeMemberSlot(member, trackerEntry?.attemptId ?? null, "empty"));
     }
 
     const deathBreak = history.brokenGroupInfo.get(group.groupId);
@@ -1895,24 +1909,9 @@ export function projectSoulLinkWithLive(
       const boundAtt = history.boundAttemptByMember.get(member.memberId) ?? null;
       const trackerEntry = finalTrackers.get(member.memberId);
       if (!boundAtt || !trackerEntry) continue;
-      const partnerPresence =
-        member.memberId === history.localMemberId ? null : live.presences?.get(member.memberId);
-      const telemetry =
-        member.memberId === history.localMemberId
-          ? live.localTelemetry
-          : partnerPresence?.connected
-            ? partnerPresence.telemetry
-            : null;
+      const telemetry = resolveMemberTelemetry(member.memberId, boundAtt, history, live);
       const overCapKeys = telemetry?.overLevelCapInstanceKeys;
-      if (
-        !telemetry ||
-        telemetry.runNumber !== history.runNumber ||
-        telemetry.attemptId !== boundAtt ||
-        !overCapKeys ||
-        overCapKeys.length === 0
-      ) {
-        continue;
-      }
+      if (!telemetry || !overCapKeys || overCapKeys.length === 0) continue;
       const overCapSet = new Set(overCapKeys);
       const trackedByInstance = new Map(trackerEntry.view.pokemon.map((m) => [m.instanceKey, m]));
       for (const pMon of telemetry.party) {
@@ -1920,26 +1919,13 @@ export function projectSoulLinkWithLive(
         const tracked = trackedByInstance.get(pMon.instanceKey);
         if (!tracked || tracked.status === "ignored") continue;
         const refKey = pokemonRefKey(member.memberId, trackerEntry.attemptId, tracked.pokemonId);
-        let groupId = history.finalGroupState.groupByPokemonKey.get(refKey) ?? null;
-        if (
-          !groupId &&
-          !history.finalGroupState.explicitlyUnlinkedKeys.has(refKey) &&
-          tracked.assignedSlot?.isAlternative &&
-          tracked.assignedSlot.slotKind !== "shiny_standalone"
-        ) {
-          const candidateId = `slot:${tracked.assignedSlot.slotKey}`;
-          const candidateGroup = groupById.get(candidateId);
-          if (
-            candidateGroup &&
-            candidateGroup.status !== "ignored" &&
-            candidateGroup.slotKey === tracked.assignedSlot.slotKey
-          ) {
-            groupId = candidateId;
-          }
-        }
-        if (!groupId) continue;
-        const group = groupById.get(groupId);
-        if (!group || (group.status !== "linked" && group.status !== "waiting_partner")) continue;
+        const group = resolveActiveGroupForTrackedMon(
+          refKey,
+          tracked,
+          history.finalGroupState,
+          groupById,
+        );
+        if (!group) continue;
         warnings.push({
           code: "level_cap_link_warning",
           message: `${group.label}: ${pMon.displayName} (${member.displayName}, Lv ${pMon.level}) exceeds the level cap; this link cannot be used in battle until the cap increases.`,
@@ -1956,35 +1942,7 @@ export function projectSoulLinkWithLive(
     for (const member of history.activeMembers) {
       const boundAtt = history.boundAttemptByMember.get(member.memberId) ?? null;
       if (!boundAtt) continue;
-      let party:
-        | readonly {
-            readonly speciesId: number;
-            readonly displayName: string;
-            readonly isEgg: boolean;
-            readonly instanceKey: string;
-          }[]
-        | null = null;
-      if (member.memberId === history.localMemberId) {
-        if (live.localLiveState && live.localLiveState.warning === null) {
-          party = live.localLiveState.party;
-        } else if (
-          live.localTelemetry &&
-          live.localTelemetry.runNumber === history.runNumber &&
-          live.localTelemetry.attemptId === boundAtt
-        ) {
-          party = live.localTelemetry.party;
-        }
-      } else {
-        const presence = live.presences?.get(member.memberId);
-        if (
-          presence?.connected &&
-          presence.telemetry &&
-          presence.telemetry.runNumber === history.runNumber &&
-          presence.telemetry.attemptId === boundAtt
-        ) {
-          party = presence.telemetry.party;
-        }
-      }
+      const party = resolveMemberLiveParty(member.memberId, boundAtt, history, live, false);
       if (!party) continue;
       const trackerEntry = finalTrackers.get(member.memberId);
       const trackedByInstance = trackerEntry

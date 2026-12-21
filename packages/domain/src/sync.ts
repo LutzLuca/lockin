@@ -18,8 +18,9 @@ import {
   RunRulesSchema,
   type RunRules,
 } from "./rules.ts";
+import { boundedNonEmptyString, boundedString } from "./schema-helpers.ts";
 
-export const SYNC_PROTOCOL_VERSION = 2 as const;
+export const SYNC_PROTOCOL_VERSION = 3 as const;
 export const DEFAULT_SYNC_SERVER_URL = "http://127.0.0.1:8787";
 export const MAX_ROOM_MEMBERS = 8;
 export const MAX_PUSH_EVENTS_PER_BATCH = 100;
@@ -36,11 +37,9 @@ function utf8ByteLength(str: string): number {
   let bytes = 0;
   for (let i = 0; i < str.length; i += 1) {
     const code = str.charCodeAt(i);
-    if (code < 0x80) {
-      bytes += 1;
-    } else if (code < 0x800) {
-      bytes += 2;
-    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < str.length) {
+    if (code < 0x80) bytes += 1;
+    else if (code < 0x800) bytes += 2;
+    else if (code >= 0xd800 && code <= 0xdbff && i + 1 < str.length) {
       const next = str.charCodeAt(i + 1);
       if (next >= 0xdc00 && next <= 0xdfff) {
         bytes += 4;
@@ -69,11 +68,11 @@ export type WireRunRules = Schema.Schema.Type<typeof WireRunRulesSchema>;
 const FiniteNumberSchema = Schema.Finite;
 const NonNegIntSchema = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 const PosIntSchema = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1));
-const BoundedIdSchema = NonEmptyStringSchema.check(Schema.isMaxLength(128));
-const BoundedNameSchema = NonEmptyStringSchema.check(Schema.isMaxLength(80));
+const BoundedIdSchema = boundedNonEmptyString(128);
+const BoundedNameSchema = boundedNonEmptyString(80);
 const BoundedTokenSchema = Schema.String.check(Schema.isMinLength(16), Schema.isMaxLength(256));
-const BoundedShortStringSchema = Schema.String.check(Schema.isMaxLength(160));
-const BoundedReasonSchema = Schema.String.check(Schema.isMaxLength(240));
+const BoundedShortStringSchema = boundedString(160);
+const BoundedReasonSchema = boundedString(240);
 
 export const RoomMemberInfoSchema = Schema.Struct({
   memberId: BoundedIdSchema,
@@ -174,6 +173,33 @@ export const SoulLinkOverridePayloadSchema = Schema.Union([
 ]);
 export type SoulLinkOverridePayload = Schema.Schema.Type<typeof SoulLinkOverridePayloadSchema>;
 
+const AttemptEventCoreFields = {
+  eventId: BoundedIdSchema,
+  clientSeq: PosIntSchema,
+  source: AttemptEventSourceSchema,
+  epoch: Schema.NullOr(FiniteNumberSchema),
+  frame: Schema.NullOr(FiniteNumberSchema),
+  createdAtMs: FiniteNumberSchema,
+  observedServerSeq: NonNegIntSchema,
+  payload: AttemptEventPayloadSchema,
+} as const;
+
+const rewindSeqFilter = Schema.makeFilter(
+  (item: {
+    readonly clientSeq: number;
+    readonly payload: { readonly type: string; readonly targetSeq?: number };
+  }) =>
+    item.payload.type !== "timeline_rewound" ||
+    (item.payload.targetSeq !== undefined && item.payload.targetSeq < item.clientSeq),
+  { message: "timeline_rewound targetSeq must be strictly less than clientSeq" },
+);
+
+const RoomSnapshotFields = {
+  room: RoomSummarySchema,
+  members: Schema.Array(RoomMemberInfoSchema),
+  bindings: Schema.Array(MemberRunBindingSchema),
+} as const;
+
 export const RoomLogPayloadSchema = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal("member_joined"),
@@ -203,23 +229,11 @@ export const RoomLogPayloadSchema = Schema.Union([
   }),
   Schema.Struct({
     kind: Schema.Literal("attempt_event"),
-    eventId: BoundedIdSchema,
     runNumber: PosIntSchema,
     memberId: BoundedIdSchema,
     attemptId: BoundedIdSchema,
-    clientSeq: PosIntSchema,
-    source: AttemptEventSourceSchema,
-    epoch: Schema.NullOr(FiniteNumberSchema),
-    frame: Schema.NullOr(FiniteNumberSchema),
-    createdAtMs: FiniteNumberSchema,
-    observedServerSeq: NonNegIntSchema,
-    payload: AttemptEventPayloadSchema,
-  }).check(
-    Schema.makeFilter(
-      (item) => item.payload.type !== "timeline_rewound" || item.payload.targetSeq < item.clientSeq,
-      { message: "timeline_rewound targetSeq must be strictly less than clientSeq" },
-    ),
-  ),
+    ...AttemptEventCoreFields,
+  }).check(rewindSeqFilter),
   Schema.Struct({
     kind: Schema.Literal("link_override"),
     runNumber: PosIntSchema,
@@ -340,9 +354,7 @@ export type JoinRoomRequest = Schema.Schema.Type<typeof JoinRoomRequestSchema>;
 
 export const RoomJoinResponseSchema = Schema.Struct({
   protocolVersion: Schema.Literal(SYNC_PROTOCOL_VERSION),
-  room: RoomSummarySchema,
-  members: Schema.Array(RoomMemberInfoSchema),
-  bindings: Schema.Array(MemberRunBindingSchema),
+  ...RoomSnapshotFields,
   memberId: BoundedIdSchema,
   headServerSeq: NonNegIntSchema,
 });
@@ -350,21 +362,53 @@ export type RoomJoinResponse = Schema.Schema.Type<typeof RoomJoinResponseSchema>
 
 export const PushAttemptEventItemSchema = Schema.Struct({
   entryId: BoundedIdSchema,
-  eventId: BoundedIdSchema,
-  clientSeq: PosIntSchema,
-  source: AttemptEventSourceSchema,
-  epoch: Schema.NullOr(FiniteNumberSchema),
-  frame: Schema.NullOr(FiniteNumberSchema),
-  createdAtMs: FiniteNumberSchema,
-  observedServerSeq: NonNegIntSchema,
-  payload: AttemptEventPayloadSchema,
-}).check(
-  Schema.makeFilter(
-    (item) => item.payload.type !== "timeline_rewound" || item.payload.targetSeq < item.clientSeq,
-    { message: "timeline_rewound targetSeq must be strictly less than clientSeq" },
-  ),
-);
+  ...AttemptEventCoreFields,
+}).check(rewindSeqFilter);
 export type PushAttemptEventItem = Schema.Schema.Type<typeof PushAttemptEventItemSchema>;
+
+export const RoomMutationSchema = Schema.Union([
+  Schema.Struct({
+    action: Schema.Literal("bind_attempt"),
+    runNumber: PosIntSchema,
+    attemptId: BoundedIdSchema,
+  }),
+  Schema.Struct({
+    action: Schema.Literal("update_setup"),
+    expectedSetupRevision: NonNegIntSchema,
+    gameId: Schema.NullOr(BoundedIdSchema),
+    gameLabel: Schema.NullOr(BoundedNameSchema),
+    preferredRomSha256: Schema.NullOr(BoundedShortStringSchema),
+    preset: Schema.NullOr(RoomPresetPayloadSchema),
+    rules: Schema.optionalKey(WireRunRulesSchema),
+  }),
+  Schema.Struct({
+    action: Schema.Literal("promote_room"),
+    expectedSetupRevision: NonNegIntSchema,
+  }),
+  Schema.Struct({
+    action: Schema.Literal("kick_member"),
+    targetMemberId: BoundedIdSchema,
+  }),
+  Schema.Struct({
+    action: Schema.Literal("vote_next_run"),
+    expectedActiveRunNumber: PosIntSchema,
+    ready: Schema.Boolean,
+  }),
+  Schema.Struct({
+    action: Schema.Literal("update_rules"),
+    rules: WireRunRulesSchema,
+    applyMode: RuleApplyModeSchema,
+  }),
+  Schema.Struct({
+    action: Schema.Literal("apply_link_override"),
+    runNumber: PosIntSchema,
+    override: SoulLinkOverridePayloadSchema,
+  }),
+  Schema.Struct({
+    action: Schema.Literal("leave_room"),
+  }),
+]);
+export type RoomMutation = Schema.Schema.Type<typeof RoomMutationSchema>;
 
 export const SyncClientMessageSchema = Schema.Union([
   Schema.Struct({
@@ -387,52 +431,9 @@ export const SyncClientMessageSchema = Schema.Union([
     ),
   }),
   Schema.Struct({
-    type: Schema.Literal("bind_attempt"),
+    type: Schema.Literal("mutate"),
     entryId: BoundedIdSchema,
-    runNumber: PosIntSchema,
-    attemptId: BoundedIdSchema,
-  }),
-  Schema.Struct({
-    type: Schema.Literal("update_setup"),
-    entryId: BoundedIdSchema,
-    expectedSetupRevision: NonNegIntSchema,
-    gameId: Schema.NullOr(BoundedIdSchema),
-    gameLabel: Schema.NullOr(BoundedNameSchema),
-    preferredRomSha256: Schema.NullOr(BoundedShortStringSchema),
-    preset: Schema.NullOr(RoomPresetPayloadSchema),
-    rules: Schema.optionalKey(WireRunRulesSchema),
-  }),
-  Schema.Struct({
-    type: Schema.Literal("promote_room"),
-    entryId: BoundedIdSchema,
-    expectedSetupRevision: NonNegIntSchema,
-  }),
-  Schema.Struct({
-    type: Schema.Literal("kick_member"),
-    entryId: BoundedIdSchema,
-    targetMemberId: BoundedIdSchema,
-  }),
-  Schema.Struct({
-    type: Schema.Literal("vote_next_run"),
-    entryId: BoundedIdSchema,
-    expectedActiveRunNumber: PosIntSchema,
-    ready: Schema.Boolean,
-  }),
-  Schema.Struct({
-    type: Schema.Literal("update_rules"),
-    entryId: BoundedIdSchema,
-    rules: WireRunRulesSchema,
-    applyMode: RuleApplyModeSchema,
-  }),
-  Schema.Struct({
-    type: Schema.Literal("apply_link_override"),
-    entryId: BoundedIdSchema,
-    runNumber: PosIntSchema,
-    override: SoulLinkOverridePayloadSchema,
-  }),
-  Schema.Struct({
-    type: Schema.Literal("leave_room"),
-    entryId: BoundedIdSchema,
+    mutation: RoomMutationSchema,
   }),
   Schema.Struct({
     type: Schema.Literal("presence_update"),
@@ -476,9 +477,7 @@ export const SyncServerMessageSchema = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("welcome"),
     protocolVersion: Schema.Literal(SYNC_PROTOCOL_VERSION),
-    room: RoomSummarySchema,
-    members: Schema.Array(RoomMemberInfoSchema),
-    bindings: Schema.Array(MemberRunBindingSchema),
+    ...RoomSnapshotFields,
     headServerSeq: Schema.Number,
     entries: Schema.Array(RoomLogEntrySchema),
     hasMore: Schema.Boolean,
@@ -494,9 +493,7 @@ export const SyncServerMessageSchema = Schema.Union([
   }),
   Schema.Struct({
     type: Schema.Literal("room_state"),
-    room: RoomSummarySchema,
-    members: Schema.Array(RoomMemberInfoSchema),
-    bindings: Schema.Array(MemberRunBindingSchema),
+    ...RoomSnapshotFields,
   }),
   Schema.Struct({
     type: Schema.Literal("log_entries"),
@@ -766,20 +763,6 @@ export const VoteNextRunInputSchema = Schema.Struct({
   ready: Schema.Boolean,
 });
 export type VoteNextRunInput = Schema.Schema.Type<typeof VoteNextRunInputSchema>;
-
-export const RetryRoomProvisioningInputSchema = Schema.Struct({
-  roomId: BoundedIdSchema,
-});
-export type RetryRoomProvisioningInput = Schema.Schema.Type<
-  typeof RetryRoomProvisioningInputSchema
->;
-
-export const SwitchToActiveRoomRunInputSchema = Schema.Struct({
-  roomId: BoundedIdSchema,
-});
-export type SwitchToActiveRoomRunInput = Schema.Schema.Type<
-  typeof SwitchToActiveRoomRunInputSchema
->;
 
 export const UpdateSyncRulesInputSchema = Schema.Struct({
   roomId: BoundedIdSchema,

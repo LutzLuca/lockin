@@ -1,31 +1,12 @@
-import type {
-  BagItemEdit,
-  BagPocketId,
-  BagPocketState,
-  ItemCatalogEntry,
-  PokemonCatalogItem,
-  QuickItemPreset,
-} from "@lockin/domain";
+import type { BagPocketId, PokemonCatalogItem } from "@lockin/domain";
 import {
-  buildBagItemCatalog,
-  buildBagPocketMaps,
-  buildBagQuickPresets,
-  computeBagPocketPatches,
-  decodeBagPockets,
-  encodeBagPocketPatches,
+  createBagCodec,
   expandItemIdRanges,
-  readBagItemQuantity,
   type BagPocketSpec,
   type BagQuickPresetDef,
 } from "../bag-codec.ts";
-import type {
-  BagPatchSlot,
-  BagPocketPatch,
-  GameBagAdapter,
-  GameRomProfile,
-} from "../game-contracts.ts";
+import type { BagPatchSlot, GameRomProfile } from "../game-contracts.ts";
 import { resolveGen5ItemSpriteSlug } from "../item-sprites.ts";
-import type { SafeRamBytePatch } from "../safe-ram.ts";
 import { isBlack2Profile } from "./black2-profile.ts";
 import { MAX_ITEM } from "./pokemon.ts";
 
@@ -66,7 +47,7 @@ function compareBlack2TmHmSlots(a: BagPatchSlot, b: BagPatchSlot): number {
   return getBlack2TmHmSortRank(a.itemId) - getBlack2TmHmSortRank(b.itemId);
 }
 
-export const BLACK2_BAG_POCKETS: readonly BagPocketSpec[] = [
+const BLACK2_BAG_POCKETS: readonly BagPocketSpec[] = [
   { id: "medicine", label: "Medicine", offset: 0x7d8, capacity: 48, maxQuantity: 999 },
   { id: "items", label: "Items", offset: 0x000, capacity: 310, maxQuantity: 999 },
   {
@@ -158,10 +139,9 @@ const BATTLE_ITEM_IDS = new Set<number>(
   ]),
 );
 
-const { specById, editablePocketByItemId, getPhysicalSpec } = buildBagPocketMaps(
-  BLACK2_BAG_POCKETS,
-  EDITABLE_ITEM_IDS_BY_POCKET,
-);
+function isBlack2Hm(itemId: number): boolean {
+  return itemId >= BLACK2_HM_MIN_ID && itemId <= BLACK2_HM_MAX_ID;
+}
 
 function classifySlotPocket(itemId: number, physicalPocketId: BagPocketId): BagPocketId {
   if (physicalPocketId === "tms") return isBlack2Hm(itemId) ? "hms" : "tms";
@@ -193,10 +173,6 @@ const QUICK_PRESET_DEFS: readonly BagQuickPresetDef[] = [
   { id: "max_elixir", itemId: 41, pocket: "medicine", quantity: 99, fallbackLabel: "Max Elixir" },
   { id: "ultra_ball", itemId: 2, pocket: "pokeballs", quantity: 99, fallbackLabel: "Ultra Ball" },
 ];
-
-function isBlack2Hm(itemId: number): boolean {
-  return itemId >= BLACK2_HM_MIN_ID && itemId <= BLACK2_HM_MAX_ID;
-}
 
 export function getBlack2TmHmMoveIndex(itemId: number): number | null {
   // ARM9 table stores TM01..TM92 [0..91], HM01..HM06 [92..97], TM93..TM95 [98..100].
@@ -255,26 +231,20 @@ export function resolveBlack2ItemSpriteSlug(
   return resolveGen5ItemSpriteSlug(itemId, move, type);
 }
 
-export function buildBlack2ItemCatalog(
-  profile?: GameRomProfile | null,
-): readonly ItemCatalogEntry[] {
-  return buildBagItemCatalog({
-    pockets: BLACK2_BAG_POCKETS,
-    editableIdsByPocket: EDITABLE_ITEM_IDS_BY_POCKET,
-    resolveName: (itemId) => resolveBlack2ItemName(itemId, profile),
-    resolveSpriteSlug: (itemId) => resolveBlack2ItemSpriteSlug(itemId, profile),
-  });
-}
-
-export function buildBlack2QuickPresets(
-  profile?: GameRomProfile | null,
-): readonly QuickItemPreset[] {
-  return buildBagQuickPresets({
-    defs: QUICK_PRESET_DEFS,
-    resolveName: (itemId, fallback) => resolveBlack2ItemName(itemId, profile, fallback),
-    resolveSpriteSlug: (itemId) => resolveBlack2ItemSpriteSlug(itemId, profile),
-  });
-}
+const black2Bag = createBagCodec<GameRomProfile>({
+  gameLabel: "Black 2",
+  expectedByteSize: BLACK2_BAG_BYTE_SIZE,
+  rareCandyItemId: BLACK2_RARE_CANDY_ID,
+  starterRareCandyQty: BLACK2_STARTER_RARE_CANDY_QTY,
+  pockets: BLACK2_BAG_POCKETS,
+  editableIdsByPocket: EDITABLE_ITEM_IDS_BY_POCKET,
+  quickPresetDefs: QUICK_PRESET_DEFS,
+  maxItemId: BLACK2_MAX_ITEM_ID,
+  narrowProfile: (p) => p,
+  classifySlotPocket,
+  resolveName: resolveBlack2ItemName,
+  resolveSpriteSlug: resolveBlack2ItemSpriteSlug,
+});
 
 export function buildBlack2HeldItemCatalog(
   profile: GameRomProfile | null,
@@ -282,73 +252,19 @@ export function buildBlack2HeldItemCatalog(
   if (!profile) return [];
   const entries: PokemonCatalogItem[] = [];
   for (let itemId = 1; itemId <= BLACK2_MAX_ITEM_ID; itemId += 1) {
-    const pocket = editablePocketByItemId.get(itemId);
+    const pocket = black2Bag.editablePocketByItemId.get(itemId);
     if (!pocket || pocket === "tms" || pocket === "hms") continue;
     const name = profile.items[itemId]?.trim();
     if (!name || BLACK2_INVALID_ITEM_NAMES.has(name)) continue;
-    entries.push({
-      itemId,
-      name,
-      spriteSlug: resolveBlack2ItemSpriteSlug(itemId, profile),
-    });
+    entries.push({ itemId, name, spriteSlug: resolveBlack2ItemSpriteSlug(itemId, profile) });
   }
   return entries;
 }
 
-export function decodeBlack2BagPockets(
-  bagBytes: Uint8Array,
-  profile?: GameRomProfile | null,
-): readonly BagPocketState[] {
-  return decodeBagPockets({
-    bagBytes,
-    expectedByteSize: BLACK2_BAG_BYTE_SIZE,
-    pockets: BLACK2_BAG_POCKETS,
-    getPhysicalSpec,
-    editablePocketByItemId,
-    classifySlotPocket,
-    resolveName: (itemId) => resolveBlack2ItemName(itemId, profile),
-    resolveSpriteSlug: (itemId) => resolveBlack2ItemSpriteSlug(itemId, profile),
-  });
-}
-
-export function readBlack2ItemQuantity(bagBytes: Uint8Array, itemId: number): number {
-  return readBagItemQuantity({
-    bagBytes,
-    itemId,
-    editablePocketByItemId,
-    getPhysicalSpec,
-  });
-}
-
-export function computeBlack2BagPocketPatches(
-  bagBytes: Uint8Array,
-  edits: readonly BagItemEdit[],
-): readonly BagPocketPatch[] {
-  return computeBagPocketPatches({
-    gameLabel: "Black 2",
-    bagBytes,
-    expectedByteSize: BLACK2_BAG_BYTE_SIZE,
-    edits,
-    specById,
-    getPhysicalSpec,
-    editablePocketByItemId,
-    maxItemId: BLACK2_MAX_ITEM_ID,
-  });
-}
-
-export function encodeBlack2BagPocketPatches(
-  patches: readonly BagPocketPatch[],
-): readonly SafeRamBytePatch[] {
-  return encodeBagPocketPatches(patches);
-}
-
-export const BLACK2_BAG_ADAPTER: GameBagAdapter = {
-  rareCandyItemId: BLACK2_RARE_CANDY_ID,
-  starterRareCandyQty: BLACK2_STARTER_RARE_CANDY_QTY,
-  decodePockets: decodeBlack2BagPockets,
-  buildCatalog: buildBlack2ItemCatalog,
-  buildQuickPresets: buildBlack2QuickPresets,
-  readItemQuantity: readBlack2ItemQuantity,
-  computeBytePatches: (bytes, edits) =>
-    encodeBlack2BagPocketPatches(computeBlack2BagPocketPatches(bytes, edits)),
-};
+export const buildBlack2ItemCatalog = black2Bag.buildCatalog;
+export const buildBlack2QuickPresets = black2Bag.buildQuickPresets;
+export const decodeBlack2BagPockets = black2Bag.decodePockets;
+export const readBlack2ItemQuantity = black2Bag.readItemQuantity;
+export const computeBlack2BagPocketPatches = black2Bag.computePocketPatches;
+export const encodeBlack2BagPocketPatches = black2Bag.encodePocketPatches;
+export const BLACK2_BAG_ADAPTER = black2Bag.adapter;

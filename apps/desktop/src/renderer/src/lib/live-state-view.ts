@@ -94,9 +94,9 @@ export function deriveBattleItemAllowance(
   };
 }
 
-export type BattleEnemyBadgeTone = "shiny" | "duplicate" | "new";
+type BattleEnemyBadgeTone = "shiny" | "duplicate" | "new";
 
-export interface BattleEnemyBadge {
+interface BattleEnemyBadge {
   readonly label: string;
   readonly tone: BattleEnemyBadgeTone;
 }

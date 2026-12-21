@@ -3,7 +3,7 @@ export interface AstNode {
   readonly [key: string]: unknown;
 }
 
-export interface CommentNode {
+interface CommentNode {
   readonly type: "Line" | "Block";
   readonly value: string;
   readonly loc?: {
@@ -12,23 +12,23 @@ export interface CommentNode {
   };
 }
 
-export interface ReportDescriptor {
+interface ReportDescriptor {
   readonly node?: AstNode;
   readonly loc?: CommentNode["loc"];
   readonly message: string;
 }
 
-export interface RuleSourceCode {
+interface RuleSourceCode {
   readonly getAllComments?: () => readonly CommentNode[];
 }
 
-export interface RuleContext {
+interface RuleContext {
   readonly filename?: string;
   readonly sourceCode?: RuleSourceCode;
   readonly report: (descriptor: ReportDescriptor) => void;
 }
 
-export type RuleVisitor = Readonly<Record<string, (node: AstNode) => void>>;
+type RuleVisitor = Readonly<Record<string, (node: AstNode) => void>>;
 
 export interface LockinLintRule {
   readonly meta: {

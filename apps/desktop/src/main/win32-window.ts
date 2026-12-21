@@ -31,7 +31,7 @@ function runPowerShell(script: string, timeoutMs = 4000): Effect.Effect<string> 
         });
       }),
     catch: () => "",
-  }).pipe(Effect.catch(() => Effect.succeed("")));
+  }).pipe(Effect.orElseSucceed(() => ""));
 }
 
 export function hideOwnedWindowByTitle(pid: number, title: string): Effect.Effect<boolean> {

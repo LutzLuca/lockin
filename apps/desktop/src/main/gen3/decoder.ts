@@ -21,16 +21,15 @@ import type {
   LiveStateAssembler,
   RomBossMilestoneSpec,
 } from "../game-contracts.ts";
+import { LiveAssemblerShell } from "../live/assembler.ts";
+import { BattleItemCounter } from "../live/battle-items.ts";
 import {
   reportDecodeDiagnostic,
   type DecodeContext,
   type DecodeDiagnostic,
   type DecodeDiagnosticSource,
 } from "../live/diagnostics.ts";
-import { PcBoxCache, mergePcBoxesIntoLiveState } from "../live/pc-box-cache.ts";
-import { BattleItemCounter } from "../live/battle-items.ts";
 import { assembleLiveTrainer } from "../live/trainer.ts";
-import { SnapshotStreamGuard } from "../live/stream-guard.ts";
 import { decodeGen3String } from "./charmap.ts";
 import {
   EMERALD_MAX_ITEM,
@@ -58,7 +57,7 @@ export const GEN3_PC_BOX_SLOTS = 30;
 export const GEN3_PC_BOX_COUNT = 14;
 export const GEN3_PC_BOX_BYTES = GEN3_PC_BOX_SLOTS * GEN3_STORED_MON_SIZE;
 export const GEN3_PC_BOX_NAME_BYTES = 9;
-export const GEN3_PC_BOX_NAMES_BYTES = GEN3_PC_BOX_COUNT * GEN3_PC_BOX_NAME_BYTES;
+const GEN3_PC_BOX_NAMES_BYTES = GEN3_PC_BOX_COUNT * GEN3_PC_BOX_NAME_BYTES;
 
 const SHEDINJA_SPECIES_ID = 292;
 const VALID_GEN3_LANGUAGES = new Set([1, 2, 3, 4, 5, 7]);
@@ -171,7 +170,7 @@ export function gen3Checksum(plain: Uint8Array): number {
   return sum;
 }
 
-export function isGen3Shiny(pid: number, otId: number): boolean {
+function isGen3Shiny(pid: number, otId: number): boolean {
   const tid = otId & 0xffff;
   const sid = (otId >>> 16) & 0xffff;
   const pidLo = pid & 0xffff;
@@ -179,7 +178,7 @@ export function isGen3Shiny(pid: number, otId: number): boolean {
   return (tid ^ sid ^ pidLo ^ pidHi) < 8;
 }
 
-export function decodeGen3StatusConditions(statusRaw: number): readonly PokemonStatusCondition[] {
+function decodeGen3StatusConditions(statusRaw: number): readonly PokemonStatusCondition[] {
   const conditions: PokemonStatusCondition[] = [];
   if ((statusRaw & 0x07) !== 0) conditions.push("sleep");
   if ((statusRaw & 0x08) !== 0) conditions.push("poison");
@@ -190,7 +189,7 @@ export function decodeGen3StatusConditions(statusRaw: number): readonly PokemonS
   return conditions;
 }
 
-export function resolveGen3Gender(
+function resolveGen3Gender(
   pid: number,
   speciesId: number,
   profile?: Gen3RomProfile | null,
@@ -210,10 +209,7 @@ function resolveGen3SpecialLocationName(locationId: number): string | null {
   return null;
 }
 
-export function resolveFrlgLocationName(
-  locationId: number,
-  profile?: Gen3RomProfile | null,
-): string {
+function resolveFrlgLocationName(locationId: number, profile?: Gen3RomProfile | null): string {
   const special = resolveGen3SpecialLocationName(locationId);
   if (special) return special;
   if (profile && locationId >= FRLG_MAPSEC_START && locationId <= FRLG_MAPSEC_END) {
@@ -223,10 +219,7 @@ export function resolveFrlgLocationName(
   return `Location #${locationId}`;
 }
 
-export function resolveEmeraldLocationName(
-  locationId: number,
-  profile?: Gen3RomProfile | null,
-): string {
+function resolveEmeraldLocationName(locationId: number, profile?: Gen3RomProfile | null): string {
   const special = resolveGen3SpecialLocationName(locationId);
   if (special) return special;
   if (profile && isEmeraldTrackableMapsec(locationId)) {
@@ -236,11 +229,11 @@ export function resolveEmeraldLocationName(
   return `Location #${locationId}`;
 }
 
-export function encodeFrlgMapHeaderId(mapGroup: number, mapNum: number): number {
+function encodeFrlgMapHeaderId(mapGroup: number, mapNum: number): number {
   return ((mapGroup & 0xff) << 8) | (mapNum & 0xff);
 }
 
-export function resolveFrlgMapLocation(
+function resolveFrlgMapLocation(
   mapGroup: number,
   mapNum: number,
   profile?: Gen3RomProfile | null,
@@ -257,7 +250,7 @@ export function resolveFrlgMapLocation(
   };
 }
 
-export function resolveEmeraldMapLocation(
+function resolveEmeraldMapLocation(
   mapGroup: number,
   mapNum: number,
   profile?: Gen3RomProfile | null,
@@ -476,7 +469,7 @@ export function decodeGen3PartyMon(
   };
 }
 
-export function decodeGen3PartyBuffer(
+function decodeGen3PartyBuffer(
   buf: Uint8Array,
   count: number,
   profile?: Gen3RomProfile | null,
@@ -540,7 +533,7 @@ export function decodeGen3PartyBuffer(
   return party;
 }
 
-export function decodeGen3PcBox(
+function decodeGen3PcBox(
   boxBytes: Uint8Array,
   boxIndex: number,
   boxName: string,
@@ -571,7 +564,7 @@ export function decodeGen3PcBox(
   return mons;
 }
 
-export function decodeGen3BoxNames(raw: Uint8Array): readonly string[] | null {
+function decodeGen3BoxNames(raw: Uint8Array): readonly string[] | null {
   if (raw.length !== GEN3_PC_BOX_NAMES_BYTES) return null;
   const names: string[] = [];
   for (let i = 0; i < GEN3_PC_BOX_COUNT; i++) {
@@ -765,10 +758,8 @@ function isGen3RamSnapshot(snap: BizHawkRamSnapshot): snap is Gen3RamSnapshot {
 class Gen3LiveAssembler implements LiveStateAssembler {
   readonly #profileId: Gen3RamSnapshot["profile"];
   readonly #profile: Gen3RomProfile | null;
-  readonly #traceObserver: LiveAssemblerTraceObserver | null;
   readonly #family: Gen3LiveFamilyConfig;
-  readonly #streamGuard = new SnapshotStreamGuard();
-  readonly #pcBoxes: PcBoxCache;
+  readonly #shell: LiveAssemblerShell;
   #lastConfirmedParty: readonly DecodedPartyPokemon[] = [];
   #unsettledPartyCount = 0;
   #unsettledPartySinceMs: number | null = null;
@@ -777,7 +768,6 @@ class Gen3LiveAssembler implements LiveStateAssembler {
   #lastActiveEnemyIndices: readonly number[] = [];
   #seenEnemyIndices = new Set<number>();
   readonly #items = new BattleItemCounter();
-  #lastState: LiveGameState | null = null;
 
   constructor(
     profileId: Gen3RamSnapshot["profile"],
@@ -787,28 +777,29 @@ class Gen3LiveAssembler implements LiveStateAssembler {
   ) {
     this.#profileId = profileId;
     this.#profile = profile;
-    this.#traceObserver = traceObserver;
     this.#family = family;
-    this.#pcBoxes = new PcBoxCache({
-      boxCount: GEN3_PC_BOX_COUNT,
-      decodeBoxNames: (bytes, onDiagnostic) => {
-        const names = decodeGen3BoxNames(bytes);
-        if (!names) {
-          onDiagnostic?.({ source: "pc_box_names", reason: "bad_text" });
-        }
-        return names;
+    this.#shell = new LiveAssemblerShell({
+      profileId,
+      traceObserver,
+      onEpochReset: () => this.#resetForEpoch(),
+      pcBoxOptions: {
+        boxCount: GEN3_PC_BOX_COUNT,
+        decodeBoxNames: (bytes, onDiagnostic) => {
+          const names = decodeGen3BoxNames(bytes);
+          if (!names) onDiagnostic?.({ source: "pc_box_names", reason: "bad_text" });
+          return names;
+        },
+        decodeBox: (bytes, boxIndex, boxName, onDiagnostic) =>
+          decodeGen3PcBox(bytes, boxIndex, boxName, this.#profile, onDiagnostic),
       },
-      decodeBox: (bytes, boxIndex, boxName, onDiagnostic) =>
-        decodeGen3PcBox(bytes, boxIndex, boxName, this.#profile, onDiagnostic),
     });
   }
 
   get state(): LiveGameState | null {
-    return this.#lastState;
+    return this.#shell.state;
   }
 
   #resetForEpoch(): void {
-    this.#pcBoxes.reset();
     this.#lastConfirmedParty = [];
     this.#unsettledPartyCount = 0;
     this.#unsettledPartySinceMs = null;
@@ -817,103 +808,22 @@ class Gen3LiveAssembler implements LiveStateAssembler {
     this.#lastActiveEnemyIndices = [];
     this.#seenEnemyIndices.clear();
     this.#items.reset();
-    this.#lastState = null;
   }
 
-  applyPcBoxesDelta(
-    delta: BizHawkPcBoxesDelta,
-    nowMs = Date.now(),
-  ): {
-    readonly state: LiveGameState | null;
-    readonly needsResync: boolean;
-    readonly ignored?: boolean;
-  } {
-    if (delta.profile !== this.#profileId) {
-      return { state: this.#lastState, needsResync: false, ignored: true };
-    }
-    const streamDecision = this.#streamGuard.accept("pc", delta.epoch, delta.seq);
-    if (streamDecision.outcome !== "accepted") {
-      this.#traceObserver?.onPcDecision?.(
-        delta,
-        {
-          outcome: streamDecision.outcome,
-          appliedBoxes: [],
-          retainedBoxes: [],
-          needsResync: false,
-          diagnostics: [],
-        },
-        nowMs,
-      );
-      return { state: this.#lastState, needsResync: false, ignored: true };
-    }
-    if (streamDecision.epochChanged) {
-      this.#resetForEpoch();
-    }
-
-    const diagnostics: DecodeDiagnostic[] | null = this.#traceObserver ? [] : null;
-    const onDiagnostic = diagnostics
-      ? (diag: DecodeDiagnostic) => {
-          diagnostics.push(diag);
-        }
-      : undefined;
-
-    const pcResult = this.#pcBoxes.applyDelta(delta, {
-      collectBoxIndices: this.#traceObserver !== null,
-      onDiagnostic,
-    });
-
-    this.#traceObserver?.onPcDecision?.(
-      delta,
-      {
-        outcome: "accepted",
-        appliedBoxes: pcResult.appliedBoxes,
-        retainedBoxes: pcResult.retainedBoxes,
-        needsResync: pcResult.needsResync,
-        diagnostics: diagnostics ?? [],
-      },
-      nowMs,
-    );
-
-    if (!this.#lastState) {
-      return { state: null, needsResync: pcResult.needsResync };
-    }
-
-    this.#lastState = mergePcBoxesIntoLiveState(
-      this.#lastState,
-      delta,
-      this.#pcBoxes,
-      pcResult,
-      nowMs,
-    );
-    return { state: this.#lastState, needsResync: pcResult.needsResync };
+  applyPcBoxesDelta(delta: BizHawkPcBoxesDelta, nowMs = Date.now()) {
+    return this.#shell.applyPcBoxesDelta(delta, nowMs);
   }
 
   applyRamSnapshot(snap: BizHawkRamSnapshot, nowMs = Date.now()): LiveGameState | null {
     if (!isGen3RamSnapshot(snap) || snap.profile !== this.#profileId) {
-      return this.#lastState;
+      return this.#shell.state;
     }
-    const streamDecision = this.#streamGuard.accept("ram", snap.epoch, snap.seq);
-    if (streamDecision.outcome !== "accepted") {
-      this.#traceObserver?.onRamDecision?.(
-        snap,
-        {
-          outcome: streamDecision.outcome,
-          scene: this.#lastState?.scene ?? null,
-          usedBattleParty: false,
-          retainedSavedParty: false,
-          effectiveBattleOutcomeCode: null,
-          diagnostics: [],
-        },
-        nowMs,
-      );
-      return this.#lastState;
-    }
-    if (streamDecision.epochChanged) {
-      this.#resetForEpoch();
+    if (!this.#shell.acceptRamSnapshot(snap, nowMs).accepted) {
+      return this.#shell.state;
     }
 
     const diagnostics: DecodeDiagnostic[] = [];
-    const onDiagnostic = this.#traceObserver
+    const onDiagnostic = this.#shell.hasTraceObserver
       ? (diag: DecodeDiagnostic) => {
           diagnostics.push(diag);
         }
@@ -1093,7 +1003,7 @@ class Gen3LiveAssembler implements LiveStateAssembler {
           })()
         : null;
 
-    const boxedPokemon = this.#pcBoxes.flatten();
+    const boxedPokemon = this.#shell.pcBoxes.flatten();
     const state: LiveGameState = {
       profile: snap.profile,
       epoch: snap.epoch,
@@ -1101,34 +1011,25 @@ class Gen3LiveAssembler implements LiveStateAssembler {
       frame: snap.frame,
       updatedAtMs: nowMs,
       scene,
-      trainer: assembleLiveTrainer(snap, scene, this.#lastState, this.#family.milestones),
+      trainer: assembleLiveTrainer(snap, scene, this.#shell.state, this.#family.milestones),
       location,
       hasPokeballs: snap.hasPokeballs,
       party,
       boxedCount: boxedPokemon.length,
-      currentBox: this.#pcBoxes.currentBox,
+      currentBox: this.#shell.pcBoxes.currentBox,
       boxedPokemon,
       battle: battleState,
       e4HealingItemCount: snap.e4HealingItemCount,
       repelSteps: snap.repelSteps,
       warning,
       partyUnsettled: warning !== null,
-      pcUnsettled: this.#pcBoxes.hasUnsettledState,
+      pcUnsettled: this.#shell.pcBoxes.hasUnsettledState,
     };
-    this.#lastState = state;
-    this.#traceObserver?.onRamDecision?.(
-      snap,
-      {
-        outcome: "accepted",
-        scene,
-        usedBattleParty: false,
-        retainedSavedParty,
-        effectiveBattleOutcomeCode: battleState ? battleState.rawOutcomeCode : null,
-        diagnostics,
-      },
-      nowMs,
-    );
-    return state;
+    return this.#shell.commitRamState(snap, state, nowMs, {
+      usedBattleParty: false,
+      retainedSavedParty,
+      diagnostics,
+    });
   }
 }
 

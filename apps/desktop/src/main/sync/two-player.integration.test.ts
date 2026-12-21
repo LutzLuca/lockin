@@ -609,8 +609,8 @@ describe("Two-player desktop LockinService sync integration", () => {
       await effectMod.Effect.runPromise(
         effectMod.Effect.gen(function* () {
           const sql = yield* sqliteMod.SqliteClient.SqliteClient;
-          yield* sql`DELETE FROM sync_room_log WHERE room_id = ${bobRoom.roomId}`;
-          yield* sql`UPDATE sync_rooms SET applied_server_seq = 0 WHERE id = ${bobRoom.roomId}`;
+          yield* sql`DELETE FROM sync_room_log WHERE roomId = ${bobRoom.roomId}`;
+          yield* sql`UPDATE sync_rooms SET appliedServerSeq = 0 WHERE id = ${bobRoom.roomId}`;
         }).pipe(effectMod.Effect.provide(bobCacheLayer)),
       );
 

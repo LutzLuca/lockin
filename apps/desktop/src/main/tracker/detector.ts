@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
+  BATTLE_KIND_TO_ENCOUNTER_KIND,
+  ORIGIN_TO_ENCOUNTER_KIND,
   formatCanonicalAreaKey,
   resolveEffectiveAttemptEvents,
   type AttemptEventPayload,
@@ -117,19 +119,8 @@ function resolveOriginArea(
   return { areaKey: fallbackAreaKey, areaName: fallbackAreaName };
 }
 
-const ENCOUNTER_TRACK_KIND_MAP: Readonly<Record<BattleKind, EncounterTrackKind | null>> = {
-  wild: "wild",
-  static: "static",
-  safari: "safari",
-  roaming: "roaming",
-  trainer: null,
-  tutorial: null,
-  unsupported: null,
-  unknown: null,
-};
-
 function toEncounterTrackKind(kind: BattleKind): EncounterTrackKind | null {
-  return ENCOUNTER_TRACK_KIND_MAP[kind];
+  return BATTLE_KIND_TO_ENCOUNTER_KIND[kind];
 }
 
 const CAPTURE_ORIGIN_MAP: Readonly<Record<EncounterTrackKind, PokemonOriginKind>> = {
@@ -143,15 +134,7 @@ function toCaptureOriginKind(kind: EncounterTrackKind): PokemonOriginKind {
   return CAPTURE_ORIGIN_MAP[kind];
 }
 
-const ORIGIN_TO_AREA_KIND: Readonly<Record<PokemonOriginKind, EncounterTrackKind | null>> = {
-  wild_capture: "wild",
-  static_capture: "static",
-  safari_capture: "safari",
-  roaming_capture: "roaming",
-  starter: null,
-  shedinja_split: null,
-  unclassified: null,
-};
+const ORIGIN_TO_AREA_KIND = ORIGIN_TO_ENCOUNTER_KIND;
 
 function resolveBattleArea(
   battle: LiveBattleState,
@@ -204,21 +187,14 @@ function pickCaughtEnemyFromBattlerIdx(battle: LiveBattleState): EnemySnapshot |
     return only ? toEnemySnapshot(only) : null;
   }
   // In Platinum doubles/partner battles, enemy battlers are 1 (left/enemy1) and 3 (right/enemy2).
-  if (battle.caughtBattlerIdx === 3) {
-    const rightSlot = battle.activeSlots?.[3];
-    const rightMon =
-      (rightSlot !== undefined && rightSlot < battle.enemies.length
-        ? battle.enemies[rightSlot]
-        : undefined) ?? battle.enemies[1];
-    if (rightMon) return toEnemySnapshot(rightMon);
-  }
-  if (battle.caughtBattlerIdx === 1) {
-    const leftSlot = battle.activeSlots?.[1];
-    const leftMon =
-      (leftSlot !== undefined && leftSlot < battle.enemies.length
-        ? battle.enemies[leftSlot]
-        : undefined) ?? battle.enemies[0];
-    if (leftMon) return toEnemySnapshot(leftMon);
+  if (battle.caughtBattlerIdx === 1 || battle.caughtBattlerIdx === 3) {
+    const fallbackIdx = battle.caughtBattlerIdx === 3 ? 1 : 0;
+    const activeSlot = battle.activeSlots?.[battle.caughtBattlerIdx];
+    const mon =
+      (activeSlot !== undefined && activeSlot < battle.enemies.length
+        ? battle.enemies[activeSlot]
+        : undefined) ?? battle.enemies[fallbackIdx];
+    if (mon) return toEnemySnapshot(mon);
   }
   return pickPrimaryEnemy(battle);
 }
@@ -291,15 +267,7 @@ export class LiveObservationDetector {
       this.#applyHistoricalEvent(record.payload, record.id);
     }
     if (options.initialSuppressedSlots) {
-      this.#nonShinyOwnersByAreaKind.clear();
-      this.#forcedSuppressedAreaKinds.clear();
-      for (const slot of options.initialSuppressedSlots) {
-        if (slot.primaryPokemonId) {
-          this.#addAreaKindOwner(slot.areaKindKey, slot.primaryPokemonId);
-        } else {
-          this.#forcedSuppressedAreaKinds.add(slot.areaKindKey);
-        }
-      }
+      this.setSuppressedSlots(options.initialSuppressedSlots);
     }
   }
 
@@ -563,6 +531,22 @@ export class LiveObservationDetector {
     this.#lastE4HealingItemCount = null;
   }
 
+  #emitEvent(
+    emitted: DetectedEvent[],
+    state: LiveGameState,
+    payload: AttemptEventPayload,
+    id: string = this.#nextId(),
+  ): string {
+    emitted.push({
+      id,
+      epoch: state.epoch,
+      frame: state.frame,
+      createdAtMs: state.updatedAtMs,
+      payload,
+    });
+    return id;
+  }
+
   #finalizeBattle(battle: PendingBattle, state: LiveGameState, emitted: DetectedEvent[]): void {
     const encounterKind = battle.encounterKind;
     const resolvedEnemy = battle.caughtEnemy ?? battle.primaryEnemy;
@@ -583,13 +567,10 @@ export class LiveObservationDetector {
       return;
     }
 
-    const eventId = battle.preallocatedEventId ?? this.#nextId();
-    emitted.push({
-      id: eventId,
-      epoch: state.epoch,
-      frame: state.frame,
-      createdAtMs: state.updatedAtMs,
-      payload: {
+    const eventId = this.#emitEvent(
+      emitted,
+      state,
+      {
         type: "encounter_resolved",
         areaKey: battle.areaKey,
         areaName: battle.areaName,
@@ -603,7 +584,8 @@ export class LiveObservationDetector {
         outcome: effectiveOutcome,
         caughtPokemonId: battle.caughtPokemonId,
       },
-    });
+      battle.preallocatedEventId ?? this.#nextId(),
+    );
 
     if (effectiveOutcome === "captured" && battle.caughtPokemonId === null) {
       this.#recentCapturedBattles.push({
@@ -703,88 +685,47 @@ export class LiveObservationDetector {
         return existing;
       }
 
-      if (existing.isEgg && !mon.isEgg) {
-        emitted.push({
-          id: this.#nextId(),
-          epoch: state.epoch,
-          frame: state.frame,
-          createdAtMs: state.updatedAtMs,
-          payload: {
-            type: "pokemon_updated",
-            pokemonId: existing.pokemonId,
-            change: "hatched",
-            fromSpeciesId: existing.speciesId,
-            fromSpeciesName: existing.speciesName,
-            toSpeciesId: mon.speciesId,
-            toSpeciesName: mon.speciesName,
-            nickname: mon.nickname,
-            displayName: mon.displayName,
-            metLocationId: mon.metLocationId,
-            metLocationName: mon.metLocationName,
-            areaKey,
-            areaName,
-            ...(instanceKeyChanged ? { newInstanceKey: mon.instanceKey } : {}),
-          },
+      const change: "hatched" | "evolved" | "renamed" | null =
+        existing.isEgg && !mon.isEgg
+          ? "hatched"
+          : existing.speciesId !== mon.speciesId
+            ? "evolved"
+            : existing.nickname !== mon.nickname
+              ? "renamed"
+              : null;
+
+      if (change) {
+        this.#emitEvent(emitted, state, {
+          type: "pokemon_updated",
+          pokemonId: existing.pokemonId,
+          change,
+          fromSpeciesId: existing.speciesId,
+          fromSpeciesName: existing.speciesName,
+          toSpeciesId: mon.speciesId,
+          toSpeciesName: mon.speciesName,
+          nickname: mon.nickname,
+          displayName: mon.displayName,
+          metLocationId: mon.metLocationId,
+          metLocationName: mon.metLocationName,
+          areaKey,
+          areaName,
+          ...(change === "hatched" && instanceKeyChanged
+            ? { newInstanceKey: mon.instanceKey }
+            : {}),
         });
-        existing.isEgg = false;
-        existing.speciesId = mon.speciesId;
-        existing.speciesName = mon.speciesName;
-        existing.nickname = mon.nickname;
-        existing.displayName = mon.displayName;
-      } else if (existing.speciesId !== mon.speciesId) {
-        emitted.push({
-          id: this.#nextId(),
-          epoch: state.epoch,
-          frame: state.frame,
-          createdAtMs: state.updatedAtMs,
-          payload: {
-            type: "pokemon_updated",
-            pokemonId: existing.pokemonId,
-            change: "evolved",
-            fromSpeciesId: existing.speciesId,
-            fromSpeciesName: existing.speciesName,
-            toSpeciesId: mon.speciesId,
-            toSpeciesName: mon.speciesName,
-            nickname: mon.nickname,
-            displayName: mon.displayName,
-            metLocationId: mon.metLocationId,
-            metLocationName: mon.metLocationName,
-            areaKey,
-            areaName,
-          },
-        });
-        existing.speciesId = mon.speciesId;
-        existing.speciesName = mon.speciesName;
-        existing.nickname = mon.nickname;
-        existing.displayName = mon.displayName;
-        const familyRoot = getSpeciesFamilyRoot(mon.speciesId);
-        if (familyRoot > 0) {
-          this.#ownedFamilies.add(familyRoot);
+        if (change === "hatched") {
+          existing.isEgg = false;
         }
-      } else if (existing.nickname !== mon.nickname) {
-        emitted.push({
-          id: this.#nextId(),
-          epoch: state.epoch,
-          frame: state.frame,
-          createdAtMs: state.updatedAtMs,
-          payload: {
-            type: "pokemon_updated",
-            pokemonId: existing.pokemonId,
-            change: "renamed",
-            fromSpeciesId: existing.speciesId,
-            fromSpeciesName: existing.speciesName,
-            toSpeciesId: mon.speciesId,
-            toSpeciesName: mon.speciesName,
-            nickname: mon.nickname,
-            displayName: mon.displayName,
-            metLocationId: mon.metLocationId,
-            metLocationName: mon.metLocationName,
-            areaKey,
-            areaName,
-          },
-        });
+        if (change === "hatched" || change === "evolved") {
+          existing.speciesId = mon.speciesId;
+          existing.speciesName = mon.speciesName;
+        }
         existing.nickname = mon.nickname;
         existing.displayName = mon.displayName;
+        if (change === "evolved") {
+          const familyRoot = getSpeciesFamilyRoot(mon.speciesId);
+          if (familyRoot > 0) this.#ownedFamilies.add(familyRoot);
+        }
       }
       return existing;
     }
@@ -886,33 +827,27 @@ export class LiveObservationDetector {
       this.#ownedFamilies.add(familyRoot);
     }
 
-    emitted.push({
-      id: this.#nextId(),
-      epoch: state.epoch,
-      frame: state.frame,
-      createdAtMs: state.updatedAtMs,
-      payload: {
-        type: "pokemon_obtained",
-        pokemonId,
-        identityKey: mon.identityKey,
-        instanceKey: mon.instanceKey,
-        speciesId: mon.speciesId,
-        speciesName: mon.speciesName,
-        nickname: mon.nickname,
-        displayName: mon.displayName,
-        isShiny: mon.isShiny,
-        isEgg: mon.isEgg,
-        metLocationId: mon.metLocationId,
-        metLocationName: mon.metLocationName,
-        eggLocationId: mon.eggLocationId,
-        eggLocationName: mon.eggLocationName,
-        originKind,
-        areaKey: originAreaKey,
-        areaName: originAreaName,
-        sourcePokemonId,
-        sourceSpeciesId,
-        linkedEncounterEventId,
-      },
+    this.#emitEvent(emitted, state, {
+      type: "pokemon_obtained",
+      pokemonId,
+      identityKey: mon.identityKey,
+      instanceKey: mon.instanceKey,
+      speciesId: mon.speciesId,
+      speciesName: mon.speciesName,
+      nickname: mon.nickname,
+      displayName: mon.displayName,
+      isShiny: mon.isShiny,
+      isEgg: mon.isEgg,
+      metLocationId: mon.metLocationId,
+      metLocationName: mon.metLocationName,
+      eggLocationId: mon.eggLocationId,
+      eggLocationName: mon.eggLocationName,
+      originKind,
+      areaKey: originAreaKey,
+      areaName: originAreaName,
+      sourcePokemonId,
+      sourceSpeciesId,
+      linkedEncounterEventId,
     });
 
     return known;
@@ -935,17 +870,11 @@ export class LiveObservationDetector {
       ) {
         const delta = Math.min(99, this.#lastE4HealingItemCount - total);
         if (delta > 0) {
-          emitted.push({
-            id: this.#nextId(),
-            epoch: state.epoch,
-            frame: state.frame,
-            createdAtMs: state.updatedAtMs,
-            payload: {
-              type: "e4_item_used",
-              count: delta,
-              areaKey,
-              areaName,
-            },
+          this.#emitEvent(emitted, state, {
+            type: "e4_item_used",
+            count: delta,
+            areaKey,
+            areaName,
           });
         }
       }
@@ -999,17 +928,11 @@ export class LiveObservationDetector {
       state.battle?.kind !== "tutorial"
     ) {
       this.#challengeStarted = true;
-      emitted.push({
-        id: this.#nextId(),
-        epoch: state.epoch,
-        frame: state.frame,
-        createdAtMs: state.updatedAtMs,
-        payload: {
-          type: "challenge_started",
-          trigger: "pokeballs_obtained",
-          areaKey,
-          areaName,
-        },
+      this.#emitEvent(emitted, state, {
+        type: "challenge_started",
+        trigger: "pokeballs_obtained",
+        areaKey,
+        areaName,
       });
     }
 
@@ -1028,18 +951,12 @@ export class LiveObservationDetector {
       const badgeCount = state.trainer.badgeCount;
       const badgesMask = state.trainer.badges & 0xff;
       this.#lastRecordedBadgeCount = badgeCount;
-      emitted.push({
-        id: this.#nextId(),
-        epoch: state.epoch,
-        frame: state.frame,
-        createdAtMs: state.updatedAtMs,
-        payload: {
-          type: "badges_updated",
-          badgeCount,
-          badgesMask,
-          areaKey,
-          areaName,
-        },
+      this.#emitEvent(emitted, state, {
+        type: "badges_updated",
+        badgeCount,
+        badgesMask,
+        areaKey,
+        areaName,
       });
     }
 
@@ -1164,25 +1081,19 @@ export class LiveObservationDetector {
         if (!isPartyEpochBaseline && prevHp !== undefined && prevHp > 0 && hp === 0) {
           faintedThisFrame = true;
           const activeEnemy = state.battle ? pickPrimaryEnemy(state.battle) : null;
-          emitted.push({
-            id: this.#nextId(),
-            epoch: state.epoch,
-            frame: state.frame,
-            createdAtMs: state.updatedAtMs,
-            payload: {
-              type: "pokemon_fainted",
-              pokemonId: known.pokemonId,
-              speciesId: known.speciesId,
-              speciesName: known.speciesName,
-              displayName: known.displayName,
-              level,
-              areaKey: this.#activeBattle?.areaKey ?? areaKey,
-              areaName: this.#activeBattle?.areaName ?? areaName,
-              inBattle: state.battle !== null,
-              battleKind: state.battle?.kind ?? null,
-              opponentSpeciesId: activeEnemy?.speciesId ?? null,
-              opponentSpeciesName: activeEnemy?.speciesName ?? null,
-            },
+          this.#emitEvent(emitted, state, {
+            type: "pokemon_fainted",
+            pokemonId: known.pokemonId,
+            speciesId: known.speciesId,
+            speciesName: known.speciesName,
+            displayName: known.displayName,
+            level,
+            areaKey: this.#activeBattle?.areaKey ?? areaKey,
+            areaName: this.#activeBattle?.areaName ?? areaName,
+            inBattle: state.battle !== null,
+            battleKind: state.battle?.kind ?? null,
+            opponentSpeciesId: activeEnemy?.speciesId ?? null,
+            opponentSpeciesName: activeEnemy?.speciesName ?? null,
           });
         }
         this.#lastHpByPokemonId.set(known.pokemonId, hp);
@@ -1195,19 +1106,13 @@ export class LiveObservationDetector {
           (faintedThisFrame || battleLostThisFrame)
         ) {
           this.#partyWipedInCurrentStreak = true;
-          emitted.push({
-            id: this.#nextId(),
-            epoch: state.epoch,
-            frame: state.frame,
-            createdAtMs: state.updatedAtMs,
-            payload: {
-              type: "party_wipe_detected",
-              areaKey: this.#activeBattle?.areaKey ?? areaKey,
-              areaName: this.#activeBattle?.areaName ?? areaName,
-              inBattle: state.battle !== null,
-              battleKind: state.battle?.kind ?? null,
-              faintedPokemonIds: nonEggParty.map((item) => item.known.pokemonId),
-            },
+          this.#emitEvent(emitted, state, {
+            type: "party_wipe_detected",
+            areaKey: this.#activeBattle?.areaKey ?? areaKey,
+            areaName: this.#activeBattle?.areaName ?? areaName,
+            inBattle: state.battle !== null,
+            battleKind: state.battle?.kind ?? null,
+            faintedPokemonIds: nonEggParty.map((item) => item.known.pokemonId),
           });
         }
       } else if (nonEggParty.some((item) => item.hp > 0)) {

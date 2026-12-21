@@ -1,4 +1,4 @@
-export const POKEMON_TYPE_NAMES: readonly string[] = [
+const POKEMON_TYPE_NAMES: readonly string[] = [
   "Normal",
   "Fighting",
   "Flying",

@@ -1,10 +1,9 @@
 import type { UpdateCheckResult } from "@lockin/domain";
 import { Result, Schema } from "effect";
 
-export const GITHUB_RELEASES_OWNER = "LutzLuca";
-export const GITHUB_RELEASES_REPO = "lockin";
-export const GITHUB_LATEST_RELEASE_API_URL = `https://api.github.com/repos/${GITHUB_RELEASES_OWNER}/${GITHUB_RELEASES_REPO}/releases/latest`;
-export const GITHUB_RELEASES_PAGE_PREFIX = `https://github.com/${GITHUB_RELEASES_OWNER}/${GITHUB_RELEASES_REPO}/releases`;
+const GITHUB_RELEASES_OWNER = "LutzLuca";
+const GITHUB_RELEASES_REPO = "lockin";
+const GITHUB_LATEST_RELEASE_API_URL = `https://api.github.com/repos/${GITHUB_RELEASES_OWNER}/${GITHUB_RELEASES_REPO}/releases/latest`;
 
 const UPDATE_CHECK_TIMEOUT_MS = 10_000;
 

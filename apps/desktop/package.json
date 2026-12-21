@@ -9,7 +9,7 @@
     "dev:ui": "vite --config vite.preview.config.ts",
     "build": "electron-vite build",
     "preview": "install-electron && electron-vite preview",
-    "typecheck": "tsc -p tsconfig.node.json --noEmit && tsc -p tsconfig.web.json --noEmit"
+    "typecheck": "effect-tsgo tsc -p tsconfig.node.json --noEmit && effect-tsgo tsc -p tsconfig.web.json --noEmit"
   },
   "dependencies": {
     "@effect/sql-sqlite-node": "catalog:",

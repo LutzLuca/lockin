@@ -4,69 +4,69 @@ import { SafeRamErrorCodeSchema, SafeRamRegionNameSchema } from "./safe-ram.ts";
 
 export type BizHawkMemoryProfile = MemoryProfileId;
 
-export const BridgeHello = Schema.Struct({
+const BridgeHello = Schema.Struct({
   type: Schema.Literal("hello"),
   system: Schema.String,
   game: Schema.String,
   frame: Schema.Number,
 });
 
-export const BridgeHeartbeat = Schema.Struct({
+const BridgeHeartbeat = Schema.Struct({
   type: Schema.Literal("heartbeat"),
   frame: Schema.Number,
 });
 
-export const BridgeCheckpointSaved = Schema.Struct({
+const BridgeCheckpointSaved = Schema.Struct({
   type: Schema.Literal("checkpoint_saved"),
   path: Schema.String,
   frame: Schema.Number,
   reqId: Schema.String,
 });
 
-export const BridgeCheckpointFailed = Schema.Struct({
+const BridgeCheckpointFailed = Schema.Struct({
   type: Schema.Literal("checkpoint_failed"),
   path: Schema.String,
   message: Schema.String,
   reqId: Schema.String,
 });
 
-export const BridgeCheckpointLoaded = Schema.Struct({
+const BridgeCheckpointLoaded = Schema.Struct({
   type: Schema.Literal("checkpoint_loaded"),
   path: Schema.String,
   frame: Schema.Number,
   reqId: Schema.NullOr(Schema.String),
 });
 
-export const BridgeCheckpointRestoreFailed = Schema.Struct({
+const BridgeCheckpointRestoreFailed = Schema.Struct({
   type: Schema.Literal("checkpoint_restore_failed"),
   path: Schema.String,
   message: Schema.String,
   reqId: Schema.NullOr(Schema.String),
 });
 
-export const BridgeFlushed = Schema.Struct({
+const BridgeFlushed = Schema.Struct({
   type: Schema.Literal("flushed"),
   frame: Schema.Number,
 });
 
-export const BridgeClosing = Schema.Struct({
+const BridgeClosing = Schema.Struct({
   type: Schema.Literal("closing"),
   frame: Schema.Number,
 });
 
-export const BridgeErrorMsg = Schema.Struct({
+const BridgeErrorMsg = Schema.Struct({
   type: Schema.Literal("error"),
   message: Schema.String,
 });
 
-export const BridgeTrainerSchema = Schema.Struct({
+const BridgeTrainerSchema = Schema.Struct({
   tid: Schema.Number,
   sid: Schema.Number,
   badges: Schema.Number,
   bossProgressMask: Schema.Number,
 });
 
-export const BridgeLocationSchema = Schema.Struct({
+const BridgeLocationSchema = Schema.Struct({
   mapHeaderId: Schema.Number,
   warpId: Schema.Number,
   x: Schema.Number,
@@ -74,7 +74,7 @@ export const BridgeLocationSchema = Schema.Struct({
   facing: Schema.Number,
 });
 
-export const BridgeBattleSchema = Schema.Struct({
+const BridgeBattleSchema = Schema.Struct({
   dtoAddr: Schema.Number,
   taskFunc: Schema.Number,
   isWildTask: Schema.Boolean,
@@ -102,22 +102,26 @@ export const BridgeBattleSchema = Schema.Struct({
   enemy2PartyB64: Schema.NullOr(Schema.String),
 });
 
-export const BridgeCpudRamSnapshot = Schema.Struct({
+const baseRamSnapshotFields = {
   type: Schema.Literal("ram_snapshot"),
-  profile: Schema.Literal("cpud_rev0"),
   epoch: Schema.Number,
   seq: Schema.Number,
   frame: Schema.Number,
   reason: Schema.Literals(["init", "edge", "heartbeat", "restore"]),
   saveValid: Schema.Boolean,
   fieldActive: Schema.Boolean,
-  runningFieldMap: Schema.Number,
   trainer: Schema.NullOr(BridgeTrainerSchema),
-  location: Schema.NullOr(BridgeLocationSchema),
   hasPokeballs: Schema.NullOr(Schema.Boolean),
   e4HealingItemCount: Schema.NullOr(Schema.Number),
   repelSteps: Schema.NullOr(Schema.Number),
   partyB64: Schema.NullOr(Schema.String),
+};
+
+const BridgeCpudRamSnapshot = Schema.Struct({
+  ...baseRamSnapshotFields,
+  profile: Schema.Literal("cpud_rev0"),
+  runningFieldMap: Schema.Number,
+  location: Schema.NullOr(BridgeLocationSchema),
   battle: Schema.NullOr(BridgeBattleSchema),
 });
 export type BizHawkCpudRamSnapshot = Schema.Schema.Type<typeof BridgeCpudRamSnapshot>;
@@ -147,31 +151,20 @@ const gen3BattleFields = {
 };
 
 const gen3SnapshotFields = {
-  type: Schema.Literal("ram_snapshot"),
-  epoch: Schema.Number,
-  seq: Schema.Number,
-  frame: Schema.Number,
-  reason: Schema.Literals(["init", "edge", "heartbeat", "restore"]),
-  saveValid: Schema.Boolean,
-  fieldActive: Schema.Boolean,
+  ...baseRamSnapshotFields,
   inOverworld: Schema.Boolean,
-  trainer: Schema.NullOr(BridgeTrainerSchema),
   location: Schema.NullOr(BridgeGen3LocationSchema),
-  hasPokeballs: Schema.NullOr(Schema.Boolean),
-  e4HealingItemCount: Schema.NullOr(Schema.Number),
-  repelSteps: Schema.NullOr(Schema.Number),
   partyCount: Schema.Number,
-  partyB64: Schema.NullOr(Schema.String),
 };
 
-export const BridgeFrlgRamSnapshot = Schema.Struct({
+const BridgeFrlgRamSnapshot = Schema.Struct({
   ...gen3SnapshotFields,
   profile: Schema.Literals(["bprd_rev0", "bpgd_rev0"]),
   battle: Schema.NullOr(Schema.Struct(gen3BattleFields)),
 });
 export type BizHawkFrlgRamSnapshot = Schema.Schema.Type<typeof BridgeFrlgRamSnapshot>;
 
-export const BridgeEmeraldRamSnapshot = Schema.Struct({
+const BridgeEmeraldRamSnapshot = Schema.Struct({
   ...gen3SnapshotFields,
   profile: Schema.Literal("bped_rev0"),
   battle: Schema.NullOr(
@@ -196,28 +189,22 @@ const BridgeIredBattle = Schema.Struct({
   activeSlots: Schema.NullOr(Schema.Array(Schema.Int)),
   hp: Schema.Array(Schema.Int),
 });
-export const BridgeIredRamSnapshot = Schema.Struct({
-  type: Schema.Literal("ram_snapshot"),
+const BridgeIredRamSnapshot = Schema.Struct({
+  ...baseRamSnapshotFields,
   profile: Schema.Literal("ired_rev0"),
   epoch: Schema.Int,
   seq: Schema.Int,
   frame: Schema.Int,
-  reason: Schema.Literals(["init", "edge", "heartbeat", "restore"]),
-  saveValid: Schema.Boolean,
-  fieldActive: Schema.Boolean,
-  trainer: Schema.NullOr(BridgeTrainerSchema),
   overlay: Schema.NullOr(Schema.Int),
   callback: Schema.NullOr(Schema.Int),
   event: Schema.NullOr(Schema.Int),
   e4HealingItemCount: Schema.NullOr(Schema.Int),
   repelSteps: Schema.NullOr(Schema.Int),
   zone: Schema.NullOr(Schema.Int),
-  hasPokeballs: Schema.NullOr(Schema.Boolean),
-  partyB64: Schema.NullOr(Schema.String),
   battle: Schema.NullOr(BridgeIredBattle),
 });
 export type BizHawkIredRamSnapshot = Schema.Schema.Type<typeof BridgeIredRamSnapshot>;
-export const BridgeRamSnapshot = Schema.Union([
+const BridgeRamSnapshot = Schema.Union([
   BridgeCpudRamSnapshot,
   BridgeFrlgRamSnapshot,
   BridgeEmeraldRamSnapshot,
@@ -237,7 +224,7 @@ const BridgePcBoxEntry = Schema.Struct({
   dataB64: Schema.String,
 });
 
-export const BridgePcBoxesDelta = Schema.Struct({
+const BridgePcBoxesDelta = Schema.Struct({
   type: Schema.Literal("pc_boxes_delta"),
   profile: MemoryProfileIdSchema,
   epoch: Schema.Number,
@@ -250,7 +237,7 @@ export const BridgePcBoxesDelta = Schema.Struct({
 });
 export type BizHawkPcBoxesDelta = Schema.Schema.Type<typeof BridgePcBoxesDelta>;
 
-export const BridgeRegionData = Schema.Struct({
+const BridgeRegionData = Schema.Struct({
   type: Schema.Literal("region_data"),
   reqId: Schema.String,
   region: SafeRamRegionNameSchema,
@@ -262,7 +249,7 @@ export const BridgeRegionData = Schema.Struct({
   dataB64: Schema.NullOr(Schema.String),
 });
 
-export const BridgeRegionError = Schema.Struct({
+const BridgeRegionError = Schema.Struct({
   type: Schema.Literal("region_error"),
   reqId: Schema.String,
   region: Schema.String,
@@ -270,7 +257,7 @@ export const BridgeRegionError = Schema.Struct({
   code: SafeRamErrorCodeSchema,
 });
 
-export const BridgeSteadyRepelState = Schema.Struct({
+const BridgeSteadyRepelState = Schema.Struct({
   type: Schema.Literal("steady_repel_state"),
   reqId: Schema.NullOr(Schema.String),
   enabled: Schema.Boolean,

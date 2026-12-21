@@ -7,16 +7,16 @@ import {
   type SoulLinkRoomSnapshot,
 } from "@lockin/domain";
 
-export type AttemptRoomRelation = "none" | "active_bound" | "awaiting_binding" | "archived";
+type AttemptRoomRelation = "none" | "active_bound" | "awaiting_binding" | "archived";
 
 export type ChallengeStatusTone = "ok" | "info" | "warn" | "danger" | "muted";
 
-export interface ChallengeStatusCue {
+interface ChallengeStatusCue {
   readonly label: string;
   readonly tone: ChallengeStatusTone;
 }
 
-export type AttemptActionKind = "return" | "launching" | "continue" | "play";
+type AttemptActionKind = "return" | "launching" | "continue" | "play";
 
 export type ReturnTarget = "live" | "room" | "tracker";
 
@@ -34,7 +34,7 @@ export interface ChallengeAttemptRowModel {
   readonly returnTarget: ReturnTarget | null;
 }
 
-export type ChallengePrimaryAction =
+type ChallengePrimaryAction =
   | {
       readonly kind: "return";
       readonly attemptId: string;
@@ -100,14 +100,11 @@ export interface OpenLobbyRowModel {
   readonly statusText: string;
 }
 
-export function getTotalBadgesForGame(gameId: GameId): number {
+function getTotalBadgesForGame(gameId: GameId): number {
   return GYM_BADGES_BY_GAME[gameId]?.length ?? 8;
 }
 
-export function formatBadgeProgress(
-  badgesReached: number | null,
-  totalBadges: number,
-): string | null {
+function formatBadgeProgress(badgesReached: number | null, totalBadges: number): string | null {
   if (badgesReached === null) return null;
   return `${badgesReached}/${totalBadges} badges`;
 }

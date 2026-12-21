@@ -1,6 +1,6 @@
 export const GEN3_TERMINATOR = 0xff;
 
-export const gen3Characters: Readonly<Record<number, string>> = {
+const gen3Characters: Readonly<Record<number, string>> = {
   0x00: " ",
   0x01: "À",
   0x02: "Á",
@@ -108,7 +108,7 @@ const JAPANESE_KANA =
   "あいうえおかきくけこさしすせそたちつてとなにぬねのはひふへほまみむめもやゆよらりるれろわをんぁぃぅぇぉゃゅょがぎぐげござじずぜぞだぢづでどばびぶべぼぱぴぷぺぽっ" +
   "アイウエオカキクケコサシスセソタチツテトナニヌネノハヒフヘホマミムメモヤユヨラリルレロワヲンァィゥェォャュョガギグゲゴザジズゼゾダヂヅデドバビブベボパピプペポッ";
 
-export const gen3JapaneseCharacters: Readonly<Record<number, string>> = {
+const gen3JapaneseCharacters: Readonly<Record<number, string>> = {
   ...gen3Characters,
   0x00: " ",
   ...Object.fromEntries(Array.from(JAPANESE_KANA, (character, index) => [0x01 + index, character])),

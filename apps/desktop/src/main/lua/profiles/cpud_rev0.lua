@@ -1024,6 +1024,8 @@ return function(host)
     then
       return saveLayout, false, "Close in-game menus, shops, or dialogues before " .. action .. "."
     end
+    saveLayout.epoch = host.getEpoch()
+    saveLayout.repelHash = hashRegion(saveLayout.repel, 1)
     return saveLayout, true, nil
   end
 
@@ -1252,7 +1254,16 @@ return function(host)
         return r8(saveLayout.repel)
       end,
       writeSteps = function(saveLayout, steps)
-        if type(steps) ~= "number" or steps < 0 or steps > 255 or math.floor(steps) ~= steps then
+        if
+          type(steps) ~= "number"
+          or steps < 0
+          or steps > 255
+          or math.floor(steps) ~= steps
+          or saveLayout.epoch ~= host.getEpoch()
+          or not saveLayout.repelHash
+          or saveLayout.repelHash == ""
+          or hashRegion(saveLayout.repel, 1) ~= saveLayout.repelHash
+        then
           return false
         end
         if not writeBytes(saveLayout.repel, string.char(steps)) then

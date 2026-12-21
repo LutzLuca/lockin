@@ -266,4 +266,87 @@ describe("oxlint-plugin-lockin", () => {
     );
     expect(good).toHaveLength(0);
   });
+
+  it("no-effect-promise flags Effect.promise but allows Effect.tryPromise", () => {
+    const bad = runRule(
+      "no-effect-promise",
+      ".ts",
+      `
+      declare const Effect: { promise: (fn: () => Promise<number>) => unknown };
+      export const x = Effect.promise(() => Promise.resolve(1));
+      `,
+    );
+    expect(bad).toHaveLength(1);
+
+    const good = runRule(
+      "no-effect-promise",
+      ".ts",
+      `
+      declare const Effect: { tryPromise: (opts: unknown) => unknown };
+      export const x = Effect.tryPromise({ try: () => Promise.resolve(1), catch: () => "err" });
+      `,
+    );
+    expect(good).toHaveLength(0);
+  });
+
+  it("no-throw-in-effect-gen flags direct throw/try-catch in Effect.gen but allows nested callbacks", () => {
+    const bad = runRule(
+      "no-throw-in-effect-gen",
+      ".ts",
+      `
+      declare const Effect: { gen: (fn: () => Generator<unknown, unknown, unknown>) => unknown };
+      export const a = Effect.gen(function* () {
+        if (Math.random() > 0.5) throw new Error("boom");
+        try {
+          yield 1;
+        } catch {
+          return 0;
+        }
+        return 1;
+      });
+      `,
+    );
+    expect(bad).toHaveLength(2);
+
+    const good = runRule(
+      "no-throw-in-effect-gen",
+      ".ts",
+      `
+      declare const Effect: { gen: (fn: () => Generator<unknown, unknown, unknown>) => unknown };
+      export const a = Effect.gen(function* () {
+        const helper = () => {
+          try {
+            if (Math.random() > 0.5) throw new Error("nested");
+          } catch {
+            return 0;
+          }
+          return 1;
+        };
+        try {
+          yield 1;
+          return helper();
+        } finally {
+          void 0;
+        }
+      });
+      `,
+    );
+    expect(good).toHaveLength(0);
+  });
+
+  it("no-effect-run-outside-boundary flags Effect.runPromise and Effect.runSync", () => {
+    const bad = runRule(
+      "no-effect-run-outside-boundary",
+      ".ts",
+      `
+      declare const Effect: {
+        runPromise: (e: unknown) => Promise<unknown>;
+        runSync: (e: unknown) => unknown;
+      };
+      export const a = Effect.runPromise(null);
+      export const b = Effect.runSync(null);
+      `,
+    );
+    expect(bad).toHaveLength(2);
+  });
 });

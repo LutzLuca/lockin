@@ -1,8 +1,6 @@
 import {
   DEFAULT_ROOM_SETUP,
   DEFAULT_RUN_RULES,
-  MAX_POST_OPTIONS_JSON_BYTES,
-  MAX_PRESET_DECODED_BYTES,
   MAX_PUSH_EVENTS_PER_BATCH,
   MAX_ROOM_MEMBERS,
   MAX_SYNC_PAGE_BYTES,
@@ -17,16 +15,14 @@ import {
   type RoomLogEntry,
   type RoomLogPayload,
   type RoomMemberInfo,
-  type RoomPresetPayload,
+  type RoomMutation,
   type RoomSetup,
   type RoomSummary,
-  type RuleApplyMode,
   type RunRules,
-  type SoulLinkOverridePayload,
   type SyncErrorCode,
 } from "@lockin/domain";
 import { Schema } from "effect";
-import { timingSafeEqualHex } from "./room-code.ts";
+import { timingSafeEqualHex, validatePresetShape } from "./room-code.ts";
 
 export type SqlBinding = string | number | null;
 
@@ -36,73 +32,7 @@ export interface SqlStorageLike {
   transactionSync<T>(fn: () => T): T;
 }
 
-const SYSTEM_ENTRY_PREFIX = "sys:";
-const BASE64_PATTERN = /^[A-Za-z0-9+/]+={0,2}$/;
-const SHA256_HEX_PATTERN = /^[0-9a-f]{64}$/i;
-
-function isReservedClientEntryId(entryId: string): boolean {
-  return entryId.startsWith(SYSTEM_ENTRY_PREFIX);
-}
-
-function validatePresetPayload(
-  preset: RoomPresetPayload,
-  verifiedSha256?: string,
-): RoomEngineError | null {
-  const b64 = preset.bytesBase64;
-  if (b64.length === 0 || b64.length % 4 !== 0 || !BASE64_PATTERN.test(b64)) {
-    return {
-      ok: false,
-      code: "invalid_message",
-      message: "Preset payload is not valid base64.",
-    };
-  }
-  if (!SHA256_HEX_PATTERN.test(preset.sha256)) {
-    return {
-      ok: false,
-      code: "invalid_message",
-      message: "Preset SHA-256 must be a 64-character hex digest.",
-    };
-  }
-  if (
-    verifiedSha256 !== undefined &&
-    !timingSafeEqualHex(verifiedSha256, preset.sha256.toLowerCase())
-  ) {
-    return {
-      ok: false,
-      code: "invalid_message",
-      message: "Preset SHA-256 checksum does not match payload bytes.",
-    };
-  }
-  const padding = b64.endsWith("==") ? 2 : b64.endsWith("=") ? 1 : 0;
-  const decodedBytes = (b64.length / 4) * 3 - padding;
-  if (decodedBytes <= 0) {
-    return {
-      ok: false,
-      code: "invalid_message",
-      message: "Preset payload must not be empty.",
-    };
-  }
-  if (decodedBytes > MAX_PRESET_DECODED_BYTES) {
-    return {
-      ok: false,
-      code: "payload_too_large",
-      message: `Preset exceeds maximum size of ${MAX_PRESET_DECODED_BYTES} bytes.`,
-    };
-  }
-  if (preset.postOptions !== undefined) {
-    const encodedSize = textEncoder.encode(JSON.stringify(preset.postOptions)).byteLength;
-    if (encodedSize > MAX_POST_OPTIONS_JSON_BYTES) {
-      return {
-        ok: false,
-        code: "payload_too_large",
-        message: `Preset post-options exceed maximum size of ${MAX_POST_OPTIONS_JSON_BYTES} bytes.`,
-      };
-    }
-  }
-  return null;
-}
-
-export interface RoomEngineError {
+interface RoomEngineError {
   readonly ok: false;
   readonly code: SyncErrorCode;
   readonly message: string;
@@ -112,6 +42,27 @@ export interface RoomEngineError {
 }
 
 export type RoomEngineResult<T> = ({ readonly ok: true } & T) | RoomEngineError;
+
+export interface RoomStateSnapshot {
+  readonly room: RoomSummary;
+  readonly members: readonly RoomMemberInfo[];
+  readonly bindings: readonly MemberRunBinding[];
+}
+
+export type RoomMembershipEffect =
+  | { readonly kind: "kicked"; readonly targetMemberId: string }
+  | { readonly kind: "left"; readonly memberId: string; readonly lobbyClosed: boolean };
+
+export interface RoomMutationSuccess {
+  readonly serverSeq: number;
+  readonly duplicate: boolean;
+  readonly entries: readonly RoomLogEntry[];
+  readonly snapshot?: RoomStateSnapshot;
+  readonly membershipEffect?: RoomMembershipEffect;
+}
+
+const SYSTEM_ENTRY_PREFIX = "sys:";
+const textEncoder = new TextEncoder();
 
 const NextRunVotesJsonSchema = Schema.fromJsonString(Schema.Array(Schema.String));
 
@@ -128,6 +79,7 @@ const RoomMetaRowSchema = Schema.Struct({
   created_at_ms: Schema.Number,
   updated_at_ms: Schema.Number,
 });
+type RoomMetaRow = Schema.Schema.Type<typeof RoomMetaRowSchema>;
 
 const MemberRowSchema = Schema.Struct({
   member_id: Schema.String,
@@ -144,10 +96,6 @@ const BindingRowSchema = Schema.Struct({
   updated_at_ms: Schema.Number,
 });
 
-const AttemptRunRowSchema = Schema.Struct({
-  run_number: Schema.Number,
-});
-
 const LogRowSchema = Schema.Struct({
   server_seq: Schema.Number,
   entry_id: Schema.String,
@@ -162,7 +110,7 @@ const ReceiptRowSchema = Schema.Struct({
   server_seq: Schema.Number,
 });
 
-const AttemptEventIndexRowSchema = Schema.Struct({
+const EventIndexRowSchema = Schema.Struct({
   member_id: Schema.String,
   attempt_id: Schema.String,
   client_seq: Schema.Number,
@@ -171,35 +119,47 @@ const AttemptEventIndexRowSchema = Schema.Struct({
   fingerprint: Schema.String,
 });
 
-const MaxSeqRowSchema = Schema.Struct({
-  max_seq: Schema.NullOr(Schema.Number),
-});
+const RunNumberRowSchema = Schema.Struct({ run_number: Schema.Number });
+const MaxSeqRowSchema = Schema.Struct({ max_seq: Schema.NullOr(Schema.Number) });
+const CountRowSchema = Schema.Struct({ cnt: Schema.Number });
+const SeqRowSchema = Schema.Struct({ seq: Schema.Number });
 
-const CountRowSchema = Schema.Struct({
-  cnt: Schema.Number,
-});
-
-const LastInsertRowSchema = Schema.Struct({
-  seq: Schema.Number,
-});
-
-const decodeRoomMetaRow = Schema.decodeUnknownSync(RoomMetaRowSchema);
-const decodeMemberRow = Schema.decodeUnknownSync(MemberRowSchema);
-const decodeBindingRow = Schema.decodeUnknownSync(BindingRowSchema);
-const decodeAttemptRunRow = Schema.decodeUnknownSync(AttemptRunRowSchema);
-const decodeLogRow = Schema.decodeUnknownSync(LogRowSchema);
-const decodeReceiptRow = Schema.decodeUnknownSync(ReceiptRowSchema);
-const decodeEventIndexRow = Schema.decodeUnknownSync(AttemptEventIndexRowSchema);
-const decodeMaxSeqRow = Schema.decodeUnknownSync(MaxSeqRowSchema);
-const decodeCountRow = Schema.decodeUnknownSync(CountRowSchema);
-const decodeLastInsertRow = Schema.decodeUnknownSync(LastInsertRowSchema);
+const decodeMeta = Schema.decodeUnknownSync(RoomMetaRowSchema);
+const decodeMember = Schema.decodeUnknownSync(MemberRowSchema);
+const decodeBinding = Schema.decodeUnknownSync(BindingRowSchema);
+const decodeLog = Schema.decodeUnknownSync(LogRowSchema);
+const decodeReceipt = Schema.decodeUnknownSync(ReceiptRowSchema);
+const decodeEventIndex = Schema.decodeUnknownSync(EventIndexRowSchema);
+const decodeRunNumber = Schema.decodeUnknownSync(RunNumberRowSchema);
+const decodeMaxSeq = Schema.decodeUnknownSync(MaxSeqRowSchema);
+const decodeCount = Schema.decodeUnknownSync(CountRowSchema);
+const decodeSeq = Schema.decodeUnknownSync(SeqRowSchema);
 const decodeLogPayloadJson = Schema.decodeUnknownSync(Schema.fromJsonString(RoomLogPayloadSchema));
 const encodeLogPayloadJson = Schema.encodeSync(Schema.fromJsonString(RoomLogPayloadSchema));
 const encodeRulesJson = Schema.encodeSync(Schema.fromJsonString(WireRunRulesSchema));
 const encodeSetupJson = Schema.encodeSync(Schema.fromJsonString(RoomSetupSchema));
-const encodeNextRunVotesJson = Schema.encodeSync(NextRunVotesJsonSchema);
+const encodeVotesJson = Schema.encodeSync(NextRunVotesJsonSchema);
 
-const textEncoder = new TextEncoder();
+function fail(
+  code: SyncErrorCode,
+  message: string,
+  extra?: Pick<
+    RoomEngineError,
+    "expectedClientSeq" | "currentActiveRunNumber" | "currentSetupRevision"
+  >,
+): RoomEngineError {
+  return { ok: false, code, message, ...extra };
+}
+
+function parseLogEntry(raw: Record<string, unknown>): RoomLogEntry {
+  const row = decodeLog(raw);
+  return {
+    serverSeq: row.server_seq,
+    entryId: row.entry_id,
+    receivedAtMs: row.received_at_ms,
+    payload: decodeLogPayloadJson(row.payload_json),
+  };
+}
 
 function computeEventFingerprint(
   runNumber: number,
@@ -220,16 +180,6 @@ function computeEventFingerprint(
   ]);
 }
 
-function parseLogEntry(raw: Record<string, unknown>): RoomLogEntry {
-  const row = decodeLogRow(raw);
-  return {
-    serverSeq: row.server_seq,
-    entryId: row.entry_id,
-    receivedAtMs: row.received_at_ms,
-    payload: decodeLogPayloadJson(row.payload_json),
-  };
-}
-
 export class RoomEngine {
   readonly #sql: SqlStorageLike;
 
@@ -239,8 +189,8 @@ export class RoomEngine {
   }
 
   #initSchema(): void {
-    this.#sql.exec(`
-      CREATE TABLE IF NOT EXISTS room_meta (
+    const ddls = [
+      `CREATE TABLE IF NOT EXISTS room_meta (
         id INTEGER PRIMARY KEY CHECK (id = 1),
         room_code TEXT NOT NULL,
         name TEXT NOT NULL,
@@ -253,36 +203,28 @@ export class RoomEngine {
         next_run_votes_json TEXT NOT NULL,
         created_at_ms INTEGER NOT NULL,
         updated_at_ms INTEGER NOT NULL
-      )
-    `);
-    this.#sql.exec(`
-      CREATE TABLE IF NOT EXISTS members (
+      )`,
+      `CREATE TABLE IF NOT EXISTS members (
         member_id TEXT PRIMARY KEY,
         display_name TEXT NOT NULL,
         token_hash TEXT NOT NULL,
         joined_at_ms INTEGER NOT NULL,
         left_at_ms INTEGER
-      )
-    `);
-    this.#sql.exec(`
-      CREATE TABLE IF NOT EXISTS member_run_bindings (
+      )`,
+      `CREATE TABLE IF NOT EXISTS member_run_bindings (
         run_number INTEGER NOT NULL,
         member_id TEXT NOT NULL,
         attempt_id TEXT NOT NULL,
         updated_at_ms INTEGER NOT NULL,
         PRIMARY KEY (run_number, member_id)
-      )
-    `);
-    this.#sql.exec(`
-      CREATE TABLE IF NOT EXISTS member_attempt_runs (
+      )`,
+      `CREATE TABLE IF NOT EXISTS member_attempt_runs (
         member_id TEXT NOT NULL,
         attempt_id TEXT NOT NULL,
         run_number INTEGER NOT NULL,
         PRIMARY KEY (member_id, attempt_id)
-      )
-    `);
-    this.#sql.exec(`
-      CREATE TABLE IF NOT EXISTS room_log (
+      )`,
+      `CREATE TABLE IF NOT EXISTS room_log (
         server_seq INTEGER PRIMARY KEY AUTOINCREMENT,
         entry_id TEXT NOT NULL UNIQUE,
         kind TEXT NOT NULL,
@@ -290,18 +232,14 @@ export class RoomEngine {
         member_id TEXT,
         payload_json TEXT NOT NULL,
         received_at_ms INTEGER NOT NULL
-      )
-    `);
-    this.#sql.exec(`
-      CREATE TABLE IF NOT EXISTS mutation_receipts (
+      )`,
+      `CREATE TABLE IF NOT EXISTS mutation_receipts (
         entry_id TEXT PRIMARY KEY,
         kind TEXT NOT NULL,
         fingerprint TEXT NOT NULL,
         server_seq INTEGER NOT NULL
-      )
-    `);
-    this.#sql.exec(`
-      CREATE TABLE IF NOT EXISTS attempt_event_index (
+      )`,
+      `CREATE TABLE IF NOT EXISTS attempt_event_index (
         member_id TEXT NOT NULL,
         attempt_id TEXT NOT NULL,
         client_seq INTEGER NOT NULL,
@@ -309,14 +247,22 @@ export class RoomEngine {
         server_seq INTEGER NOT NULL,
         fingerprint TEXT NOT NULL,
         PRIMARY KEY (member_id, attempt_id, client_seq)
-      )
-    `);
+      )`,
+    ];
+    for (const ddl of ddls) this.#sql.exec(ddl);
   }
 
-  #readMeta(): Schema.Schema.Type<typeof RoomMetaRowSchema> | null {
-    const rows = this.#sql.exec("SELECT * FROM room_meta WHERE id = 1");
-    const first = rows[0];
-    return first ? decodeRoomMetaRow(first) : null;
+  #queryOne<T>(
+    decode: (raw: unknown) => T,
+    query: string,
+    ...bindings: readonly SqlBinding[]
+  ): T | null {
+    const first = this.#sql.exec(query, ...bindings)[0];
+    return first ? decode(first) : null;
+  }
+
+  #readMeta(): RoomMetaRow | null {
+    return this.#queryOne(decodeMeta, "SELECT * FROM room_meta WHERE id = 1");
   }
 
   #readSummary(): RoomSummary | null {
@@ -337,18 +283,19 @@ export class RoomEngine {
   }
 
   #readMembers(): RoomMemberInfo[] {
-    const rows = this.#sql.exec(
-      "SELECT member_id, display_name, token_hash, joined_at_ms, left_at_ms FROM members ORDER BY joined_at_ms ASC",
-    );
-    return rows.map((raw) => {
-      const row = decodeMemberRow(raw);
-      return {
-        memberId: row.member_id,
-        displayName: row.display_name,
-        joinedAtMs: row.joined_at_ms,
-        leftAtMs: row.left_at_ms,
-      };
-    });
+    return this.#sql
+      .exec(
+        "SELECT member_id, display_name, token_hash, joined_at_ms, left_at_ms FROM members ORDER BY joined_at_ms ASC",
+      )
+      .map((raw) => {
+        const r = decodeMember(raw);
+        return {
+          memberId: r.member_id,
+          displayName: r.display_name,
+          joinedAtMs: r.joined_at_ms,
+          leftAtMs: r.left_at_ms,
+        };
+      });
   }
 
   #readActiveMembers(): RoomMemberInfo[] {
@@ -356,44 +303,51 @@ export class RoomEngine {
   }
 
   #readBindings(): MemberRunBinding[] {
-    const rows = this.#sql.exec(
-      "SELECT run_number, member_id, attempt_id, updated_at_ms FROM member_run_bindings ORDER BY run_number ASC, updated_at_ms ASC",
-    );
-    return rows.map((raw) => {
-      const row = decodeBindingRow(raw);
-      return {
-        runNumber: row.run_number,
-        memberId: row.member_id,
-        attemptId: row.attempt_id,
-        updatedAtMs: row.updated_at_ms,
-      };
-    });
+    return this.#sql
+      .exec(
+        "SELECT run_number, member_id, attempt_id, updated_at_ms FROM member_run_bindings ORDER BY run_number ASC, updated_at_ms ASC",
+      )
+      .map((raw) => {
+        const r = decodeBinding(raw);
+        return {
+          runNumber: r.run_number,
+          memberId: r.member_id,
+          attemptId: r.attempt_id,
+          updatedAtMs: r.updated_at_ms,
+        };
+      });
+  }
+
+  #readStateSnapshot(): RoomStateSnapshot | null {
+    const room = this.#readSummary();
+    return room ? { room, members: this.#readMembers(), bindings: this.#readBindings() } : null;
   }
 
   #readHeadServerSeq(): number {
-    const rows = this.#sql.exec("SELECT MAX(server_seq) AS max_seq FROM room_log");
-    const first = rows[0];
-    if (!first) return 0;
-    return decodeMaxSeqRow(first).max_seq ?? 0;
+    return (
+      this.#queryOne(decodeMaxSeq, "SELECT MAX(server_seq) AS max_seq FROM room_log")?.max_seq ?? 0
+    );
   }
 
-  #findReceipt(entryId: string): Schema.Schema.Type<typeof ReceiptRowSchema> | null {
-    const rows = this.#sql.exec(
+  #readMemberRow(memberId: string) {
+    return this.#queryOne(
+      decodeMember,
+      "SELECT member_id, display_name, token_hash, joined_at_ms, left_at_ms FROM members WHERE member_id = ?",
+      memberId,
+    );
+  }
+
+  #findReceipt(entryId: string) {
+    return this.#queryOne(
+      decodeReceipt,
       "SELECT entry_id, kind, fingerprint, server_seq FROM mutation_receipts WHERE entry_id = ?",
       entryId,
     );
-    const first = rows[0];
-    return first ? decodeReceiptRow(first) : null;
   }
 
-  #recordReceipt(entryId: string, kind: string, fingerprint: string, serverSeq: number): void {
-    this.#sql.exec(
-      `INSERT INTO mutation_receipts (entry_id, kind, fingerprint, server_seq)
-       VALUES (?, ?, ?, ?)`,
-      entryId,
-      kind,
-      fingerprint,
-      serverSeq,
+  #findLogByEntryId(entryId: string): boolean {
+    return (
+      this.#sql.exec("SELECT 1 AS ok FROM room_log WHERE entry_id = ?", entryId)[0] !== undefined
     );
   }
 
@@ -404,7 +358,6 @@ export class RoomEngine {
     runNumber: number | null,
     memberId: string | null,
   ): RoomLogEntry {
-    const payloadJson = encodeLogPayloadJson(payload);
     this.#sql.exec(
       `INSERT INTO room_log (entry_id, kind, run_number, member_id, payload_json, received_at_ms)
        VALUES (?, ?, ?, ?, ?, ?)`,
@@ -412,94 +365,30 @@ export class RoomEngine {
       payload.kind,
       runNumber,
       memberId,
-      payloadJson,
+      encodeLogPayloadJson(payload),
       receivedAtMs,
     );
-    const idRow = this.#sql.exec("SELECT last_insert_rowid() AS seq")[0];
-    const serverSeq = idRow ? decodeLastInsertRow(idRow).seq : this.#readHeadServerSeq();
-    return {
-      serverSeq,
-      entryId,
-      receivedAtMs,
-      payload,
-    };
-  }
-
-  #findLogByEntryId(
-    entryId: string,
-  ): { readonly entry: RoomLogEntry; readonly payloadJson: string } | null {
-    const rows = this.#sql.exec(
-      "SELECT server_seq, entry_id, payload_json, received_at_ms FROM room_log WHERE entry_id = ?",
-      entryId,
-    );
-    const first = rows[0];
-    if (!first) return null;
-    const row = decodeLogRow(first);
-    return {
-      entry: parseLogEntry(first),
-      payloadJson: row.payload_json,
-    };
-  }
-
-  #bindAttemptInTx(
-    runNumber: number,
-    memberId: string,
-    attemptId: string,
-    nowMs: number,
-  ): RoomEngineError | null {
-    const existingAttemptRunRows = this.#sql.exec(
-      "SELECT run_number FROM member_attempt_runs WHERE member_id = ? AND attempt_id = ?",
-      memberId,
-      attemptId,
-    );
-    const existingAttemptRun = existingAttemptRunRows[0]
-      ? decodeAttemptRunRow(existingAttemptRunRows[0]).run_number
-      : null;
-    if (existingAttemptRun !== null && existingAttemptRun !== runNumber) {
-      return {
-        ok: false,
-        code: "conflict",
-        message: `Attempt ${attemptId} is already bound to Run #${existingAttemptRun}.`,
-      };
-    }
-
-    this.#sql.exec(
-      `INSERT INTO member_attempt_runs (member_id, attempt_id, run_number)
-       VALUES (?, ?, ?)
-       ON CONFLICT(member_id, attempt_id) DO NOTHING`,
-      memberId,
-      attemptId,
-      runNumber,
-    );
-    this.#sql.exec(
-      `INSERT INTO member_run_bindings (run_number, member_id, attempt_id, updated_at_ms)
-       VALUES (?, ?, ?, ?)
-       ON CONFLICT(run_number, member_id) DO UPDATE
-       SET attempt_id = excluded.attempt_id, updated_at_ms = excluded.updated_at_ms`,
-      runNumber,
-      memberId,
-      attemptId,
-      nowMs,
-    );
-    return null;
+    const serverSeq =
+      this.#queryOne(decodeSeq, "SELECT last_insert_rowid() AS seq")?.seq ??
+      this.#readHeadServerSeq();
+    return { serverSeq, entryId, receivedAtMs, payload };
   }
 
   #maybeAdvanceRunFromVotesInTx(
-    meta: Schema.Schema.Type<typeof RoomMetaRowSchema>,
+    meta: RoomMetaRow,
     nextVotes: readonly string[],
     triggerEntryId: string,
     startedByMemberId: string,
     nowMs: number,
-  ): { readonly advancedEntry: RoomLogEntry | null; readonly newRunNumber: number } {
+  ): RoomLogEntry | null {
     if (meta.phase !== "active") {
       this.#sql.exec(
         "UPDATE room_meta SET next_run_votes_json = ?, updated_at_ms = ? WHERE id = 1",
-        encodeNextRunVotesJson(nextVotes),
+        encodeVotesJson(nextVotes),
         nowMs,
       );
-      return { advancedEntry: null, newRunNumber: meta.active_run_number };
+      return null;
     }
-
     const activeMembers = this.#readActiveMembers();
     const voteSet = new Set(nextVotes);
     const filteredVotes = activeMembers
@@ -509,62 +398,34 @@ export class RoomEngine {
     if (activeMembers.length > 0 && filteredVotes.length === activeMembers.length) {
       const nextRunNumber = meta.active_run_number + 1;
       this.#sql.exec(
-        `UPDATE room_meta
-         SET active_run_number = ?, next_run_votes_json = ?, updated_at_ms = ?
-         WHERE id = 1`,
+        "UPDATE room_meta SET active_run_number = ?, next_run_votes_json = '[]', updated_at_ms = ? WHERE id = 1",
         nextRunNumber,
-        encodeNextRunVotesJson([]),
         nowMs,
       );
-      const entry = this.#appendLog(
+      return this.#appendLog(
         triggerEntryId,
-        {
-          kind: "run_started",
-          runNumber: nextRunNumber,
-          startedByMemberId,
-        },
+        { kind: "run_started", runNumber: nextRunNumber, startedByMemberId },
         nowMs,
         nextRunNumber,
         startedByMemberId,
       );
-      return { advancedEntry: entry, newRunNumber: nextRunNumber };
     }
 
     this.#sql.exec(
       "UPDATE room_meta SET next_run_votes_json = ?, updated_at_ms = ? WHERE id = 1",
-      encodeNextRunVotesJson(filteredVotes),
+      encodeVotesJson(filteredVotes),
       nowMs,
     );
-    return { advancedEntry: null, newRunNumber: meta.active_run_number };
+    return null;
   }
 
   isInitialized(): boolean {
     return this.#readMeta() !== null;
   }
 
-  getSnapshot(): {
-    readonly room: RoomSummary;
-    readonly members: readonly RoomMemberInfo[];
-    readonly bindings: readonly MemberRunBinding[];
-    readonly headServerSeq: number;
-  } | null {
-    const room = this.#readSummary();
-    if (!room) return null;
-    return {
-      room,
-      members: this.#readMembers(),
-      bindings: this.#readBindings(),
-      headServerSeq: this.#readHeadServerSeq(),
-    };
-  }
-
-  #readMemberRow(memberId: string): Schema.Schema.Type<typeof MemberRowSchema> | null {
-    const rows = this.#sql.exec(
-      "SELECT member_id, display_name, token_hash, joined_at_ms, left_at_ms FROM members WHERE member_id = ?",
-      memberId,
-    );
-    const first = rows[0];
-    return first ? decodeMemberRow(first) : null;
+  getSnapshot(): (RoomStateSnapshot & { readonly headServerSeq: number }) | null {
+    const snap = this.#readStateSnapshot();
+    return snap ? { ...snap, headServerSeq: this.#readHeadServerSeq() } : null;
   }
 
   isMemberActive(memberId: string): boolean {
@@ -576,8 +437,9 @@ export class RoomEngine {
   authenticateMember(memberId: string, tokenHash: string): RoomMemberInfo | null {
     if (!this.isInitialized()) return null;
     const row = this.#readMemberRow(memberId);
-    if (!row || row.left_at_ms !== null) return null;
-    if (!timingSafeEqualHex(row.token_hash, tokenHash)) return null;
+    if (!row || row.left_at_ms !== null || !timingSafeEqualHex(row.token_hash, tokenHash)) {
+      return null;
+    }
     return {
       memberId: row.member_id,
       displayName: row.display_name,
@@ -595,49 +457,27 @@ export class RoomEngine {
     readonly tokenHash: string;
     readonly rules?: RunRules;
     readonly nowMs: number;
-  }): RoomEngineResult<{
-    readonly room: RoomSummary;
-    readonly members: readonly RoomMemberInfo[];
-    readonly bindings: readonly MemberRunBinding[];
-    readonly headServerSeq: number;
-    readonly created: boolean;
-  }> {
+  }): RoomEngineResult<
+    RoomStateSnapshot & { readonly headServerSeq: number; readonly created: boolean }
+  > {
     return this.#sql.transactionSync(() => {
       const existing = this.#readMeta();
       if (existing) {
         if (
           existing.create_request_id === params.requestId &&
-          existing.host_member_id === params.memberId
+          existing.host_member_id === params.memberId &&
+          this.authenticateMember(params.memberId, params.tokenHash)
         ) {
-          const auth = this.authenticateMember(params.memberId, params.tokenHash);
-          const room = auth ? this.#readSummary() : null;
-          if (room) {
-            return {
-              ok: true,
-              room,
-              members: this.#readMembers(),
-              bindings: this.#readBindings(),
-              headServerSeq: this.#readHeadServerSeq(),
-              created: false,
-            };
-          }
+          const snap = this.getSnapshot();
+          if (snap) return { ok: true, ...snap, created: false };
         }
-        return {
-          ok: false,
-          code: "conflict",
-          message: "Room code already exists.",
-        };
+        return fail("conflict", "Room code already exists.");
       }
 
-      const rules = params.rules ?? DEFAULT_RUN_RULES;
       const roomName = params.roomName.trim();
       const displayName = params.displayName.trim();
       if (!roomName || !displayName) {
-        return {
-          ok: false,
-          code: "invalid_message",
-          message: "Room name and display name must not be empty.",
-        };
+        return fail("invalid_message", "Room name and display name must not be empty.");
       }
 
       this.#sql.exec(
@@ -651,11 +491,10 @@ export class RoomEngine {
         params.memberId,
         params.requestId,
         encodeSetupJson(DEFAULT_ROOM_SETUP),
-        encodeRulesJson(rules),
+        encodeRulesJson(params.rules ?? DEFAULT_RUN_RULES),
         params.nowMs,
         params.nowMs,
       );
-
       this.#sql.exec(
         `INSERT INTO members (member_id, display_name, token_hash, joined_at_ms, left_at_ms)
          VALUES (?, ?, ?, ?, NULL)`,
@@ -664,7 +503,6 @@ export class RoomEngine {
         params.tokenHash,
         params.nowMs,
       );
-
       this.#appendLog(
         `${SYSTEM_ENTRY_PREFIX}join:${params.memberId}`,
         { kind: "member_joined", memberId: params.memberId, displayName },
@@ -673,18 +511,10 @@ export class RoomEngine {
         params.memberId,
       );
 
-      const room = this.#readSummary();
-      if (!room) {
-        return { ok: false, code: "internal_error", message: "Failed to create room." };
-      }
-      return {
-        ok: true,
-        room,
-        members: this.#readMembers(),
-        bindings: this.#readBindings(),
-        headServerSeq: this.#readHeadServerSeq(),
-        created: true,
-      };
+      const snap = this.getSnapshot();
+      return snap
+        ? { ok: true, ...snap, created: true }
+        : fail("internal_error", "Failed to create room.");
     });
   }
 
@@ -693,87 +523,53 @@ export class RoomEngine {
     readonly memberId: string;
     readonly tokenHash: string;
     readonly nowMs: number;
-  }): RoomEngineResult<{
-    readonly room: RoomSummary;
-    readonly members: readonly RoomMemberInfo[];
-    readonly bindings: readonly MemberRunBinding[];
-    readonly headServerSeq: number;
-    readonly appendedEntries: readonly RoomLogEntry[];
-  }> {
+  }): RoomEngineResult<
+    RoomStateSnapshot & {
+      readonly headServerSeq: number;
+      readonly appendedEntries: readonly RoomLogEntry[];
+    }
+  > {
     return this.#sql.transactionSync(() => {
       const meta = this.#readMeta();
-      if (!meta) {
-        return { ok: false, code: "room_not_found", message: "Room not found." };
-      }
+      if (!meta) return fail("room_not_found", "Room not found.");
 
       const displayName = params.displayName.trim();
-      if (!displayName) {
-        return {
-          ok: false,
-          code: "invalid_message",
-          message: "Display name must not be empty.",
-        };
-      }
+      if (!displayName) return fail("invalid_message", "Display name must not be empty.");
 
       const existingRow = this.#readMemberRow(params.memberId);
-
       if (existingRow) {
         if (!timingSafeEqualHex(existingRow.token_hash, params.tokenHash)) {
-          return {
-            ok: false,
-            code: "unauthorized",
-            message: "Member ID already exists with different credentials.",
-          };
+          return fail("unauthorized", "Member ID already exists with different credentials.");
         }
         if (existingRow.left_at_ms !== null) {
-          return {
-            ok: false,
-            code: "unauthorized",
-            message: "This member already left the room.",
-          };
+          return fail("unauthorized", "This member already left the room.");
         }
         if (meta.phase === "closed") {
-          return {
-            ok: false,
-            code: "invalid_phase",
-            message: "This lobby has been closed by the host.",
-          };
+          return fail("invalid_phase", "This lobby has been closed by the host.");
         }
-        const room = this.#readSummary();
-        if (!room) {
-          return { ok: false, code: "internal_error", message: "Room metadata missing." };
-        }
-        return {
-          ok: true,
-          room,
-          members: this.#readMembers(),
-          bindings: this.#readBindings(),
-          headServerSeq: this.#readHeadServerSeq(),
-          appendedEntries: [],
-        };
+        const snap = this.getSnapshot();
+        return snap
+          ? { ok: true, ...snap, appendedEntries: [] }
+          : fail("internal_error", "Room metadata missing.");
       }
 
       if (meta.phase !== "lobby") {
-        return {
-          ok: false,
-          code: "invalid_phase",
-          message:
-            meta.phase === "closed"
-              ? "This lobby has been closed by the host."
-              : "This Soul Link has already started and is no longer accepting new players.",
-        };
+        return fail(
+          "invalid_phase",
+          meta.phase === "closed"
+            ? "This lobby has been closed by the host."
+            : "This Soul Link has already started and is no longer accepting new players.",
+        );
       }
 
-      const activeCountRow = this.#sql.exec(
-        "SELECT COUNT(*) AS cnt FROM members WHERE left_at_ms IS NULL",
-      )[0];
-      const activeCount = activeCountRow ? decodeCountRow(activeCountRow).cnt : 0;
+      const activeCount =
+        this.#queryOne(decodeCount, "SELECT COUNT(*) AS cnt FROM members WHERE left_at_ms IS NULL")
+          ?.cnt ?? 0;
       if (activeCount >= MAX_ROOM_MEMBERS) {
-        return {
-          ok: false,
-          code: "room_full",
-          message: `Room already has the maximum of ${MAX_ROOM_MEMBERS} active members.`,
-        };
+        return fail(
+          "room_full",
+          `Room already has the maximum of ${MAX_ROOM_MEMBERS} active members.`,
+        );
       }
 
       this.#sql.exec(
@@ -785,7 +581,6 @@ export class RoomEngine {
         params.nowMs,
       );
       this.#sql.exec("UPDATE room_meta SET updated_at_ms = ? WHERE id = 1", params.nowMs);
-
       const appended = [
         this.#appendLog(
           `${SYSTEM_ENTRY_PREFIX}join:${params.memberId}`,
@@ -795,910 +590,531 @@ export class RoomEngine {
           params.memberId,
         ),
       ];
-
-      const room = this.#readSummary();
-      if (!room) {
-        return { ok: false, code: "internal_error", message: "Room metadata missing." };
-      }
-      return {
-        ok: true,
-        room,
-        members: this.#readMembers(),
-        bindings: this.#readBindings(),
-        headServerSeq: this.#readHeadServerSeq(),
-        appendedEntries: appended,
-      };
+      const snap = this.getSnapshot();
+      return snap
+        ? { ok: true, ...snap, appendedEntries: appended }
+        : fail("internal_error", "Room metadata missing.");
     });
   }
 
-  updateSetup(params: {
+  // Canonical receipt-backed transaction runner for all 8 single-client room mutations.
+  // Duplicate receipts are resolved BEFORE phase/revision guards so retries after state
+  // transitions (e.g. replaying promote_room after room becomes active) stay idempotent.
+  applyMutation(params: {
     readonly entryId: string;
     readonly memberId: string;
-    readonly expectedSetupRevision: number;
-    readonly gameId: string | null;
-    readonly gameLabel: string | null;
-    readonly preferredRomSha256: string | null;
-    readonly preset: RoomPresetPayload | null;
+    readonly mutation: RoomMutation;
     readonly verifiedPresetSha256?: string;
-    readonly rules?: RunRules;
+    readonly verifiedReadyMemberIds?: readonly string[];
     readonly nowMs: number;
-  }): RoomEngineResult<{
-    readonly room: RoomSummary;
-    readonly members: readonly RoomMemberInfo[];
-    readonly bindings: readonly MemberRunBinding[];
-    readonly serverSeq: number;
-    readonly duplicate: boolean;
-  }> {
+  }): RoomEngineResult<RoomMutationSuccess> {
     return this.#sql.transactionSync(() => {
-      if (isReservedClientEntryId(params.entryId)) {
-        return {
-          ok: false,
-          code: "invalid_message",
-          message: "Client entryId must not use reserved prefix.",
-        };
+      if (params.entryId.startsWith(SYSTEM_ENTRY_PREFIX)) {
+        return fail("invalid_message", "Client entryId must not use reserved prefix.");
       }
       const meta = this.#readMeta();
-      if (!meta) return { ok: false, code: "room_not_found", message: "Room not found." };
+      if (!meta) return fail("room_not_found", "Room not found.");
 
-      const normalizedGameId = params.gameId?.trim() || null;
-      const normalizedGameLabel = normalizedGameId ? params.gameLabel?.trim() || null : null;
-      const normalizedSha = normalizedGameId ? params.preferredRomSha256?.trim() || null : null;
-      if (normalizedGameId !== null && normalizedGameLabel === null) {
-        return {
-          ok: false,
-          code: "invalid_message",
-          message: "Game label is required when a game is selected.",
-        };
-      }
-      if (params.preset !== null) {
-        const presetErr = validatePresetPayload(params.preset, params.verifiedPresetSha256);
-        if (presetErr) return presetErr;
-      }
+      const { mutation, entryId, memberId } = params;
+      const prepared = this.#prepareMutationFingerprint(
+        mutation,
+        memberId,
+        params.verifiedPresetSha256,
+      );
+      if (!prepared.ok) return prepared;
 
-      const fingerprint = JSON.stringify([
-        params.memberId,
-        params.expectedSetupRevision,
-        normalizedGameId,
-        normalizedGameLabel,
-        normalizedSha,
-        params.preset,
-        params.rules ?? null,
-      ]);
-      const receipt = this.#findReceipt(params.entryId);
+      const receipt = this.#findReceipt(entryId);
       if (receipt) {
-        if (receipt.kind === "update_setup" && receipt.fingerprint === fingerprint) {
-          const room = this.#readSummary();
-          if (!room) {
-            return { ok: false, code: "internal_error", message: "Room metadata missing." };
+        if (receipt.kind === mutation.action && receipt.fingerprint === prepared.fingerprint) {
+          const snapshot = prepared.emitSnapshot ? this.#readStateSnapshot() : null;
+          if (prepared.emitSnapshot && !snapshot) {
+            return fail("internal_error", "Room metadata missing.");
           }
+          const duplicateEffect: RoomMembershipEffect | undefined =
+            mutation.action === "leave_room"
+              ? { kind: "left", memberId, lobbyClosed: snapshot?.room.phase === "closed" }
+              : mutation.action === "kick_member"
+                ? { kind: "kicked", targetMemberId: mutation.targetMemberId }
+                : undefined;
           return {
             ok: true,
-            room,
-            members: this.#readMembers(),
-            bindings: this.#readBindings(),
             serverSeq: receipt.server_seq,
             duplicate: true,
+            entries: [],
+            ...(snapshot ? { snapshot } : {}),
+            ...(duplicateEffect ? { membershipEffect: duplicateEffect } : {}),
           };
         }
-        return {
-          ok: false,
-          code: "conflict",
-          message: "Entry ID already used for a different mutation.",
-        };
+        return fail("conflict", "Entry ID already used for a different mutation.");
       }
-      if (this.#findLogByEntryId(params.entryId)) {
-        return {
-          ok: false,
-          code: "conflict",
-          message: "Entry ID already used for a different mutation.",
-        };
+      if (this.#findLogByEntryId(entryId)) {
+        return fail("conflict", "Entry ID already used for a different mutation.");
       }
 
-      if (meta.phase !== "lobby") {
-        return {
-          ok: false,
-          code: "invalid_phase",
-          message: "Room setup can only be modified while in the lobby.",
-        };
-      }
-      if (params.memberId !== meta.host_member_id) {
-        return {
-          ok: false,
-          code: "forbidden",
-          message: "Only the room host can update lobby setup.",
-        };
-      }
-      if (meta.setup_json.setupRevision !== params.expectedSetupRevision) {
-        return {
-          ok: false,
-          code: "stale_setup",
-          message: `Setup is already at revision ${meta.setup_json.setupRevision}.`,
-          currentSetupRevision: meta.setup_json.setupRevision,
-        };
-      }
+      const exec = this.#executeMutationInTx(meta, params, prepared.normalizedSetup);
+      if (!exec.ok) return exec;
 
-      const nextSetup: RoomSetup = {
-        setupRevision: meta.setup_json.setupRevision + 1,
-        gameId: normalizedGameId,
-        gameLabel: normalizedGameLabel,
-        preferredRomSha256: normalizedSha,
-        preset: params.preset,
-      };
-      const nextRules = params.rules ?? meta.rules_json;
+      const serverSeq = exec.entries.at(-1)?.serverSeq ?? this.#readHeadServerSeq();
       this.#sql.exec(
-        `UPDATE room_meta
-         SET setup_json = ?, rules_json = ?, updated_at_ms = ?
-         WHERE id = 1`,
-        encodeSetupJson(nextSetup),
-        encodeRulesJson(nextRules),
-        params.nowMs,
+        "INSERT INTO mutation_receipts (entry_id, kind, fingerprint, server_seq) VALUES (?, ?, ?, ?)",
+        entryId,
+        mutation.action,
+        prepared.fingerprint,
+        serverSeq,
       );
 
-      const serverSeq = this.#readHeadServerSeq();
-      this.#recordReceipt(params.entryId, "update_setup", fingerprint, serverSeq);
-      const room = this.#readSummary();
-      if (!room) {
-        return { ok: false, code: "internal_error", message: "Room metadata missing." };
+      const snapshot = prepared.emitSnapshot ? this.#readStateSnapshot() : null;
+      if (prepared.emitSnapshot && !snapshot) {
+        return fail("internal_error", "Room metadata missing.");
       }
       return {
         ok: true,
-        room,
-        members: this.#readMembers(),
-        bindings: this.#readBindings(),
         serverSeq,
         duplicate: false,
+        entries: exec.entries,
+        ...(snapshot ? { snapshot } : {}),
+        ...(exec.membershipEffect ? { membershipEffect: exec.membershipEffect } : {}),
       };
     });
   }
 
-  promoteRoom(params: {
-    readonly entryId: string;
-    readonly memberId: string;
-    readonly expectedSetupRevision: number;
-    readonly verifiedReadyMemberIds: readonly string[];
-    readonly nowMs: number;
-  }): RoomEngineResult<{
-    readonly room: RoomSummary;
-    readonly members: readonly RoomMemberInfo[];
-    readonly bindings: readonly MemberRunBinding[];
-    readonly entries: readonly RoomLogEntry[];
-    readonly serverSeq: number;
-    readonly duplicate: boolean;
+  #prepareMutationFingerprint(
+    mutation: RoomMutation,
+    memberId: string,
+    verifiedPresetSha256?: string,
+  ): RoomEngineResult<{
+    readonly fingerprint: string;
+    readonly emitSnapshot: boolean;
+    readonly normalizedSetup?: {
+      readonly gameId: string | null;
+      readonly gameLabel: string | null;
+      readonly preferredRomSha256: string | null;
+    };
   }> {
-    return this.#sql.transactionSync(() => {
-      if (isReservedClientEntryId(params.entryId)) {
-        return {
-          ok: false,
-          code: "invalid_message",
-          message: "Client entryId must not use reserved prefix.",
-        };
-      }
-      const meta = this.#readMeta();
-      if (!meta) return { ok: false, code: "room_not_found", message: "Room not found." };
-
-      const fingerprint = JSON.stringify([params.memberId, params.expectedSetupRevision]);
-      const receipt = this.#findReceipt(params.entryId);
-      if (receipt) {
-        if (receipt.kind === "promote_room" && receipt.fingerprint === fingerprint) {
-          const room = this.#readSummary();
-          if (!room) {
-            return { ok: false, code: "internal_error", message: "Room metadata missing." };
+    switch (mutation.action) {
+      case "update_setup": {
+        const gameId = mutation.gameId?.trim() || null;
+        const gameLabel = gameId ? mutation.gameLabel?.trim() || null : null;
+        const preferredRomSha256 = gameId ? mutation.preferredRomSha256?.trim() || null : null;
+        if (gameId !== null && gameLabel === null) {
+          return fail("invalid_message", "Game label is required when a game is selected.");
+        }
+        if (mutation.preset !== null) {
+          const shape = validatePresetShape(mutation.preset);
+          if (!shape.ok) return fail(shape.code, shape.message);
+          if (
+            verifiedPresetSha256 !== undefined &&
+            !timingSafeEqualHex(verifiedPresetSha256, mutation.preset.sha256.toLowerCase())
+          ) {
+            return fail("invalid_message", "Preset SHA-256 checksum does not match payload bytes.");
           }
-          return {
-            ok: true,
-            room,
-            members: this.#readMembers(),
-            bindings: this.#readBindings(),
-            entries: [],
-            serverSeq: receipt.server_seq,
-            duplicate: true,
-          };
         }
         return {
-          ok: false,
-          code: "conflict",
-          message: "Entry ID already used for a different mutation.",
+          ok: true,
+          emitSnapshot: true,
+          normalizedSetup: { gameId, gameLabel, preferredRomSha256 },
+          fingerprint: JSON.stringify([
+            memberId,
+            mutation.expectedSetupRevision,
+            gameId,
+            gameLabel,
+            preferredRomSha256,
+            mutation.preset,
+            mutation.rules ?? null,
+          ]),
         };
       }
-      if (this.#findLogByEntryId(params.entryId)) {
+      case "promote_room":
         return {
-          ok: false,
-          code: "conflict",
-          message: "Entry ID already used for a different mutation.",
+          ok: true,
+          emitSnapshot: true,
+          fingerprint: JSON.stringify([memberId, mutation.expectedSetupRevision]),
         };
+      case "kick_member":
+        return {
+          ok: true,
+          emitSnapshot: true,
+          fingerprint: JSON.stringify([memberId, mutation.targetMemberId]),
+        };
+      case "vote_next_run":
+        return {
+          ok: true,
+          emitSnapshot: true,
+          fingerprint: JSON.stringify([memberId, mutation.expectedActiveRunNumber, mutation.ready]),
+        };
+      case "leave_room":
+        return {
+          ok: true,
+          emitSnapshot: true,
+          fingerprint: JSON.stringify([memberId]),
+        };
+      case "bind_attempt":
+        return {
+          ok: true,
+          emitSnapshot: false,
+          fingerprint: JSON.stringify([memberId, mutation.runNumber, mutation.attemptId]),
+        };
+      case "update_rules":
+        return {
+          ok: true,
+          emitSnapshot: false,
+          fingerprint: JSON.stringify([memberId, mutation.applyMode, mutation.rules]),
+        };
+      case "apply_link_override":
+        return {
+          ok: true,
+          emitSnapshot: false,
+          fingerprint: JSON.stringify([memberId, mutation.runNumber, mutation.override]),
+        };
+      default: {
+        const exhaustive: never = mutation;
+        return exhaustive;
+      }
+    }
+  }
+
+  #executeMutationInTx(
+    meta: RoomMetaRow,
+    params: {
+      readonly entryId: string;
+      readonly memberId: string;
+      readonly mutation: RoomMutation;
+      readonly verifiedReadyMemberIds?: readonly string[];
+      readonly nowMs: number;
+    },
+    normalizedSetup?: {
+      readonly gameId: string | null;
+      readonly gameLabel: string | null;
+      readonly preferredRomSha256: string | null;
+    },
+  ): RoomEngineResult<{
+    readonly entries: readonly RoomLogEntry[];
+    readonly membershipEffect?: RoomMembershipEffect;
+  }> {
+    const { mutation, entryId, memberId, nowMs } = params;
+
+    switch (mutation.action) {
+      case "update_setup": {
+        if (meta.phase !== "lobby") {
+          return fail("invalid_phase", "Room setup can only be modified while in the lobby.");
+        }
+        if (memberId !== meta.host_member_id) {
+          return fail("forbidden", "Only the room host can update lobby setup.");
+        }
+        if (meta.setup_json.setupRevision !== mutation.expectedSetupRevision) {
+          return fail(
+            "stale_setup",
+            `Setup is already at revision ${meta.setup_json.setupRevision}.`,
+            {
+              currentSetupRevision: meta.setup_json.setupRevision,
+            },
+          );
+        }
+        const nextSetup: RoomSetup = {
+          setupRevision: meta.setup_json.setupRevision + 1,
+          gameId: normalizedSetup?.gameId ?? null,
+          gameLabel: normalizedSetup?.gameLabel ?? null,
+          preferredRomSha256: normalizedSetup?.preferredRomSha256 ?? null,
+          preset: mutation.preset,
+        };
+        this.#sql.exec(
+          "UPDATE room_meta SET setup_json = ?, rules_json = ?, updated_at_ms = ? WHERE id = 1",
+          encodeSetupJson(nextSetup),
+          encodeRulesJson(mutation.rules ?? meta.rules_json),
+          nowMs,
+        );
+        return { ok: true, entries: [] };
       }
 
-      if (meta.phase !== "lobby") {
-        return {
-          ok: false,
-          code: "invalid_phase",
-          message:
+      case "promote_room": {
+        if (meta.phase !== "lobby") {
+          return fail(
+            "invalid_phase",
             meta.phase === "active"
               ? "Room has already started."
               : "Lobby has been closed and cannot be started.",
-        };
-      }
-      if (params.memberId !== meta.host_member_id) {
-        return {
-          ok: false,
-          code: "forbidden",
-          message: "Only the room host can start the Soul Link.",
-        };
-      }
-      if (meta.setup_json.setupRevision !== params.expectedSetupRevision) {
-        return {
-          ok: false,
-          code: "stale_setup",
-          message: `Setup is already at revision ${meta.setup_json.setupRevision}.`,
-          currentSetupRevision: meta.setup_json.setupRevision,
-        };
-      }
-      if (meta.setup_json.gameId === null) {
-        return {
-          ok: false,
-          code: "not_ready",
-          message: "Select a game before starting the Soul Link.",
-        };
-      }
-
-      const activeMembers = this.#readActiveMembers();
-      if (activeMembers.length < 2) {
-        return {
-          ok: false,
-          code: "not_ready",
-          message: "At least 2 active players are required to start a Soul Link.",
-        };
-      }
-      const readySet = new Set(params.verifiedReadyMemberIds);
-      const unready = activeMembers.filter((m) => !readySet.has(m.memberId));
-      if (unready.length > 0) {
-        const names = unready.map((m) => m.displayName).join(", ");
-        return {
-          ok: false,
-          code: "not_ready",
-          message: `Waiting for players to be online and ready: ${names}.`,
-        };
-      }
-
-      this.#sql.exec(
-        `UPDATE room_meta
-         SET phase = 'active', active_run_number = 1, next_run_votes_json = '[]', updated_at_ms = ?
-         WHERE id = 1`,
-        params.nowMs,
-      );
-
-      const rulesEntry = this.#appendLog(
-        `${SYSTEM_ENTRY_PREFIX}promote:rules`,
-        {
-          kind: "room_rules_updated",
-          rules: meta.rules_json,
-          updatedByMemberId: params.memberId,
-          applyMode: "from_now",
-        },
-        params.nowMs,
-        null,
-        params.memberId,
-      );
-      const runEntry = this.#appendLog(
-        params.entryId,
-        {
-          kind: "run_started",
-          runNumber: 1,
-          startedByMemberId: params.memberId,
-        },
-        params.nowMs,
-        1,
-        params.memberId,
-      );
-
-      this.#recordReceipt(params.entryId, "promote_room", fingerprint, runEntry.serverSeq);
-      const room = this.#readSummary();
-      if (!room) {
-        return { ok: false, code: "internal_error", message: "Room metadata missing." };
-      }
-      return {
-        ok: true,
-        room,
-        members: this.#readMembers(),
-        bindings: this.#readBindings(),
-        entries: [rulesEntry, runEntry],
-        serverSeq: runEntry.serverSeq,
-        duplicate: false,
-      };
-    });
-  }
-
-  kickMember(params: {
-    readonly entryId: string;
-    readonly memberId: string;
-    readonly targetMemberId: string;
-    readonly nowMs: number;
-  }): RoomEngineResult<{
-    readonly room: RoomSummary;
-    readonly members: readonly RoomMemberInfo[];
-    readonly bindings: readonly MemberRunBinding[];
-    readonly entries: readonly RoomLogEntry[];
-    readonly serverSeq: number;
-    readonly duplicate: boolean;
-  }> {
-    return this.#sql.transactionSync(() => {
-      if (isReservedClientEntryId(params.entryId)) {
-        return {
-          ok: false,
-          code: "invalid_message",
-          message: "Client entryId must not use reserved prefix.",
-        };
-      }
-      const meta = this.#readMeta();
-      if (!meta) return { ok: false, code: "room_not_found", message: "Room not found." };
-
-      const fingerprint = JSON.stringify([params.memberId, params.targetMemberId]);
-      const receipt = this.#findReceipt(params.entryId);
-      if (receipt) {
-        if (receipt.kind === "kick_member" && receipt.fingerprint === fingerprint) {
-          const room = this.#readSummary();
-          if (!room) {
-            return { ok: false, code: "internal_error", message: "Room metadata missing." };
-          }
-          return {
-            ok: true,
-            room,
-            members: this.#readMembers(),
-            bindings: this.#readBindings(),
-            entries: [],
-            serverSeq: receipt.server_seq,
-            duplicate: true,
-          };
+          );
         }
-        return {
-          ok: false,
-          code: "conflict",
-          message: "Entry ID already used for a different mutation.",
-        };
-      }
-      if (this.#findLogByEntryId(params.entryId)) {
-        return {
-          ok: false,
-          code: "conflict",
-          message: "Entry ID already used for a different mutation.",
-        };
-      }
-
-      if (meta.phase === "closed") {
-        return {
-          ok: false,
-          code: "invalid_phase",
-          message: "Lobby is already closed.",
-        };
-      }
-      if (params.memberId !== meta.host_member_id) {
-        return {
-          ok: false,
-          code: "forbidden",
-          message: "Only the room host can kick members.",
-        };
-      }
-      if (params.targetMemberId === params.memberId) {
-        return {
-          ok: false,
-          code: "invalid_message",
-          message: "Host cannot kick themselves.",
-        };
-      }
-      const targetRow = this.#readMemberRow(params.targetMemberId);
-      if (!targetRow || targetRow.left_at_ms !== null) {
-        return {
-          ok: false,
-          code: "conflict",
-          message: "Target member is not active in this room.",
-        };
-      }
-
-      this.#sql.exec(
-        "UPDATE members SET left_at_ms = ? WHERE member_id = ? AND left_at_ms IS NULL",
-        params.nowMs,
-        params.targetMemberId,
-      );
-
-      const leftEntry = this.#appendLog(
-        params.entryId,
-        { kind: "member_left", memberId: params.targetMemberId },
-        params.nowMs,
-        null,
-        params.targetMemberId,
-      );
-      const entries: RoomLogEntry[] = [leftEntry];
-
-      const remainingVotes = meta.next_run_votes_json.filter((id) => id !== params.targetMemberId);
-      const { advancedEntry } = this.#maybeAdvanceRunFromVotesInTx(
-        meta,
-        remainingVotes,
-        `${SYSTEM_ENTRY_PREFIX}vote-advance:kick:${params.entryId}`,
-        params.memberId,
-        params.nowMs,
-      );
-      if (advancedEntry) {
-        entries.push(advancedEntry);
-      }
-
-      const finalSeq = entries.at(-1)?.serverSeq ?? leftEntry.serverSeq;
-      this.#recordReceipt(params.entryId, "kick_member", fingerprint, finalSeq);
-      const room = this.#readSummary();
-      if (!room) {
-        return { ok: false, code: "internal_error", message: "Room metadata missing." };
-      }
-      return {
-        ok: true,
-        room,
-        members: this.#readMembers(),
-        bindings: this.#readBindings(),
-        entries,
-        serverSeq: finalSeq,
-        duplicate: false,
-      };
-    });
-  }
-
-  voteNextRun(params: {
-    readonly entryId: string;
-    readonly memberId: string;
-    readonly expectedActiveRunNumber: number;
-    readonly ready: boolean;
-    readonly nowMs: number;
-  }): RoomEngineResult<{
-    readonly room: RoomSummary;
-    readonly members: readonly RoomMemberInfo[];
-    readonly bindings: readonly MemberRunBinding[];
-    readonly entries: readonly RoomLogEntry[];
-    readonly advanced: boolean;
-    readonly newRunNumber: number;
-    readonly serverSeq: number;
-    readonly duplicate: boolean;
-  }> {
-    return this.#sql.transactionSync(() => {
-      if (isReservedClientEntryId(params.entryId)) {
-        return {
-          ok: false,
-          code: "invalid_message",
-          message: "Client entryId must not use reserved prefix.",
-        };
-      }
-      const meta = this.#readMeta();
-      if (!meta) return { ok: false, code: "room_not_found", message: "Room not found." };
-
-      const fingerprint = JSON.stringify([
-        params.memberId,
-        params.expectedActiveRunNumber,
-        params.ready,
-      ]);
-      const receipt = this.#findReceipt(params.entryId);
-      if (receipt) {
-        if (receipt.kind === "vote_next_run" && receipt.fingerprint === fingerprint) {
-          const room = this.#readSummary();
-          if (!room) {
-            return { ok: false, code: "internal_error", message: "Room metadata missing." };
-          }
-          return {
-            ok: true,
-            room,
-            members: this.#readMembers(),
-            bindings: this.#readBindings(),
-            entries: [],
-            advanced: room.activeRunNumber > params.expectedActiveRunNumber,
-            newRunNumber: room.activeRunNumber,
-            serverSeq: receipt.server_seq,
-            duplicate: true,
-          };
+        if (memberId !== meta.host_member_id) {
+          return fail("forbidden", "Only the room host can start the Soul Link.");
         }
-        return {
-          ok: false,
-          code: "conflict",
-          message: "Entry ID already used for a different mutation.",
-        };
-      }
-      if (this.#findLogByEntryId(params.entryId)) {
-        return {
-          ok: false,
-          code: "conflict",
-          message: "Entry ID already used for a different mutation.",
-        };
-      }
-
-      if (meta.phase !== "active") {
-        return {
-          ok: false,
-          code: "invalid_phase",
-          message: "Next-run votes are only allowed after the Soul Link has started.",
-        };
-      }
-      if (meta.active_run_number !== params.expectedActiveRunNumber) {
-        return {
-          ok: false,
-          code: "stale_run",
-          message: `Active run is already #${meta.active_run_number}.`,
-          currentActiveRunNumber: meta.active_run_number,
-        };
-      }
-
-      const nextVotesSet = new Set(meta.next_run_votes_json);
-      if (params.ready) {
-        nextVotesSet.add(params.memberId);
-      } else {
-        nextVotesSet.delete(params.memberId);
-      }
-
-      const { advancedEntry, newRunNumber } = this.#maybeAdvanceRunFromVotesInTx(
-        meta,
-        [...nextVotesSet],
-        params.entryId,
-        params.memberId,
-        params.nowMs,
-      );
-      const entries = advancedEntry ? [advancedEntry] : [];
-      const serverSeq = advancedEntry ? advancedEntry.serverSeq : this.#readHeadServerSeq();
-      this.#recordReceipt(params.entryId, "vote_next_run", fingerprint, serverSeq);
-      const room = this.#readSummary();
-      if (!room) {
-        return { ok: false, code: "internal_error", message: "Room metadata missing." };
-      }
-      return {
-        ok: true,
-        room,
-        members: this.#readMembers(),
-        bindings: this.#readBindings(),
-        entries,
-        advanced: advancedEntry !== null,
-        newRunNumber,
-        serverSeq,
-        duplicate: false,
-      };
-    });
-  }
-
-  bindAttempt(params: {
-    readonly entryId: string;
-    readonly memberId: string;
-    readonly runNumber: number;
-    readonly attemptId: string;
-    readonly nowMs: number;
-  }): RoomEngineResult<{
-    readonly entry: RoomLogEntry;
-    readonly duplicate: boolean;
-  }> {
-    return this.#sql.transactionSync(() => {
-      if (isReservedClientEntryId(params.entryId)) {
-        return {
-          ok: false,
-          code: "invalid_message",
-          message: "Client entryId must not use reserved prefix.",
-        };
-      }
-      const meta = this.#readMeta();
-      if (!meta) return { ok: false, code: "room_not_found", message: "Room not found." };
-      if (meta.phase !== "active") {
-        return {
-          ok: false,
-          code: "invalid_phase",
-          message: "Attempts can only be bound after the Soul Link has started.",
-        };
-      }
-
-      if (
-        !Number.isInteger(params.runNumber) ||
-        params.runNumber < 1 ||
-        params.runNumber > meta.active_run_number
-      ) {
-        return {
-          ok: false,
-          code: "invalid_binding",
-          message: `Run #${params.runNumber} does not exist (active run is #${meta.active_run_number}).`,
-        };
-      }
-
-      const payload: RoomLogPayload = {
-        kind: "member_binding",
-        runNumber: params.runNumber,
-        memberId: params.memberId,
-        attemptId: params.attemptId,
-      };
-      const expectedJson = encodeLogPayloadJson(payload);
-      const existing = this.#findLogByEntryId(params.entryId);
-      if (existing) {
-        if (existing.payloadJson === expectedJson) {
-          return { ok: true, entry: existing.entry, duplicate: true };
+        if (meta.setup_json.setupRevision !== mutation.expectedSetupRevision) {
+          return fail(
+            "stale_setup",
+            `Setup is already at revision ${meta.setup_json.setupRevision}.`,
+            {
+              currentSetupRevision: meta.setup_json.setupRevision,
+            },
+          );
         }
-        return {
-          ok: false,
-          code: "conflict",
-          message: "Entry ID already used for a different mutation.",
-        };
-      }
-      if (this.#findReceipt(params.entryId)) {
-        return {
-          ok: false,
-          code: "conflict",
-          message: "Entry ID already used for a different mutation.",
-        };
-      }
-
-      const bindErr = this.#bindAttemptInTx(
-        params.runNumber,
-        params.memberId,
-        params.attemptId,
-        params.nowMs,
-      );
-      if (bindErr) return bindErr;
-
-      this.#sql.exec("UPDATE room_meta SET updated_at_ms = ? WHERE id = 1", params.nowMs);
-      const entry = this.#appendLog(
-        params.entryId,
-        payload,
-        params.nowMs,
-        params.runNumber,
-        params.memberId,
-      );
-      return { ok: true, entry, duplicate: false };
-    });
-  }
-
-  updateRules(params: {
-    readonly entryId: string;
-    readonly memberId: string;
-    readonly rules: RunRules;
-    readonly applyMode: RuleApplyMode;
-    readonly nowMs: number;
-  }): RoomEngineResult<{
-    readonly entry: RoomLogEntry;
-    readonly duplicate: boolean;
-  }> {
-    return this.#sql.transactionSync(() => {
-      if (isReservedClientEntryId(params.entryId)) {
-        return {
-          ok: false,
-          code: "invalid_message",
-          message: "Client entryId must not use reserved prefix.",
-        };
-      }
-      const meta = this.#readMeta();
-      if (!meta) return { ok: false, code: "room_not_found", message: "Room not found." };
-      if (meta.phase !== "active") {
-        return {
-          ok: false,
-          code: "invalid_phase",
-          message: "Use lobby setup to edit rules before the Soul Link starts.",
-        };
-      }
-
-      const payload: RoomLogPayload = {
-        kind: "room_rules_updated",
-        rules: params.rules,
-        updatedByMemberId: params.memberId,
-        applyMode: params.applyMode,
-      };
-      const expectedJson = encodeLogPayloadJson(payload);
-      const existing = this.#findLogByEntryId(params.entryId);
-      if (existing) {
-        if (existing.payloadJson === expectedJson) {
-          return { ok: true, entry: existing.entry, duplicate: true };
+        if (meta.setup_json.gameId === null) {
+          return fail("not_ready", "Select a game before starting the Soul Link.");
         }
-        return {
-          ok: false,
-          code: "conflict",
-          message: "Entry ID already used for a different mutation.",
-        };
-      }
-      if (this.#findReceipt(params.entryId)) {
-        return {
-          ok: false,
-          code: "conflict",
-          message: "Entry ID already used for a different mutation.",
-        };
-      }
-
-      this.#sql.exec(
-        "UPDATE room_meta SET rules_json = ?, updated_at_ms = ? WHERE id = 1",
-        encodeRulesJson(params.rules),
-        params.nowMs,
-      );
-      const entry = this.#appendLog(params.entryId, payload, params.nowMs, null, params.memberId);
-      return { ok: true, entry, duplicate: false };
-    });
-  }
-
-  applyLinkOverride(params: {
-    readonly entryId: string;
-    readonly memberId: string;
-    readonly runNumber: number;
-    readonly override: SoulLinkOverridePayload;
-    readonly nowMs: number;
-  }): RoomEngineResult<{
-    readonly entry: RoomLogEntry;
-    readonly duplicate: boolean;
-  }> {
-    return this.#sql.transactionSync(() => {
-      if (isReservedClientEntryId(params.entryId)) {
-        return {
-          ok: false,
-          code: "invalid_message",
-          message: "Client entryId must not use reserved prefix.",
-        };
-      }
-      const meta = this.#readMeta();
-      if (!meta) return { ok: false, code: "room_not_found", message: "Room not found." };
-      if (meta.phase !== "active") {
-        return {
-          ok: false,
-          code: "invalid_phase",
-          message: "Link overrides are only allowed after the Soul Link has started.",
-        };
-      }
-
-      if (
-        !Number.isInteger(params.runNumber) ||
-        params.runNumber < 1 ||
-        params.runNumber > meta.active_run_number
-      ) {
-        return {
-          ok: false,
-          code: "invalid_binding",
-          message: `Run #${params.runNumber} does not exist.`,
-        };
-      }
-
-      const payload: RoomLogPayload = {
-        kind: "link_override",
-        runNumber: params.runNumber,
-        byMemberId: params.memberId,
-        override: params.override,
-      };
-      const expectedJson = encodeLogPayloadJson(payload);
-      const existing = this.#findLogByEntryId(params.entryId);
-      if (existing) {
-        if (existing.payloadJson === expectedJson) {
-          return { ok: true, entry: existing.entry, duplicate: true };
+        const activeMembers = this.#readActiveMembers();
+        if (activeMembers.length < 2) {
+          return fail("not_ready", "At least 2 active players are required to start a Soul Link.");
         }
-        return {
-          ok: false,
-          code: "conflict",
-          message: "Entry ID already used for a different mutation.",
-        };
-      }
-      if (this.#findReceipt(params.entryId)) {
-        return {
-          ok: false,
-          code: "conflict",
-          message: "Entry ID already used for a different mutation.",
-        };
-      }
-
-      this.#sql.exec("UPDATE room_meta SET updated_at_ms = ? WHERE id = 1", params.nowMs);
-      const entry = this.#appendLog(
-        params.entryId,
-        payload,
-        params.nowMs,
-        params.runNumber,
-        params.memberId,
-      );
-      return { ok: true, entry, duplicate: false };
-    });
-  }
-
-  leaveRoom(params: {
-    readonly entryId: string;
-    readonly memberId: string;
-    readonly nowMs: number;
-  }): RoomEngineResult<{
-    readonly room: RoomSummary;
-    readonly members: readonly RoomMemberInfo[];
-    readonly bindings: readonly MemberRunBinding[];
-    readonly entries: readonly RoomLogEntry[];
-    readonly lobbyClosed: boolean;
-    readonly serverSeq: number;
-    readonly duplicate: boolean;
-  }> {
-    return this.#sql.transactionSync(() => {
-      if (isReservedClientEntryId(params.entryId)) {
-        return {
-          ok: false,
-          code: "invalid_message",
-          message: "Client entryId must not use reserved prefix.",
-        };
-      }
-      const meta = this.#readMeta();
-      if (!meta) return { ok: false, code: "room_not_found", message: "Room not found." };
-
-      const fingerprint = JSON.stringify([params.memberId]);
-      const receipt = this.#findReceipt(params.entryId);
-      if (receipt) {
-        if (receipt.kind === "leave_room" && receipt.fingerprint === fingerprint) {
-          const room = this.#readSummary();
-          if (!room) {
-            return { ok: false, code: "internal_error", message: "Room metadata missing." };
-          }
-          return {
-            ok: true,
-            room,
-            members: this.#readMembers(),
-            bindings: this.#readBindings(),
-            entries: [],
-            lobbyClosed: room.phase === "closed",
-            serverSeq: receipt.server_seq,
-            duplicate: true,
-          };
+        const readySet = new Set(params.verifiedReadyMemberIds ?? []);
+        const unready = activeMembers.filter((m) => !readySet.has(m.memberId));
+        if (unready.length > 0) {
+          return fail(
+            "not_ready",
+            `Waiting for players to be online and ready: ${unready.map((m) => m.displayName).join(", ")}.`,
+          );
         }
-        return {
-          ok: false,
-          code: "conflict",
-          message: "Entry ID already used for a different mutation.",
-        };
-      }
-      if (this.#findLogByEntryId(params.entryId)) {
-        return {
-          ok: false,
-          code: "conflict",
-          message: "Entry ID already used for a different mutation.",
-        };
-      }
 
-      if (meta.phase === "closed") {
-        return {
-          ok: false,
-          code: "invalid_phase",
-          message: "Lobby is already closed.",
-        };
-      }
-
-      this.#sql.exec(
-        "UPDATE members SET left_at_ms = ? WHERE member_id = ? AND left_at_ms IS NULL",
-        params.nowMs,
-        params.memberId,
-      );
-      const leftEntry = this.#appendLog(
-        params.entryId,
-        { kind: "member_left", memberId: params.memberId },
-        params.nowMs,
-        null,
-        params.memberId,
-      );
-      const entries: RoomLogEntry[] = [leftEntry];
-
-      const lobbyClosed = meta.phase === "lobby" && params.memberId === meta.host_member_id;
-      if (lobbyClosed) {
         this.#sql.exec(
-          "UPDATE room_meta SET phase = 'closed', next_run_votes_json = '[]', updated_at_ms = ? WHERE id = 1",
-          params.nowMs,
+          "UPDATE room_meta SET phase = 'active', active_run_number = 1, next_run_votes_json = '[]', updated_at_ms = ? WHERE id = 1",
+          nowMs,
         );
-      } else {
-        const remainingVotes = meta.next_run_votes_json.filter((id) => id !== params.memberId);
-        const { advancedEntry } = this.#maybeAdvanceRunFromVotesInTx(
+        const rulesEntry = this.#appendLog(
+          `${SYSTEM_ENTRY_PREFIX}promote:rules`,
+          {
+            kind: "room_rules_updated",
+            rules: meta.rules_json,
+            updatedByMemberId: memberId,
+            applyMode: "from_now",
+          },
+          nowMs,
+          null,
+          memberId,
+        );
+        const runEntry = this.#appendLog(
+          entryId,
+          { kind: "run_started", runNumber: 1, startedByMemberId: memberId },
+          nowMs,
+          1,
+          memberId,
+        );
+        return { ok: true, entries: [rulesEntry, runEntry] };
+      }
+
+      case "kick_member": {
+        if (meta.phase === "closed") return fail("invalid_phase", "Lobby is already closed.");
+        if (memberId !== meta.host_member_id) {
+          return fail("forbidden", "Only the room host can kick members.");
+        }
+        if (mutation.targetMemberId === memberId) {
+          return fail("invalid_message", "Host cannot kick themselves.");
+        }
+        const targetRow = this.#readMemberRow(mutation.targetMemberId);
+        if (!targetRow || targetRow.left_at_ms !== null) {
+          return fail("conflict", "Target member is not active in this room.");
+        }
+        this.#sql.exec(
+          "UPDATE members SET left_at_ms = ? WHERE member_id = ? AND left_at_ms IS NULL",
+          nowMs,
+          mutation.targetMemberId,
+        );
+        const entries: RoomLogEntry[] = [
+          this.#appendLog(
+            entryId,
+            { kind: "member_left", memberId: mutation.targetMemberId },
+            nowMs,
+            null,
+            mutation.targetMemberId,
+          ),
+        ];
+        const remainingVotes = meta.next_run_votes_json.filter(
+          (id) => id !== mutation.targetMemberId,
+        );
+        const advanced = this.#maybeAdvanceRunFromVotesInTx(
           meta,
           remainingVotes,
-          `${SYSTEM_ENTRY_PREFIX}vote-advance:leave:${params.entryId}`,
-          params.memberId,
-          params.nowMs,
+          `${SYSTEM_ENTRY_PREFIX}vote-advance:kick:${entryId}`,
+          memberId,
+          nowMs,
         );
-        if (advancedEntry) {
-          entries.push(advancedEntry);
-        }
+        if (advanced) entries.push(advanced);
+        return {
+          ok: true,
+          entries,
+          membershipEffect: { kind: "kicked", targetMemberId: mutation.targetMemberId },
+        };
       }
 
-      const finalSeq = entries.at(-1)?.serverSeq ?? leftEntry.serverSeq;
-      this.#recordReceipt(params.entryId, "leave_room", fingerprint, finalSeq);
-      const room = this.#readSummary();
-      if (!room) {
-        return { ok: false, code: "internal_error", message: "Room metadata missing." };
+      case "vote_next_run": {
+        if (meta.phase !== "active") {
+          return fail(
+            "invalid_phase",
+            "Next-run votes are only allowed after the Soul Link has started.",
+          );
+        }
+        if (meta.active_run_number !== mutation.expectedActiveRunNumber) {
+          return fail("stale_run", `Active run is already #${meta.active_run_number}.`, {
+            currentActiveRunNumber: meta.active_run_number,
+          });
+        }
+        const nextVotes = new Set(meta.next_run_votes_json);
+        if (mutation.ready) nextVotes.add(memberId);
+        else nextVotes.delete(memberId);
+        const advanced = this.#maybeAdvanceRunFromVotesInTx(
+          meta,
+          [...nextVotes],
+          entryId,
+          memberId,
+          nowMs,
+        );
+        return { ok: true, entries: advanced ? [advanced] : [] };
       }
-      return {
-        ok: true,
-        room,
-        members: this.#readMembers(),
-        bindings: this.#readBindings(),
-        entries,
-        lobbyClosed,
-        serverSeq: finalSeq,
-        duplicate: false,
-      };
-    });
+
+      case "bind_attempt": {
+        if (meta.phase !== "active") {
+          return fail(
+            "invalid_phase",
+            "Attempts can only be bound after the Soul Link has started.",
+          );
+        }
+        if (
+          !Number.isInteger(mutation.runNumber) ||
+          mutation.runNumber < 1 ||
+          mutation.runNumber > meta.active_run_number
+        ) {
+          return fail(
+            "invalid_binding",
+            `Run #${mutation.runNumber} does not exist (active run is #${meta.active_run_number}).`,
+          );
+        }
+        const existingRun =
+          this.#queryOne(
+            decodeRunNumber,
+            "SELECT run_number FROM member_attempt_runs WHERE member_id = ? AND attempt_id = ?",
+            memberId,
+            mutation.attemptId,
+          )?.run_number ?? null;
+        if (existingRun !== null && existingRun !== mutation.runNumber) {
+          return fail(
+            "conflict",
+            `Attempt ${mutation.attemptId} is already bound to Run #${existingRun}.`,
+          );
+        }
+        this.#sql.exec(
+          "INSERT INTO member_attempt_runs (member_id, attempt_id, run_number) VALUES (?, ?, ?) ON CONFLICT(member_id, attempt_id) DO NOTHING",
+          memberId,
+          mutation.attemptId,
+          mutation.runNumber,
+        );
+        this.#sql.exec(
+          `INSERT INTO member_run_bindings (run_number, member_id, attempt_id, updated_at_ms)
+           VALUES (?, ?, ?, ?)
+           ON CONFLICT(run_number, member_id) DO UPDATE
+           SET attempt_id = excluded.attempt_id, updated_at_ms = excluded.updated_at_ms`,
+          mutation.runNumber,
+          memberId,
+          mutation.attemptId,
+          nowMs,
+        );
+        this.#sql.exec("UPDATE room_meta SET updated_at_ms = ? WHERE id = 1", nowMs);
+        const entry = this.#appendLog(
+          entryId,
+          {
+            kind: "member_binding",
+            runNumber: mutation.runNumber,
+            memberId,
+            attemptId: mutation.attemptId,
+          },
+          nowMs,
+          mutation.runNumber,
+          memberId,
+        );
+        return { ok: true, entries: [entry] };
+      }
+
+      case "update_rules": {
+        if (meta.phase !== "active") {
+          return fail(
+            "invalid_phase",
+            "Use lobby setup to edit rules before the Soul Link starts.",
+          );
+        }
+        this.#sql.exec(
+          "UPDATE room_meta SET rules_json = ?, updated_at_ms = ? WHERE id = 1",
+          encodeRulesJson(mutation.rules),
+          nowMs,
+        );
+        const entry = this.#appendLog(
+          entryId,
+          {
+            kind: "room_rules_updated",
+            rules: mutation.rules,
+            updatedByMemberId: memberId,
+            applyMode: mutation.applyMode,
+          },
+          nowMs,
+          null,
+          memberId,
+        );
+        return { ok: true, entries: [entry] };
+      }
+
+      case "apply_link_override": {
+        if (meta.phase !== "active") {
+          return fail(
+            "invalid_phase",
+            "Link overrides are only allowed after the Soul Link has started.",
+          );
+        }
+        if (
+          !Number.isInteger(mutation.runNumber) ||
+          mutation.runNumber < 1 ||
+          mutation.runNumber > meta.active_run_number
+        ) {
+          return fail("invalid_binding", `Run #${mutation.runNumber} does not exist.`);
+        }
+        this.#sql.exec("UPDATE room_meta SET updated_at_ms = ? WHERE id = 1", nowMs);
+        const entry = this.#appendLog(
+          entryId,
+          {
+            kind: "link_override",
+            runNumber: mutation.runNumber,
+            byMemberId: memberId,
+            override: mutation.override,
+          },
+          nowMs,
+          mutation.runNumber,
+          memberId,
+        );
+        return { ok: true, entries: [entry] };
+      }
+
+      case "leave_room": {
+        if (meta.phase === "closed") return fail("invalid_phase", "Lobby is already closed.");
+        this.#sql.exec(
+          "UPDATE members SET left_at_ms = ? WHERE member_id = ? AND left_at_ms IS NULL",
+          nowMs,
+          memberId,
+        );
+        const entries: RoomLogEntry[] = [
+          this.#appendLog(entryId, { kind: "member_left", memberId }, nowMs, null, memberId),
+        ];
+        const lobbyClosed = meta.phase === "lobby" && memberId === meta.host_member_id;
+        if (lobbyClosed) {
+          this.#sql.exec(
+            "UPDATE room_meta SET phase = 'closed', next_run_votes_json = '[]', updated_at_ms = ? WHERE id = 1",
+            nowMs,
+          );
+        } else {
+          const remainingVotes = meta.next_run_votes_json.filter((id) => id !== memberId);
+          const advanced = this.#maybeAdvanceRunFromVotesInTx(
+            meta,
+            remainingVotes,
+            `${SYSTEM_ENTRY_PREFIX}vote-advance:leave:${entryId}`,
+            memberId,
+            nowMs,
+          );
+          if (advanced) entries.push(advanced);
+        }
+        return {
+          ok: true,
+          entries,
+          membershipEffect: { kind: "left", memberId, lobbyClosed },
+        };
+      }
+      default: {
+        const exhaustive: never = mutation;
+        return exhaustive;
+      }
+    }
   }
 
   pushEvents(params: {
@@ -1713,144 +1129,121 @@ export class RoomEngine {
     readonly newlyAppended: readonly RoomLogEntry[];
   }> {
     if (params.events.length > MAX_PUSH_EVENTS_PER_BATCH) {
-      return {
-        ok: false,
-        code: "payload_too_large",
-        message: `At most ${MAX_PUSH_EVENTS_PER_BATCH} events may be pushed per batch.`,
-      };
+      return fail(
+        "payload_too_large",
+        `At most ${MAX_PUSH_EVENTS_PER_BATCH} events may be pushed per batch.`,
+      );
     }
 
     return this.#sql.transactionSync(() => {
       const meta = this.#readMeta();
-      if (!meta) return { ok: false, code: "room_not_found", message: "Room not found." };
+      if (!meta) return fail("room_not_found", "Room not found.");
       if (meta.phase !== "active") {
-        return {
-          ok: false,
-          code: "invalid_phase",
-          message: "Events can only be pushed after the Soul Link has started.",
-        };
+        return fail("invalid_phase", "Events can only be pushed after the Soul Link has started.");
       }
 
-      const boundRunRows = this.#sql.exec(
-        "SELECT run_number FROM member_attempt_runs WHERE member_id = ? AND attempt_id = ?",
-        params.memberId,
-        params.attemptId,
-      );
-      const boundRun = boundRunRows[0] ? decodeAttemptRunRow(boundRunRows[0]).run_number : null;
-      if (boundRun === null || boundRun !== params.runNumber) {
-        return {
-          ok: false,
-          code: "invalid_binding",
-          message: `Attempt ${params.attemptId} is not bound to Run #${params.runNumber} for this member.`,
-        };
+      const boundRun =
+        this.#queryOne(
+          decodeRunNumber,
+          "SELECT run_number FROM member_attempt_runs WHERE member_id = ? AND attempt_id = ?",
+          params.memberId,
+          params.attemptId,
+        )?.run_number ?? null;
+      if (boundRun !== params.runNumber) {
+        return fail(
+          "invalid_binding",
+          `Attempt ${params.attemptId} is not bound to Run #${params.runNumber} for this member.`,
+        );
       }
 
-      const maxSeqRow = this.#sql.exec(
-        `SELECT MAX(client_seq) AS max_seq
-         FROM attempt_event_index
-         WHERE member_id = ? AND attempt_id = ?`,
-        params.memberId,
-        params.attemptId,
-      )[0];
-      let currentMaxClientSeq = maxSeqRow ? (decodeMaxSeqRow(maxSeqRow).max_seq ?? 0) : 0;
+      let currentMaxClientSeq =
+        this.#queryOne(
+          decodeMaxSeq,
+          "SELECT MAX(client_seq) AS max_seq FROM attempt_event_index WHERE member_id = ? AND attempt_id = ?",
+          params.memberId,
+          params.attemptId,
+        )?.max_seq ?? 0;
 
       const sortedEvents = params.events.toSorted((a, b) => a.clientSeq - b.clientSeq);
       const results: PushEventAckItem[] = [];
       const newlyAppended: RoomLogEntry[] = [];
-
-      // Validate the entire batch before mutating so partial batches never commit on error.
       const pendingInserts: {
         readonly item: PushAttemptEventItem;
         readonly fingerprint: string;
       }[] = [];
-      const seenBatchEntryIds = new Set<string>();
-      const seenBatchSeqs = new Set<number>();
+      const seenIds = new Set<string>();
+      const seenSeqs = new Set<number>();
       let expectedNextSeq = currentMaxClientSeq + 1;
 
+      // Validate the entire batch before mutating so partial batches never commit on error.
       for (const item of sortedEvents) {
         if (
-          isReservedClientEntryId(item.entryId) ||
+          item.entryId.startsWith(SYSTEM_ENTRY_PREFIX) ||
           !Number.isInteger(item.clientSeq) ||
           item.clientSeq < 1 ||
           !Number.isInteger(item.observedServerSeq) ||
           item.observedServerSeq < 0
         ) {
-          return {
-            ok: false,
-            code: "invalid_message",
-            message: "Invalid entryId, clientSeq, or observedServerSeq.",
-          };
+          return fail("invalid_message", "Invalid entryId, clientSeq, or observedServerSeq.");
         }
-        if (seenBatchEntryIds.has(item.entryId) || seenBatchSeqs.has(item.clientSeq)) {
-          return {
-            ok: false,
-            code: "conflict",
-            message: `Duplicate entryId or clientSeq within push_events batch (${item.entryId} / #${item.clientSeq}).`,
-          };
+        if (seenIds.has(item.entryId) || seenSeqs.has(item.clientSeq)) {
+          return fail(
+            "conflict",
+            `Duplicate entryId or clientSeq within push_events batch (${item.entryId} / #${item.clientSeq}).`,
+          );
         }
-        seenBatchEntryIds.add(item.entryId);
-        seenBatchSeqs.add(item.clientSeq);
+        seenIds.add(item.entryId);
+        seenSeqs.add(item.clientSeq);
 
         const fingerprint = computeEventFingerprint(params.runNumber, params.attemptId, item);
-
-        const byIdRaw = this.#sql.exec(
+        const byId = this.#queryOne(
+          decodeEventIndex,
           "SELECT member_id, attempt_id, client_seq, entry_id, server_seq, fingerprint FROM attempt_event_index WHERE entry_id = ?",
           item.entryId,
-        )[0];
-        if (byIdRaw) {
-          const existing = decodeEventIndexRow(byIdRaw);
+        );
+        if (byId) {
           if (
-            existing.member_id === params.memberId &&
-            existing.attempt_id === params.attemptId &&
-            existing.client_seq === item.clientSeq &&
-            existing.fingerprint === fingerprint
+            byId.member_id === params.memberId &&
+            byId.attempt_id === params.attemptId &&
+            byId.client_seq === item.clientSeq &&
+            byId.fingerprint === fingerprint
           ) {
             results.push({
-              entryId: existing.entry_id,
-              clientSeq: existing.client_seq,
-              serverSeq: existing.server_seq,
+              entryId: byId.entry_id,
+              clientSeq: byId.client_seq,
+              serverSeq: byId.server_seq,
             });
             continue;
           }
-          return {
-            ok: false,
-            code: "conflict",
-            message: `Event ${item.entryId} conflicts with an already persisted event.`,
-          };
+          return fail(
+            "conflict",
+            `Event ${item.entryId} conflicts with an already persisted event.`,
+          );
         }
 
-        const bySeqRaw = this.#sql.exec(
-          `SELECT member_id, attempt_id, client_seq, entry_id, server_seq, fingerprint
-           FROM attempt_event_index
-           WHERE member_id = ? AND attempt_id = ? AND client_seq = ?`,
+        const seqConflict = this.#sql.exec(
+          "SELECT 1 AS ok FROM attempt_event_index WHERE member_id = ? AND attempt_id = ? AND client_seq = ?",
           params.memberId,
           params.attemptId,
           item.clientSeq,
         )[0];
-        if (bySeqRaw) {
-          return {
-            ok: false,
-            code: "conflict",
-            message: `Client sequence #${item.clientSeq} already exists with a different event.`,
-          };
+        if (seqConflict) {
+          return fail(
+            "conflict",
+            `Client sequence #${item.clientSeq} already exists with a different event.`,
+          );
         }
 
-        const existingRoomLog = this.#findLogByEntryId(item.entryId);
-        if (existingRoomLog || this.#findReceipt(item.entryId)) {
-          return {
-            ok: false,
-            code: "conflict",
-            message: `Entry ID ${item.entryId} is already used in the room log.`,
-          };
+        if (this.#findLogByEntryId(item.entryId) || this.#findReceipt(item.entryId)) {
+          return fail("conflict", `Entry ID ${item.entryId} is already used in the room log.`);
         }
 
         if (item.clientSeq !== expectedNextSeq) {
-          return {
-            ok: false,
-            code: "sequence_gap",
-            message: `Expected clientSeq ${expectedNextSeq}, received ${item.clientSeq}.`,
-            expectedClientSeq: expectedNextSeq,
-          };
+          return fail(
+            "sequence_gap",
+            `Expected clientSeq ${expectedNextSeq}, received ${item.clientSeq}.`,
+            { expectedClientSeq: expectedNextSeq },
+          );
         }
 
         pendingInserts.push({ item, fingerprint });
@@ -1858,23 +1251,22 @@ export class RoomEngine {
       }
 
       for (const { item, fingerprint } of pendingInserts) {
-        const logPayload: RoomLogPayload = {
-          kind: "attempt_event",
-          eventId: item.eventId,
-          runNumber: params.runNumber,
-          memberId: params.memberId,
-          attemptId: params.attemptId,
-          clientSeq: item.clientSeq,
-          source: item.source,
-          epoch: item.epoch,
-          frame: item.frame,
-          createdAtMs: item.createdAtMs,
-          observedServerSeq: item.observedServerSeq,
-          payload: item.payload,
-        };
         const entry = this.#appendLog(
           item.entryId,
-          logPayload,
+          {
+            kind: "attempt_event",
+            eventId: item.eventId,
+            runNumber: params.runNumber,
+            memberId: params.memberId,
+            attemptId: params.attemptId,
+            clientSeq: item.clientSeq,
+            source: item.source,
+            epoch: item.epoch,
+            frame: item.frame,
+            createdAtMs: item.createdAtMs,
+            observedServerSeq: item.observedServerSeq,
+            payload: item.payload,
+          },
           params.nowMs,
           params.runNumber,
           params.memberId,
@@ -1903,12 +1295,7 @@ export class RoomEngine {
         this.#sql.exec("UPDATE room_meta SET updated_at_ms = ? WHERE id = 1", params.nowMs);
       }
 
-      return {
-        ok: true,
-        ackedClientSeq: currentMaxClientSeq,
-        results,
-        newlyAppended,
-      };
+      return { ok: true, ackedClientSeq: currentMaxClientSeq, results, newlyAppended };
     });
   }
 
@@ -1925,10 +1312,7 @@ export class RoomEngine {
     const safeSince = Number.isInteger(sinceServerSeq) && sinceServerSeq >= 0 ? sinceServerSeq : 0;
     const headServerSeq = this.#readHeadServerSeq();
     const query = `SELECT server_seq, entry_id, payload_json, received_at_ms
-       FROM room_log
-       WHERE server_seq > ?
-       ORDER BY server_seq ASC
-       LIMIT ?`;
+       FROM room_log WHERE server_seq > ? ORDER BY server_seq ASC LIMIT ?`;
     const rowIterable = this.#sql.iterate
       ? this.#sql.iterate(query, safeSince, maxRows + 1)
       : this.#sql.exec(query, safeSince, maxRows + 1);
@@ -1942,7 +1326,7 @@ export class RoomEngine {
         hasMore = true;
         break;
       }
-      const row = decodeLogRow(raw);
+      const row = decodeLog(raw);
       const rowBytes =
         textEncoder.encode(row.payload_json).byteLength +
         textEncoder.encode(row.entry_id).byteLength +
@@ -1956,13 +1340,11 @@ export class RoomEngine {
     }
 
     const lastEntry = entries.at(-1);
-    const nextSinceServerSeq = lastEntry ? lastEntry.serverSeq : Math.min(safeSince, headServerSeq);
-
     return {
       headServerSeq,
       entries,
       hasMore,
-      nextSinceServerSeq,
+      nextSinceServerSeq: lastEntry ? lastEntry.serverSeq : Math.min(safeSince, headServerSeq),
     };
   }
 }

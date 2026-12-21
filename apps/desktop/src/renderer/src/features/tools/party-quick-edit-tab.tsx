@@ -11,13 +11,10 @@ import {
   clampInt,
   hasMonChangedSinceBaseline,
   makeDraftFromPartyMon,
-  MAX_IVS,
-  STAT_KEYS,
-  STAT_SHORT,
   sumEvs,
-  ZERO_EVS,
   type PartyEditDraft,
 } from "../../hooks/use-pokemon-editor.ts";
+import { IvEvGrid, MoveSlotsGrid } from "./pokemon-stat-fields.tsx";
 
 export function PartyQuickEditTab({
   party,
@@ -230,32 +227,24 @@ export function PartyQuickEditTab({
                       Restore PP
                     </label>
                   </div>
-                  <div className="grid grid-cols-1 gap-2 @sm:grid-cols-2">
-                    {[0, 1, 2, 3].map((idx) => (
-                      <Combobox
-                        key={idx}
-                        ariaLabel={`Party Move ${idx + 1}`}
-                        options={moveOptions}
-                        value={String(partyDraft.moves[idx] ?? 0)}
-                        onValueChange={(val) => {
-                          const parsed = Number(val);
-                          setPartyDraft((prev) => {
-                            if (!prev) return prev;
-                            const copy: [number, number, number, number] = [
-                              prev.moves[0],
-                              prev.moves[1],
-                              prev.moves[2],
-                              prev.moves[3],
-                            ];
-                            copy[idx] = parsed;
-                            return { ...prev, moves: copy };
-                          });
-                        }}
-                        placeholder={`Move ${idx + 1}`}
-                        searchPlaceholder="Fuzzy search move…"
-                      />
-                    ))}
-                  </div>
+                  <MoveSlotsGrid
+                    ariaPrefix="Party"
+                    moves={partyDraft.moves}
+                    options={moveOptions}
+                    onChangeMove={(idx, moveId) =>
+                      setPartyDraft((prev) => {
+                        if (!prev) return prev;
+                        const copy: [number, number, number, number] = [
+                          prev.moves[0],
+                          prev.moves[1],
+                          prev.moves[2],
+                          prev.moves[3],
+                        ];
+                        copy[idx] = moveId;
+                        return { ...prev, moves: copy };
+                      })
+                    }
+                  />
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -288,80 +277,14 @@ export function PartyQuickEditTab({
                 </div>
 
                 {showPartyStats && (
-                  <div className="space-y-2 rounded-md border border-border bg-surface p-2.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs text-fg-muted">IVs (top) &amp; EVs</span>
-                      <div className="flex gap-1">
-                        <Button
-                          size="xs"
-                          variant="outline"
-                          onClick={() =>
-                            setPartyDraft((prev) => (prev ? { ...prev, ivs: MAX_IVS } : prev))
-                          }
-                        >
-                          31 IVs
-                        </Button>
-                        <Button
-                          size="xs"
-                          variant="ghost"
-                          onClick={() =>
-                            setPartyDraft((prev) => (prev ? { ...prev, evs: ZERO_EVS } : prev))
-                          }
-                        >
-                          0 EVs
-                        </Button>
-                      </div>
-                    </div>
-                    <div className="grid grid-cols-6 gap-1.5">
-                      {STAT_KEYS.map((key) => (
-                        <div key={key} className="flex flex-col gap-1">
-                          <span className="text-center text-[11px] font-medium text-fg-subtle">
-                            {STAT_SHORT[key]}
-                          </span>
-                          <Input
-                            type="number"
-                            min={0}
-                            max={31}
-                            value={partyDraft.ivs[key]}
-                            onChange={(e) =>
-                              setPartyDraft((prev) =>
-                                prev
-                                  ? {
-                                      ...prev,
-                                      ivs: {
-                                        ...prev.ivs,
-                                        [key]: clampInt(e.target.value, 0, 31, 0),
-                                      },
-                                    }
-                                  : prev,
-                              )
-                            }
-                            className="h-7 px-1 text-center font-mono text-xs tabular-nums"
-                          />
-                          <Input
-                            type="number"
-                            min={0}
-                            max={255}
-                            value={partyDraft.evs[key]}
-                            onChange={(e) =>
-                              setPartyDraft((prev) =>
-                                prev
-                                  ? {
-                                      ...prev,
-                                      evs: {
-                                        ...prev.evs,
-                                        [key]: clampInt(e.target.value, 0, 255, 0),
-                                      },
-                                    }
-                                  : prev,
-                              )
-                            }
-                            className="h-7 px-1 text-center font-mono text-xs text-ok-fg tabular-nums"
-                          />
-                        </div>
-                      ))}
-                    </div>
-                  </div>
+                  <IvEvGrid
+                    headerLabel="IVs (top) & EVs"
+                    ivs={partyDraft.ivs}
+                    evs={partyDraft.evs}
+                    surfaceClass="bg-surface p-2.5"
+                    onChangeIvs={(ivs) => setPartyDraft((prev) => (prev ? { ...prev, ivs } : prev))}
+                    onChangeEvs={(evs) => setPartyDraft((prev) => (prev ? { ...prev, evs } : prev))}
+                  />
                 )}
               </div>
             )}

@@ -1,5 +1,5 @@
 import { Schema } from "effect";
-import { NonEmptyStringSchema } from "./rules.ts";
+import { boundedNonEmptyString, intRange, NonEmptyStringSchema } from "./schema-helpers.ts";
 
 export const MISC_TWEAK_BITS = {
   bwExpPatch: 1 << 0,
@@ -181,22 +181,11 @@ export const DEFAULT_GEN_RESTRICTIONS: GenRestrictions = {
   allowEvolutionaryRelatives: false,
 };
 
-const LevelModifierSchema = Schema.Int.check(
-  Schema.isGreaterThanOrEqualTo(-50),
-  Schema.isLessThanOrEqualTo(50),
-);
-const PercentSchema = Schema.Int.check(
-  Schema.isGreaterThanOrEqualTo(0),
-  Schema.isLessThanOrEqualTo(100),
-);
-const AdditionalTrainerMonSchema = Schema.Int.check(
-  Schema.isGreaterThanOrEqualTo(0),
-  Schema.isLessThanOrEqualTo(5),
-);
-const CustomStarterSlotSchema = Schema.Int.check(
-  Schema.isGreaterThanOrEqualTo(0),
-  Schema.isLessThanOrEqualTo(2000),
-);
+const LevelModifierSchema = intRange(-50, 50);
+const PercentSchema = intRange(0, 100);
+const AdditionalTrainerMonSchema = intRange(0, 5);
+const CustomStarterSlotSchema = intRange(0, 2000);
+const UpdateGenerationSchema = intRange(0, 9);
 
 export const RandomizerSettingsSchema = Schema.Struct({
   limitPokemon: Schema.Boolean,
@@ -209,10 +198,7 @@ export const RandomizerSettingsSchema = Schema.Struct({
   baseStatsFollowMegaEvolutions: Schema.Boolean,
   assignEvoStatsRandomly: Schema.Boolean,
   updateBaseStats: Schema.Boolean,
-  updateBaseStatsToGeneration: Schema.Int.check(
-    Schema.isGreaterThanOrEqualTo(0),
-    Schema.isLessThanOrEqualTo(9),
-  ),
+  updateBaseStatsToGeneration: UpdateGenerationSchema,
   standardizeExpCurves: Schema.Boolean,
   selectedExpCurve: ExpCurveSchema,
   expCurveMod: ExpCurveModSchema,
@@ -272,18 +258,12 @@ export const RandomizerSettingsSchema = Schema.Struct({
   randomizeMoveTypes: Schema.Boolean,
   randomizeMoveCategory: Schema.Boolean,
   updateMoves: Schema.Boolean,
-  updateMovesToGeneration: Schema.Int.check(
-    Schema.isGreaterThanOrEqualTo(0),
-    Schema.isLessThanOrEqualTo(9),
-  ),
+  updateMovesToGeneration: UpdateGenerationSchema,
   updateMovesLegacy: Schema.Boolean,
 
   movesetsMod: MovesetsModSchema,
   startWithGuaranteedMoves: Schema.Boolean,
-  guaranteedMoveCount: Schema.Int.check(
-    Schema.isGreaterThanOrEqualTo(2),
-    Schema.isLessThanOrEqualTo(4),
-  ),
+  guaranteedMoveCount: intRange(2, 4),
   reorderDamagingMoves: Schema.Boolean,
   movesetsForceGoodDamaging: Schema.Boolean,
   movesetsGoodDamagingPercent: PercentSchema,
@@ -299,16 +279,10 @@ export const RandomizerSettingsSchema = Schema.Struct({
   randomizeTrainerNames: Schema.Boolean,
   randomizeTrainerClassNames: Schema.Boolean,
   trainersForceFullyEvolved: Schema.Boolean,
-  trainersForceFullyEvolvedLevel: Schema.Int.check(
-    Schema.isGreaterThanOrEqualTo(1),
-    Schema.isLessThanOrEqualTo(100),
-  ),
+  trainersForceFullyEvolvedLevel: intRange(1, 100),
   trainersLevelModified: Schema.Boolean,
   trainersLevelModifier: LevelModifierSchema,
-  eliteFourUniquePokemonNumber: Schema.Int.check(
-    Schema.isGreaterThanOrEqualTo(0),
-    Schema.isLessThanOrEqualTo(2),
-  ),
+  eliteFourUniquePokemonNumber: intRange(0, 2),
   allowTrainerAlternateFormes: Schema.Boolean,
   swapTrainerMegaEvos: Schema.Boolean,
   additionalBossTrainerPokemon: AdditionalTrainerMonSchema,
@@ -329,10 +303,7 @@ export const RandomizerSettingsSchema = Schema.Struct({
   useTimeBasedEncounters: Schema.Boolean,
   blockWildLegendaries: Schema.Boolean,
   useMinimumCatchRate: Schema.Boolean,
-  minimumCatchRateLevel: Schema.Int.check(
-    Schema.isGreaterThanOrEqualTo(1),
-    Schema.isLessThanOrEqualTo(5),
-  ),
+  minimumCatchRateLevel: intRange(1, 5),
   randomizeWildPokemonHeldItems: Schema.Boolean,
   banBadRandomWildPokemonHeldItems: Schema.Boolean,
   balanceShakingGrass: Schema.Boolean,
@@ -381,10 +352,7 @@ export const RandomizerSettingsSchema = Schema.Struct({
   pickupItemsMod: PickupItemsModSchema,
   banBadRandomPickupItems: Schema.Boolean,
 
-  miscTweaksMask: Schema.Int.check(
-    Schema.isGreaterThanOrEqualTo(0),
-    Schema.isLessThanOrEqualTo(0x7fffffff),
-  ),
+  miscTweaksMask: intRange(0, 0x7fffffff),
 });
 export type RandomizerSettings = Schema.Schema.Type<typeof RandomizerSettingsSchema>;
 
@@ -563,7 +531,7 @@ export const DEFAULT_NEW_RANDOMIZER_SETTINGS: RandomizerSettings = {
 
 export const RandomizerPresetRecordSchema = Schema.Struct({
   id: NonEmptyStringSchema,
-  name: NonEmptyStringSchema.check(Schema.isMaxLength(80)),
+  name: boundedNonEmptyString(80),
   settings: RandomizerSettingsSchema,
   createdAtMs: Schema.Finite,
   updatedAtMs: Schema.Finite,
@@ -572,22 +540,10 @@ export type RandomizerPresetRecord = Schema.Schema.Type<typeof RandomizerPresetR
 
 export const SaveRandomizerPresetInputSchema = Schema.Struct({
   id: Schema.optionalKey(NonEmptyStringSchema),
-  name: NonEmptyStringSchema.check(Schema.isMaxLength(80)),
+  name: boundedNonEmptyString(80),
   settings: RandomizerSettingsSchema,
 });
 export type SaveRandomizerPresetInput = Schema.Schema.Type<typeof SaveRandomizerPresetInputSchema>;
-
-export const DeleteRandomizerPresetInputSchema = Schema.Struct({
-  id: NonEmptyStringSchema,
-});
-export type DeleteRandomizerPresetInput = Schema.Schema.Type<
-  typeof DeleteRandomizerPresetInputSchema
->;
-
-export const ImportRnqsPresetInputSchema = Schema.Struct({
-  filePath: NonEmptyStringSchema,
-});
-export type ImportRnqsPresetInput = Schema.Schema.Type<typeof ImportRnqsPresetInputSchema>;
 
 export interface ImportedRnqsPreset {
   readonly fileName: string;
@@ -595,29 +551,25 @@ export interface ImportedRnqsPreset {
   readonly sourceVersion: number;
 }
 
+const GAME_GENERATIONS: Readonly<Record<string, 3 | 4 | 5>> = {
+  firered: 3,
+  leafgreen: 3,
+  ruby: 3,
+  sapphire: 3,
+  emerald: 3,
+  diamond: 4,
+  pearl: 4,
+  platinum: 4,
+  heartgold: 4,
+  soulsilver: 4,
+  black: 5,
+  white: 5,
+  black2: 5,
+  white2: 5,
+};
+
 export function getGameGeneration(gameId: string | null | undefined): 3 | 4 | 5 | null {
-  if (!gameId) return null;
-  switch (gameId) {
-    case "firered":
-    case "leafgreen":
-    case "ruby":
-    case "sapphire":
-    case "emerald":
-      return 3;
-    case "diamond":
-    case "pearl":
-    case "platinum":
-    case "heartgold":
-    case "soulsilver":
-      return 4;
-    case "black":
-    case "white":
-    case "black2":
-    case "white2":
-      return 5;
-    default:
-      return null;
-  }
+  return gameId ? (GAME_GENERATIONS[gameId] ?? null) : null;
 }
 
 export function hasMiscTweak(mask: number, tweakBit: number): boolean {
@@ -822,76 +774,95 @@ export function randomizerSettingsEqual(a: RandomizerSettings, b: RandomizerSett
   return equivalentSettings(a, b);
 }
 
+const ACTIVE_FIELDS_BY_CATEGORY: Readonly<
+  Record<RandomizerCategoryId, readonly (keyof RandomizerSettings)[]>
+> = {
+  general: ["limitPokemon", "banIrregularAltFormes", "raceMode"],
+  traits: [
+    "baseStatisticsMod",
+    "updateBaseStats",
+    "standardizeExpCurves",
+    "typesMod",
+    "abilitiesMod",
+  ],
+  evolutions: [
+    "evolutionsMod",
+    "changeImpossibleEvolutions",
+    "makeEvolutionsEasier",
+    "removeTimeBasedEvolutions",
+  ],
+  starters_statics: [
+    "startersMod",
+    "randomizeStartersHeldItems",
+    "staticPokemonMod",
+    "staticLevelModified",
+    "inGameTradesMod",
+    "totemPokemonMod",
+    "allyPokemonMod",
+    "auraMod",
+    "totemLevelsModified",
+    "randomizeTotemHeldItems",
+  ],
+  wild: [
+    "wildPokemonMod",
+    "useMinimumCatchRate",
+    "wildLevelsModified",
+    "randomizeWildPokemonHeldItems",
+  ],
+  trainers: [
+    "trainersMod",
+    "trainersLevelModified",
+    "trainersForceFullyEvolved",
+    "doubleBattleMode",
+    "additionalBossTrainerPokemon",
+    "additionalImportantTrainerPokemon",
+    "additionalRegularTrainerPokemon",
+    "betterTrainerMovesets",
+    "randomizeHeldItemsForBossTrainerPokemon",
+    "randomizeHeldItemsForImportantTrainerPokemon",
+    "randomizeHeldItemsForRegularTrainerPokemon",
+    "shinyChance",
+    "randomizeTrainerNames",
+    "randomizeTrainerClassNames",
+  ],
+  moves_tms: [
+    "updateMoves",
+    "randomizeMovePowers",
+    "randomizeMoveAccuracies",
+    "randomizeMovePPs",
+    "randomizeMoveTypes",
+    "randomizeMoveCategory",
+    "movesetsMod",
+    "reorderDamagingMoves",
+    "tmsMod",
+    "tmsHmsCompatibilityMod",
+    "fullHMCompat",
+    "tmLevelUpMoveSanity",
+    "moveTutorMovesMod",
+    "moveTutorsCompatibilityMod",
+    "tutorLevelUpMoveSanity",
+  ],
+  items_tweaks: ["fieldItemsMod", "shopItemsMod", "pickupItemsMod", "miscTweaksMask"],
+};
+
+function hasCategoryChanges(s: RandomizerSettings, cat: RandomizerCategoryId): boolean {
+  return ACTIVE_FIELDS_BY_CATEGORY[cat].some((key) => s[key] !== DEFAULT_RANDOMIZER_SETTINGS[key]);
+}
+
 // Sub-options can remain set while their parent mode is off. Only standalone
 // settings should trigger ROM generation or mark a category as changed.
 export function activeRandomizerCategories(
   s: RandomizerSettings,
 ): Record<RandomizerCategoryId, boolean> {
   return {
-    general: s.limitPokemon || s.banIrregularAltFormes || s.raceMode,
-    traits:
-      s.baseStatisticsMod !== "unchanged" ||
-      s.updateBaseStats ||
-      s.standardizeExpCurves ||
-      s.typesMod !== "unchanged" ||
-      s.abilitiesMod === "randomize",
-    evolutions:
-      s.evolutionsMod !== "unchanged" ||
-      s.changeImpossibleEvolutions ||
-      s.makeEvolutionsEasier ||
-      s.removeTimeBasedEvolutions,
-    starters_statics:
-      s.startersMod !== "unchanged" ||
-      s.randomizeStartersHeldItems ||
-      s.staticPokemonMod !== "unchanged" ||
-      s.staticLevelModified ||
-      s.inGameTradesMod !== "unchanged" ||
-      s.totemPokemonMod !== "unchanged" ||
-      s.allyPokemonMod !== "unchanged" ||
-      s.auraMod !== "unchanged" ||
-      s.totemLevelsModified ||
-      s.randomizeTotemHeldItems,
-    wild:
-      s.wildPokemonMod !== "unchanged" ||
-      s.useMinimumCatchRate ||
-      s.wildLevelsModified ||
-      s.randomizeWildPokemonHeldItems,
-    trainers:
-      s.trainersMod !== "unchanged" ||
-      s.trainersLevelModified ||
-      s.trainersForceFullyEvolved ||
-      s.doubleBattleMode ||
-      s.additionalBossTrainerPokemon > 0 ||
-      s.additionalImportantTrainerPokemon > 0 ||
-      s.additionalRegularTrainerPokemon > 0 ||
-      s.betterTrainerMovesets ||
-      s.randomizeHeldItemsForBossTrainerPokemon ||
-      s.randomizeHeldItemsForImportantTrainerPokemon ||
-      s.randomizeHeldItemsForRegularTrainerPokemon ||
-      s.shinyChance ||
-      s.randomizeTrainerNames ||
-      s.randomizeTrainerClassNames,
-    moves_tms:
-      s.updateMoves ||
-      s.randomizeMovePowers ||
-      s.randomizeMoveAccuracies ||
-      s.randomizeMovePPs ||
-      s.randomizeMoveTypes ||
-      s.randomizeMoveCategory ||
-      s.movesetsMod !== "unchanged" ||
-      s.reorderDamagingMoves ||
-      s.tmsMod === "random" ||
-      s.tmsHmsCompatibilityMod !== "unchanged" ||
-      s.fullHMCompat ||
-      s.tmLevelUpMoveSanity ||
-      s.moveTutorMovesMod === "random" ||
-      s.moveTutorsCompatibilityMod !== "unchanged" ||
-      s.tutorLevelUpMoveSanity,
-    items_tweaks:
-      s.fieldItemsMod !== "unchanged" ||
-      s.shopItemsMod !== "unchanged" ||
-      s.pickupItemsMod === "random" ||
-      s.miscTweaksMask !== 0,
+    general: hasCategoryChanges(s, "general"),
+    traits: hasCategoryChanges(s, "traits"),
+    evolutions: hasCategoryChanges(s, "evolutions"),
+    starters_statics: hasCategoryChanges(s, "starters_statics"),
+    wild: hasCategoryChanges(s, "wild"),
+    trainers: hasCategoryChanges(s, "trainers"),
+    moves_tms: hasCategoryChanges(s, "moves_tms"),
+    items_tweaks: hasCategoryChanges(s, "items_tweaks"),
   };
 }
 

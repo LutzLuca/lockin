@@ -513,7 +513,7 @@ describe("German Black 2", () => {
     const asm = new Black2LiveAssembler(profile);
     const detector = new LiveObservationDetector([]);
     const observe = (snap: BizHawkIredRamSnapshot) => {
-      const msg = Schema.decodeUnknownSync(BizHawkBridgeMessage)(snap);
+      const msg = Schema.decodeSync(BizHawkBridgeMessage)(snap);
       if (msg.type !== "ram_snapshot") throw new Error("not RAM");
       const state = asm.applyRamSnapshot(msg);
       if (!state) throw new Error("missing snapshot");

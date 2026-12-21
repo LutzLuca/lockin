@@ -42,7 +42,7 @@ export interface LinkedPartnerMonView {
   readonly mismatchReason: string | null;
 }
 
-export type PartyDeathState =
+type PartyDeathState =
   | "dead"
   | "linked_dead"
   | "retire_after_battle"

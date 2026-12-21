@@ -5,7 +5,7 @@ import type {
   TrackedPokemonStatus,
 } from "@lockin/domain";
 
-export type MapAreaKind = "city" | "route" | "dungeon";
+type MapAreaKind = "city" | "route" | "dungeon";
 
 export interface MapViewBox {
   readonly x: number;
@@ -102,7 +102,7 @@ export interface ProjectedPartnerSummary {
   readonly battleEnemySummary: string | null;
 }
 
-export interface ProjectedMapLinkPartnerSlot {
+interface ProjectedMapLinkPartnerSlot {
   readonly memberId: string;
   readonly displayName: string;
   readonly speciesId: number | null;

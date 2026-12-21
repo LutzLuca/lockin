@@ -246,7 +246,7 @@ export function encodeGen3BoxedPokemon(params: {
   return { bytes: raw, decoded };
 }
 
-export function isGen3PcSlotEmpty(slotBytes: Uint8Array): boolean {
+function isGen3PcSlotEmpty(slotBytes: Uint8Array): boolean {
   if (slotBytes.length !== GEN3_STORED_MON_SIZE) return false;
   if (slotBytes.every((b) => b === 0)) return true;
   const view = new DataView(slotBytes.buffer, slotBytes.byteOffset, slotBytes.byteLength);

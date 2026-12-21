@@ -50,6 +50,7 @@ const TestBizHawkConfigSchema = Schema.fromJsonString(
     ),
   }),
 );
+const decodeTestBizHawkConfig = Schema.decodeEffect(TestBizHawkConfigSchema);
 
 function makeTestZip(entryName: string, content: Buffer, deflate: boolean): Buffer {
   const nameBuf = Buffer.from(entryName, "utf8");
@@ -352,7 +353,7 @@ describe("BizHawk bridge schema, wire framing & preference persistence", () => {
           const editedRaw = yield* Effect.tryPromise(() =>
             readFile(snap1.attemptConfigPath, "utf8"),
           );
-          const edited = yield* Schema.decodeUnknownEffect(TestBizHawkConfigSchema)(editedRaw);
+          const edited = yield* decodeTestBizHawkConfig(editedRaw);
           expect(edited.RunLuaDuringTurbo).toBe(true);
           yield* Effect.tryPromise(() =>
             writeFile(
@@ -369,7 +370,7 @@ describe("BizHawk bridge schema, wire framing & preference persistence", () => {
           yield* syncBackBizHawkPreferences(snap1);
 
           const prefsRaw = yield* Effect.tryPromise(() => readFile(snap1.prefsPath, "utf8"));
-          const prefsCfg = yield* Schema.decodeUnknownEffect(TestBizHawkConfigSchema)(prefsRaw);
+          const prefsCfg = yield* decodeTestBizHawkConfig(prefsRaw);
           expect(prefsCfg.HotkeyBindings?.["Fast Forward"]).toBe("Shift+Tab");
           expect(prefsCfg.SoundEnabled).toBeUndefined();
           expect(prefsCfg.RunLuaDuringTurbo).toBeUndefined();
@@ -383,7 +384,7 @@ describe("BizHawk bridge schema, wire framing & preference persistence", () => {
           const secondRaw = yield* Effect.tryPromise(() =>
             readFile(snap2.attemptConfigPath, "utf8"),
           );
-          const secondCfg = yield* Schema.decodeUnknownEffect(TestBizHawkConfigSchema)(secondRaw);
+          const secondCfg = yield* decodeTestBizHawkConfig(secondRaw);
           expect(secondCfg.HotkeyBindings?.["Fast Forward"]).toBe("Shift+Tab");
           const att2Save = secondCfg.PathEntries?.Paths.find(
             (p) => p.System === "NDS" && p.Type === "Save RAM",
@@ -439,7 +440,7 @@ describe("BizHawk bridge schema, wire framing & preference persistence", () => {
           const freshRaw = yield* Effect.tryPromise(() =>
             readFile(freshSnap.attemptConfigPath, "utf8"),
           );
-          const freshCfg = yield* Schema.decodeUnknownEffect(TestBizHawkConfigSchema)(freshRaw);
+          const freshCfg = yield* decodeTestBizHawkConfig(freshRaw);
           expect(freshCfg.CoreSyncSettings?.[ndsKey]?.ThreeDeeRenderer).toBe(2);
           expect(freshCfg.CoreSyncSettings?.[ndsKey]?.GLScaleFactor).toBe(3);
 
@@ -472,7 +473,7 @@ describe("BizHawk bridge schema, wire framing & preference persistence", () => {
           const restoreRaw = yield* Effect.tryPromise(() =>
             readFile(restoreSnap.attemptConfigPath, "utf8"),
           );
-          const restoreCfg = yield* Schema.decodeUnknownEffect(TestBizHawkConfigSchema)(restoreRaw);
+          const restoreCfg = yield* decodeTestBizHawkConfig(restoreRaw);
           expect(restoreCfg.CoreSyncSettings?.[ndsKey]?.ThreeDeeRenderer).toBe(0);
           expect(restoreCfg.CoreSyncSettings?.[ndsKey]?.GLScaleFactor).toBe(1);
           // Newtonsoft.Json requires $type to remain the first key in the serialized object.
@@ -483,7 +484,7 @@ describe("BizHawk bridge schema, wire framing & preference persistence", () => {
           // Exiting without changing sync settings restores global ThreeDeeRenderer: 2 in prefs.
           yield* syncBackBizHawkPreferences(restoreSnap);
           const prefsRaw = yield* Effect.tryPromise(() => readFile(restoreSnap.prefsPath, "utf8"));
-          const prefsCfg = yield* Schema.decodeUnknownEffect(TestBizHawkConfigSchema)(prefsRaw);
+          const prefsCfg = yield* decodeTestBizHawkConfig(prefsRaw);
           expect(prefsCfg.CoreSyncSettings?.[ndsKey]?.ThreeDeeRenderer).toBe(2);
           expect(prefsCfg.CoreSyncSettings?.[ndsKey]?.GLScaleFactor).toBe(3);
         } finally {

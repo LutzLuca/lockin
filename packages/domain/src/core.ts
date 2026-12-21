@@ -1,12 +1,14 @@
 import { Schema } from "effect";
 import { RandomizerSettingsSchema } from "./randomizer.ts";
+import { RuleApplyModeSchema, RunRulesSchema, type LevelCapRule, type RunRules } from "./rules.ts";
 import {
+  boundedNonEmptyString,
+  boundedString,
+  intRange,
   NonEmptyStringSchema,
-  RuleApplyModeSchema,
-  RunRulesSchema,
-  type LevelCapRule,
-  type RunRules,
-} from "./rules.ts";
+  NullableAreaRefFields,
+  statSpreadSchema,
+} from "./schema-helpers.ts";
 
 export const GameSystemSchema = Schema.Literals(["gba", "nds"]);
 export type GameSystem = Schema.Schema.Type<typeof GameSystemSchema>;
@@ -76,11 +78,11 @@ export interface UpdateCheckResult {
 export const LevelCapOverrideSchema = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal("milestone"),
-    milestoneId: NonEmptyStringSchema.check(Schema.isMaxLength(80)),
+    milestoneId: boundedNonEmptyString(80),
   }),
   Schema.Struct({
     kind: Schema.Literal("custom"),
-    capLevel: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(100)),
+    capLevel: intRange(1, 100),
   }),
 ]);
 export type LevelCapOverride = Schema.Schema.Type<typeof LevelCapOverrideSchema>;
@@ -108,18 +110,15 @@ export const CheckpointReasonSchema = Schema.Literals([
 ]);
 export type CheckpointReason = Schema.Schema.Type<typeof CheckpointReasonSchema>;
 
-export const RestoreCheckpointInputSchema = Schema.Struct({
+const CheckpointActionInputSchema = Schema.Struct({
   attemptId: NonEmptyStringSchema,
   checkpointId: NonEmptyStringSchema,
   confirmWipeRollback: Schema.optionalKey(Schema.Boolean),
 });
+export const RestoreCheckpointInputSchema = CheckpointActionInputSchema;
 export type RestoreCheckpointInput = Schema.Schema.Type<typeof RestoreCheckpointInputSchema>;
 
-export const DeleteCheckpointInputSchema = Schema.Struct({
-  attemptId: NonEmptyStringSchema,
-  checkpointId: NonEmptyStringSchema,
-  confirmWipeRollback: Schema.optionalKey(Schema.Boolean),
-});
+export const DeleteCheckpointInputSchema = CheckpointActionInputSchema;
 export type DeleteCheckpointInput = Schema.Schema.Type<typeof DeleteCheckpointInputSchema>;
 
 export interface AttemptCheckpointRecord {
@@ -147,15 +146,9 @@ export const ToolSettingsSchema = Schema.Struct({
   showAbilitiesAndItems: Schema.Boolean,
   spriteStyle: SpriteStyleSchema,
   autoCheckpointEnabled: Schema.Boolean,
-  autoCheckpointIntervalMinutes: Schema.Int.check(
-    Schema.isGreaterThanOrEqualTo(0),
-    Schema.isLessThanOrEqualTo(60),
-  ),
+  autoCheckpointIntervalMinutes: intRange(0, 60),
   autoCheckpointOnMilestones: Schema.Boolean,
-  autoCheckpointMaxCount: Schema.Int.check(
-    Schema.isGreaterThanOrEqualTo(1),
-    Schema.isLessThanOrEqualTo(20),
-  ),
+  autoCheckpointMaxCount: intRange(1, 20),
 });
 export type ToolSettings = Schema.Schema.Type<typeof ToolSettingsSchema>;
 
@@ -170,20 +163,17 @@ export const CreateChallengeInputSchema = Schema.Struct({
 });
 export type CreateChallengeInput = Schema.Schema.Type<typeof CreateChallengeInputSchema>;
 
-export const DeleteChallengeInputSchema = Schema.Struct({
-  challengeId: NonEmptyStringSchema,
-});
-export type DeleteChallengeInput = Schema.Schema.Type<typeof DeleteChallengeInputSchema>;
-
 export const CreateAttemptInputSchema = Schema.Struct({
   challengeId: Schema.String,
   randomize: Schema.Boolean,
 });
+export type CreateAttemptInput = Schema.Schema.Type<typeof CreateAttemptInputSchema>;
 
 export const SetAttemptStatusInputSchema = Schema.Struct({
   attemptId: Schema.String,
   status: AttemptStatusSchema,
 });
+export type SetAttemptStatusInput = Schema.Schema.Type<typeof SetAttemptStatusInputSchema>;
 
 export const BagPocketIdSchema = Schema.Literals([
   "medicine",
@@ -197,8 +187,8 @@ export const BagPocketIdSchema = Schema.Literals([
 export type BagPocketId = Schema.Schema.Type<typeof BagPocketIdSchema>;
 
 export const BagItemEditSchema = Schema.Struct({
-  itemId: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(9999)),
-  quantity: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(999)),
+  itemId: intRange(1, 9999),
+  quantity: intRange(0, 999),
 });
 export type BagItemEdit = Schema.Schema.Type<typeof BagItemEditSchema>;
 
@@ -251,82 +241,46 @@ export interface LiveBagState {
   readonly quickPresets: readonly QuickItemPreset[];
 }
 
-export const PokemonIvSpreadSchema = Schema.Struct({
-  hp: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(31)),
-  atk: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(31)),
-  def: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(31)),
-  spa: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(31)),
-  spd: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(31)),
-  spe: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(31)),
-});
+export const PokemonIvSpreadSchema = statSpreadSchema(31);
 export type PokemonIvSpread = Schema.Schema.Type<typeof PokemonIvSpreadSchema>;
 
-export const PokemonEvSpreadSchema = Schema.Struct({
-  hp: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(255)),
-  atk: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(255)),
-  def: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(255)),
-  spa: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(255)),
-  spd: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(255)),
-  spe: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(255)),
-});
+export const PokemonEvSpreadSchema = statSpreadSchema(255);
 export type PokemonEvSpread = Schema.Schema.Type<typeof PokemonEvSpreadSchema>;
 
 export const SpawnPokemonInputSchema = Schema.Struct({
-  speciesId: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(1025)),
-  level: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(100)),
-  nickname: Schema.optionalKey(Schema.NullOr(Schema.String.check(Schema.isMaxLength(12)))),
+  speciesId: intRange(1, 1025),
+  level: intRange(1, 100),
+  nickname: Schema.optionalKey(Schema.NullOr(boundedString(12))),
   shiny: Schema.optionalKey(Schema.Boolean),
-  natureId: Schema.optionalKey(
-    Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(24)),
-  ),
+  natureId: Schema.optionalKey(intRange(0, 24)),
   abilitySlot: Schema.optionalKey(Schema.Literals([0, 1])),
-  heldItemId: Schema.optionalKey(
-    Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(999)),
-  ),
-  moves: Schema.optionalKey(
-    Schema.Array(
-      Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(999)),
-    ).check(Schema.isMaxLength(4)),
-  ),
+  heldItemId: Schema.optionalKey(intRange(0, 999)),
+  moves: Schema.optionalKey(Schema.Array(intRange(0, 999)).check(Schema.isMaxLength(4))),
   ivs: Schema.optionalKey(PokemonIvSpreadSchema),
   evs: Schema.optionalKey(PokemonEvSpreadSchema),
-  boxIndex: Schema.optionalKey(
-    Schema.NullOr(
-      Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(31)),
-    ),
-  ),
-  slotIndex: Schema.optionalKey(
-    Schema.NullOr(
-      Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(29)),
-    ),
-  ),
+  boxIndex: Schema.optionalKey(Schema.NullOr(intRange(0, 31))),
+  slotIndex: Schema.optionalKey(Schema.NullOr(intRange(0, 29))),
   ignoreInTracker: Schema.optionalKey(Schema.Boolean),
 });
 export type SpawnPokemonInput = Schema.Schema.Type<typeof SpawnPokemonInputSchema>;
 
 export const EditPartyPokemonInputSchema = Schema.Struct({
-  slot: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(5)),
-  expectedInstanceKey: NonEmptyStringSchema.check(Schema.isMaxLength(128)),
+  slot: intRange(0, 5),
+  expectedInstanceKey: boundedNonEmptyString(128),
   heal: Schema.optionalKey(Schema.Boolean),
-  level: Schema.optionalKey(
-    Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(100)),
-  ),
+  level: Schema.optionalKey(intRange(1, 100)),
   moves: Schema.optionalKey(
-    Schema.Array(
-      Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(999)),
-    ).check(Schema.isMinLength(1), Schema.isMaxLength(4)),
+    Schema.Array(intRange(0, 999)).check(Schema.isMinLength(1), Schema.isMaxLength(4)),
   ),
   restoreMovePp: Schema.optionalKey(Schema.Boolean),
-  heldItemId: Schema.optionalKey(
-    Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(999)),
-  ),
+  heldItemId: Schema.optionalKey(intRange(0, 999)),
   ivs: Schema.optionalKey(PokemonIvSpreadSchema),
   evs: Schema.optionalKey(PokemonEvSpreadSchema),
 });
 export type EditPartyPokemonInput = Schema.Schema.Type<typeof EditPartyPokemonInputSchema>;
 
 export const SetDebugPokemonIgnoredInputSchema = Schema.Struct({
-  instanceKey: NonEmptyStringSchema.check(Schema.isMaxLength(128)),
+  instanceKey: boundedNonEmptyString(128),
   ignored: Schema.Boolean,
 });
 export type SetDebugPokemonIgnoredInput = Schema.Schema.Type<
@@ -694,11 +648,6 @@ export const ScanRomFolderResultSchema = Schema.Struct({
 });
 export type ScanRomFolderResult = Schema.Schema.Type<typeof ScanRomFolderResultSchema>;
 
-export const SetSteadyRepelInputSchema = Schema.Struct({
-  enabled: Schema.Boolean,
-});
-export type SetSteadyRepelInput = Schema.Schema.Type<typeof SetSteadyRepelInputSchema>;
-
 export interface SteadyRepelStatus {
   readonly enabled: boolean;
   readonly pending: boolean;
@@ -792,25 +741,40 @@ export interface DecodedBoxPokemon extends DecodedPokemonSummary {
   readonly slot: number;
 }
 
-export type BattleKind =
-  | "wild"
-  | "trainer"
-  | "safari"
-  | "roaming"
-  | "static"
-  | "tutorial"
-  | "unsupported"
-  | "unknown";
+export const BattleKindSchema = Schema.Literals([
+  "wild",
+  "trainer",
+  "safari",
+  "roaming",
+  "static",
+  "tutorial",
+  "unsupported",
+  "unknown",
+]);
+export type BattleKind = Schema.Schema.Type<typeof BattleKindSchema>;
 
-export type BattleOutcome =
-  | "in_progress"
-  | "win"
-  | "lose"
-  | "draw"
-  | "captured"
-  | "fled"
-  | "enemy_fled"
-  | "unknown";
+export const BattleOutcomeSchema = Schema.Literals([
+  "in_progress",
+  "win",
+  "lose",
+  "draw",
+  "captured",
+  "fled",
+  "enemy_fled",
+  "unknown",
+]);
+export type BattleOutcome = Schema.Schema.Type<typeof BattleOutcomeSchema>;
+
+export const SlotKindSchema = Schema.Literals([
+  "starter",
+  "wild",
+  "static",
+  "gift",
+  "egg",
+  "fossil",
+  "shiny_standalone",
+]);
+export type SlotKind = Schema.Schema.Type<typeof SlotKindSchema>;
 
 export interface LiveBattleState {
   readonly dtoAddr: number;
@@ -874,38 +838,6 @@ export interface LiveGameState {
   readonly pcUnsettled?: boolean;
 }
 
-export const BattleKindSchema = Schema.Literals([
-  "wild",
-  "trainer",
-  "safari",
-  "roaming",
-  "static",
-  "tutorial",
-  "unsupported",
-  "unknown",
-]);
-
-export const BattleOutcomeSchema = Schema.Literals([
-  "in_progress",
-  "win",
-  "lose",
-  "draw",
-  "captured",
-  "fled",
-  "enemy_fled",
-  "unknown",
-]);
-
-export const SlotKindSchema = Schema.Literals([
-  "starter",
-  "wild",
-  "static",
-  "gift",
-  "egg",
-  "fossil",
-  "shiny_standalone",
-]);
-
 export const PokemonOriginKindSchema = Schema.Literals([
   "starter",
   "wild_capture",
@@ -920,11 +852,35 @@ export type PokemonOriginKind = Schema.Schema.Type<typeof PokemonOriginKindSchem
 export const EncounterTrackKindSchema = Schema.Literals(["wild", "static", "safari", "roaming"]);
 export type EncounterTrackKind = Schema.Schema.Type<typeof EncounterTrackKindSchema>;
 
+export const ORIGIN_TO_ENCOUNTER_KIND: Readonly<
+  Record<PokemonOriginKind, EncounterTrackKind | null>
+> = {
+  wild_capture: "wild",
+  static_capture: "static",
+  safari_capture: "safari",
+  roaming_capture: "roaming",
+  starter: null,
+  shedinja_split: null,
+  unclassified: null,
+};
+
+export const BATTLE_KIND_TO_ENCOUNTER_KIND: Readonly<
+  Record<BattleKind, EncounterTrackKind | null>
+> = {
+  wild: "wild",
+  static: "static",
+  safari: "safari",
+  roaming: "roaming",
+  trainer: null,
+  tutorial: null,
+  unsupported: null,
+  unknown: null,
+};
+
 export const ChallengeStartedPayloadSchema = Schema.Struct({
   type: Schema.Literal("challenge_started"),
   trigger: Schema.Literals(["pokeballs_obtained", "manual"]),
-  areaKey: Schema.NullOr(Schema.String),
-  areaName: Schema.NullOr(Schema.String),
+  ...NullableAreaRefFields,
 });
 
 export const PokemonObtainedPayloadSchema = Schema.Struct({
@@ -943,8 +899,7 @@ export const PokemonObtainedPayloadSchema = Schema.Struct({
   eggLocationId: Schema.Finite,
   eggLocationName: Schema.NullOr(Schema.String),
   originKind: PokemonOriginKindSchema,
-  areaKey: Schema.NullOr(Schema.String),
-  areaName: Schema.NullOr(Schema.String),
+  ...NullableAreaRefFields,
   sourcePokemonId: Schema.NullOr(Schema.String),
   sourceSpeciesId: Schema.NullOr(Schema.Finite),
   linkedEncounterEventId: Schema.NullOr(Schema.String),
@@ -962,8 +917,7 @@ export const PokemonUpdatedPayloadSchema = Schema.Struct({
   displayName: Schema.String,
   metLocationId: Schema.Finite,
   metLocationName: Schema.String,
-  areaKey: Schema.NullOr(Schema.String),
-  areaName: Schema.NullOr(Schema.String),
+  ...NullableAreaRefFields,
   newInstanceKey: Schema.optionalKey(Schema.String),
 });
 
@@ -989,8 +943,7 @@ export const PokemonFaintedPayloadSchema = Schema.Struct({
   speciesName: Schema.String,
   displayName: Schema.String,
   level: Schema.Finite,
-  areaKey: Schema.NullOr(Schema.String),
-  areaName: Schema.NullOr(Schema.String),
+  ...NullableAreaRefFields,
   inBattle: Schema.Boolean,
   battleKind: Schema.NullOr(BattleKindSchema),
   opponentSpeciesId: Schema.NullOr(Schema.Finite),
@@ -999,8 +952,7 @@ export const PokemonFaintedPayloadSchema = Schema.Struct({
 
 export const PartyWipeDetectedPayloadSchema = Schema.Struct({
   type: Schema.Literal("party_wipe_detected"),
-  areaKey: Schema.NullOr(Schema.String),
-  areaName: Schema.NullOr(Schema.String),
+  ...NullableAreaRefFields,
   inBattle: Schema.Boolean,
   battleKind: Schema.NullOr(BattleKindSchema),
   faintedPokemonIds: Schema.Array(Schema.String),
@@ -1008,17 +960,15 @@ export const PartyWipeDetectedPayloadSchema = Schema.Struct({
 
 export const E4ItemUsedPayloadSchema = Schema.Struct({
   type: Schema.Literal("e4_item_used"),
-  count: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(99)),
-  areaKey: Schema.NullOr(Schema.String),
-  areaName: Schema.NullOr(Schema.String),
+  count: intRange(1, 99),
+  ...NullableAreaRefFields,
 });
 
 export const BadgesUpdatedPayloadSchema = Schema.Struct({
   type: Schema.Literal("badges_updated"),
-  badgeCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(8)),
-  badgesMask: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(255)),
-  areaKey: Schema.NullOr(Schema.String),
-  areaName: Schema.NullOr(Schema.String),
+  badgeCount: intRange(0, 8),
+  badgesMask: intRange(0, 255),
+  ...NullableAreaRefFields,
 });
 
 export const PlayerCorrectionPayloadSchema = Schema.Union([
@@ -1039,8 +989,7 @@ export const PlayerCorrectionPayloadSchema = Schema.Union([
     action: Schema.Literal("classify_pokemon"),
     pokemonId: Schema.String,
     slotKind: SlotKindSchema,
-    areaKey: Schema.NullOr(Schema.String),
-    areaName: Schema.NullOr(Schema.String),
+    ...NullableAreaRefFields,
     ignore: Schema.Boolean,
   }),
   Schema.Struct({
@@ -1065,7 +1014,7 @@ export const PlayerCorrectionPayloadSchema = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("player_correction"),
     action: Schema.Literal("set_e4_items_used"),
-    count: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(999)),
+    count: intRange(0, 999),
   }),
 ]);
 export type PlayerCorrectionPayload = Schema.Schema.Type<typeof PlayerCorrectionPayloadSchema>;
@@ -1123,15 +1072,6 @@ export interface AttemptEventRecord {
   readonly observedRoomKey: string | null;
   readonly payload: AttemptEventPayload;
 }
-
-export type SlotKind =
-  | "starter"
-  | "wild"
-  | "static"
-  | "gift"
-  | "egg"
-  | "fossil"
-  | "shiny_standalone";
 
 export interface LinkSlotKey {
   readonly areaKey: string;
@@ -1220,7 +1160,7 @@ export interface TrackedPokemonView {
   readonly obtainedAtMs: number;
 }
 
-export interface FailedEncounterView {
+interface EncounterAttemptView {
   readonly eventId: string;
   readonly speciesId: number;
   readonly speciesName: string;
@@ -1231,16 +1171,8 @@ export interface FailedEncounterView {
   readonly atMs: number;
 }
 
-export interface DupeRerollView {
-  readonly eventId: string;
-  readonly speciesId: number;
-  readonly speciesName: string;
-  readonly familyRootId: number;
-  readonly level: number;
-  readonly isShiny: boolean;
-  readonly outcome: BattleOutcome;
-  readonly atMs: number;
-}
+export type FailedEncounterView = EncounterAttemptView;
+export type DupeRerollView = EncounterAttemptView;
 
 export interface AreaSlotView {
   readonly slotKey: string;

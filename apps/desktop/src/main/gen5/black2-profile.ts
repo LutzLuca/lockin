@@ -107,7 +107,7 @@ export function readBlack2Arm9(rom: Buffer): Buffer {
   return rom.subarray(offset, offset + size);
 }
 
-export function deriveBlack2RomProfile(rom: Buffer): Black2RomProfile {
+function deriveBlack2RomProfile(rom: Buffer): Black2RomProfile {
   const arm = readBlack2Arm9(rom);
   const files = parseNitroFiles(rom);
   const archive = (path: string) => {

@@ -1,38 +1,21 @@
-import type {
-  BagItemEdit,
-  BagPocketId,
-  BagPocketState,
-  ItemCatalogEntry,
-  QuickItemPreset,
-} from "@lockin/domain";
+import type { BagPocketId } from "@lockin/domain";
 import {
-  buildBagItemCatalog,
-  buildBagPocketMaps,
-  buildBagQuickPresets,
-  computeBagPocketPatches,
-  decodeBagPockets,
-  encodeBagPocketPatches,
+  createBagCodec,
   expandItemIdRanges,
-  readBagItemQuantity,
   type BagPocketSpec,
   type BagQuickPresetDef,
 } from "../bag-codec.ts";
-import type { BagPatchSlot, BagPocketPatch } from "../game-contracts.ts";
+import type { GameRomProfile } from "../game-contracts.ts";
 import { resolveGen4ItemSpriteSlug } from "../item-sprites.ts";
-import type { SafeRamBytePatch } from "../safe-ram.ts";
 import type { PlatinumRomProfile } from "./platinum-profile.ts";
 
 export const PLATINUM_BAG_BYTE_SIZE = 0x770;
 export const PLATINUM_RARE_CANDY_ID = 50;
-export const PLATINUM_STARTER_RARE_CANDY_QTY = 999;
-export const PLATINUM_HM_MIN_ID = 420;
-export const PLATINUM_HM_MAX_ID = 427;
+const PLATINUM_STARTER_RARE_CANDY_QTY = 999;
+const PLATINUM_HM_MIN_ID = 420;
+const PLATINUM_HM_MAX_ID = 427;
 
-export type PlatinumBagPocketSpec = BagPocketSpec;
-export type PlatinumBagPatchSlot = BagPatchSlot;
-export type PlatinumBagPocketPatch = BagPocketPatch;
-
-export const PLATINUM_BAG_POCKETS: readonly PlatinumBagPocketSpec[] = [
+const PLATINUM_BAG_POCKETS: readonly BagPocketSpec[] = [
   { id: "medicine", label: "Medicine", offset: 0x51c, capacity: 40, maxQuantity: 999 },
   { id: "items", label: "Items", offset: 0x000, capacity: 165, maxQuantity: 999 },
   { id: "pokeballs", label: "Poké Balls", offset: 0x6bc, capacity: 15, maxQuantity: 999 },
@@ -84,11 +67,6 @@ const EDITABLE_ITEM_IDS_BY_POCKET: Readonly<Record<BagPocketId, readonly number[
   hms: expandItemIdRanges([[PLATINUM_HM_MIN_ID, PLATINUM_HM_MAX_ID]]),
 };
 
-const { specById, editablePocketByItemId, getPhysicalSpec } = buildBagPocketMaps(
-  PLATINUM_BAG_POCKETS,
-  EDITABLE_ITEM_IDS_BY_POCKET,
-);
-
 const QUICK_PRESET_DEFS: readonly BagQuickPresetDef[] = [
   {
     id: "rare_candy",
@@ -111,11 +89,7 @@ const QUICK_PRESET_DEFS: readonly BagQuickPresetDef[] = [
   { id: "ultra_ball", itemId: 2, pocket: "pokeballs", quantity: 99, fallbackLabel: "Ultra Ball" },
 ];
 
-function isPlatinumHm(itemId: number): boolean {
-  return itemId >= PLATINUM_HM_MIN_ID && itemId <= PLATINUM_HM_MAX_ID;
-}
-
-export function resolvePlatinumItemName(
+function resolvePlatinumItemName(
   itemId: number,
   profile?: PlatinumRomProfile | null,
   fallback?: string,
@@ -144,73 +118,28 @@ export function resolvePlatinumItemSpriteSlug(
   return resolveGen4ItemSpriteSlug(itemId, tmMoveId);
 }
 
-export function getPlatinumItemPocket(itemId: number): BagPocketId | null {
-  return editablePocketByItemId.get(itemId) ?? null;
+function isPlatinumProfile(profile: GameRomProfile | null): profile is PlatinumRomProfile {
+  return profile !== null && profile.profileId === "cpud_rev0";
 }
 
-export function buildPlatinumItemCatalog(
-  profile?: PlatinumRomProfile | null,
-): readonly ItemCatalogEntry[] {
-  return buildBagItemCatalog({
-    pockets: PLATINUM_BAG_POCKETS,
-    editableIdsByPocket: EDITABLE_ITEM_IDS_BY_POCKET,
-    resolveName: (itemId) => resolvePlatinumItemName(itemId, profile),
-    resolveSpriteSlug: (itemId) => resolvePlatinumItemSpriteSlug(itemId, profile),
-  });
-}
+const platinumBag = createBagCodec<PlatinumRomProfile>({
+  gameLabel: "Platinum",
+  expectedByteSize: PLATINUM_BAG_BYTE_SIZE,
+  rareCandyItemId: PLATINUM_RARE_CANDY_ID,
+  starterRareCandyQty: PLATINUM_STARTER_RARE_CANDY_QTY,
+  pockets: PLATINUM_BAG_POCKETS,
+  editableIdsByPocket: EDITABLE_ITEM_IDS_BY_POCKET,
+  quickPresetDefs: QUICK_PRESET_DEFS,
+  narrowProfile: (p) => (isPlatinumProfile(p) ? p : null),
+  isHmItem: (id) => id >= PLATINUM_HM_MIN_ID && id <= PLATINUM_HM_MAX_ID,
+  resolveName: resolvePlatinumItemName,
+  resolveSpriteSlug: resolvePlatinumItemSpriteSlug,
+});
 
-export function buildPlatinumQuickPresets(
-  profile?: PlatinumRomProfile | null,
-): readonly QuickItemPreset[] {
-  return buildBagQuickPresets({
-    defs: QUICK_PRESET_DEFS,
-    resolveName: (itemId, fallback) => resolvePlatinumItemName(itemId, profile, fallback),
-    resolveSpriteSlug: (itemId) => resolvePlatinumItemSpriteSlug(itemId, profile),
-  });
-}
-
-export function decodePlatinumBagPockets(
-  bagBytes: Uint8Array,
-  profile?: PlatinumRomProfile | null,
-): readonly BagPocketState[] {
-  return decodeBagPockets({
-    bagBytes,
-    expectedByteSize: PLATINUM_BAG_BYTE_SIZE,
-    pockets: PLATINUM_BAG_POCKETS,
-    getPhysicalSpec,
-    editablePocketByItemId,
-    isHmItem: isPlatinumHm,
-    resolveName: (itemId) => resolvePlatinumItemName(itemId, profile),
-    resolveSpriteSlug: (itemId) => resolvePlatinumItemSpriteSlug(itemId, profile),
-  });
-}
-
-export function readPlatinumItemQuantity(bagBytes: Uint8Array, itemId: number): number {
-  return readBagItemQuantity({
-    bagBytes,
-    itemId,
-    editablePocketByItemId,
-    getPhysicalSpec,
-  });
-}
-
-export function computePlatinumBagPocketPatches(
-  bagBytes: Uint8Array,
-  edits: readonly BagItemEdit[],
-): readonly PlatinumBagPocketPatch[] {
-  return computeBagPocketPatches({
-    gameLabel: "Platinum",
-    bagBytes,
-    expectedByteSize: PLATINUM_BAG_BYTE_SIZE,
-    edits,
-    specById,
-    getPhysicalSpec,
-    editablePocketByItemId,
-  });
-}
-
-export function encodePlatinumBagPocketPatches(
-  patches: readonly PlatinumBagPocketPatch[],
-): readonly SafeRamBytePatch[] {
-  return encodeBagPocketPatches(patches);
-}
+export const buildPlatinumItemCatalog = platinumBag.buildCatalog;
+export const buildPlatinumQuickPresets = platinumBag.buildQuickPresets;
+export const decodePlatinumBagPockets = platinumBag.decodePockets;
+export const readPlatinumItemQuantity = platinumBag.readItemQuantity;
+export const computePlatinumBagPocketPatches = platinumBag.computePocketPatches;
+export const encodePlatinumBagPocketPatches = platinumBag.encodePocketPatches;
+export const PLATINUM_BAG_ADAPTER = platinumBag.adapter;

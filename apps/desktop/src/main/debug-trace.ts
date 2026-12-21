@@ -6,8 +6,8 @@ import {
 } from "./bizhawk.ts";
 import type { DecodeDiagnostic } from "./live/diagnostics.ts";
 
-export const MAX_DEBUG_TRACE_ENTRIES = 200;
-export const MAX_DEBUG_TRACE_BYTES = 2 * 1024 * 1024;
+const MAX_DEBUG_TRACE_ENTRIES = 200;
+const MAX_DEBUG_TRACE_BYTES = 2 * 1024 * 1024;
 
 export type BridgeLifecycleEventKind =
   | "session_start"
@@ -70,7 +70,7 @@ export type DebugTraceEntry =
       readonly decision: PcTraceDecision;
     };
 
-export interface DebugTraceCounters {
+interface DebugTraceCounters {
   readonly ramSnapshotsReceived: number;
   readonly ramHeartbeatsSkipped: number;
   readonly pcDeltasReceived: number;

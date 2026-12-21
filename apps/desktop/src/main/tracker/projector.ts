@@ -1,5 +1,7 @@
 import {
+  BATTLE_KIND_TO_ENCOUNTER_KIND,
   DEFAULT_RUN_RULES,
+  ORIGIN_TO_ENCOUNTER_KIND,
   formatCanonicalAreaKey,
   resolveEffectiveAttemptEvents,
   type AreaChoice,
@@ -7,7 +9,6 @@ import {
   type AreaSlotView,
   type AttemptEventRecord,
   type AttemptTrackerView,
-  type BattleKind,
   type BattleOutcome,
   type DupeRerollView,
   type EncounterTrackKind,
@@ -116,27 +117,6 @@ interface MutableAreaSlot {
   updatedAtMs: number;
 }
 
-const ORIGIN_TO_ENCOUNTER_KIND: Readonly<Record<PokemonOriginKind, EncounterTrackKind | null>> = {
-  wild_capture: "wild",
-  static_capture: "static",
-  safari_capture: "safari",
-  roaming_capture: "roaming",
-  starter: null,
-  shedinja_split: null,
-  unclassified: null,
-};
-
-const BATTLE_KIND_TO_ENCOUNTER_KIND: Readonly<Record<BattleKind, EncounterTrackKind | null>> = {
-  wild: "wild",
-  static: "static",
-  safari: "safari",
-  roaming: "roaming",
-  trainer: null,
-  tutorial: null,
-  unsupported: null,
-  unknown: null,
-};
-
 const CONFIRMED_NON_CAPTURE_OUTCOMES: Readonly<Record<BattleOutcome, boolean>> = {
   in_progress: false,
   unknown: false,
@@ -173,6 +153,116 @@ function removeFromList(list: string[], value: string): boolean {
   if (idx < 0) return false;
   list.splice(idx, 1);
   return true;
+}
+
+function pushUnique(list: string[], value: string): void {
+  if (!list.includes(value)) list.push(value);
+}
+
+function makeAssignedSlot(
+  slot: Pick<MutableAreaSlot, "slotKey" | "areaKey" | "areaName" | "encounterKind">,
+  isAlternative = false,
+): TrackedPokemonAssignedSlot {
+  return {
+    slotKey: slot.slotKey,
+    areaKey: slot.areaKey,
+    areaName: slot.areaName,
+    slotKind: slot.encounterKind,
+    isAlternative,
+  };
+}
+
+function makeEncounterEntry(
+  eventId: string,
+  speciesId: number,
+  speciesName: string,
+  level: number,
+  isShiny: boolean,
+  outcome: BattleOutcome,
+  atMs: number,
+): DupeRerollView {
+  return {
+    eventId,
+    speciesId,
+    speciesName,
+    familyRootId: getSpeciesFamilyRoot(speciesId),
+    level,
+    isShiny,
+    outcome,
+    atMs,
+  };
+}
+
+interface MutableDupesState {
+  readonly excludedFamilyRoots: Set<number>;
+  readonly lockedBranchKeys: Set<number>;
+  readonly occupiedSharedBaseRoots: Set<number>;
+}
+
+function addSpeciesToMutableDupes(
+  target: MutableDupesState,
+  speciesId: number,
+  alive: boolean | null,
+): void {
+  if (speciesId <= 0) return;
+  target.excludedFamilyRoots.add(getSpeciesFamilyRoot(speciesId));
+  const info = getEvolutionBranchInfo(speciesId);
+  if (info.isSharedBase) {
+    if (alive === true) {
+      target.occupiedSharedBaseRoots.add(info.familyRootId);
+    }
+  } else if (info.branchKey !== null) {
+    target.lockedBranchKeys.add(info.branchKey);
+  }
+}
+
+function populateDupesState(
+  target: MutableDupesState,
+  pokemonOrder: readonly MutablePokemon[],
+  slotOrder: readonly MutableAreaSlot[],
+  slotsByKey: ReadonlyMap<string, MutableAreaSlot>,
+  pendingCaptures: ReadonlyMap<string, PendingCaptureRecord> | null,
+  excludePokemonId?: string,
+): void {
+  target.excludedFamilyRoots.clear();
+  target.lockedBranchKeys.clear();
+  target.occupiedSharedBaseRoots.clear();
+  for (const mon of pokemonOrder) {
+    if (mon.status === "ignored" || mon.pokemonId === excludePokemonId) continue;
+    for (const step of mon.speciesHistory) {
+      addSpeciesToMutableDupes(target, step.speciesId, null);
+    }
+    addSpeciesToMutableDupes(target, mon.currentSpeciesId, mon.status === "alive");
+  }
+  for (const slot of slotOrder) {
+    if (slot.status === "ignored") continue;
+    if (slot.failedEncounter && slot.failedExcludesSpecies && slot.failedEncounter.speciesId > 0) {
+      target.excludedFamilyRoots.add(slot.failedEncounter.familyRootId);
+      const info = getEvolutionBranchInfo(slot.failedEncounter.speciesId);
+      if (!info.isSharedBase && info.branchKey !== null) {
+        target.lockedBranchKeys.add(info.branchKey);
+      }
+    }
+  }
+  if (pendingCaptures) {
+    for (const pending of pendingCaptures.values()) {
+      const slot = pending.slotKey ? slotsByKey.get(pending.slotKey) : undefined;
+      if (slot?.status === "ignored") continue;
+      addSpeciesToMutableDupes(target, pending.speciesId, true);
+    }
+  }
+}
+
+function isCaptureSpeciesDuplicate(
+  speciesId: number,
+  isShiny: boolean,
+  isSpecialSlot: boolean,
+  rules: RunRules,
+  dupes: DupesExclusionState,
+): boolean {
+  if (isShiny && rules.shinyClause !== "off") return false;
+  if (rules.exemptSpecialFromDupes && isSpecialSlot) return false;
+  return isSpeciesExcludedByDupes(speciesId, rules.dupesMode, dupes);
 }
 
 export interface ProjectAttemptOptions {
@@ -280,18 +370,14 @@ export function projectAttemptState(
   const claimedEncounterEventIds = new Set<string>();
   const pendingCapturesByEventId = new Map<string, PendingCaptureRecord>();
   const wipes: WipeEventView[] = [];
-  const excludedFamilies = new Set<number>();
-  const lockedBranchKeys = new Set<number>();
-  const occupiedSharedBaseRoots = new Set<number>();
-
-  const getLocalDupesState = (): DupesExclusionState => ({
-    excludedFamilyRoots: excludedFamilies,
-    lockedBranchKeys,
-    occupiedSharedBaseRoots,
-  });
+  const localDupes: MutableDupesState = {
+    excludedFamilyRoots: new Set<number>(),
+    lockedBranchKeys: new Set<number>(),
+    occupiedSharedBaseRoots: new Set<number>(),
+  };
 
   const getMergedDupesStateForEvent = (record: AttemptEventRecord): DupesExclusionState =>
-    mergeDupesExclusionStates(getLocalDupesState(), getExternalDupesState?.(record) ?? null);
+    mergeDupesExclusionStates(localDupes, getExternalDupesState?.(record) ?? null);
 
   const rememberAreaName = (areaKey: string | null, areaName: string | null): void => {
     if (areaKey && areaName && areaName.trim().length > 0) {
@@ -309,64 +395,21 @@ export function projectAttemptState(
   };
 
   const addSpeciesToDupes = (speciesId: number, alive: boolean): void => {
-    if (speciesId <= 0) return;
-    excludedFamilies.add(getSpeciesFamilyRoot(speciesId));
-    const info = getEvolutionBranchInfo(speciesId);
-    if (info.isSharedBase) {
-      if (alive) {
-        occupiedSharedBaseRoots.add(info.familyRootId);
-      }
-    } else if (info.branchKey !== null) {
-      lockedBranchKeys.add(info.branchKey);
-    }
+    addSpeciesToMutableDupes(localDupes, speciesId, alive);
   };
 
   const getLocalDupesStateExcluding = (excludePokemonId: string): DupesExclusionState => {
-    const excl = new Set<number>();
-    const locked = new Set<number>();
-    const occupied = new Set<number>();
-    for (const other of pokemonOrder) {
-      if (other.status === "ignored" || other.pokemonId === excludePokemonId) continue;
-      for (const step of other.speciesHistory) {
-        if (step.speciesId > 0) {
-          excl.add(getSpeciesFamilyRoot(step.speciesId));
-          const stepInfo = getEvolutionBranchInfo(step.speciesId);
-          if (!stepInfo.isSharedBase && stepInfo.branchKey !== null) {
-            locked.add(stepInfo.branchKey);
-          }
-        }
-      }
-      if (other.currentSpeciesId > 0) {
-        excl.add(getSpeciesFamilyRoot(other.currentSpeciesId));
-        const curInfo = getEvolutionBranchInfo(other.currentSpeciesId);
-        if (curInfo.isSharedBase) {
-          if (other.status === "alive") {
-            occupied.add(curInfo.familyRootId);
-          }
-        } else if (curInfo.branchKey !== null) {
-          locked.add(curInfo.branchKey);
-        }
-      }
-    }
-    for (const slot of slotOrder) {
-      if (slot.status === "ignored") continue;
-      if (
-        slot.failedEncounter &&
-        slot.failedExcludesSpecies &&
-        slot.failedEncounter.speciesId > 0
-      ) {
-        excl.add(slot.failedEncounter.familyRootId);
-        const info = getEvolutionBranchInfo(slot.failedEncounter.speciesId);
-        if (!info.isSharedBase && info.branchKey !== null) {
-          locked.add(info.branchKey);
-        }
-      }
-    }
-    return {
-      excludedFamilyRoots: excl,
-      lockedBranchKeys: locked,
-      occupiedSharedBaseRoots: occupied,
+    const excluded: MutableDupesState = {
+      excludedFamilyRoots: new Set<number>(),
+      lockedBranchKeys: new Set<number>(),
+      occupiedSharedBaseRoots: new Set<number>(),
     };
+    populateDupesState(excluded, pokemonOrder, slotOrder, slotsByKey, null, excludePokemonId);
+    return excluded;
+  };
+
+  const rebuildExcludedFamilies = (): void => {
+    populateDupesState(localDupes, pokemonOrder, slotOrder, slotsByKey, pendingCapturesByEventId);
   };
 
   const recordSlotDupeAttempt = (slot: MutableAreaSlot, entry: DupeRerollView): void => {
@@ -384,44 +427,6 @@ export function projectAttemptState(
       if (slot.failedExcludesSpecies) {
         rebuildExcludedFamilies();
       }
-    }
-  };
-
-  const rebuildExcludedFamilies = (): void => {
-    excludedFamilies.clear();
-    lockedBranchKeys.clear();
-    occupiedSharedBaseRoots.clear();
-    for (const mon of pokemonOrder) {
-      if (mon.status === "ignored") continue;
-      for (const step of mon.speciesHistory) {
-        if (step.speciesId > 0) {
-          excludedFamilies.add(getSpeciesFamilyRoot(step.speciesId));
-          const stepInfo = getEvolutionBranchInfo(step.speciesId);
-          if (!stepInfo.isSharedBase && stepInfo.branchKey !== null) {
-            lockedBranchKeys.add(stepInfo.branchKey);
-          }
-        }
-      }
-      addSpeciesToDupes(mon.currentSpeciesId, mon.status === "alive");
-    }
-    for (const slot of slotOrder) {
-      if (slot.status === "ignored") continue;
-      if (
-        slot.failedEncounter &&
-        slot.failedExcludesSpecies &&
-        slot.failedEncounter.speciesId > 0
-      ) {
-        excludedFamilies.add(slot.failedEncounter.familyRootId);
-        const info = getEvolutionBranchInfo(slot.failedEncounter.speciesId);
-        if (!info.isSharedBase && info.branchKey !== null) {
-          lockedBranchKeys.add(info.branchKey);
-        }
-      }
-    }
-    for (const pending of pendingCapturesByEventId.values()) {
-      const slot = pending.slotKey ? slotsByKey.get(pending.slotKey) : undefined;
-      if (slot?.status === "ignored") continue;
-      addSpeciesToDupes(pending.speciesId, true);
     }
   };
 
@@ -478,13 +483,7 @@ export function projectAttemptState(
           const promotedMon = pokemonById.get(promotedId);
           if (promotedMon) {
             promotedMon.extraCaptureWarning = false;
-            promotedMon.assignedSlot = {
-              slotKey: slot.slotKey,
-              areaKey: slot.areaKey,
-              areaName: slot.areaName,
-              slotKind: slot.encounterKind,
-              isAlternative: false,
-            };
+            promotedMon.assignedSlot = makeAssignedSlot(slot);
           }
         } else if (
           !slot.overridden &&
@@ -574,67 +573,39 @@ export function projectAttemptState(
     if (role === "primary") {
       slot.primaryPokemonId = mon.pokemonId;
       slot.status = "caught";
-      mon.assignedSlot = {
-        slotKey: slot.slotKey,
-        areaKey: slot.areaKey,
-        areaName: slot.areaName,
-        slotKind: slot.encounterKind,
-        isAlternative: false,
-      };
+      mon.assignedSlot = makeAssignedSlot(slot);
       return;
     }
     if (role === "alternative") {
-      if (!slot.alternativePokemonIds.includes(mon.pokemonId)) {
-        slot.alternativePokemonIds.push(mon.pokemonId);
-      }
-      mon.assignedSlot = {
-        slotKey: slot.slotKey,
-        areaKey: slot.areaKey,
-        areaName: slot.areaName,
-        slotKind: slot.encounterKind,
-        isAlternative: true,
-      };
+      pushUnique(slot.alternativePokemonIds, mon.pokemonId);
+      mon.assignedSlot = makeAssignedSlot(slot, true);
       return;
     }
     if (role === "duplicate_extra") {
       // A caught duplicate does not claim the route, but still spends an encounter attempt.
-      if (!slot.extraPokemonIds.includes(mon.pokemonId)) {
-        slot.extraPokemonIds.push(mon.pokemonId);
-      }
+      pushUnique(slot.extraPokemonIds, mon.pokemonId);
       mon.duplicateCaptureWarning = true;
-      mon.assignedSlot = {
-        slotKey: slot.slotKey,
-        areaKey: slot.areaKey,
-        areaName: slot.areaName,
-        slotKind: slot.encounterKind,
-        isAlternative: false,
-      };
-      recordSlotDupeAttempt(slot, {
-        eventId: attemptEventId ?? mon.pokemonId,
-        speciesId: mon.obtainedSpeciesId,
-        speciesName: mon.obtainedSpeciesName,
-        familyRootId: getSpeciesFamilyRoot(mon.obtainedSpeciesId),
-        level: 0,
-        isShiny: mon.isShiny,
-        outcome: "captured",
-        atMs: mon.obtainedAtMs,
-      });
+      mon.assignedSlot = makeAssignedSlot(slot);
+      recordSlotDupeAttempt(
+        slot,
+        makeEncounterEntry(
+          attemptEventId ?? mon.pokemonId,
+          mon.obtainedSpeciesId,
+          mon.obtainedSpeciesName,
+          0,
+          mon.isShiny,
+          "captured",
+          mon.obtainedAtMs,
+        ),
+      );
       return;
     }
-    if (!slot.extraPokemonIds.includes(mon.pokemonId)) {
-      slot.extraPokemonIds.push(mon.pokemonId);
-    }
+    pushUnique(slot.extraPokemonIds, mon.pokemonId);
     mon.extraCaptureWarning = true;
     if (wasDuplicate && !(mon.isShiny && activeRules.shinyClause !== "off")) {
       mon.duplicateCaptureWarning = true;
     }
-    mon.assignedSlot = {
-      slotKey: slot.slotKey,
-      areaKey: slot.areaKey,
-      areaName: slot.areaName,
-      slotKind: slot.encounterKind,
-      isAlternative: false,
-    };
+    mon.assignedSlot = makeAssignedSlot(slot);
   };
 
   const attachPokemonToAreaSlot = (
@@ -669,13 +640,7 @@ export function projectAttemptState(
       if (slot.primaryPokemonId === mon.pokemonId) {
         slot.status = "caught";
         mon.extraCaptureWarning = false;
-        mon.assignedSlot = {
-          slotKey: slot.slotKey,
-          areaKey: slot.areaKey,
-          areaName: slot.areaName,
-          slotKind: slot.encounterKind,
-          isAlternative: false,
-        };
+        mon.assignedSlot = makeAssignedSlot(slot);
         return;
       }
       if (slot.primaryPokemonId === null && slot.status !== "ignored") {
@@ -685,13 +650,7 @@ export function projectAttemptState(
         slot.failedExcludesSpecies = false;
         slot.pendingPrimaryEventId = null;
         mon.extraCaptureWarning = false;
-        mon.assignedSlot = {
-          slotKey: slot.slotKey,
-          areaKey: slot.areaKey,
-          areaName: slot.areaName,
-          slotKind: slot.encounterKind,
-          isAlternative: false,
-        };
+        mon.assignedSlot = makeAssignedSlot(slot);
         return;
       }
       const manualRole: PendingCaptureRole =
@@ -700,16 +659,13 @@ export function projectAttemptState(
       return;
     }
 
-    const shinyProtectsFromDupes = mon.isShiny && activeRules.shinyClause !== "off";
-    const specialExempt = activeRules.exemptSpecialFromDupes && slot.encounterKind === "static";
-    const isDuplicate =
-      !shinyProtectsFromDupes &&
-      !specialExempt &&
-      isSpeciesExcludedByDupes(
-        mon.currentSpeciesId,
-        activeRules.dupesMode,
-        mergedDupes ?? getLocalDupesState(),
-      );
+    const isDuplicate = isCaptureSpeciesDuplicate(
+      mon.currentSpeciesId,
+      mon.isShiny,
+      slot.encounterKind === "static",
+      activeRules,
+      mergedDupes ?? localDupes,
+    );
     const role = decideCaptureRole(slot, mon.isShiny, isDuplicate, activeRules.shinyClause);
     applyResolvedCaptureRole(mon, slot, role, isDuplicate, null, null, linkedEncounterEventId);
   };
@@ -967,13 +923,13 @@ export function projectAttemptState(
             record.createdAtMs,
           );
           const mergedDupes = getMergedDupesStateForEvent(record);
-          const shinyProtects = payload.isShiny && activeRules.shinyClause !== "off";
-          const specialExempt =
-            activeRules.exemptSpecialFromDupes && payload.encounterKind === "static";
-          const wasDuplicate =
-            !shinyProtects &&
-            !specialExempt &&
-            isSpeciesExcludedByDupes(payload.speciesId, activeRules.dupesMode, mergedDupes);
+          const wasDuplicate = isCaptureSpeciesDuplicate(
+            payload.speciesId,
+            payload.isShiny,
+            payload.encounterKind === "static",
+            activeRules,
+            mergedDupes,
+          );
           const role = decideCaptureRole(
             slot,
             payload.isShiny,
@@ -995,16 +951,18 @@ export function projectAttemptState(
             slot.status = "caught";
             slot.pendingPrimaryEventId = record.id;
           } else if (role === "duplicate_extra") {
-            recordSlotDupeAttempt(slot, {
-              eventId: record.id,
-              speciesId: payload.speciesId,
-              speciesName: payload.speciesName,
-              familyRootId,
-              level: payload.level,
-              isShiny: payload.isShiny,
-              outcome: "captured",
-              atMs: record.createdAtMs,
-            });
+            recordSlotDupeAttempt(
+              slot,
+              makeEncounterEntry(
+                record.id,
+                payload.speciesId,
+                payload.speciesName,
+                payload.level,
+                payload.isShiny,
+                "captured",
+                record.createdAtMs,
+              ),
+            );
           }
           addSpeciesToDupes(payload.speciesId, true);
           break;
@@ -1033,32 +991,23 @@ export function projectAttemptState(
         const isDuplicate =
           !specialExempt &&
           isSpeciesExcludedByDupes(payload.speciesId, activeRules.dupesMode, mergedDupes);
+        const entry = makeEncounterEntry(
+          record.id,
+          payload.speciesId,
+          payload.speciesName,
+          payload.level,
+          payload.isShiny,
+          payload.outcome,
+          record.createdAtMs,
+        );
 
         if (isDuplicate) {
-          recordSlotDupeAttempt(slot, {
-            eventId: record.id,
-            speciesId: payload.speciesId,
-            speciesName: payload.speciesName,
-            familyRootId,
-            level: payload.level,
-            isShiny: payload.isShiny,
-            outcome: payload.outcome,
-            atMs: record.createdAtMs,
-          });
+          recordSlotDupeAttempt(slot, entry);
           break;
         }
 
         slot.status = "failed";
-        slot.failedEncounter = {
-          eventId: record.id,
-          speciesId: payload.speciesId,
-          speciesName: payload.speciesName,
-          familyRootId,
-          level: payload.level,
-          isShiny: payload.isShiny,
-          outcome: payload.outcome,
-          atMs: record.createdAtMs,
-        };
+        slot.failedEncounter = entry;
         slot.failedExcludesSpecies = activeRules.failedEncounterExcludesSpecies;
         slot.updatedAtMs = Math.max(slot.updatedAtMs, record.createdAtMs);
         if (slot.failedExcludesSpecies) {
@@ -1245,23 +1194,20 @@ export function projectAttemptState(
               attachPokemonToAreaSlot(mon, slot, null, true, null);
             } else {
               const effectiveAreaKey = targetAreaKey ?? kind;
+              const mergedWithoutMon = mergeDupesExclusionStates(
+                getLocalDupesStateExcluding(mon.pokemonId),
+                getExternalDupesState?.(record) ?? null,
+              );
               if (
-                !activeRules.exemptSpecialFromDupes &&
-                !(mon.isShiny && activeRules.shinyClause !== "off")
+                isCaptureSpeciesDuplicate(
+                  mon.currentSpeciesId,
+                  mon.isShiny,
+                  true,
+                  activeRules,
+                  mergedWithoutMon,
+                )
               ) {
-                const mergedWithoutMon = mergeDupesExclusionStates(
-                  getLocalDupesStateExcluding(mon.pokemonId),
-                  getExternalDupesState?.(record) ?? null,
-                );
-                if (
-                  isSpeciesExcludedByDupes(
-                    mon.currentSpeciesId,
-                    activeRules.dupesMode,
-                    mergedWithoutMon,
-                  )
-                ) {
-                  mon.duplicateCaptureWarning = true;
-                }
+                mon.duplicateCaptureWarning = true;
               }
               mon.assignedSlot = {
                 slotKey: `${effectiveAreaKey}:${kind}:0`,
@@ -1303,16 +1249,8 @@ export function projectAttemptState(
                 if (prevPrimary) {
                   prevPrimary.extraCaptureWarning = false;
                   if (prevPrimary.isShiny) {
-                    if (!slot.alternativePokemonIds.includes(prevPrimary.pokemonId)) {
-                      slot.alternativePokemonIds.push(prevPrimary.pokemonId);
-                    }
-                    prevPrimary.assignedSlot = {
-                      slotKey: slot.slotKey,
-                      areaKey: slot.areaKey,
-                      areaName: slot.areaName,
-                      slotKind: slot.encounterKind,
-                      isAlternative: true,
-                    };
+                    pushUnique(slot.alternativePokemonIds, prevPrimary.pokemonId);
+                    prevPrimary.assignedSlot = makeAssignedSlot(slot, true);
                   } else {
                     prevPrimary.assignedSlot = null;
                     prevPrimary.unresolved = true;
@@ -1622,10 +1560,7 @@ export function projectAttemptState(
         currentAreaName ||
         lookupAreaName(battleAreaKey, battleAreaKey);
       const existingSlot = slotsByKey.get(formatAreaSlotKey(battleAreaKey, encounterKind));
-      const liveMergedDupes = mergeDupesExclusionStates(
-        getLocalDupesState(),
-        liveExternalDupesState,
-      );
+      const liveMergedDupes = mergeDupesExclusionStates(localDupes, liveExternalDupesState);
       const exemptFromDupes = finalRules.exemptSpecialFromDupes && encounterKind === "static";
       const attemptsUsed = existingSlot ? existingSlot.rerolls.length + 1 : 1;
       liveEncounterHint = {
@@ -1672,9 +1607,9 @@ export function projectAttemptState(
     pokemon: pokemonViews,
     areaSlots: areaSlotViews,
     availableAreas,
-    excludedFamilyRootIds: [...excludedFamilies].toSorted((a, b) => a - b),
-    lockedBranchKeys: [...lockedBranchKeys].toSorted((a, b) => a - b),
-    occupiedSharedBaseRoots: [...occupiedSharedBaseRoots].toSorted((a, b) => a - b),
+    excludedFamilyRootIds: [...localDupes.excludedFamilyRoots].toSorted((a, b) => a - b),
+    lockedBranchKeys: [...localDupes.lockedBranchKeys].toSorted((a, b) => a - b),
+    occupiedSharedBaseRoots: [...localDupes.occupiedSharedBaseRoots].toSorted((a, b) => a - b),
     wipes,
     warnings,
     liveEncounterHint,

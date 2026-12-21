@@ -16,7 +16,6 @@ import {
   computeFrlgBagPocketPatches,
   decodeEmeraldBagPockets,
   decodeFrlgBagPockets,
-  encodeEmeraldBagPocketPatches,
   encodeFrlgBagPocketPatches,
   readEmeraldItemQuantity,
   readFrlgItemQuantity,
@@ -346,7 +345,7 @@ describe("FRLG Gen III bag codec & catalog", () => {
       { itemId: 13, quantity: 12 },
       { itemId: 68, quantity: 99 },
     ]);
-    expect(encodeEmeraldBagPocketPatches(patches, bagKey)).toHaveLength(2);
+    expect(encodeFrlgBagPocketPatches(patches, bagKey)).toHaveLength(2);
 
     const collapsed = computeEmeraldBagPocketPatches(bag, [{ itemId: 13, quantity: 50 }], bagKey);
     expect(collapsed[0]?.slots).toEqual([

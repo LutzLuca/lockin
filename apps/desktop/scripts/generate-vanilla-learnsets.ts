@@ -416,12 +416,10 @@ function buildValidatedGenerationDataset(
     for (const vgName of gen.versionGroups) {
       const vgId = catalog.versionGroupIdByName.get(vgName);
       if (vgId === undefined) {
-        return yield* Effect.fail(
-          new LearnsetValidationError({
-            generation: gen.generation,
-            message: `Unknown PokeAPI version group "${vgName}".`,
-          }),
-        );
+        return yield* new LearnsetValidationError({
+          generation: gen.generation,
+          message: `Unknown PokeAPI version group "${vgName}".`,
+        });
       }
       versionGroupIds.add(vgId);
     }
@@ -492,22 +490,18 @@ function buildValidatedGenerationDataset(
 
       const method = catalog.methodById.get(row.pokemon_move_method_id);
       if (!method) {
-        return yield* Effect.fail(
-          new LearnsetValidationError({
-            generation: gen.generation,
-            message: `Unknown move learn method ID ${row.pokemon_move_method_id} for pokemon #${row.pokemon_id}.`,
-          }),
-        );
+        return yield* new LearnsetValidationError({
+          generation: gen.generation,
+          message: `Unknown move learn method ID ${row.pokemon_move_method_id} for pokemon #${row.pokemon_id}.`,
+        });
       }
       if (!INCLUDED_LEARN_METHODS.has(method)) continue;
 
       if (row.move_id > gen.maxMoveId) {
-        return yield* Effect.fail(
-          new LearnsetValidationError({
-            generation: gen.generation,
-            message: `Move ID ${row.move_id} exceeds Gen ${gen.generation} max move ID ${gen.maxMoveId}.`,
-          }),
-        );
+        return yield* new LearnsetValidationError({
+          generation: gen.generation,
+          message: `Move ID ${row.move_id} exceeds Gen ${gen.generation} max move ID ${gen.maxMoveId}.`,
+        });
       }
 
       if (
@@ -573,12 +567,10 @@ function buildValidatedGenerationDataset(
     for (const index of baseMovesByIndex.keys()) {
       const moves = learnsets.get(index);
       if (!moves || moves.size === 0) {
-        return yield* Effect.fail(
-          new LearnsetValidationError({
-            generation: gen.generation,
-            message: `Empty learnset computed for Gen ${gen.generation} index #${index}.`,
-          }),
-        );
+        return yield* new LearnsetValidationError({
+          generation: gen.generation,
+          message: `Empty learnset computed for Gen ${gen.generation} index #${index}.`,
+        });
       }
     }
 

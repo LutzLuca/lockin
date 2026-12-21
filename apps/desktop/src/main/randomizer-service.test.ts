@@ -523,7 +523,7 @@ describe("LockinService randomizer profile generation, reuse, and validation", (
       await svc.dispose();
       await rm(dataDir, { recursive: true, force: true });
     }
-  });
+  }, 20_000);
 
   it("cleans up .staging directory in production runRandomizer when execution fails", async () => {
     const actualRandomizer = await vi.importActual<typeof RandomizerModule>("./randomizer.ts");

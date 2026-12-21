@@ -55,7 +55,7 @@ const NATURE_BASE_NAMES: readonly string[] = [
 
 const NATURE_STAT_ABBR = ["Atk", "Def", "Spe", "SpA", "SpD"] as const;
 
-export const POKEMON_NATURES: readonly PokemonNatureInfo[] = NATURE_BASE_NAMES.map((name, id) => {
+const POKEMON_NATURES: readonly PokemonNatureInfo[] = NATURE_BASE_NAMES.map((name, id) => {
   const inc = Math.floor(id / 5);
   const dec = id % 5;
   const neutral = inc === dec;
@@ -87,8 +87,8 @@ export function getNatureIdFromPid(pid: number): number {
   return (pid >>> 0) % 25;
 }
 
-export const SHEDINJA_SPECIES_ID = 292;
-export const MAX_TOTAL_EVS = 510;
+const SHEDINJA_SPECIES_ID = 292;
+const MAX_TOTAL_EVS = 510;
 export const DEFAULT_FALLBACK_BASE_STATS: BaseStatTuple = [70, 70, 70, 70, 70, 70];
 export const DEFAULT_FALLBACK_MOVE_PP = 15;
 

@@ -342,6 +342,57 @@ function TidyAreaCell({
   );
 }
 
+function RosterGroup({
+  title,
+  mons,
+  availableAreas,
+  linkedStatusByPokemonId,
+  linkedDeathDetails,
+  graveyardMode = false,
+  isTargetDisabled,
+  onCorrect,
+  className,
+  titleClassName = "text-xs font-semibold uppercase tracking-wider text-fg-subtle",
+}: {
+  readonly title?: string;
+  readonly mons: readonly TrackedPokemonView[];
+  readonly availableAreas: readonly AreaChoice[];
+  readonly linkedStatusByPokemonId?:
+    | Readonly<Record<string, SoulLinkPokemonEffectiveStatus>>
+    | undefined;
+  readonly linkedDeathDetails?: Readonly<Record<string, SoulLinkLinkedDeathDetail>> | undefined;
+  readonly graveyardMode?: boolean;
+  readonly isTargetDisabled: (key: string) => boolean;
+  readonly onCorrect: (payload: PlayerCorrectionPayload) => Promise<void>;
+  readonly className?: string;
+  readonly titleClassName?: string;
+}) {
+  if (mons.length === 0) return null;
+  return (
+    <div className={cn("space-y-1.5", className)}>
+      {title && (
+        <div className={titleClassName}>
+          {title} ({mons.length})
+        </div>
+      )}
+      <div className="space-y-1.5">
+        {mons.map((mon) => (
+          <CompactPokemonRow
+            key={mon.pokemonId}
+            mon={mon}
+            availableAreas={availableAreas}
+            linkedStatus={linkedStatusByPokemonId?.[mon.pokemonId]}
+            linkedDeathDetail={linkedDeathDetails?.[mon.pokemonId]}
+            graveyardMode={graveyardMode}
+            disabled={isTargetDisabled(`pokemon:${mon.pokemonId}`)}
+            onCorrect={onCorrect}
+          />
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export function TrackerPanel({
   title,
   view,
@@ -477,26 +528,17 @@ export function TrackerPanel({
         </div>
       </div>
 
-      {unresolvedMons.length > 0 && (
-        <div className="space-y-1.5 rounded-lg border border-warn-border bg-warn-surface/20 p-3">
-          <div className="text-xs font-semibold uppercase tracking-wider text-warn-fg">
-            Needs Classification ({unresolvedMons.length})
-          </div>
-          <div className="space-y-1.5">
-            {unresolvedMons.map((mon) => (
-              <CompactPokemonRow
-                key={mon.pokemonId}
-                mon={mon}
-                availableAreas={view.availableAreas}
-                linkedStatus={linkedStatusByPokemonId?.[mon.pokemonId]}
-                linkedDeathDetail={linkedDeathDetails?.[mon.pokemonId]}
-                disabled={isTargetDisabled(`pokemon:${mon.pokemonId}`)}
-                onCorrect={runCorrection}
-              />
-            ))}
-          </div>
-        </div>
-      )}
+      <RosterGroup
+        title="Needs Classification"
+        mons={unresolvedMons}
+        availableAreas={view.availableAreas}
+        linkedStatusByPokemonId={linkedStatusByPokemonId}
+        linkedDeathDetails={linkedDeathDetails}
+        isTargetDisabled={isTargetDisabled}
+        onCorrect={runCorrection}
+        className="rounded-lg border border-warn-border bg-warn-surface/20 p-3"
+        titleClassName="text-xs font-semibold uppercase tracking-wider text-warn-fg"
+      />
 
       {tab === "areas" && (
         <div>
@@ -528,85 +570,37 @@ export function TrackerPanel({
             </div>
           ) : (
             <>
-              {partyMons.length > 0 && (
-                <div className="space-y-1.5">
-                  <div className="text-xs font-semibold uppercase tracking-wider text-fg-subtle">
-                    Party ({partyMons.length})
-                  </div>
-                  <div className="space-y-1.5">
-                    {partyMons.map((mon) => (
-                      <CompactPokemonRow
-                        key={mon.pokemonId}
-                        mon={mon}
-                        availableAreas={view.availableAreas}
-                        linkedStatus={linkedStatusByPokemonId?.[mon.pokemonId]}
-                        linkedDeathDetail={linkedDeathDetails?.[mon.pokemonId]}
-                        disabled={isTargetDisabled(`pokemon:${mon.pokemonId}`)}
-                        onCorrect={runCorrection}
-                      />
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {boxedMons.length > 0 && (
-                <div className="space-y-1.5">
-                  <div className="text-xs font-semibold uppercase tracking-wider text-fg-subtle">
-                    Box ({boxedMons.length})
-                  </div>
-                  <div className="space-y-1.5">
-                    {boxedMons.map((mon) => (
-                      <CompactPokemonRow
-                        key={mon.pokemonId}
-                        mon={mon}
-                        availableAreas={view.availableAreas}
-                        linkedStatus={linkedStatusByPokemonId?.[mon.pokemonId]}
-                        linkedDeathDetail={linkedDeathDetails?.[mon.pokemonId]}
-                        disabled={isTargetDisabled(`pokemon:${mon.pokemonId}`)}
-                        onCorrect={runCorrection}
-                      />
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {otherAliveMons.length > 0 && (
-                <div className="space-y-1.5">
-                  <div className="text-xs font-semibold uppercase tracking-wider text-fg-subtle">
-                    Other ({otherAliveMons.length})
-                  </div>
-                  <div className="space-y-1.5">
-                    {otherAliveMons.map((mon) => (
-                      <CompactPokemonRow
-                        key={mon.pokemonId}
-                        mon={mon}
-                        availableAreas={view.availableAreas}
-                        linkedStatus={linkedStatusByPokemonId?.[mon.pokemonId]}
-                        linkedDeathDetail={linkedDeathDetails?.[mon.pokemonId]}
-                        disabled={isTargetDisabled(`pokemon:${mon.pokemonId}`)}
-                        onCorrect={runCorrection}
-                      />
-                    ))}
-                  </div>
-                </div>
-              )}
+              {(
+                [
+                  ["Party", partyMons],
+                  ["Box", boxedMons],
+                  ["Other", otherAliveMons],
+                ] as const
+              ).map(([groupTitle, mons]) => (
+                <RosterGroup
+                  key={groupTitle}
+                  title={groupTitle}
+                  mons={mons}
+                  availableAreas={view.availableAreas}
+                  linkedStatusByPokemonId={linkedStatusByPokemonId}
+                  linkedDeathDetails={linkedDeathDetails}
+                  isTargetDisabled={isTargetDisabled}
+                  onCorrect={runCorrection}
+                />
+              ))}
 
               {ignoredMons.length > 0 && (
                 <details className="rounded-lg border border-border bg-surface/40 p-3">
                   <summary className="cursor-pointer text-xs font-medium text-fg-subtle select-none hover:text-fg">
                     Ignored ({ignoredMons.length})
                   </summary>
-                  <div className="mt-2 space-y-1.5">
-                    {ignoredMons.map((mon) => (
-                      <CompactPokemonRow
-                        key={mon.pokemonId}
-                        mon={mon}
-                        availableAreas={view.availableAreas}
-                        disabled={isTargetDisabled(`pokemon:${mon.pokemonId}`)}
-                        onCorrect={runCorrection}
-                      />
-                    ))}
-                  </div>
+                  <RosterGroup
+                    mons={ignoredMons}
+                    availableAreas={view.availableAreas}
+                    isTargetDisabled={isTargetDisabled}
+                    onCorrect={runCorrection}
+                    className="mt-2"
+                  />
                 </details>
               )}
             </>
@@ -621,20 +615,15 @@ export function TrackerPanel({
               No deaths recorded in this run.
             </div>
           ) : (
-            <div className="space-y-1.5">
-              {resolvedDeadMons.map((mon) => (
-                <CompactPokemonRow
-                  key={mon.pokemonId}
-                  mon={mon}
-                  availableAreas={view.availableAreas}
-                  linkedStatus={linkedStatusByPokemonId?.[mon.pokemonId]}
-                  linkedDeathDetail={linkedDeathDetails?.[mon.pokemonId]}
-                  graveyardMode
-                  disabled={isTargetDisabled(`pokemon:${mon.pokemonId}`)}
-                  onCorrect={runCorrection}
-                />
-              ))}
-            </div>
+            <RosterGroup
+              mons={resolvedDeadMons}
+              availableAreas={view.availableAreas}
+              linkedStatusByPokemonId={linkedStatusByPokemonId}
+              linkedDeathDetails={linkedDeathDetails}
+              graveyardMode
+              isTargetDisabled={isTargetDisabled}
+              onCorrect={runCorrection}
+            />
           )}
 
           {view.wipes.length > 0 && (

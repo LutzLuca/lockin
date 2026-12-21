@@ -63,7 +63,7 @@ export interface PlatinumRomProfile {
   readonly trainerMaxLevels: readonly number[];
 }
 
-export function decodeGen4RomMessageText(bytes: Uint8Array): string {
+function decodeGen4RomMessageText(bytes: Uint8Array): string {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   let out = "";
   for (let i = 0; i + 1 < bytes.length; i += 2) {
@@ -85,7 +85,7 @@ export function decodeGen4RomMessageText(bytes: Uint8Array): string {
   return out.trim();
 }
 
-export function decodePlatinumMessageBank(data: Buffer): readonly string[] {
+function decodePlatinumMessageBank(data: Buffer): readonly string[] {
   if (data.length < 4) {
     throw new Error("Invalid Platinum message bank.");
   }
@@ -193,7 +193,7 @@ export function extractPlatinumTmHmMoves(arm: Buffer): readonly number[] {
   return [];
 }
 
-export function derivePlatinumRomProfile(rom: Buffer): PlatinumRomProfile {
+function derivePlatinumRomProfile(rom: Buffer): PlatinumRomProfile {
   assertPlatinumCpudRev0Rom(rom);
 
   const files = parseNitroFiles(rom);
