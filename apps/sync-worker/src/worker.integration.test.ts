@@ -1,9 +1,7 @@
 import { createHash } from "node:crypto";
-import { spawn, type ChildProcess } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
-import { createServer } from "node:net";
+import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import {
   DEFAULT_RUN_RULES,
   RoomJoinResponseSchema,
@@ -14,128 +12,10 @@ import {
 } from "@lockin/domain";
 import { Schema } from "effect";
 import { describe, expect, it } from "vitest";
+import { removeDirWithRetries, startLocalWrangler } from "./wrangler-test-helper.ts";
 
 const decodeJoinResponse = Schema.decodeUnknownSync(RoomJoinResponseSchema);
 const decodeServerMessage = Schema.decodeUnknownSync(SyncServerMessageSchema);
-
-async function allocateFreePort(): Promise<number> {
-  return new Promise((resolvePort, reject) => {
-    const server = createServer();
-    server.unref();
-    server.on("error", reject);
-    server.listen(0, "127.0.0.1", () => {
-      const addr = server.address();
-      if (addr === null || typeof addr === "string") {
-        server.close();
-        reject(new Error("Failed to allocate port"));
-        return;
-      }
-      const { port } = addr;
-      server.close((err) => (err ? reject(err) : resolvePort(port)));
-    });
-  });
-}
-
-async function waitForHealth(
-  baseUrl: string,
-  child: ChildProcess,
-  timeoutMs = 20_000,
-): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  const poll = async (): Promise<void> => {
-    if (child.exitCode !== null) {
-      throw new Error(`wrangler dev exited early with code ${child.exitCode}`);
-    }
-    try {
-      const res = await fetch(`${baseUrl}/health`);
-      if (res.ok) return;
-    } catch {
-      // Still starting.
-    }
-    if (Date.now() >= deadline) {
-      throw new Error(`wrangler dev did not become healthy at ${baseUrl} within ${timeoutMs}ms`);
-    }
-    await new Promise((r) => setTimeout(r, 200));
-    await poll();
-  };
-  await poll();
-}
-
-interface StartedWorker {
-  readonly baseUrl: string;
-  readonly wsBaseUrl: string;
-  readonly stop: () => Promise<void>;
-}
-
-async function startLocalWrangler(persistDir: string): Promise<StartedWorker> {
-  const port = await allocateFreePort();
-  const inspectorPort = await allocateFreePort();
-  const workerDir = resolve(import.meta.dirname, "..");
-  const wranglerJs = resolve(workerDir, "node_modules", "wrangler", "bin", "wrangler.js");
-  const child: ChildProcess = spawn(
-    process.execPath,
-    [
-      wranglerJs,
-      "dev",
-      "--local",
-      "--ip",
-      "127.0.0.1",
-      "--port",
-      String(port),
-      "--inspector-port",
-      String(inspectorPort),
-      "--persist-to",
-      persistDir,
-      "--show-interactive-dev-session=false",
-    ],
-    {
-      cwd: workerDir,
-      stdio: ["ignore", "pipe", "pipe"],
-      windowsHide: true,
-    },
-  );
-
-  let logs = "";
-  child.stdout?.on("data", (chunk: Buffer) => {
-    logs += chunk.toString("utf8");
-  });
-  child.stderr?.on("data", (chunk: Buffer) => {
-    logs += chunk.toString("utf8");
-  });
-
-  const baseUrl = `http://127.0.0.1:${port}`;
-  const wsBaseUrl = `ws://127.0.0.1:${port}`;
-
-  const stop = async (): Promise<void> => {
-    if (child.exitCode !== null) return;
-    child.kill();
-    await new Promise<void>((resolveStop) => {
-      const timer = setTimeout(() => {
-        try {
-          child.kill("SIGKILL");
-        } catch {
-          // Ignore.
-        }
-        resolveStop();
-      }, 4000);
-      child.once("exit", () => {
-        clearTimeout(timer);
-        resolveStop();
-      });
-    });
-  };
-
-  try {
-    await waitForHealth(baseUrl, child);
-  } catch (err) {
-    await stop();
-    throw new Error(`${err instanceof Error ? err.message : String(err)}\nLogs:\n${logs}`, {
-      cause: err,
-    });
-  }
-
-  return { baseUrl, wsBaseUrl, stop };
-}
 
 class TestPeerSocket {
   readonly #ws: WebSocket;
@@ -221,12 +101,20 @@ class TestPeerSocket {
   }
 
   async waitForClose(timeoutMs = 5000): Promise<number> {
-    return Promise.race([
-      this.#closedPromise,
-      new Promise<number>((_res, reject) => {
-        setTimeout(() => reject(new Error("Timed out waiting for socket close")), timeoutMs);
-      }),
-    ]);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        this.#closedPromise,
+        new Promise<number>((_res, reject) => {
+          timer = setTimeout(
+            () => reject(new Error("Timed out waiting for socket close")),
+            timeoutMs,
+          );
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
   }
 
   close(): void {
@@ -541,7 +429,7 @@ describe("Cloudflare Worker + Durable Object local integration", () => {
       bobReconnected.close();
     } finally {
       await worker.stop();
-      await rm(persistDir, { recursive: true, force: true }).catch(() => undefined);
+      await removeDirWithRetries(persistDir);
     }
   }, 45_000);
 });

@@ -97,6 +97,75 @@ function createFakeEmeraldRom(): Uint8Array {
   return romBytes;
 }
 
+const CACHED_PATCHABLE_FIRERED_TM144_ROM = createPatchableFireRedRom(144); // TM01 = Transform
+const CACHED_PATCHABLE_FIRERED_TM99_ROM = createPatchableFireRedRom(99);
+const CACHED_FAKE_EMERALD_ROM = createFakeEmeraldRom();
+
+function createUnpatchedTmBugFireRedRom(): Buffer {
+  const rom = Buffer.from(CACHED_PATCHABLE_FIRERED_TM144_ROM);
+  // Simulate PokeRandoZX setting TM01=1 on Charizard (6) (slot-based bug).
+  rom[BPRD_REV0_LAYOUT.tableOffsets.tmHmCompat + 6 * 8] = 0x01;
+  return rom;
+}
+
+const TM_COMPAT_SETTINGS: RandomizerSettings = {
+  ...DEFAULT_RANDOMIZER_SETTINGS,
+  tmsMod: "random",
+  tmsHmsCompatibilityMod: "vanilla_by_move",
+  fullHMCompat: true,
+};
+
+async function initTmCompatService(dataDir: string) {
+  const svc = new LockinService(dataDir);
+  await svc.init();
+  const jarPath = join(dataDir, "PokeRandoZX.jar");
+  await writeFile(jarPath, "fake-jar");
+  await svc.saveSettings({
+    bizhawkPath: null,
+    randomizerJarPath: jarPath,
+    javaPath: "java",
+    syncServerUrl: DEFAULT_SYNC_SERVER_URL,
+    hideUnseenTrainerPokemon: true,
+    showStatusEffects: false,
+    showAbilitiesAndItems: false,
+    spriteStyle: "gen5-animated",
+    autoCheckpointEnabled: true,
+    autoCheckpointIntervalMinutes: 5,
+    autoCheckpointOnMilestones: true,
+    autoCheckpointMaxCount: 5,
+  });
+  return svc;
+}
+
+function mockStagedTmRandomizer(unpatchedRom: Buffer) {
+  mockRunRandomizer.mockImplementation((spec) =>
+    Effect.promise(async () => {
+      const stagedRomPath = `${spec.outputRomPath}.staged`;
+      const stagedLogPath = spec.saveLog === false ? null : `${spec.outputRomPath}.log.staged`;
+      await writeFile(stagedRomPath, unpatchedRom);
+      if (stagedLogPath) {
+        await writeFile(stagedLogPath, "Random Seed: 424242\n", "utf8");
+      }
+      if (spec.postProcessRom) {
+        await spec.postProcessRom({ stagedRomPath, stagedLogPath });
+      }
+      await copyFile(stagedRomPath, spec.outputRomPath);
+      await rm(stagedRomPath, { force: true });
+      let finalLogPath: string | null = null;
+      if (stagedLogPath) {
+        finalLogPath = `${spec.outputRomPath}.log`;
+        await copyFile(stagedLogPath, finalLogPath);
+        await rm(stagedLogPath, { force: true });
+      }
+      return {
+        outputRomPath: spec.outputRomPath,
+        logPath: finalLogPath,
+        seed: finalLogPath ? "424242" : null,
+      };
+    }),
+  );
+}
+
 function createFakeFireRedRom(): Uint8Array {
   const romBytes = new Uint8Array(0xc0);
   const title = "POKEMON FIRE";
@@ -359,91 +428,44 @@ describe("LockinService randomizer profile generation, reuse, and validation", (
     }
   });
 
-  it("runs staged attack-based TM compat post-patching on Run #1 and Run #2, persists on vanilla-first, updates SHA-256, respects Race Mode, and rejects unsupported ROMs", async () => {
-    const dataDir = await mkdtemp(join(tmpdir(), "lockin-rando-tm-patch-"));
-    const svc = new LockinService(dataDir);
+  it("rejects attack-based TM compat on unsupported ROM builds before launching randomizer", async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), "lockin-rando-tm-unsup-"));
+    const svc = await initTmCompatService(dataDir);
     try {
-      await svc.init();
-      const romPath = join(dataDir, "firered.gba");
       const emeraldPath = join(dataDir, "emerald.gba");
-      const jarPath = join(dataDir, "PokeRandoZX.jar");
-      await writeFile(romPath, createPatchableFireRedRom(144)); // TM01 = Transform
-      await writeFile(emeraldPath, createFakeEmeraldRom());
-      await writeFile(jarPath, "fake-jar");
-      await svc.saveSettings({
-        bizhawkPath: null,
-        randomizerJarPath: jarPath,
-        javaPath: "java",
-        syncServerUrl: DEFAULT_SYNC_SERVER_URL,
-        hideUnseenTrainerPokemon: true,
-        showStatusEffects: false,
-        showAbilitiesAndItems: false,
-        spriteStyle: "gen5-animated",
-        autoCheckpointEnabled: true,
-        autoCheckpointIntervalMinutes: 5,
-        autoCheckpointOnMilestones: true,
-        autoCheckpointMaxCount: 5,
-      });
-
-      const unpatchedRom = createPatchableFireRedRom(144);
-      // Simulate PokeRandoZX setting TM01=1 on Charizard (6) (slot-based bug).
-      unpatchedRom[BPRD_REV0_LAYOUT.tableOffsets.tmHmCompat + 6 * 8] = 0x01;
-
-      mockRunRandomizer.mockImplementation((spec) =>
-        Effect.promise(async () => {
-          const stagedRomPath = `${spec.outputRomPath}.staged`;
-          const stagedLogPath = spec.saveLog === false ? null : `${spec.outputRomPath}.log.staged`;
-          await writeFile(stagedRomPath, unpatchedRom);
-          if (stagedLogPath) {
-            await writeFile(stagedLogPath, "Random Seed: 424242\n", "utf8");
-          }
-          if (spec.postProcessRom) {
-            await spec.postProcessRom({ stagedRomPath, stagedLogPath });
-          }
-          await copyFile(stagedRomPath, spec.outputRomPath);
-          await rm(stagedRomPath, { force: true });
-          let finalLogPath: string | null = null;
-          if (stagedLogPath) {
-            finalLogPath = `${spec.outputRomPath}.log`;
-            await copyFile(stagedLogPath, finalLogPath);
-            await rm(stagedLogPath, { force: true });
-          }
-          return {
-            outputRomPath: spec.outputRomPath,
-            logPath: finalLogPath,
-            seed: finalLogPath ? "424242" : null,
-          };
-        }),
-      );
-
-      const tmSettings: RandomizerSettings = {
-        ...DEFAULT_RANDOMIZER_SETTINGS,
-        tmsMod: "random",
-        tmsHmsCompatibilityMod: "vanilla_by_move",
-        fullHMCompat: true,
-      };
-
-      // Unsupported ROM build (Emerald BPEE) rejected before launching randomizer.
+      await writeFile(emeraldPath, CACHED_FAKE_EMERALD_ROM);
       await expect(
         svc.createChallenge({
           name: "Unsupported Emerald",
           mode: "solo",
           romPath: emeraldPath,
           presetPath: null,
-          randomizerSettings: tmSettings,
+          randomizerSettings: TM_COMPAT_SETTINGS,
           randomizeFirstAttempt: true,
           rules: DEFAULT_RUN_RULES,
         }),
       ).rejects.toThrow(/not supported for this ROM build/i);
       expect(mockRunRandomizer).toHaveBeenCalledTimes(0);
+    } finally {
+      await svc.dispose();
+      await rm(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  });
 
-      // Vanilla-first challenge persists tmCompatByMove=true and patches Run #2 when randomized.
+  it("persists tmCompatByMove on vanilla-first challenge and patches Run #2 with updated SHA-256 and log summary", async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), "lockin-rando-tm-run2-"));
+    const svc = await initTmCompatService(dataDir);
+    try {
+      const romPath = join(dataDir, "firered.gba");
+      await writeFile(romPath, CACHED_PATCHABLE_FIRERED_TM144_ROM);
+      mockStagedTmRandomizer(createUnpatchedTmBugFireRedRom());
+
       const vanillaFirst = await svc.createChallenge({
         name: "Vanilla First FireRed",
         mode: "solo",
         romPath,
         presetPath: null,
-        randomizerSettings: tmSettings,
+        randomizerSettings: TM_COMPAT_SETTINGS,
         randomizeFirstAttempt: false,
         rules: DEFAULT_RUN_RULES,
       });
@@ -472,18 +494,29 @@ describe("LockinService randomizer profile generation, reuse, and validation", (
       expect(readBit(charizardCompat, 50)).toBe(true); // fullHMCompat HM01
       expect(readBit(dittoCompat, 52)).toBe(true); // fullHMCompat Surf
 
-      // Non-race log contains Lockin post-patch summary.
       const logContent = await readFile(`${run2.romPath}.log`, "utf8");
       expect(logContent).toContain("Lockin Post-Patch: Attack-Based TM Compatibility");
+    } finally {
+      await svc.dispose();
+      await rm(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  });
 
-      // Race Mode suppresses log output even when post-patching runs.
+  it("suppresses randomizer log in Race Mode while still running TM compat post-patching", async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), "lockin-rando-tm-race-"));
+    const svc = await initTmCompatService(dataDir);
+    try {
+      const romPath = join(dataDir, "firered.gba");
+      await writeFile(romPath, CACHED_PATCHABLE_FIRERED_TM144_ROM);
+      mockStagedTmRandomizer(createUnpatchedTmBugFireRedRom());
+
       const raceChallenge = await svc.createChallenge({
         name: "Race TM Patch",
         mode: "solo",
         romPath,
         presetPath: null,
         randomizerSettings: {
-          ...tmSettings,
+          ...TM_COMPAT_SETTINGS,
           wildPokemonMod: "random",
           raceMode: true,
         },
@@ -492,15 +525,26 @@ describe("LockinService randomizer profile generation, reuse, and validation", (
       });
       const raceFiles = await readdir(raceChallenge.attempt.attemptDir);
       expect(raceFiles.some((f) => f.endsWith(".log"))).toBe(false);
+    } finally {
+      await svc.dispose();
+      await rm(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  });
 
-      // Base ROM replaced mid-randomization is rejected by SHA-256 verification before patching.
+  it("rejects TM compat post-patching if base ROM changes mid-randomization", async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), "lockin-rando-tm-tamper-"));
+    const svc = await initTmCompatService(dataDir);
+    try {
+      const romPath = join(dataDir, "firered.gba");
+      await writeFile(romPath, CACHED_PATCHABLE_FIRERED_TM144_ROM);
+      const unpatchedRom = createUnpatchedTmBugFireRedRom();
+
       mockRunRandomizer.mockImplementationOnce((spec) =>
         Effect.promise(async () => {
           const stagedRomPath = `${spec.outputRomPath}.staged`;
           await writeFile(stagedRomPath, unpatchedRom);
           // Mutate base ROM bytes while "Java" runs.
-          const tamperedBase = createPatchableFireRedRom(99);
-          await writeFile(romPath, tamperedBase);
+          await writeFile(romPath, CACHED_PATCHABLE_FIRERED_TM99_ROM);
           if (spec.postProcessRom) {
             await spec.postProcessRom({ stagedRomPath, stagedLogPath: null });
           }
@@ -514,16 +558,16 @@ describe("LockinService randomizer profile generation, reuse, and validation", (
           mode: "solo",
           romPath,
           presetPath: null,
-          randomizerSettings: tmSettings,
+          randomizerSettings: TM_COMPAT_SETTINGS,
           randomizeFirstAttempt: true,
           rules: DEFAULT_RUN_RULES,
         }),
       ).rejects.toThrow(/changed during randomization/i);
     } finally {
       await svc.dispose();
-      await rm(dataDir, { recursive: true, force: true });
+      await rm(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
-  }, 20_000);
+  });
 
   it("cleans up .staging directory in production runRandomizer when execution fails", async () => {
     const actualRandomizer = await vi.importActual<typeof RandomizerModule>("./randomizer.ts");
