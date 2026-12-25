@@ -35,12 +35,12 @@ return function(host)
   local playerParty = host.createCachedPartyBuffer()
   local enemyParty = host.createCachedPartyBuffer()
   local last, lastFrame, lastClock, validatedBase, pendingBattleReturn
-  local bagHash, cachedBalls, domainReady, medicineHash, cachedHealing
+  local bagHash, ballStacks, domainReady, medicineHash, cachedHealing
   local battleBagHash, cachedBattleCount
   local lastInventoryFrame, lastInventoryClock
   local function reset()
     last, lastFrame, lastClock, validatedBase, pendingBattleReturn = nil, nil, nil, nil, false
-    bagHash, cachedBalls, medicineHash, cachedHealing = nil, nil, nil, nil
+    bagHash, ballStacks, medicineHash, cachedHealing = nil, nil, nil, nil
     battleBagHash, cachedBattleCount = nil, nil
     lastInventoryFrame, lastInventoryClock = nil, nil
     savedParty.reset()
@@ -135,14 +135,39 @@ return function(host)
       .. ',"seq":' .. host.nextSeq() .. ',"frame":' .. frame
   end
 
-  local function balls(base)
-    local items = bytes(base + 0x18400, 310 * 4)
+  local function readBalls(base)
+    local addr = base + 0x18400
+    local h = hash(addr, 310 * 4)
+    if h == bagHash then return ballStacks end
+    local items, stacks = bytes(addr, 310 * 4), {}
     for i = 1, #items, 4 do
       local a, b, q, r = string.byte(items, i, i + 3)
       local id = a + 256 * b
-      if (q + r > 0) and ((id >= 1 and id <= 16) or (id >= 492 and id <= 500) or id == 576) then return true end
+      if (q + r > 0) and ((id >= 1 and id <= 16) or (id >= 492 and id <= 500) or id == 576) then
+        stacks[#stacks + 1] = items:sub(i, i + 3)
+      end
     end
-    return false
+    bagHash, ballStacks = h, table.concat(stacks)
+    return ballStacks
+  end
+
+  local encodeCatchContext = host.createCatchContextEncoder()
+  local function readCatchContext(setup, flow, mon, pos, base)
+    local dex = word(setup + 0x80)
+    if not valid(mon, 0x156) or not valid(dex, 90) or word(dex) ~= 0xBEEFCAFE
+      or word(setup + 0x78) ~= base + 0x18400 then return end
+    -- Fly, Dive, Dig and Shadow Force temporarily prevent throwing a ball.
+    if math.floor(byte(mon + 0x155) / 8) % 16 ~= 0 then return end
+    local stacks = readBalls(base)
+    if stacks == "" then return end
+    -- IRED's capture Pass Power slot stores its active ID and percentage separately.
+    local power = byte(0x0214100A) == 0x30 and 100 or half(0x02141024)
+    local extra = ',"battler":' .. pos .. ',"pid":' .. word(word(mon))
+      .. ',"types":' .. half(mon + 0xF8) .. ',"form":' .. byte(mon + 0x141)
+      .. ',"power":' .. power .. ',"background":' .. word(setup + 8)
+      .. ',"terrain":' .. word(setup + 12) .. ',"season":' .. byte(setup + 17)
+      .. ',"hour":' .. byte(setup + 20)
+    return encodeCatchContext(bytes(mon, 0x34), stacks, bytes(dex + 8, 82), word(flow + 16), nil, nil, extra)
   end
 
   local function healingItems(base, mask)
@@ -242,7 +267,21 @@ return function(host)
     return count
   end
 
-  local function battleInfo(proc, overlay, callback, data)
+  local function battleMon(con, party, client, slot)
+    if slot < 0 or slot >= 6 then return end
+    local id = slot + (client == 1 and 12 or 0)
+    local mon = word(con + 0x84 + 4 * id)
+    -- The server can own a separate copy. Verify the source slot and PID against the setup.
+    local src = word(con + 0x74 + client * 4)
+    local original = party + 8 + slot * 220
+    if valid(mon, 28) and byte(mon + 25) == id and valid(src, 0x534)
+      and word(mon) == src + 8 + slot * 220 and word(word(mon)) == word(original)
+      and half(mon + 16) <= half(mon + 14) and half(mon + 14) > 0 then
+      return mon
+    end
+  end
+
+  local function battleInfo(proc, overlay, callback, data, base)
     if not ((overlay == 167 and callback == 0x02199B49)
       or (overlay == 166 and callback == 0x0219CE35)) then return end
     local param, work = word(proc + 16), word(proc + 20)
@@ -261,26 +300,35 @@ return function(host)
     local trainer = word(setup + 0x4C)
     local result = overlay == 166 and word(setup + 0xA8) or nil
     local hp, slots = {}, {}
+    local catchContext, faintedWildSlot
     local server = overlay == 167 and word(work + 8) or 0
     if valid(server, 0x48) and word(server + 12) == work then
       local con, flow = word(server + 16), word(server + 0x44)
       if valid(con, 0xE4) and word(con) == work and valid(flow, 0x1AD0) then
+        local target, position, living = nil, nil, 0
         for i = 0, 5 do
           local pos = flow + 0x1AB8 + 3 * i
           local client, id = byte(pos + 1), byte(pos + 2)
           local slot = id - (client == 1 and 12 or 0)
-          if byte(pos) == 1 and client < 2 and slot >= 0 and slot < 6 then
-            local mon = word(con + 0x84 + 4 * id)
-            local party = client == 0 and player or enemy
-            -- The server can own a separate copy. Verify the source slot and PID against the setup.
-            local src = word(con + 0x74 + client * 4)
-            local original = party + 8 + slot * 220
-            if valid(mon, 28) and byte(mon + 25) == id and valid(src, 0x534)
-              and word(mon) == src + 8 + slot * 220 and word(word(mon)) == word(original)
-              and half(mon + 16) <= half(mon + 14) and half(mon + 14) > 0 then
+          if byte(pos) == 1 and client < 2 then
+            local mon = battleMon(con, client == 0 and player or enemy, client, slot)
+            if mon then
               slots[i + 1], hp[i + 1] = slot, half(mon + 16)
+              if client == 1 and hp[i + 1] > 0 then
+                target, position, living = mon, i, living + 1
+              end
             end
           end
+        end
+        if kind == 0 and living == 1 and byte(setup + 0xAC) == 6 then
+          -- The server removes the fainted foe from its position in the same step as the KO.
+          -- Confirm zero HP in the party record before treating a missing position as a faint.
+          if style == 1 and word(enemy + 4) == 2 then
+            local other = 1 - slots[position + 1]
+            local mon = battleMon(con, enemy, 1, other)
+            if mon and half(mon + 16) == 0 then faintedWildSlot = other end
+          end
+          catchContext = readCatchContext(setup, flow, target, position, base)
         end
       end
     end
@@ -303,6 +351,7 @@ return function(host)
       .. ',"caughtSlot":' .. byte(setup + 0xAC) .. ',"trainerId":' .. json(kind == 1 and valid(trainer, 4) and word(trainer) or nil)
       .. ',"trainerItemsUsed":' .. json(used) .. ',"playerBagConsumableCount":' .. json(bagCount)
       .. ',"activeSlots":' .. active .. ',"hp":' .. health
+      .. (faintedWildSlot and ',"faintedWildSlot":' .. faintedWildSlot or "") .. (catchContext or "")
     return fields, player, enemy
   end
 
@@ -332,22 +381,19 @@ return function(host)
       if zone >= 615 then zone = nil end
       id, badges = word(base + 0x19414), byte(base + 0x21104)
       party = bytes(base + 0x18E00, 0x534)
-      battle, player, enemy = battleInfo(proc, overlay, callback, data)
+      battle, player, enemy = battleInfo(proc, overlay, callback, data, base)
       if override or not last or last.base ~= base or last.zone ~= zone or last.field ~= field
         or last.badges ~= badges
         or (last.battle ~= nil) ~= (battle ~= nil)
         or host.isWallIntervalDue(lastInventoryClock, lastInventoryFrame, frame, 0.25, 30) then
         lastInventoryFrame, lastInventoryClock = frame, os.clock()
         mask = progress(base)
-        local itemsHash = hash(base + 0x18400, 310 * 4)
-        if itemsHash ~= bagHash then
-          cachedBalls, bagHash = balls(base), itemsHash
-        end
+        readBalls(base)
       else
         mask = last.mask
       end
       healing = healingItems(base, mask)
-      hasBalls = cachedBalls
+      hasBalls = ballStacks ~= ""
       if battle then
         pendingBattleReturn = true
         player, enemy = bytes(player, 0x534), bytes(enemy, 0x534)

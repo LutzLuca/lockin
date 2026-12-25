@@ -1,4 +1,4 @@
-import { resolveLiveLevelCapView } from "@lockin/domain";
+import { EMPTY_SESSION_CAPABILITIES, resolveLiveLevelCapView } from "@lockin/domain";
 import { Schema } from "effect";
 import { describe, expect, it } from "vitest";
 import {
@@ -6,6 +6,7 @@ import {
   type BizHawkIredRamSnapshot,
   type BizHawkPcBoxesDelta,
 } from "../bridge-contracts.ts";
+import { prepareLiveUpdate } from "../live/publication.ts";
 import { dsPokemonChecksum, cryptDsPokemon } from "../nds-pokemon.ts";
 import { resolvePrimaryType } from "../pokemon-types.ts";
 import { LiveObservationDetector } from "../tracker/detector.ts";
@@ -38,6 +39,7 @@ const profile: Black2RomProfile = {
   speciesGenderRatios: [],
   speciesBaseStats: [],
   speciesGrowthRates: [],
+  speciesCatchRates: [],
   speciesBaseFriendship: [],
   trainerMaxLevels: [],
 };
@@ -134,6 +136,182 @@ const wild = {
   activeSlots: [0, 0],
   hp: [10, 9],
 };
+
+function captureFixture() {
+  const speciesCatchRates = Array.from({ length: 651 }, () => 0);
+  speciesCatchRates[504] = 45;
+  speciesCatchRates[650] = 255;
+  const asm = new Black2LiveAssembler({
+    ...profile,
+    speciesCatchRates,
+    resolveFormPersonalIndex: (_, form) => (form === 0 ? 504 : 650),
+    items: Array.from({ length: 577 }, (_, id) => "Ball " + id),
+  });
+  const mon = Buffer.alloc(0x34);
+  mon.writeUInt16LE(504, 12);
+  mon[14] = 21;
+  mon[16] = 9;
+  mon[24] = 5;
+  mon[25] = 12;
+  const dex = Buffer.alloc(82);
+  const ids = [4, 3, 2, 6, 7, 8, 9, 10, 13, 15, 1, 576, 17];
+  const stacks = Buffer.alloc(ids.length * 4);
+  for (const [i, id] of ids.entries()) {
+    stacks.writeUInt16LE(id, i * 4);
+    stacks.writeUInt16LE(i + 1, i * 4 + 2);
+  }
+  let seq = 0;
+  type Battle = NonNullable<BizHawkIredRamSnapshot["battle"]>;
+  function read(
+    ctx: Partial<NonNullable<Battle["catchContext"]>> = {},
+    changes: Partial<Battle> = {},
+  ) {
+    const battle = {
+      ...wild,
+      catchContext: {
+        battler: 1,
+        pid: 0x2000 + 504,
+        form: 0,
+        types: 0,
+        turns: 0,
+        power: 100,
+        background: 1,
+        terrain: 0,
+        season: 0,
+        hour: 12,
+        safariBalls: null,
+        safariModifier: null,
+        monB64: mon.toString("base64"),
+        ballsB64: stacks.toString("base64"),
+        dexB64: dex.toString("base64"),
+        ...ctx,
+      },
+      ...changes,
+    };
+    const frame = snapshot(++seq, { overlay: 167, fieldActive: false, battle, hasPokeballs: true });
+    const msg = Schema.decodeSync(BizHawkBridgeMessage)(frame);
+    if (msg.type !== "ram_snapshot") throw new Error("Expected a RAM snapshot");
+    return asm.applyRamSnapshot(msg)?.battle?.catchOdds?.balls;
+  }
+  return { mon, dex, read, asm };
+}
+
+describe("Black 2 catch odds", () => {
+  it("uses the current form, status, types, field, turn and capture power in Bag order", () => {
+    const { mon, dex, read } = captureFixture();
+    const balls = read();
+    expect(balls?.map((b) => b.itemId)).toEqual([4, 3, 2, 6, 7, 8, 9, 10, 13, 15, 1, 576]);
+    expect(balls?.[1]).toMatchObject({ name: "Ball 3", quantity: 2 });
+    expect(balls?.map((b) => Math.round(b.probability * 10000))).toEqual([
+      2116, 2867, 3557, 2116, 2116, 5527, 2116, 2116, 2116, 7074, 10000, 2116,
+    ]);
+    dex[62] = 128;
+    expect(read()?.[6]?.probability).toBeCloseTo(0.4822780194, 9);
+    expect(read({ types: 10 << 8 })?.[3]?.probability).toBeCloseTo(0.4822780194, 9);
+    expect(read({ terrain: 6 })?.[4]?.probability).toBeCloseTo(0.5412570271, 9);
+    expect(read({}, { flags: 1 })?.[4]?.probability).toBeCloseTo(0.5412570271, 9);
+    expect(read({ turns: 1 })?.[7]?.probability).toBeCloseTo(0.2575206991, 9);
+    expect(read({ turns: 10 })?.[7]?.probability).toBeCloseTo(0.598269142, 9);
+    expect(read({ turns: 1 })?.[9]?.probability).toBe(balls?.[0]?.probability);
+    expect(read({ power: 130 })?.[0]?.probability).toBeCloseTo(0.2575206991, 9);
+    expect(read({ form: 1 })?.[2]?.probability).toBe(1);
+    mon[0x24] = 1;
+    expect(read()?.[0]?.probability).toBeCloseTo(0.4205631526, 9);
+    mon[0x24] = 0;
+    mon[0x30] = 1;
+    expect(read()?.[0]?.probability).toBeCloseTo(0.2866641015, 9);
+  });
+
+  it("uses the seasonal clock only on eligible Dusk Ball backgrounds", () => {
+    const { read } = captureFixture();
+    for (const [season, hour, background, boost] of [
+      [0, 20, 1, true],
+      [1, 20, 1, false],
+      [2, 5, 10, true],
+      [3, 7, 1, false],
+      [0, 12, 4, true],
+      [0, 0, 9, false],
+    ] as const) {
+      expect(read({ season, hour, background })?.[8]?.probability).toBeCloseTo(
+        boost ? 0.5412570271 : 0.211555014,
+        9,
+      );
+    }
+  });
+
+  it("weights one vs three shakes by the national caught count, including dark grass", () => {
+    const { dex, read } = captureFixture();
+    for (const [count, normal, grass] of [
+      [30, 0.211555014, 0.0857627737],
+      [31, 0.2145573632, 0.127245665],
+      [151, 0.219060887, 0.166339464],
+      [301, 0.2235644108, 0.18799321],
+      [451, 0.22656676, 0.2089685194],
+      [601, 0.2310702838, 0.2310702838],
+    ] as const) {
+      dex.fill(255, 0, count >> 3);
+      dex[count >> 3] = (1 << (count & 7)) - 1;
+      expect(read()?.[0]?.probability).toBeCloseTo(normal, 9);
+      expect(read({}, { flags: 32 })?.[0]?.probability).toBeCloseTo(grass, 9);
+    }
+  });
+
+  it("withholds odds during blocked throws, invalid snapshots and multi-target battles", () => {
+    const { read } = captureFixture();
+    expect(read({}, { flags: 0x10000 })).toBeUndefined();
+    expect(read({}, { flags: 64 })).toBeUndefined();
+    expect(read({ pid: 42 })).toBeUndefined();
+    expect(read({ dexB64: null })).toBeUndefined();
+    const pair = {
+      style: 1,
+      enemyPartyB64: party(504, 505),
+      activeSlots: [0, 0, 1, 1],
+      hp: [10, 9, 10, 9],
+    };
+    expect(read({}, pair)).toBeUndefined();
+    expect(read({}, { ...pair, hp: [10, 9, 10, 0] })).toBeDefined();
+    expect(read({}, { caughtSlot: 0 })).toBeUndefined();
+  });
+
+  it.each([
+    { fainted: 1, battler: 1, activeSlots: [0, 0, 1, 6], hp: [10, 9, 10, -1] },
+    { fainted: 0, battler: 3, activeSlots: [0, 6, 6, 1], hp: [10, -1, -1, 9] },
+  ] as const)(
+    "shows odds after the server clears wild slot $fainted before a zero-HP frame",
+    ({ fainted, battler, activeSlots, hp }) => {
+      const { mon, read, asm } = captureFixture();
+      const survivor = 1 - fainted;
+      mon[25] = 12 + survivor;
+      const pair = { style: 1, enemyPartyB64: fainted === 1 ? party(504, 505) : party(505, 504) };
+      read({ battler }, { ...pair, activeSlots: [0, 0, 1, 1], hp: [10, 9, 10, 9] });
+      const cleared = { ...pair, activeSlots, hp };
+      // A missing position alone can also mean an incomplete read.
+      expect(read({ battler }, cleared)).toBeUndefined();
+      expect(read({ battler }, { ...cleared, faintedWildSlot: fainted })).toBeDefined();
+      expect(asm.state?.battle?.catchOdds?.targetSlot).toBe(survivor);
+      expect(asm.state?.battle?.enemies[fainted]?.hp).toBe(0);
+      expect(asm.state?.party[0]?.hp).toBe(10);
+    },
+  );
+
+  it("ignores changes to hidden odds when comparing heartbeats after capability revocation", () => {
+    const { read, asm } = captureFixture();
+    const enabled = { ...EMPTY_SESSION_CAPABILITIES, catchOdds: true };
+    read({ turns: 0 });
+    const first = asm.state;
+    read({ turns: 1 });
+    const next = asm.state;
+    if (!first || !next) throw new Error("Expected both battle states");
+    const revoked = prepareLiveUpdate(first, EMPTY_SESSION_CAPABILITIES);
+    expect(revoked.state.battle).not.toHaveProperty("catchOdds");
+    expect(prepareLiveUpdate(next, EMPTY_SESSION_CAPABILITIES).fingerprint).toBe(
+      revoked.fingerprint,
+    );
+    expect(prepareLiveUpdate(next, enabled).fingerprint).not.toBe(
+      prepareLiveUpdate(first, enabled).fingerprint,
+    );
+  });
+});
 
 describe("German Black 2", () => {
   it("keeps the run visible through starter selection, menus and warps only after entering the field", () => {

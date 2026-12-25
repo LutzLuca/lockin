@@ -560,6 +560,7 @@ export const SessionCapabilitiesSchema = Schema.Struct({
   pokemonEditor: Schema.Boolean,
   steadyRepel: Schema.Boolean,
   autoBattleStyle: Schema.Boolean,
+  catchOdds: Schema.Boolean,
 });
 export type SessionCapabilities = Schema.Schema.Type<typeof SessionCapabilitiesSchema>;
 
@@ -568,6 +569,7 @@ export const EMPTY_SESSION_CAPABILITIES: SessionCapabilities = {
   pokemonEditor: false,
   steadyRepel: false,
   autoBattleStyle: false,
+  catchOdds: false,
 };
 
 export const RomPostPatchCapabilitiesSchema = Schema.Struct({
@@ -776,7 +778,21 @@ export const SlotKindSchema = Schema.Literals([
 ]);
 export type SlotKind = Schema.Schema.Type<typeof SlotKindSchema>;
 
+export interface LiveBallOdds {
+  readonly itemId: number;
+  readonly name: string;
+  readonly spriteSlug: string | null;
+  readonly quantity: number;
+  readonly probability: number;
+}
+
+export interface LiveCatchOdds {
+  readonly targetSlot: number;
+  readonly balls: readonly LiveBallOdds[];
+}
+
 export interface LiveBattleState {
+  readonly catchOdds?: LiveCatchOdds;
   readonly dtoAddr: number;
   readonly kind: BattleKind;
   readonly isDouble: boolean;

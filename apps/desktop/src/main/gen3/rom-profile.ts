@@ -39,6 +39,7 @@ export const GEN3_GF_HEADER_POINTERS = {
 export interface Gen3RomProfile extends GameRomProfile {
   readonly gameCode: string;
   readonly revision: number;
+  readonly speciesCatchRates: readonly number[];
   readonly internalToNationalSpecies: readonly number[];
   readonly mapLocations: Readonly<Record<number, number>>;
 }
@@ -148,6 +149,7 @@ export function parseGen3CoreCatalogs(params: {
   const nationalCount = GEN3_MAX_NATIONAL_SPECIES + 1;
   const internalToNationalSpecies = Array.from({ length: GEN3_MAX_INTERNAL_SPECIES + 1 }, () => 0);
   const speciesNames = Array.from({ length: nationalCount }, () => "");
+  const speciesCatchRates = Array.from({ length: nationalCount }, () => 0);
   const speciesPrimaryTypes = Array.from({ length: nationalCount }, () => -1);
   const speciesAbilities = Array.from({ length: nationalCount }, (): readonly [number, number] => [
     0, 0,
@@ -178,6 +180,7 @@ export function parseGen3CoreCatalogs(params: {
       speciesInfo.readUInt8(infoStart + 0x05),
       speciesInfo.readUInt8(infoStart + 0x03),
     ];
+    speciesCatchRates[national] = speciesInfo.readUInt8(infoStart + 0x08);
     speciesPrimaryTypes[national] = speciesInfo.readUInt8(infoStart + 0x06);
     speciesGenderRatios[national] = speciesInfo.readUInt8(infoStart + 0x10);
     speciesBaseFriendship[national] = speciesInfo.readUInt8(infoStart + 0x12);
@@ -236,6 +239,7 @@ export function parseGen3CoreCatalogs(params: {
     internalToNationalSpecies,
     speciesNames,
     speciesPrimaryTypes,
+    speciesCatchRates,
     speciesAbilities,
     speciesGenderRatios,
     speciesBaseStats,

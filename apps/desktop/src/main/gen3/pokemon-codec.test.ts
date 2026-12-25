@@ -88,6 +88,7 @@ function makeProfile(): FrlgRomProfile {
     revision: 0,
     speciesNames,
     internalToNationalSpecies,
+    speciesCatchRates: [],
     speciesPrimaryTypes,
     speciesAbilities,
     speciesGenderRatios,

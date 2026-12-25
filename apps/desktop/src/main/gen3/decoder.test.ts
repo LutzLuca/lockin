@@ -79,6 +79,7 @@ function makeTestProfile(): FrlgRomProfile {
     revision: 0,
     speciesNames,
     internalToNationalSpecies,
+    speciesCatchRates: [],
     speciesPrimaryTypes,
     speciesAbilities,
     speciesGenderRatios,
@@ -283,6 +284,128 @@ describe("Gen III PK3 decoder & FRLG live assembler", () => {
     expect(mapFrlgBattleOutcome(8)).toBe("fled"); // out of Safari Balls
     expect(mapFrlgBattleOutcome(10)).toBe("enemy_fled"); // mon teleported
   });
+
+  it.each([{ profile: "bprd_rev0" }, { profile: "bpgd_rev0" }, { profile: "bped_rev0" }] as const)(
+    "reads $profile battle stats, encrypted ball stacks, National Dex flags and Safari factors",
+    (version) => {
+      const { profile } = version;
+      const rates = Array.from({ length: 387 }, () => 0);
+      rates[252] = 45;
+      const rom = {
+        ...makeTestProfile(),
+        speciesCatchRates: rates,
+      };
+      const emerald = profile === "bped_rev0";
+      const assembler = emerald
+        ? new EmeraldLiveAssembler(profile, { ...rom, profileId: profile, gameCode: "BPED" })
+        : new FrlgLiveAssembler(profile, { ...rom, profileId: profile });
+      const enemy = buildSyntheticGen3Mon({
+        pid: 777,
+        otId: 0,
+        internalSpeciesId: 277,
+        nickname: "GECKARBOR",
+        level: 20,
+        hp: 20,
+        maxHp: 100,
+      });
+      const mon = Buffer.alloc(0x50);
+      mon.writeUInt16LE(277);
+      mon[0x22] = 11;
+      mon[0x28] = 20;
+      mon[0x2a] = 20;
+      mon[0x2c] = 100;
+      const balls = Buffer.alloc(emerald ? 64 : 52);
+      const keyLo = 0x4567;
+      for (const [i, id] of [6, 4, 9, 7, 8, 10, 1, 5, 13].entries()) {
+        balls.writeUInt16LE(id, i * 4);
+        balls.writeUInt16LE((i + 1) ^ keyLo, i * 4 + 2);
+      }
+      const dex = Buffer.alloc(196);
+      for (let i = 0; i < 4; i++) dex[49 * i + 31] = 8;
+      let seq = 0;
+      const read = (battleType = 0, turns = 10, safariModifier = 2) => {
+        const snap = {
+          type: "ram_snapshot",
+          epoch: 1,
+          seq: ++seq,
+          frame: seq,
+          reason: "edge",
+          fieldActive: true,
+          saveValid: true,
+          inOverworld: false,
+          location: null,
+          trainer: null,
+          hasPokeballs: true,
+          e4HealingItemCount: null,
+          repelSteps: null,
+          partyCount: 0,
+          partyB64: null,
+          battle: {
+            battleInstanceId: 1,
+            inLiveLoop: true,
+            battleType,
+            outcome: 0,
+            mapGroup: 3,
+            mapNum: 19,
+            battlersCount: 2,
+            activeSlots: [0, 0, 6, 6],
+            caughtBattlerIdx: 0,
+            trainerId: null,
+            trainerId2: null,
+            trainerItemsUsed: null,
+            playerBagConsumableCount: null,
+            enemyPartyCount: 1,
+            enemyPartyB64: buildGen3PartyB64([enemy]),
+            catchContext: {
+              battler: 1,
+              monB64: mon.toString("base64"),
+              ballsB64: balls.toString("base64"),
+              keyLo,
+              mapType: emerald ? 5 : null,
+              turns,
+              dexB64: dex.toString("base64"),
+              safariBalls: 24,
+              safariModifier,
+            },
+          },
+        } as const;
+        return assembler.applyRamSnapshot({ ...snap, ...version })?.battle?.catchOdds?.balls;
+      };
+      mon.writeUInt32LE(778, 0x48);
+      expect(read()).toBeUndefined();
+      mon.writeUInt32LE(777, 0x48);
+      const result = read();
+      expect(result?.map((b) => [b.itemId, b.quantity])).toEqual([
+        [6, 1],
+        [4, 2],
+        [9, 3],
+        [7, 4],
+        [8, 5],
+        [10, 6],
+        [1, 7],
+      ]);
+      expect(result?.map((b) => Math.round(b.probability * 10000))).toEqual([
+        5028,
+        1678,
+        5028,
+        emerald ? 6242 : 1678,
+        3369,
+        3369,
+        10000,
+      ]);
+      dex[31] = 0;
+      expect(read()?.[2]?.probability).toBe(result?.[1]?.probability);
+      expect(read(0, 30)?.[5]?.probability).toBeCloseTo(0.62424, 5);
+      expect(read(0, 247)?.[5]?.probability).toBeLessThan(0.1);
+      expect(read(emerald ? 0x200 : 0x8000)).toBeUndefined();
+      expect(read(8)).toBeUndefined();
+      mon[0x28] = 100;
+      const safari = read(0x80);
+      expect(safari).toMatchObject([{ itemId: 5, quantity: 24 }]);
+      expect(safari?.[0]?.probability).toBeCloseTo(0.04904, 5);
+      expect(read(0x80, 0, 3)?.[0]?.probability).toBeCloseTo(0.0809, 5);
+    },
+  );
 
   it.each(["bprd_rev0", "bpgd_rev0"] as const)(
     "%s assembles overworld, PC box deltas, trainer item diffs, and preserves real party during Poké Dude tutorials",

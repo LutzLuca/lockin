@@ -54,6 +54,7 @@ export interface PlatinumRomProfile {
   readonly specialLocations: readonly string[];
   readonly eventLocations: readonly string[];
   readonly resolveFormPersonalIndex?: FormPersonalIndexResolver;
+  readonly speciesCatchRates: readonly number[];
   readonly speciesPrimaryTypes: readonly number[];
   readonly speciesBaseStats: readonly (readonly [number, number, number, number, number, number])[];
   readonly speciesGrowthRates: readonly number[];
@@ -271,6 +272,7 @@ function derivePlatinumRomProfile(rom: Buffer): PlatinumRomProfile {
     throw new Error("Incomplete Platinum text banks in ROM.");
   }
 
+  let speciesCatchRates: number[] = [];
   let speciesPrimaryTypes: number[] = [];
   let speciesBaseStats: (readonly [number, number, number, number, number, number])[] = [];
   let speciesGrowthRates: number[] = [];
@@ -284,6 +286,7 @@ function derivePlatinumRomProfile(rom: Buffer): PlatinumRomProfile {
       speciesPrimaryTypes = personalMembers.map((entry) =>
         entry.length > 6 ? (entry[6] ?? -1) : -1,
       );
+      speciesCatchRates = personalMembers.map((entry) => entry[8] ?? 0);
       speciesBaseStats = personalMembers.map((entry) =>
         entry.length >= 6
           ? [
@@ -309,6 +312,7 @@ function derivePlatinumRomProfile(rom: Buffer): PlatinumRomProfile {
         entry.length > 0x17 ? [entry[0x16] ?? 0, entry[0x17] ?? 0] : [0, 0],
       );
     } catch {
+      speciesCatchRates = [];
       speciesPrimaryTypes = [];
       speciesBaseStats = [];
       speciesGrowthRates = [];
@@ -374,6 +378,7 @@ function derivePlatinumRomProfile(rom: Buffer): PlatinumRomProfile {
     eventLocations,
     resolveFormPersonalIndex: resolvePlatinumFormPersonalIndex,
     speciesPrimaryTypes,
+    speciesCatchRates,
     speciesBaseStats,
     speciesGrowthRates,
     speciesAbilities,

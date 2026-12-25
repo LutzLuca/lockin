@@ -33,6 +33,7 @@ function makeSession(overrides: Partial<LiveSessionStatus> = {}): LiveSessionSta
       pokemonEditor: true,
       steadyRepel: true,
       autoBattleStyle: true,
+      catchOdds: true,
     },
     frameCount: 5_000,
     emulatorGameName: "FireRed",

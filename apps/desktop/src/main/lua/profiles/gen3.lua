@@ -291,6 +291,31 @@ return function(host)
 
   local readMode = createModeReader(gr8, gr16)
 
+  local REPEAT_BALL_ID = string.char(9, 0)
+  local encodeCatchContext = host.createCatchContextEncoder()
+  local function readCatchContext(battle, save, hasBalls)
+    if not battle.inLiveLoop or battle.outcome ~= 0 or battle.battlersCount ~= 2
+      or math.floor(battle.battleType / 8) % 2 == 1 then return nil end
+    local mon = gReadBytes(CATCH_LAYOUT.enemy, 0x50)
+    local mapType = CATCH_LAYOUT.mapType and gr8(CATCH_LAYOUT.mapType)
+    local extra = ',"battler":1,"keyLo":' .. save.keyLo .. ',"mapType":' .. (mapType or "null")
+    if math.floor(battle.battleType / 128) % 2 == 1 then
+      local ptr = gr32(BATTLE_STRUCT_PTR)
+      if not isEwramPtr(ptr, 0x7D) then return nil end
+      return encodeCatchContext(mon, nil, nil, nil, gr8(CATCH_LAYOUT.safariBalls), gr8(ptr + 0x7C), extra)
+    end
+    if not hasBalls or not cachedBagBin then return nil end
+    local balls = cachedBagBin:sub(BALLS_OFFSET + 1, BALLS_OFFSET + ALLOWED_BAG_POCKETS[BALLS_OFFSET].byteSize)
+    if not balls:find(REPEAT_BALL_ID, 1, true) then
+      return encodeCatchContext(mon, balls, nil, gr8(CATCH_LAYOUT.turns), nil, nil, extra)
+    end
+    -- Gen III checks owned and all three seen copies using the National Dex index.
+    local owned, seen = gReadBytes(save.sb2 + 0x28, 49), gReadBytes(save.sb2 + 0x5C, 49)
+    local seen1, seen2 = gReadBytes(save.sb1 + CATCH_LAYOUT.seen1, 49), gReadBytes(save.sb1 + CATCH_LAYOUT.seen2, 49)
+    local dex = owned and seen and seen1 and seen2 and (owned .. seen .. seen1 .. seen2)
+    return encodeCatchContext(mon, balls, dex, gr8(CATCH_LAYOUT.turns), nil, nil, extra)
+  end
+
   local function inspectBattle(cb1, cb2, inBattleBit, battleType, mapGroup, mapNum, battleConsumableCount)
     if not inBattleBit or not isEwramPtr(gr32(BATTLE_STRUCT_PTR), 0x100) then
       return nil
@@ -423,6 +448,7 @@ return function(host)
       and a.trainerId2 == b.trainerId2
       and a.trainerItemsUsed == b.trainerItemsUsed
       and a.playerBagConsumableCount == b.playerBagConsumableCount
+      and a.catchContext == b.catchContext
       and a.enemyPartyCount == b.enemyPartyCount
       and a.enemyVersion == b.enemyVersion
       and a.activeSlots == b.activeSlots
@@ -533,6 +559,7 @@ return function(host)
         if battle then
           enemyBin = gReadBytes(ENEMY_PARTY, PARTY_BUFFER_SIZE)
           battle.enemyVersion = enemyPartyCache.observe(enemyBin)
+          battle.catchContext = not hideBag and readCatchContext(battle, liveSave, hasPokeballs) or nil
         else
           latchedOutcome = 0
           battleOutcomeArmed = false
@@ -626,6 +653,7 @@ return function(host)
           .. (battle.trainerItemsUsed ~= nil and tostring(battle.trainerItemsUsed) or "null")
           .. ',"playerBagConsumableCount":'
           .. (battle.playerBagConsumableCount ~= nil and tostring(battle.playerBagConsumableCount) or "null")
+          .. (battle.catchContext or "")
           .. ',"enemyPartyCount":'
           .. tostring(battle.enemyPartyCount)
           .. ',"enemyPartyB64":'

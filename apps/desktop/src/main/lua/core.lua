@@ -203,6 +203,28 @@ local function jsonStrOrNull(bin)
   return '"' .. base64Encode(bin) .. '"'
 end
 
+-- Cache the wire payload so unchanged wild battle frames never re-encode RAM.
+local function createCatchContextEncoder()
+  local previous, encoded
+  return function(mon, balls, dex, turns, safariBalls, modifier, extra)
+    if not mon then return nil end
+    if previous and previous.mon == mon and previous.balls == balls and previous.dex == dex
+      and previous.turns == turns and previous.safariBalls == safariBalls
+      and previous.modifier == modifier and previous.extra == extra then
+      return encoded
+    end
+    previous = { mon = mon, balls = balls, dex = dex, turns = turns, safariBalls = safariBalls,
+      modifier = modifier, extra = extra }
+    encoded = ',"catchContext":{"monB64":' .. jsonStrOrNull(mon)
+      .. ',"ballsB64":' .. jsonStrOrNull(balls)
+      .. ',"dexB64":' .. jsonStrOrNull(dex)
+      .. ',"turns":' .. (turns or "null")
+      .. ',"safariBalls":' .. (safariBalls or "null")
+      .. ',"safariModifier":' .. (modifier or "null") .. extra .. "}"
+    return encoded
+  end
+end
+
 local function sendJson(payload)
   local wire = payload .. "\n"
   -- BizHawk SocketServerSend prepends "<byteLen> " before transmitting wire bytes.
@@ -495,6 +517,7 @@ local host = {
   readBinS32 = readBinS32,
   isWallIntervalDue = isWallIntervalDue,
   createCachedPartyBuffer = createCachedPartyBuffer,
+  createCatchContextEncoder = createCatchContextEncoder,
   createPcDeltaTracker = createPcDeltaTracker,
   escapeJson = escapeJson,
   jsonStrOrNull = jsonStrOrNull,

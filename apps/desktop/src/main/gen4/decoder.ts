@@ -16,6 +16,7 @@ import type {
   BizHawkRamSnapshot,
 } from "../bridge-contracts.ts";
 import type { LiveAssemblerTraceObserver, LiveStateAssembler } from "../game-contracts.ts";
+import { platinumCatchOdds } from "./catch-odds.ts";
 import { LiveAssemblerShell } from "../live/assembler.ts";
 import { BattleItemCounter } from "../live/battle-items.ts";
 import {
@@ -766,6 +767,10 @@ export class PlatinumLiveAssembler implements LiveStateAssembler {
         trainerId2: b.trainerId2,
         ...this.#items.observe(kind, b),
       };
+      if (this.#profile && b.catchContext) {
+        const catchOdds = platinumCatchOdds(battleState, this.#profile, b.catchContext);
+        if (catchOdds) battleState = { ...battleState, catchOdds };
+      }
     } else {
       this.#lastBattleDtoAddr = null;
       this.#latchedOutcomeCode = 0;

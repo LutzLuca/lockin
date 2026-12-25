@@ -206,6 +206,7 @@ describe("live-state-view", () => {
         pokemonEditor: true,
         steadyRepel: true,
         autoBattleStyle: true,
+        catchOdds: true,
       }),
     ).toEqual({
       showUtilitiesSection: true,

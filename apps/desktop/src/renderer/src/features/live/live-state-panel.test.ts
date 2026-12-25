@@ -14,6 +14,7 @@ import { projectLinkedParty } from "../../lib/linked-party.ts";
 import { projectRegionMap } from "../../lib/maps/projector.ts";
 import { SINNOH_REGION_MAP } from "../../lib/maps/sinnoh.ts";
 import { LiveHeaderBar } from "./live-header-bar.tsx";
+import { CatchOddsTable } from "./catch-odds-popover.tsx";
 import { LiveStatePanel } from "./live-state-panel.tsx";
 
 const noop = () => undefined;
@@ -195,6 +196,34 @@ describe("Live companion", () => {
     expect(resolve("failed")).toEqual({ label: "Encounter missed", variant: "blocked" });
     expect(resolve("ignored")?.variant).toBeNull();
   });
+  it("keeps local odds hidden until requested and removes access when the profile is revoked", async () => {
+    const data = await sample("live-warnings");
+    const odds = data.liveState.battle?.catchOdds;
+    if (!odds) throw new Error("Missing wild battle odds");
+    const closed = renderRun(data);
+    expect(closed).toContain("View catch odds");
+    expect(closed).not.toContain("40.96%");
+    const session = {
+      ...data.session,
+      capabilities: { ...data.session.capabilities, catchOdds: false },
+    };
+    expect(renderRun({ ...data, session })).not.toContain("View catch odds");
+    const table = renderToStaticMarkup(createElement(CatchOddsTable, odds));
+    expect(table).toContain("40.96%");
+    expect(table).toContain("100%");
+    expect(table.indexOf("40.96%")).toBeLessThan(table.indexOf("100%"));
+    const first = odds.balls[0];
+    if (!first) throw new Error("Missing ball");
+    const near = renderToStaticMarkup(
+      createElement(CatchOddsTable, {
+        ...odds,
+        balls: [{ ...first, probability: 0.99994 }],
+      }),
+    );
+    expect(near).toContain("&gt;99.99%");
+    expect(near).not.toContain("100%");
+  });
+
   it("applies duplicate and reroll rules per enemy in wild doubles", async () => {
     const data = await sample("live-warnings");
     const { liveState, tracker } = data;

@@ -57,6 +57,7 @@ function makeStubProfile(): PlatinumRomProfile {
     locations: [],
     specialLocations: [],
     eventLocations: [],
+    speciesCatchRates: [],
     speciesPrimaryTypes: [],
     speciesBaseStats: [],
     speciesGrowthRates: [],
