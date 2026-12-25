@@ -104,6 +104,7 @@ function makeProfile(): PlatinumRomProfile {
     locations: Array.from({ length: 126 }, (_, i) => `Loc#${i}`),
     specialLocations: Array.from({ length: 13 }, (_, i) => `SpecLoc#${i}`),
     eventLocations: ["", "", "Entfernter Ort"],
+    speciesCatchRates: [],
     speciesPrimaryTypes: Array.from({ length: 508 }, () => 0),
     speciesBaseStats,
     speciesGrowthRates,

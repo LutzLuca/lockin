@@ -198,7 +198,13 @@ export const BIZHAWK_BRIDGE_PROFILES = {
 };
 
 export function estimateRamSnapshotBytes(snap: BizHawkRamSnapshot): number {
-  const base = 512 + (snap.partyB64?.length ?? 0);
+  const context = snap.battle?.catchContext;
+  const base =
+    512 +
+    (snap.partyB64?.length ?? 0) +
+    (context?.monB64.length ?? 0) +
+    (context?.ballsB64?.length ?? 0) +
+    (context?.dexB64?.length ?? 0);
   switch (snap.profile) {
     case "ired_rev0":
       return base + BIZHAWK_BRIDGE_PROFILES.ired_rev0.estimateBattleBytes(snap);

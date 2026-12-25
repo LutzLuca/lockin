@@ -30,6 +30,7 @@ import {
   type DecodeDiagnosticSource,
 } from "../live/diagnostics.ts";
 import { assembleLiveTrainer } from "../live/trainer.ts";
+import { GEN3_CATCH_ODDS } from "./catch-odds.ts";
 import { decodeGen3String } from "./charmap.ts";
 import {
   EMERALD_MAX_ITEM,
@@ -933,6 +934,10 @@ class Gen3LiveAssembler implements LiveStateAssembler {
         ...(trainerId2 !== undefined ? { trainerId2 } : {}),
         ...this.#items.observe(kind, b),
       };
+      if (this.#profile && b.catchContext) {
+        const catchOdds = GEN3_CATCH_ODDS[snap.profile](battleState, this.#profile, b.catchContext);
+        if (catchOdds) battleState = { ...battleState, catchOdds };
+      }
     } else {
       this.#lastBattleInstanceId = null;
       this.#latchedOutcomeCode = 0;

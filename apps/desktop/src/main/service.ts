@@ -118,6 +118,7 @@ import {
   SessionNotConnectedError,
   formatUnknownError,
 } from "./errors.ts";
+import { prepareLiveUpdate } from "./live/publication.ts";
 import { SerialWorkQueue } from "./live/serial-queue.ts";
 import { PokemonEditorController } from "./pokemon-editor-controller.ts";
 import { detectJavaVersion, runRandomizer, type RandomizerPostProcessHook } from "./randomizer.ts";
@@ -152,24 +153,6 @@ function groupEventsByAttempt(
     else byAttempt.set(ev.attemptId, [ev]);
   }
   return byAttempt;
-}
-
-function liveGameStateFingerprint(state: LiveGameState | null): string {
-  if (!state) return "null";
-  return JSON.stringify({
-    epoch: state.epoch,
-    scene: state.scene,
-    location: state.location,
-    trainer: state.trainer,
-    hasPokeballs: state.hasPokeballs,
-    currentBox: state.currentBox,
-    boxedCount: state.boxedCount,
-    warning: state.warning,
-    party: state.party,
-    battle: state.battle,
-    e4HealingItemCount: state.e4HealingItemCount,
-    repelActive: (state.repelSteps ?? 0) > 0,
-  });
 }
 
 export interface BizHawkSessionLike extends SafeRamRegionClient {
@@ -249,7 +232,7 @@ export class LockinService {
   #lastStatus: LiveSessionStatus = createIdleSessionStatus();
   #lastRewind: AttemptRewindNotice | null = null;
   #lastGameState: LiveGameState | null = null;
-  #lastGameStateFingerprint = "null";
+  #lastGameStateFingerprint: string | null = null;
   #lastTrackerView: AttemptTrackerView | null = null;
   #debugTrace: DebugTraceRecorder | null = null;
   // Two independent ordered lanes: session/RAM ops may drain eventOps during restore without deadlock.
@@ -1243,10 +1226,11 @@ export class LockinService {
     this.#battleEntryLevels = null;
   }
 
-  #publishGameState(next: LiveGameState | null, nextFingerprint?: string): void {
+  #publishGameState(update: ReturnType<typeof prepareLiveUpdate> | null): void {
+    const next = update?.state ?? null;
     const prevScene = this.#lastGameState?.scene ?? null;
     this.#lastGameState = next;
-    this.#lastGameStateFingerprint = nextFingerprint ?? liveGameStateFingerprint(next);
+    this.#lastGameStateFingerprint = update?.fingerprint ?? null;
     if (!next) {
       this.#resetBattleEntryTracking();
     } else {
@@ -2435,7 +2419,7 @@ export class LockinService {
         if (!assembler || active?.session !== session || active.timeline.kind === "desynced") {
           return;
         }
-        const prevState = this.#lastGameState;
+        const prevState = assembler.state;
         const decoded = assembler.applyRamSnapshot(snapshot);
         if (!decoded || decoded === prevState) return;
         if (snapshot.reason === "restore") {
@@ -2444,11 +2428,10 @@ export class LockinService {
           this.#pokemonEditor.onEpochRestored(snapshot.epoch);
         }
         this.#autoCheckpointTracker.observeLiveState(decoded, snapshot.reason === "restore");
-        const fp = liveGameStateFingerprint(decoded);
+        const update = prepareLiveUpdate(decoded, active.session.status.capabilities);
         if (
           snapshot.reason === "heartbeat" &&
-          this.#lastGameState !== null &&
-          fp === this.#lastGameStateFingerprint
+          update.fingerprint === this.#lastGameStateFingerprint
         ) {
           this.#maybeAutoGrantStarterRareCandies(attemptId, decoded);
           this.#maybeAutoApplyDefaultBattleStyle(attemptId, decoded);
@@ -2457,7 +2440,7 @@ export class LockinService {
         if (active.detector) {
           this.#enqueueDetectedEvents(attemptId, active.detector.observe(decoded), traceRecorder);
         }
-        this.#publishGameState(decoded, fp);
+        this.#publishGameState(update);
         this.#maybeAutoGrantStarterRareCandies(attemptId, decoded);
         this.#maybeAutoApplyDefaultBattleStyle(attemptId, decoded);
       };
@@ -2479,7 +2462,9 @@ export class LockinService {
               traceRecorder,
             );
           }
-          this.#publishGameState(result.state);
+          this.#publishGameState(
+            prepareLiveUpdate(result.state, active.session.status.capabilities),
+          );
         }
       };
 
@@ -2572,6 +2557,8 @@ export class LockinService {
               this.#soulLink.notifyLiveStateUpdated(true);
             }
             this.#emitSessionStatus(status);
+            if (!status.capabilities.catchOdds && this.#lastGameState?.battle?.catchOdds)
+              this.#publishGameState(prepareLiveUpdate(this.#lastGameState, status.capabilities));
             if (
               status.state === "connected" &&
               !status.restoreFailed &&

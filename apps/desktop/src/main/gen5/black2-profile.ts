@@ -6,6 +6,7 @@ import { parseNitroFiles, parseNarcMembers, decodeNdsBlz } from "../nds.ts";
 export interface Black2RomProfile extends GameRomProfile {
   readonly profileId: "ired_rev0";
   readonly gameCode: "IRED";
+  readonly speciesCatchRates: readonly number[];
   readonly moveTypes?: readonly number[];
   readonly zoneLocations: readonly number[];
 }
@@ -163,6 +164,7 @@ function deriveBlack2RomProfile(rom: Buffer): Black2RomProfile {
       p.readUInt8(5),
       p.readUInt8(3),
     ]),
+    speciesCatchRates: personal.map((p) => p.readUInt8(8)),
     speciesGrowthRates: personal.map((p) => p.readUInt8(21)),
     speciesAbilities: personal.map((p) => [p.readUInt8(24), p.readUInt8(25)]),
     speciesGenderRatios: personal.map((p) => p.readUInt8(18)),

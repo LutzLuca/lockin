@@ -341,7 +341,17 @@ export const LiveStatePanel = memo(function LiveStatePanel({
                 )}
               </div>
               {battle ? (
-                <BattleStrip battle={battle} spriteStyle={spriteStyle} gameId={resolvedGameId} />
+                <BattleStrip
+                  key={`${liveState.epoch}:${liveState.battle?.dtoAddr}`}
+                  catchOdds={
+                    session.capabilities.catchOdds && session.state === "connected"
+                      ? liveState.battle?.catchOdds
+                      : undefined
+                  }
+                  battle={battle}
+                  spriteStyle={spriteStyle}
+                  gameId={resolvedGameId}
+                />
               ) : (
                 <RouteSummary
                   summary={areaSummary(liveState, tracker, node)}

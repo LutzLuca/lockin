@@ -449,6 +449,37 @@ return function(host)
       and math.floor(bossProgressMask / 262144) % 2 == 0
   end
 
+  local REPEAT_BALL_ID = string.char(9, 0)
+  local encodeCatchContext = host.createCatchContextEncoder()
+  local function readCatchContext(system, ctx, battleType)
+    if not isRamPtr(ctx, 0x3120) or battleType % 2 == 1 then return nil end
+    -- BattleContext.battleMons starts at +0x2D40, stride 0xC0. Only one living foe is targetable.
+    local battler = 1
+    local enemy = ctx + 0x2D40 + 0xC0
+    if math.floor(battleType / 2) % 2 == 1 then
+      local right = enemy + 2 * 0xC0
+      if r32(right + 0x4C) > 0 then
+        if r32(enemy + 0x4C) > 0 then return nil end
+        battler, enemy = 3, right
+      end
+    end
+    local mon = readBytes(enemy, 0x7C)
+    local extra = ',"battler":' .. battler .. ',"time":' .. (r32(system + 0x2410) or "null")
+      .. ',"terrain":' .. (r32(system + 0x2400) or "null")
+    if math.floor(battleType / 32) % 2 == 1 then
+      return encodeCatchContext(mon, nil, nil, nil, r32(system + 0x2414), r8(ctx + 0x311C), extra)
+    end
+    local bag = r32(system + 0x58)
+    if not isRamPtr(bag, CPUD_BAG_BYTE_SIZE) then return nil end
+    local balls = readBytes(bag + BAG_POKEBALLS_OFFSET, BAG_POKEBALLS_SLOTS * 4)
+    if not balls or not balls:find(REPEAT_BALL_ID, 1, true) then
+      return encodeCatchContext(mon, balls, nil, r32(ctx + 0x150), nil, nil, extra)
+    end
+    local dex = r32(system + 0x60)
+    local flags = isRamPtr(dex, 0x84) and r32(dex) == 0xBEEFCAFE and readBytes(dex + 4, 128) or nil
+    return encodeCatchContext(mon, balls, flags, r32(ctx + 0x150), nil, nil, extra)
+  end
+
   local function inspectBattle(saveLayout, fieldAddr)
     local isBattleChild = false
     local execState = -1
@@ -574,8 +605,10 @@ return function(host)
 
     local activeSlots = nil
     local trainerItemsUsed = nil
+    local catchContext = nil
     if inLiveLoop then
       local ctx = r32(childData + 0x30)
+      if liveResult == 0 then catchContext = readCatchContext(childData, ctx, battleType) end
       if isRamPtr(ctx, 0x21A0) then
         activeSlots = {
           r8(ctx + 0x219C) or 6,
@@ -628,6 +661,7 @@ return function(host)
       mapLabel = mapLabel,
       mapHeaderId = mapHeaderId,
       caughtBattlerIdx = caughtBattlerIdx,
+      catchContext = catchContext,
       battleStatusFlags = battleStatusFlags,
       activeSlots = activeSlots,
       trainerId = trainerId,
@@ -735,6 +769,7 @@ return function(host)
             tostring(battle.trainerId2),
             tostring(battle.trainerItemsUsed),
             tostring(battle.playerBagConsumableCount),
+            battle.catchContext or "",
             activeKey,
             tostring(pVer),
             tostring(eVer),
@@ -883,6 +918,7 @@ return function(host)
           .. (battle.trainerItemsUsed ~= nil and tostring(battle.trainerItemsUsed) or "null")
           .. ',"playerBagConsumableCount":'
           .. (battle.playerBagConsumableCount ~= nil and tostring(battle.playerBagConsumableCount) or "null")
+          .. (battle.catchContext or "")
           .. ',"playerPartyB64":'
           .. battlePlayerPartyCache.encodeJson(battlePBin)
           .. ',"enemyPartyB64":'

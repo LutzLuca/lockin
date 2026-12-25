@@ -114,6 +114,7 @@ function makeStubProfile(overrides: Partial<Black2RomProfile> = {}): Black2RomPr
     speciesPrimaryTypes: [],
     speciesBaseStats: [],
     speciesGrowthRates: [],
+    speciesCatchRates: [],
     speciesAbilities: [],
     speciesGenderRatios: [],
     speciesBaseFriendship: [],

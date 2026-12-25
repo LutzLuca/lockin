@@ -43,6 +43,7 @@ const FULL_PREVIEW_CAPABILITIES: SessionCapabilities = {
   pokemonEditor: true,
   steadyRepel: true,
   autoBattleStyle: true,
+  catchOdds: true,
 };
 
 export type PreviewScenario =
@@ -574,6 +575,39 @@ function buildLiveGameState(
         locationName: "Route 206",
         activeSlots: [0, 0, 6, 6],
         enemies: wildEnemy,
+        catchOdds: {
+          targetSlot: 0,
+          balls: [
+            {
+              itemId: 4,
+              name: "Poké Ball",
+              spriteSlug: "poke-ball",
+              quantity: 7,
+              probability: 0.409575,
+            },
+            {
+              itemId: 3,
+              name: "Great Ball",
+              spriteSlug: "great-ball",
+              quantity: 5,
+              probability: 0.624243,
+            },
+            {
+              itemId: 2,
+              name: "Ultra Ball",
+              spriteSlug: "ultra-ball",
+              quantity: 3,
+              probability: 0.784617,
+            },
+            {
+              itemId: 15,
+              name: "Quick Ball",
+              spriteSlug: "quick-ball",
+              quantity: 2,
+              probability: 1,
+            },
+          ],
+        },
         activeEnemyIndices: [0],
         seenEnemyIndices: [0],
         trainerId: null,

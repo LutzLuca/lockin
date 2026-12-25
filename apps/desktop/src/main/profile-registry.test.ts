@@ -90,6 +90,7 @@ describe("game profile registration and policies", () => {
       expect(PROFILE_POLICIES[id]).toBeDefined();
       const entry = PROFILE_REGISTRY[id];
       expect(entry.id).toBe(id);
+      expect(getSessionCapabilities(id).catchOdds, id).toBe(true);
       expect(Array.isArray(getGameBossMilestones(id))).toBe(true);
 
       // Every writable PC box advertised by a Pokemon adapter must have a safe-RAM transport region.
@@ -139,6 +140,7 @@ describe("game profile registration and policies", () => {
       bagEditor: true,
       pokemonEditor: true,
       autoBattleStyle: true,
+      catchOdds: true,
       steadyRepel: true,
     });
     expect(getRomPostPatchCapabilities("ired_rev0")).toEqual({ attackBasedTmCompat: true });
@@ -228,6 +230,7 @@ describe("game profile registration and policies", () => {
     expect(getSessionCapabilities(null)).toEqual(EMPTY_SESSION_CAPABILITIES);
     expect(createIdleSessionStatus().capabilities).toEqual(EMPTY_SESSION_CAPABILITIES);
     expect(getSessionCapabilities("cpud_rev0")).toEqual({
+      catchOdds: true,
       bagEditor: true,
       pokemonEditor: true,
       steadyRepel: true,
@@ -266,6 +269,7 @@ describe("game profile registration and policies", () => {
       pokemonEditor: false,
       steadyRepel: false,
       autoBattleStyle: false,
+      catchOdds: false,
     });
     expect(readOnlySession.status.steadyRepel).toEqual({
       enabled: false,

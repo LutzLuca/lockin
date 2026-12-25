@@ -1,3 +1,7 @@
+local CATCH_LAYOUT = {
+  enemy = 0x02023BE4 + 0x58, turns = 0x03004EE0 + 0x13, safariBalls = 0x02039994,
+  seen1 = 0x5F8, seen2 = 0x3A18,
+}
 local SB1_PTR = 0x03004F58
 local SB2_PTR = 0x03004F5C
 local PC_PTR = 0x03004F60

@@ -74,7 +74,24 @@ const BridgeLocationSchema = Schema.Struct({
   facing: Schema.Number,
 });
 
+const catchContextFields = {
+  battler: Schema.Int,
+  monB64: Schema.String,
+  ballsB64: Schema.NullOr(Schema.String),
+  dexB64: Schema.NullOr(Schema.String),
+  turns: Schema.NullOr(Schema.Int),
+  safariBalls: Schema.NullOr(Schema.Int),
+  safariModifier: Schema.NullOr(Schema.Int),
+};
+
 const BridgeBattleSchema = Schema.Struct({
+  catchContext: Schema.optionalKey(
+    Schema.Struct({
+      ...catchContextFields,
+      time: Schema.NullOr(Schema.Int),
+      terrain: Schema.NullOr(Schema.Int),
+    }),
+  ),
   dtoAddr: Schema.Number,
   taskFunc: Schema.Number,
   isWildTask: Schema.Boolean,
@@ -133,7 +150,15 @@ const BridgeGen3LocationSchema = Schema.Struct({
   y: Schema.Number,
 });
 
+const Gen3CatchContext = Schema.Struct({
+  ...catchContextFields,
+  keyLo: Schema.Int,
+  mapType: Schema.NullOr(Schema.Int),
+});
+export type Gen3CatchContext = Schema.Schema.Type<typeof Gen3CatchContext>;
+
 const gen3BattleFields = {
+  catchContext: Schema.optionalKey(Gen3CatchContext),
   battleInstanceId: Schema.Number,
   inLiveLoop: Schema.Boolean,
   battleType: Schema.Number,
@@ -174,6 +199,20 @@ const BridgeEmeraldRamSnapshot = Schema.Struct({
 export type BizHawkEmeraldRamSnapshot = Schema.Schema.Type<typeof BridgeEmeraldRamSnapshot>;
 
 const BridgeIredBattle = Schema.Struct({
+  faintedWildSlot: Schema.optionalKey(Schema.Literals([0, 1])),
+  catchContext: Schema.optionalKey(
+    Schema.Struct({
+      ...catchContextFields,
+      pid: Schema.Int,
+      types: Schema.Int,
+      form: Schema.Int,
+      power: Schema.Int,
+      background: Schema.Int,
+      terrain: Schema.Int,
+      season: Schema.Int,
+      hour: Schema.Int,
+    }),
+  ),
   setup: Schema.Int,
   battleType: Schema.Int,
   style: Schema.Int,

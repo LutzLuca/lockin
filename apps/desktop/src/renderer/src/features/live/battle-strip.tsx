@@ -1,4 +1,4 @@
-import type { GameId, SpriteStyle } from "@lockin/domain";
+import type { GameId, LiveCatchOdds, SpriteStyle } from "@lockin/domain";
 import { Sparkles } from "lucide-react";
 import { useState } from "react";
 import { PokeBallGlyph } from "../../components/pokeball-glyph.tsx";
@@ -7,6 +7,7 @@ import { StatusTag } from "../../components/status-tag.tsx";
 import { cn } from "../../components/ui/cn.ts";
 import type { projectBattle } from "../../lib/run-display.ts";
 import { formatGameName, genderGlyph } from "../../lib/pokemon-display.ts";
+import { CatchOddsPopover } from "./catch-odds-popover.tsx";
 import { HealthBar } from "./health-bar.tsx";
 
 function EnemyHP({ hp, maxHp }: { readonly hp: number; readonly maxHp: number }) {
@@ -37,9 +38,11 @@ function EnemyHP({ hp, maxHp }: { readonly hp: number; readonly maxHp: number })
 
 export function BattleStrip({
   battle,
+  catchOdds,
   spriteStyle,
   gameId,
 }: {
+  readonly catchOdds: LiveCatchOdds | undefined;
   readonly battle: ReturnType<typeof projectBattle>;
   readonly spriteStyle: SpriteStyle;
   readonly gameId: GameId | null;
@@ -81,7 +84,12 @@ export function BattleStrip({
                 <StatusTag key={condition} condition={condition} />
               ))}
             </div>
-            <EnemyHP hp={enemy.hp} maxHp={enemy.maxHp} />
+            <div className="flex items-center gap-1">
+              <div className="min-w-0 flex-1">
+                <EnemyHP hp={enemy.hp} maxHp={enemy.maxHp} />
+              </div>
+              {catchOdds?.targetSlot === enemy.slot && <CatchOddsPopover odds={catchOdds} />}
+            </div>
             {verdict && (
               <div className="text-sm leading-tight">
                 <span

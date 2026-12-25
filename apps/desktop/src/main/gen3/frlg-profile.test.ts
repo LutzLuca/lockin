@@ -192,6 +192,7 @@ describe("deriveFrlgRomProfile", () => {
     rom[info + 0x04] = 65; // SpA
     rom[info + 0x05] = 55; // SpD
     rom[info + 0x06] = 14;
+    rom[info + 0x08] = 123;
     rom[info + 0x07] = 10;
     rom[info + 0x10] = 31;
     rom[info + 0x12] = 70;
@@ -215,6 +216,7 @@ describe("deriveFrlgRomProfile", () => {
     expect(profile.speciesNames[386]).toBe("DEOXYS");
     expect(profile.speciesPrimaryTypes[0]).toBe(-1);
     expect(profile.speciesPrimaryTypes[252]).toBe(14);
+    expect(profile.speciesCatchRates[252]).toBe(123);
     expect(profile.speciesAbilities[252]).toEqual([65, 77]);
     expect(profile.speciesGenderRatios[0]).toBe(0xff);
     expect(profile.speciesGenderRatios[252]).toBe(31);

@@ -89,6 +89,7 @@ function makeTestProfile(): PlatinumRomProfile {
     locations,
     specialLocations,
     eventLocations,
+    speciesCatchRates: [],
     speciesPrimaryTypes: [],
     speciesBaseStats: [],
     speciesGrowthRates: [],
@@ -300,6 +301,135 @@ describe("Gen IV PK4/EK4 decoder & Platinum live assembler", () => {
     expect(party?.[0]?.instanceKey).not.toBe(party?.[1]?.instanceKey);
     expect(isGen4Shiny(0x00010001, 0x00020002)).toBe(true);
     expect(isGen4Shiny(0x12345678, 0x99991111)).toBe(false);
+  });
+
+  it("uses the Platinum battle environment, current target and Great Marsh stock", () => {
+    const rates = Array.from({ length: 494 }, () => 0);
+    rates[396] = 45;
+    const assembler = new PlatinumLiveAssembler({ ...profile, speciesCatchRates: rates });
+    const mon = Buffer.alloc(0x7c);
+    mon.writeUInt16LE(396);
+    mon.writeUInt32LE(777, 0x68);
+    mon[0x24] = 6;
+    mon[0x34] = 20;
+    mon[0x4c] = 20;
+    mon[0x50] = 100;
+    const balls = Buffer.alloc(60);
+    for (const [i, id] of [15, 13, 7, 10, 6, 9, 14, 2, 16].entries()) {
+      balls.writeUInt16LE(id, i * 4);
+      balls.writeUInt16LE(10 - i, i * 4 + 2);
+    }
+    const dex = Buffer.alloc(128);
+    dex[49] = 8;
+    dex[113] = 8;
+    const enemy = buildSyntheticGen4Mon({
+      pid: 777,
+      speciesId: 396,
+      level: 20,
+      hp: 20,
+      maxHp: 100,
+    });
+    const ctx = {
+      battler: 1,
+      monB64: mon.toString("base64"),
+      ballsB64: balls.toString("base64"),
+      turns: 0,
+      dexB64: dex.toString("base64"),
+      safariBalls: 18,
+      safariModifier: 6,
+      time: 1,
+      terrain: 7,
+    };
+    type Battle = NonNullable<BizHawkCpudRamSnapshot["battle"]>;
+    let seq = 0;
+    const read = (
+      context: Partial<NonNullable<Battle["catchContext"]>> = {},
+      overrides: Partial<Battle> = {},
+    ) =>
+      assembler.applyRamSnapshot({
+        type: "ram_snapshot",
+        profile: "cpud_rev0",
+        epoch: 1,
+        seq: ++seq,
+        frame: seq,
+        reason: "edge",
+        fieldActive: true,
+        saveValid: true,
+        runningFieldMap: 0,
+        location: null,
+        trainer: null,
+        hasPokeballs: true,
+        e4HealingItemCount: null,
+        repelSteps: null,
+        partyB64: null,
+        battle: {
+          dtoAddr: 0x02200000,
+          taskFunc: 0,
+          isWildTask: true,
+          isSafariTask: false,
+          isScriptedTask: false,
+          execState: 2,
+          procState: 9,
+          inLiveLoop: true,
+          battleType: 0,
+          liveResult: 0,
+          dtoResult: 0,
+          terrain: 0,
+          mapLabel: 16,
+          mapHeaderId: 356,
+          caughtBattlerIdx: 0,
+          battleStatusFlags: 0,
+          activeSlots: [0, 0, 6, 6],
+          trainerId: null,
+          trainerId2: null,
+          trainerItemsUsed: null,
+          playerBagConsumableCount: null,
+          enemyPartyB64: buildGen4PartyB64([enemy]),
+          enemy2PartyB64: null,
+          playerPartyB64: null,
+          partnerPartyB64: null,
+          catchContext: { ...ctx, ...context },
+          ...overrides,
+        },
+      })?.battle?.catchOdds;
+    const first = read()?.balls;
+    expect(first?.map((b) => b.itemId)).toEqual([15, 13, 7, 10, 6, 9, 14, 2]);
+    expect(first?.map((b) => Math.round(b.probability * 10000))).toEqual([
+      6242, 1678, 6242, 1678, 5028, 5028, 1678, 3369,
+    ]);
+    const later = read({ turns: 30, time: 3, terrain: 0 })?.balls;
+    expect(later?.[0]?.probability).toBe(first?.[3]?.probability);
+    expect(later?.[1]?.probability).toBe(first?.[2]?.probability);
+    expect(later?.[2]?.probability).toBe(first?.[1]?.probability);
+    expect(later?.[3]?.probability).toBe(first?.[0]?.probability);
+    expect(read({ terrain: 5, time: null })?.balls[1]?.probability).toBe(first?.[2]?.probability);
+    expect(
+      read({ terrain: null, time: null, turns: null, dexB64: null })?.balls.map((b) => b.itemId),
+    ).toEqual([6, 14, 2]);
+    expect(read({ monB64: "AA==" })).toBeUndefined();
+    expect(read({}, { battleType: 0x400 })).toBeUndefined();
+    const pair = {
+      battleType: 0x4a,
+      activeSlots: [0, 0, 0, 0],
+      enemy2PartyB64: buildGen4PartyB64([enemy]),
+    };
+    expect(read({}, pair)).toBeUndefined();
+    const fainted = buildSyntheticGen4Mon({
+      pid: 778,
+      speciesId: 166,
+      level: 20,
+      hp: 0,
+      maxHp: 100,
+    });
+    expect(
+      read({ battler: 3 }, { ...pair, enemyPartyB64: buildGen4PartyB64([fainted]) })?.targetSlot,
+    ).toBe(1);
+    const safari = { battleType: 0x20 };
+    expect(read({}, safari)?.balls).toMatchObject([{ itemId: 5, quantity: 18 }]);
+    expect(read({ safariModifier: 7 }, safari)?.balls[0]?.probability).toBeGreaterThan(0.3);
+    expect(read({ safariModifier: 5 }, safari)?.balls[0]?.probability).toBeLessThan(0.2);
+    expect(read({ safariModifier: 13 }, safari)).toBeUndefined();
+    expect(read({}, { liveResult: 4 })).toBeUndefined();
   });
 
   it("assembles battle live/teardown outcomes, PC deltas, and epoch resets without losing confirmed roster", () => {

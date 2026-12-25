@@ -21,6 +21,7 @@ import {
   type LiveStateAssembler,
   type RomBossMilestoneSpec,
 } from "./game-contracts.ts";
+import { GEN3_CATCH_ODDS, type Gen3CatchOddsAdapter } from "./gen3/catch-odds.ts";
 import {
   EmeraldLiveAssembler,
   FrlgLiveAssembler,
@@ -62,6 +63,7 @@ import {
   patchEmeraldAttackBasedTmCompat,
   patchFrlgAttackBasedTmCompat,
 } from "./gen3/tm-compat-patcher.ts";
+import { platinumCatchOdds } from "./gen4/catch-odds.ts";
 import { PlatinumLiveAssembler } from "./gen4/decoder.ts";
 import { PLATINUM_BAG_ADAPTER } from "./gen4/items.ts";
 import { loadPlatinumRomProfile, type PlatinumRomProfile } from "./gen4/platinum-profile.ts";
@@ -69,6 +71,7 @@ import { PLATINUM_POKEMON_ADAPTER } from "./gen4/pokemon-codec.ts";
 import { PLATINUM_BOSS_MILESTONES } from "./gen4/progression.ts";
 import { PLATINUM_ROM_PATCH_ADAPTER } from "./gen4/tm-compat-patcher.ts";
 import { isBlack2Profile, loadBlack2RomProfile } from "./gen5/black2-profile.ts";
+import { black2CatchOdds } from "./gen5/catch-odds.ts";
 import { Black2LiveAssembler } from "./gen5/decoder.ts";
 import { BLACK2_BAG_ADAPTER } from "./gen5/items.ts";
 import { BLACK2_POKEMON_ADAPTER } from "./gen5/pokemon-codec.ts";
@@ -173,6 +176,11 @@ export interface GameProfileEntry {
     profile: GameRomProfile | null,
     observer: LiveAssemblerTraceObserver | null,
   ) => LiveStateAssembler;
+  readonly catchOdds:
+    | Gen3CatchOddsAdapter
+    | typeof platinumCatchOdds
+    | typeof black2CatchOdds
+    | null;
   readonly bag: GameBagAdapter | null;
   readonly options: GameOptionsAdapter | null;
   readonly repel: GameRepelAdapter | null;
@@ -187,6 +195,7 @@ function frlgEntry<Id extends FrlgLayout["profileId"]>(
   const id = layout.profileId;
   return {
     id,
+    catchOdds: GEN3_CATCH_ODDS[id],
     load: (path) => loadFrlgRomProfile(path, layout),
     create: (profile, observer) =>
       new FrlgLiveAssembler(id, profile?.profileId === id ? frlgProfile(profile) : null, observer),
@@ -207,6 +216,7 @@ function emeraldEntry<Id extends EmeraldLayout["profileId"]>(
   const id = layout.profileId;
   return {
     id,
+    catchOdds: GEN3_CATCH_ODDS[id],
     load: (path) => loadEmeraldRomProfile(path, layout),
     create: (profile, observer) =>
       new EmeraldLiveAssembler(
@@ -230,6 +240,7 @@ export const PROFILE_REGISTRY: {
 } = {
   ired_rev0: {
     id: "ired_rev0",
+    catchOdds: black2CatchOdds,
     load: loadBlack2RomProfile,
     create: (profile, observer) =>
       new Black2LiveAssembler(isBlack2Profile(profile) ? profile : null, observer),
@@ -242,6 +253,7 @@ export const PROFILE_REGISTRY: {
   },
   cpud_rev0: {
     id: "cpud_rev0",
+    catchOdds: platinumCatchOdds,
     load: loadPlatinumRomProfile,
     create: (profile, observer) =>
       new PlatinumLiveAssembler(isPlatinumProfile(profile) ? profile : null, observer),
@@ -267,6 +279,7 @@ export function getSessionCapabilities(profileId: MemoryProfileId | null): Sessi
     pokemonEditor: entry.pokemon !== null,
     steadyRepel: entry.repel !== null,
     autoBattleStyle: entry.options !== null,
+    catchOdds: entry.catchOdds !== null,
   };
 }
 

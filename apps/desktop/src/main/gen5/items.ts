@@ -123,7 +123,7 @@ const EDITABLE_ITEM_IDS_BY_POCKET: Readonly<Record<BagPocketId, readonly number[
   hms: expandItemIdRanges([[BLACK2_HM_MIN_ID, BLACK2_HM_MAX_ID]]),
 };
 
-const BALL_ITEM_IDS = new Set<number>(
+export const BLACK2_BALL_ITEM_IDS: ReadonlySet<number> = new Set(
   expandItemIdRanges([
     [1, 16],
     [492, 500],
@@ -146,7 +146,7 @@ function isBlack2Hm(itemId: number): boolean {
 function classifySlotPocket(itemId: number, physicalPocketId: BagPocketId): BagPocketId {
   if (physicalPocketId === "tms") return isBlack2Hm(itemId) ? "hms" : "tms";
   if (physicalPocketId === "items") {
-    if (BALL_ITEM_IDS.has(itemId)) return "pokeballs";
+    if (BLACK2_BALL_ITEM_IDS.has(itemId)) return "pokeballs";
     if (BATTLE_ITEM_IDS.has(itemId)) return "battle_items";
   }
   return physicalPocketId;

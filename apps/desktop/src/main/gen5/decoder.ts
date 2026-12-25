@@ -16,6 +16,7 @@ import { BattleItemCounter } from "../live/battle-items.ts";
 import type { DecodeDiagnostic } from "../live/diagnostics.ts";
 import { assembleLiveTrainer } from "../live/trainer.ts";
 import { decodeGen5String, type Black2RomProfile } from "./black2-profile.ts";
+import { black2CatchOdds } from "./catch-odds.ts";
 import { BOX_COUNT, decodeGen5Box, decodeGen5Party } from "./pokemon.ts";
 import { BLACK2_BOSS_MILESTONES } from "./progression.ts";
 
@@ -49,6 +50,14 @@ function withLiveHp(
 ) {
   return party.map((mon) => {
     const pos = b.activeSlots?.findIndex((slot, i) => i % 2 === side && slot === mon.slot) ?? -1;
+    if (
+      pos < 0 &&
+      side === 1 &&
+      b.battleType === 0 &&
+      b.style === 1 &&
+      b.faintedWildSlot === mon.slot
+    )
+      return { ...mon, hp: 0 };
     // Setup parties keep their opening HP even after a battler leaves its position.
     const hp = b.hp[pos] ?? previous?.find((other) => other.instanceKey === mon.instanceKey)?.hp;
     return hp !== undefined && hp >= 0 && hp <= mon.maxHp ? { ...mon, hp } : mon;
@@ -131,7 +140,7 @@ export class Black2LiveAssembler implements LiveStateAssembler {
       activeSlots?.filter((v, i) => i % 2 === 1 && v < enemies.length) ??
       previous?.activeEnemyIndices ??
       (enemies.length ? [0] : []);
-    return {
+    const battle: LiveBattleState = {
       dtoAddr: b.setup,
       kind,
       ...this.#items.observe(kind, b),
@@ -151,6 +160,11 @@ export class Black2LiveAssembler implements LiveStateAssembler {
       seenEnemyIndices: [...new Set([...(previous?.seenEnemyIndices ?? []), ...active])],
       trainerId: b.trainerId,
     };
+    const odds =
+      decoded && this.#profile && b.catchContext
+        ? black2CatchOdds(battle, this.#profile, b.catchContext, b.flags)
+        : undefined;
+    return odds ? { ...battle, catchOdds: odds } : battle;
   }
 
   applyRamSnapshot(snap: BizHawkRamSnapshot, now = Date.now()) {
