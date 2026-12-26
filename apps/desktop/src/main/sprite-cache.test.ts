@@ -460,4 +460,79 @@ describe("sprite-cache", () => {
     expect(res.status).toBe(200);
     expect(res.headers.get("Content-Type")).toBe("image/gif");
   });
+
+  it("does not mark unwritable or ephemeral overlay warm attempts as known and respects cooldown", async () => {
+    const dir = await makeTempDir();
+    const blockerFile = join(dir, "not-a-directory");
+    await writeFile(blockerFile, "block");
+
+    let fetchCount = 0;
+    let nowMs = 1_000;
+    const unwritable = new SpriteCache(blockerFile, {
+      now: () => nowMs,
+      fetchImpl: async () => {
+        fetchCount += 1;
+        return new Response(Buffer.from(VALID_PNG), { status: 200 });
+      },
+    });
+
+    const first = await unwritable.ensurePokemonSpriteRelativePath({
+      variant: "gen5",
+      shiny: false,
+      speciesId: 25,
+    });
+    expect(first).toBeNull();
+    expect(
+      unwritable.getKnownPokemonSpriteRelativePath({
+        variant: "gen5",
+        shiny: false,
+        speciesId: 25,
+      }),
+    ).toBeNull();
+
+    // Repeated warm calls within cooldown should not re-fetch or re-probe.
+    const second = await unwritable.ensurePokemonSpriteRelativePath({
+      variant: "gen5",
+      shiny: false,
+      speciesId: 25,
+    });
+    expect(second).toBeNull();
+    expect(fetchCount).toBe(1);
+
+    // Ephemeral fallback (primary 503, secondary 200) must also cool down cleanly.
+    const dir2 = await makeTempDir();
+    let ephFetches = 0;
+    const ephCache = new SpriteCache(dir2, {
+      now: () => nowMs,
+      fetchImpl: async () => {
+        ephFetches += 1;
+        if (ephFetches % 2 === 1) {
+          return new Response("upstream error", { status: 503 });
+        }
+        return new Response(Buffer.from(VALID_PNG), { status: 200 });
+      },
+    });
+    const eph1 = await ephCache.ensurePokemonSpriteRelativePath({
+      variant: "gen5",
+      shiny: false,
+      speciesId: 133,
+    });
+    const eph2 = await ephCache.ensurePokemonSpriteRelativePath({
+      variant: "gen5",
+      shiny: false,
+      speciesId: 133,
+    });
+    expect(eph1).toBeNull();
+    expect(eph2).toBeNull();
+    expect(ephFetches).toBe(2);
+    nowMs += 31_000;
+    expect(
+      await ephCache.ensurePokemonSpriteRelativePath({
+        variant: "gen5",
+        shiny: false,
+        speciesId: 133,
+      }),
+    ).toBeNull();
+    expect(ephFetches).toBe(4);
+  });
 });

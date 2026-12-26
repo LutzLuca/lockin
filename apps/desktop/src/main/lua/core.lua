@@ -11,6 +11,7 @@ end
 
 local restorePath = config.restorePath
 local profileFile = config.profileFile
+local overlayFile = config.overlayFile
 local restored = restorePath == nil
 local restoreAttempted = false
 local sentHello = false
@@ -25,6 +26,7 @@ local pendingClose = false
 local pendingEdgePayloads = {}
 local stateLoadPending = false
 local activeProfile = nil
+local activeOverlay = nil
 local profileLoadError = nil
 local STEADY_REPEL_TARGET_STEPS = 250
 local STEADY_REPEL_REFILL_THRESHOLD = 200
@@ -547,6 +549,31 @@ if type(profileFile) == "string" and profileFile ~= "" then
   end
 end
 
+if type(overlayFile) == "string" and overlayFile ~= "" then
+  local okLoad, factory = pcall(dofile, scriptDir .. overlayFile)
+  if okLoad and type(factory) == "function" then
+    local okInit, overlayObj = pcall(factory, host, {
+      spriteDir = config.spriteDir,
+      ndsHybridTopRight = config.ndsHybridTopRight,
+    })
+    if okInit and type(overlayObj) == "table" then
+      activeOverlay = overlayObj
+    else
+      pcall(console.log, "[Lockin overlay] init failed: " .. tostring(overlayObj))
+    end
+  else
+    pcall(console.log, "[Lockin overlay] load failed: " .. tostring(factory))
+  end
+end
+
+pcall(function()
+  event.onexit(function()
+    if activeOverlay and activeOverlay.cleanup then
+      pcall(activeOverlay.cleanup)
+    end
+  end)
+end)
+
 local function resetTrackingState()
   if restored then rememberEpoch() end
   pendingEdgePayloads = {}
@@ -1067,6 +1094,10 @@ local function handleCommand(raw)
     handleWriteRegion(line:sub(14))
   elseif line:sub(1, 17) == "SET_STEADY_REPEL:" then
     handleSetSteadyRepel(line:sub(18))
+  elseif line:sub(1, 8) == "OVERLAY:" then
+    if activeOverlay and activeOverlay.setPayload then
+      pcall(activeOverlay.setPayload, line:sub(9))
+    end
   elseif line == "RESYNC" then
     resyncTrackingState()
   elseif line == "FLUSH" then
@@ -1076,6 +1107,9 @@ local function handleCommand(raw)
     sendJson('{"type":"flushed","frame":' .. tostring(emu.framecount()) .. "}")
   elseif line == "CLOSE" then
     pendingClose = true
+    if activeOverlay and activeOverlay.cleanup then
+      pcall(activeOverlay.cleanup)
+    end
     pcall(function()
       client.saveram()
     end)
@@ -1083,6 +1117,9 @@ local function handleCommand(raw)
     client.exit()
   elseif line == "CLOSE_NO_SAVE" then
     pendingClose = true
+    if activeOverlay and activeOverlay.cleanup then
+      pcall(activeOverlay.cleanup)
+    end
     sendJson('{"type":"closing","frame":' .. tostring(emu.framecount()) .. "}")
     client.exit()
   end
@@ -1179,6 +1216,17 @@ event.onframeend(function()
 
   if steadyRepelEnabled or pendingRepelClear then
     pcall(syncSteadyRepel, frame, false)
+  end
+
+  if activeOverlay and activeOverlay.tick then
+    local okTick, tickErr = pcall(activeOverlay.tick, frame)
+    if not okTick then
+      pcall(console.log, "[Lockin overlay] tick error: " .. tostring(tickErr))
+      if activeOverlay.cleanup then
+        pcall(activeOverlay.cleanup)
+      end
+      activeOverlay = nil
+    end
   end
 
   if isWallIntervalDue(lastCommandPollClock, lastCommandPollFrame, frame, 0.08, 120) then

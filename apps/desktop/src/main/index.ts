@@ -532,7 +532,7 @@ if (hasSingleInstanceLock) {
       const dataDir = process.env["LOCKIN_DATA_DIR"] ?? join(app.getPath("userData"), "data");
       const spriteCache = new SpriteCache(join(dataDir, "sprite-cache"));
       protocol.handle(LOCKIN_SPRITE_SCHEME, (request) => spriteCache.handleRequest(request));
-      service = new LockinService(dataDir);
+      service = new LockinService(dataDir, { spriteCache });
       await service.init();
 
       service.subscribeSession((status) => sendIpcEvent("sessionStatus", status));

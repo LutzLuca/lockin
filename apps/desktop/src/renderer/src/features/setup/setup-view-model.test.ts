@@ -53,6 +53,7 @@ function makeSettings(overrides: Partial<ToolSettings> = {}): ToolSettings {
     showStatusEffects: false,
     showAbilitiesAndItems: false,
     spriteStyle: "gen5-animated",
+    overlayMode: "auto",
     autoCheckpointEnabled: true,
     autoCheckpointIntervalMinutes: 5,
     autoCheckpointOnMilestones: true,

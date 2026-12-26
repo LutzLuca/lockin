@@ -328,6 +328,8 @@ export class SpriteCache {
   readonly #now: () => number;
   readonly #inFlight = new Map<string, Promise<SpriteAssetPayload | null>>();
   readonly #failedUntilMs = new Map<string, number>();
+  readonly #warmFailedUntilMs = new Map<string, number>();
+  readonly #knownLocalPaths = new Map<string, string>();
 
   constructor(
     cacheDir: string,
@@ -341,6 +343,32 @@ export class SpriteCache {
     this.#now = options?.now ?? (() => Date.now());
   }
 
+  get cacheDir(): string {
+    return this.#cacheDir;
+  }
+
+  getKnownPokemonSpriteRelativePath(req: ParsedPokemonSpriteRequest): string | null {
+    const key = `pokemon/${req.variant}/${req.shiny ? "shiny" : "normal"}/${req.speciesId}`;
+    return this.#knownLocalPaths.get(key) ?? null;
+  }
+
+  async ensurePokemonSpriteRelativePath(req: ParsedPokemonSpriteRequest): Promise<string | null> {
+    const key = `pokemon/${req.variant}/${req.shiny ? "shiny" : "normal"}/${req.speciesId}`;
+    const existing = this.#knownLocalPaths.get(key);
+    if (existing !== undefined) return existing;
+    const warmCooldownUntil = this.#warmFailedUntilMs.get(key);
+    if (warmCooldownUntil !== undefined && this.#now() < warmCooldownUntil) return null;
+
+    const payload = await this.getPokemonSprite(req);
+    const known = this.#knownLocalPaths.get(key);
+    if (payload && !payload.ephemeral && known !== undefined) {
+      this.#warmFailedUntilMs.delete(key);
+      return known;
+    }
+    this.#warmFailedUntilMs.set(key, this.#now() + FAILURE_COOLDOWN_MS);
+    return null;
+  }
+
   async #readCached(entry: SpriteCacheEntry): Promise<SpriteAssetPayload | null> {
     const tryExt = async (index: number): Promise<SpriteAssetPayload | null> => {
       const ext = entry.extensions[index];
@@ -352,6 +380,7 @@ export class SpriteCache {
           contentType &&
           (!entry.requiredContentType || contentType === entry.requiredContentType)
         ) {
+          this.#knownLocalPaths.set(entry.path, `${entry.path}.${ext}`);
           return { bytes: buf, contentType };
         }
       } catch {
@@ -370,6 +399,7 @@ export class SpriteCache {
       await mkdir(dirname(filePath), { recursive: true });
       await writeFile(tmpPath, payload.bytes);
       await rename(tmpPath, filePath);
+      this.#knownLocalPaths.set(entry.path, `${entry.path}.${ext}`);
     } catch {
       await unlink(tmpPath).catch(() => undefined);
     }

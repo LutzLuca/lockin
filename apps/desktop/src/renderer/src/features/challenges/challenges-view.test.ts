@@ -28,6 +28,7 @@ const BASE_SETTINGS: ToolSettings = {
   showStatusEffects: false,
   showAbilitiesAndItems: false,
   spriteStyle: "gen5-static",
+  overlayMode: "auto",
   autoCheckpointEnabled: true,
   autoCheckpointIntervalMinutes: 5,
   autoCheckpointOnMilestones: true,

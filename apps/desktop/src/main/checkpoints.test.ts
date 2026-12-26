@@ -114,6 +114,7 @@ function makeSettings(overrides: Partial<ToolSettings> = {}): ToolSettings {
     showStatusEffects: false,
     showAbilitiesAndItems: false,
     spriteStyle: "gen5-animated",
+    overlayMode: "auto",
     autoCheckpointEnabled: DEFAULT_AUTO_CHECKPOINT_POLICY.enabled,
     autoCheckpointIntervalMinutes: DEFAULT_AUTO_CHECKPOINT_POLICY.intervalMinutes,
     autoCheckpointOnMilestones: DEFAULT_AUTO_CHECKPOINT_POLICY.onMilestones,

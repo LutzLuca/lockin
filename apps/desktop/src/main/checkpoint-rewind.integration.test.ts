@@ -714,6 +714,7 @@ describe("LockinService checkpoint ↔ attempt_events rewind synchronization", (
         showStatusEffects: false,
         showAbilitiesAndItems: false,
         spriteStyle: "gen5-animated",
+        overlayMode: "auto",
         autoCheckpointEnabled: false,
         autoCheckpointIntervalMinutes: 5,
         autoCheckpointOnMilestones: false,

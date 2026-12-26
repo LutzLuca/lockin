@@ -1,9 +1,10 @@
-import type { GameId, LiveSessionStatus } from "@lockin/domain";
+import type { GameId, LiveSessionStatus, OverlayMode } from "@lockin/domain";
 import {
   Archive,
   Backpack,
   BookOpen,
   Check,
+  Layers,
   Wrench,
   X,
   Hourglass,
@@ -34,6 +35,11 @@ import {
   DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "../../components/ui/dropdown-menu.tsx";
 
@@ -60,6 +66,8 @@ export function LiveHeaderBar({
   attemptNumber,
   hasRoom,
   manualRepelActive,
+  overlayMode,
+  overlayModeBusy,
   hasTrace,
   steadyRepelBusy,
   canSaveCheckpoint,
@@ -69,6 +77,7 @@ export function LiveHeaderBar({
   hasActiveTracker,
   unresolvedCount,
   onOpenRules,
+  onSelectOverlayMode,
   onToggleSteadyRepel,
   onOpenBag,
   onOpenSpawner,
@@ -91,6 +100,8 @@ export function LiveHeaderBar({
   readonly challengeName: string | undefined;
   readonly hasRoom: boolean;
   readonly manualRepelActive: boolean;
+  readonly overlayMode?: OverlayMode | undefined;
+  readonly overlayModeBusy?: boolean | undefined;
   readonly hasTrace: boolean;
   readonly steadyRepelBusy: boolean;
   readonly canSaveCheckpoint: boolean;
@@ -100,6 +111,7 @@ export function LiveHeaderBar({
   readonly hasActiveTracker: boolean;
   readonly unresolvedCount: number;
   readonly onOpenRules: (() => void) | null;
+  readonly onSelectOverlayMode?: ((mode: OverlayMode) => void) | undefined;
   readonly onToggleSteadyRepel: () => void;
   readonly onOpenBag: () => void;
   readonly onOpenSpawner: () => void;
@@ -268,7 +280,10 @@ export function LiveHeaderBar({
                     <X size={18} />
                   </Button>
                 </div>
-                {(utilityMenu.showUtilitiesSection || session.attemptId || hasTrace) && (
+                {(utilityMenu.showUtilitiesSection ||
+                  onSelectOverlayMode ||
+                  session.attemptId ||
+                  hasTrace) && (
                   <DropdownMenu>
                     <DropdownMenuTrigger
                       className="run-link p-1"
@@ -279,9 +294,61 @@ export function LiveHeaderBar({
                       <span className="max-[1000px]:sr-only">Tools</span>
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="end" className="max-h-[80vh] w-60 overflow-y-auto">
-                      {utilityMenu.showUtilitiesSection && (
+                      {(utilityMenu.showUtilitiesSection || onSelectOverlayMode) && (
                         <DropdownMenuGroup>
                           <DropdownMenuLabel>Utilities</DropdownMenuLabel>
+                          {onSelectOverlayMode && overlayMode && (
+                            <DropdownMenuSub>
+                              <DropdownMenuSubTrigger
+                                disabled={session.state !== "connected" || Boolean(overlayModeBusy)}
+                              >
+                                <Layers className="h-3.5 w-3.5 text-fg-muted" />
+                                <span className="flex-1">
+                                  In-game overlay:{" "}
+                                  {overlayMode === "auto"
+                                    ? "Auto"
+                                    : overlayMode === "sidebar"
+                                      ? "Sidebar"
+                                      : "Off"}
+                                </span>
+                              </DropdownMenuSubTrigger>
+                              <DropdownMenuSubContent>
+                                <DropdownMenuRadioGroup
+                                  value={overlayMode}
+                                  onValueChange={(value) => {
+                                    if (
+                                      value === "auto" ||
+                                      value === "sidebar" ||
+                                      value === "off"
+                                    ) {
+                                      if (value !== overlayMode) {
+                                        onSelectOverlayMode(value);
+                                      }
+                                    }
+                                  }}
+                                >
+                                  <DropdownMenuRadioItem
+                                    value="auto"
+                                    disabled={Boolean(overlayModeBusy)}
+                                  >
+                                    Auto (fit margins)
+                                  </DropdownMenuRadioItem>
+                                  <DropdownMenuRadioItem
+                                    value="sidebar"
+                                    disabled={Boolean(overlayModeBusy)}
+                                  >
+                                    Sidebar (docked)
+                                  </DropdownMenuRadioItem>
+                                  <DropdownMenuRadioItem
+                                    value="off"
+                                    disabled={Boolean(overlayModeBusy)}
+                                  >
+                                    Off
+                                  </DropdownMenuRadioItem>
+                                </DropdownMenuRadioGroup>
+                              </DropdownMenuSubContent>
+                            </DropdownMenuSub>
+                          )}
                           {utilityMenu.showSteadyRepel && (
                             <DropdownMenuItem
                               disabled={session.state !== "connected" || steadyRepelBusy}

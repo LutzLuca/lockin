@@ -38,6 +38,7 @@ import {
   formatUnknownError,
 } from "./errors.ts";
 import bridgeCoreLua from "./lua/core.lua?raw";
+import bridgeOverlayLua from "./lua/overlay.lua?raw";
 import gen3Lua from "./lua/profiles/gen3.lua?raw";
 import emeraldProfileLua from "./lua/profiles/emerald.lua?raw";
 import frlgProfileLua from "./lua/profiles/frlg.lua?raw";
@@ -256,6 +257,25 @@ interface BizHawkPrefSnapshot {
   readonly overriddenPaths: readonly OverriddenPathBackup[];
   readonly preservedKeys: readonly PreservedKeyBackup[];
   readonly checkpointSyncBackup: CheckpointSyncBackup | null;
+  readonly ndsHybridTopRight: boolean;
+}
+
+const MELONDS_CORE_KEY = "BizHawk.Emulation.Cores.Consoles.Nintendo.NDS.NDS";
+
+function detectMelonDsHybridTopRight(config: Record<string, unknown>): boolean {
+  const coreSettingsOpt = decodeRecordOption(config["CoreSettings"]);
+  if (Option.isNone(coreSettingsOpt)) return false;
+  const ndsOpt = decodeRecordOption(coreSettingsOpt.value[MELONDS_CORE_KEY]);
+  if (Option.isNone(ndsOpt)) return false;
+  const nds = ndsOpt.value;
+  const layout = nds["ScreenLayout"];
+  const isHybrid = layout === 3 || layout === "Hybrid";
+  if (!isHybrid) return false;
+  const inverted = nds["ScreenInvert"] === true;
+  if (inverted) return false;
+  const rotation = nds["ScreenRotation"];
+  const isUnrotated = rotation === undefined || rotation === 0 || rotation === "Rotate0";
+  return isUnrotated;
 }
 
 function isEnoent(error: unknown): boolean {
@@ -431,6 +451,7 @@ export function prepareAttemptBizHawkConfig(
         value: basePrefs[key],
       })),
       checkpointSyncBackup,
+      ndsHybridTopRight: detectMelonDsHybridTopRight(attemptConfig),
     };
   });
 }
@@ -494,13 +515,19 @@ function buildBridgeConfigLua(
   restoreCheckpointPath: string | null,
   memoryProfile: BizHawkMemoryProfile | null,
   profileFile: string | null,
+  overlayFile: string | null,
+  spriteDir: string | null,
+  ndsHybridTopRight = false,
 ): string {
   const restoreLiteral = restoreCheckpointPath
     ? JSON.stringify(restoreCheckpointPath.replaceAll("\\", "/"))
     : "nil";
   const profileLiteral = memoryProfile ? JSON.stringify(memoryProfile) : "nil";
   const profileFileLiteral = profileFile ? JSON.stringify(profileFile) : "nil";
-  return `return { restorePath = ${restoreLiteral}, profile = ${profileLiteral}, profileFile = ${profileFileLiteral}, epochFile = "bridge-epoch.txt" }\n`;
+  const overlayFileLiteral = overlayFile ? JSON.stringify(overlayFile) : "nil";
+  const spriteDirLiteral = spriteDir ? JSON.stringify(spriteDir.replaceAll("\\", "/")) : "nil";
+  const hybridLiteral = ndsHybridTopRight ? "true" : "false";
+  return `return { restorePath = ${restoreLiteral}, profile = ${profileLiteral}, profileFile = ${profileFileLiteral}, overlayFile = ${overlayFileLiteral}, spriteDir = ${spriteDirLiteral}, ndsHybridTopRight = ${hybridLiteral}, epochFile = "bridge-epoch.txt" }\n`;
 }
 
 export type PersistedSteadyRepelMode = "off" | "on" | "pending_clear";
@@ -621,6 +648,8 @@ export class BizHawkSession implements SafeRamRegionClient {
   #lastLivenessEmitMs = 0;
   #status: LiveSessionStatus;
   #steadyRepelSyncMode: PersistedSteadyRepelMode;
+  #lastOverlayCommand: string | null = null;
+  #lastSentOverlayCommand: string | null = null;
   #reqSeq = 0;
   readonly #pendingReplies = new Map<string, PendingReply>();
 
@@ -661,6 +690,23 @@ export class BizHawkSession implements SafeRamRegionClient {
 
   requestResync(): void {
     this.#sendCommand("RESYNC");
+  }
+
+  #flushLastOverlayCommand(): void {
+    if (
+      this.#lastOverlayCommand !== null &&
+      this.#lastSentOverlayCommand !== this.#lastOverlayCommand
+    ) {
+      this.#lastSentOverlayCommand = this.#lastOverlayCommand;
+      this.#sendCommand(this.#lastOverlayCommand);
+    }
+  }
+
+  setOverlayCommand(command: string): void {
+    this.#lastOverlayCommand = command;
+    if (this.#socket && !this.#socket.destroyed && this.#status.state === "connected") {
+      this.#flushLastOverlayCommand();
+    }
   }
 
   #sendTimedReply<A, E>(options: {
@@ -820,18 +866,28 @@ export class BizHawkSession implements SafeRamRegionClient {
 
     const configLuaPath = join(this.#options.attemptDir, "bridge-config.lua");
     const bridgeLuaPath = join(this.#options.attemptDir, "lockin-bridge.lua");
+    const overlayLuaPath = join(this.#options.attemptDir, "bridge-overlay.lua");
     const profileLuaPath = join(this.#options.attemptDir, "bridge-profile.lua");
     const activeProfileId = this.#options.memoryProfile ?? null;
     const profileLua = activeProfileId ? BIZHAWK_BRIDGE_PROFILES[activeProfileId].luaSource : null;
     const profileFileName = profileLua ? "bridge-profile.lua" : null;
+    const overlayFileName = "bridge-overlay.lua";
     // BizHawk can restart Lua without restarting the emulator when a movie begins.
     await writeFile(join(this.#options.attemptDir, "bridge-epoch.txt"), "", "utf8");
     await writeFile(
       configLuaPath,
-      buildBridgeConfigLua(this.#options.restoreCheckpointPath, activeProfileId, profileFileName),
+      buildBridgeConfigLua(
+        this.#options.restoreCheckpointPath,
+        activeProfileId,
+        profileFileName,
+        overlayFileName,
+        join(this.#options.dataDir, "sprite-cache"),
+        prefSnapshot.ndsHybridTopRight,
+      ),
       "utf8",
     );
     await writeFile(bridgeLuaPath, bridgeCoreLua, "utf8");
+    await writeFile(overlayLuaPath, bridgeOverlayLua, "utf8");
     if (profileLua) {
       await writeFile(profileLuaPath, profileLua, "utf8");
     } else {
@@ -1178,6 +1234,7 @@ export class BizHawkSession implements SafeRamRegionClient {
         const handleDrop = () => {
           if (this.#socket !== socket) return;
           this.#socket = null;
+          this.#lastSentOverlayCommand = null;
           this.#rejectPending(
             new BizHawkError({
               code: "bridge_error",
@@ -1254,6 +1311,8 @@ export class BizHawkSession implements SafeRamRegionClient {
           frame: msg.frame,
           detail: sanitizeSystemId(msg.system),
         });
+        // Reset sent marker BEFORE emitting connected so synchronous overlay sync sends once.
+        this.#lastSentOverlayCommand = null;
         this.#emit({
           state: "connected",
           frameCount: msg.frame,
@@ -1270,6 +1329,7 @@ export class BizHawkSession implements SafeRamRegionClient {
             serializeSetSteadyRepelCommand(syncReqId, this.#steadyRepelSyncMode === "on"),
           );
         }
+        this.#flushLastOverlayCommand();
         return;
       }
       case "heartbeat": {

@@ -5,6 +5,7 @@ import {
   type GameId,
   type GameSystem,
   type MemoryProfileId,
+  type OverlayMode,
   type RomLanguage,
   type RomLibraryEntry,
   type SpriteStyle,
@@ -133,6 +134,12 @@ export const SPRITE_STYLE_OPTIONS: readonly SelectOption<SpriteStyle>[] = [
   { value: "game-native", label: "Game-Native Static" },
 ];
 
+export const OVERLAY_MODE_OPTIONS: readonly SelectOption<OverlayMode>[] = [
+  { value: "auto", label: "Auto (smart fit)" },
+  { value: "sidebar", label: "Docked sidebar" },
+  { value: "off", label: "Off" },
+];
+
 const BASE_INTERVAL_OPTIONS: readonly SelectOption<number>[] = [
   { value: 0, label: "Milestones only" },
   { value: 3, label: "Every 3 min" },
@@ -167,6 +174,13 @@ export function parseSpriteStyle(value: string): SpriteStyle {
     return value;
   }
   return "gen5-animated";
+}
+
+export function parseOverlayMode(value: string): OverlayMode {
+  if (value === "sidebar" || value === "off") {
+    return value;
+  }
+  return "auto";
 }
 
 function withCustomOption(

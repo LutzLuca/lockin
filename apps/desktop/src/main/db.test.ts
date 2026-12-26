@@ -76,6 +76,7 @@ describe("LockinDb (Effect SqlSchema)", () => {
         showStatusEffects: false,
         showAbilitiesAndItems: false,
         spriteStyle: "game-native",
+        overlayMode: "auto",
         autoCheckpointMaxCount: 20,
         autoCheckpointIntervalMinutes: 5,
       });
@@ -99,6 +100,7 @@ describe("LockinDb (Effect SqlSchema)", () => {
           showStatusEffects: false,
           showAbilitiesAndItems: false,
           spriteStyle: "gen5-animated",
+          overlayMode: "auto",
           autoCheckpointEnabled: true,
           autoCheckpointIntervalMinutes: 5,
           autoCheckpointOnMilestones: true,
@@ -114,6 +116,7 @@ describe("LockinDb (Effect SqlSchema)", () => {
           showStatusEffects: true,
           showAbilitiesAndItems: true,
           spriteStyle: "game-native",
+          overlayMode: "sidebar",
           autoCheckpointEnabled: false,
           autoCheckpointIntervalMinutes: 10,
           autoCheckpointOnMilestones: false,
@@ -122,6 +125,7 @@ describe("LockinDb (Effect SqlSchema)", () => {
         expect(saved.bizhawkPath).toBe("C:\\BizHawk\\EmuHawk.exe");
         expect(saved.hideUnseenTrainerPokemon).toBe(false);
         expect(saved.spriteStyle).toBe("game-native");
+        expect(saved.overlayMode).toBe("sidebar");
         expect(saved.autoCheckpointEnabled).toBe(false);
         expect(saved.autoCheckpointIntervalMinutes).toBe(10);
         expect(saved.autoCheckpointOnMilestones).toBe(false);
