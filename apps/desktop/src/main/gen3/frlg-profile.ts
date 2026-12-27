@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { Data, Effect } from "effect";
+import type { GameRomProfile } from "../game-contracts.ts";
 import { decodeGen3RomText, GEN3_TERMINATOR } from "./charmap.ts";
 import {
   GEN3_GF_HEADER_POINTERS,
@@ -28,7 +29,7 @@ export const FRLG_MAPSEC_END = 0xc4;
 
 const TRAINER_COUNT = 743;
 
-const FRLG_POINTERS = {
+const GERMAN_FRLG_POINTERS = {
   ...GEN3_GF_HEADER_POINTERS,
   nationalDex: 0x0431b0,
   mapGroups: 0x05526c,
@@ -42,8 +43,25 @@ export const BPRD_REV0_LAYOUT = {
   gameFreakVersion: 4,
   gameFreakLanguage: 5,
   defaultTrainerName: "ROT",
-  pointerOffsets: { ...FRLG_POINTERS, tmHmMoves: 0x125adc },
+  pointerOffsets: { ...GERMAN_FRLG_POINTERS, tmHmMoves: 0x125adc },
   tableOffsets: { tmHmCompat: 0x252aec, levelUpLearnsets: 0x25d6d8, mapNamePointers: 0x3f1504 },
+} as const;
+
+export const BPRE_REV0_LAYOUT = {
+  profileId: "bpre_rev0",
+  gameCode: "BPRE",
+  revision: 0,
+  gameFreakVersion: 4,
+  gameFreakLanguage: 2,
+  defaultTrainerName: "RED",
+  pointerOffsets: {
+    ...GEN3_GF_HEADER_POINTERS,
+    nationalDex: 0x04323c,
+    mapGroups: 0x05524c,
+    trainers: 0x0fc00,
+    tmHmMoves: 0x125a8c,
+  },
+  tableOffsets: { tmHmCompat: 0x252bc8, levelUpLearnsets: 0x25d7b4, mapNamePointers: 0x3f1cac },
 } as const;
 
 export const BPGD_REV0_LAYOUT = {
@@ -53,11 +71,14 @@ export const BPGD_REV0_LAYOUT = {
   gameFreakVersion: 5,
   gameFreakLanguage: 5,
   defaultTrainerName: "GRÜN",
-  pointerOffsets: { ...FRLG_POINTERS, tmHmMoves: 0x125ab4 },
+  pointerOffsets: { ...GERMAN_FRLG_POINTERS, tmHmMoves: 0x125ab4 },
   tableOffsets: { tmHmCompat: 0x252ac8, levelUpLearnsets: 0x25d6b8, mapNamePointers: 0x3f1340 },
 } as const;
 
-export type FrlgLayout = typeof BPRD_REV0_LAYOUT | typeof BPGD_REV0_LAYOUT;
+export type FrlgLayout =
+  | typeof BPRD_REV0_LAYOUT
+  | typeof BPRE_REV0_LAYOUT
+  | typeof BPGD_REV0_LAYOUT;
 
 const MAP_GROUP_COUNTS = [
   5, 123, 60, 66, 4, 6, 8, 10, 6, 8, 20, 10, 8, 2, 10, 4, 2, 2, 2, 1, 1, 2, 2, 3, 2, 3, 2, 1, 1, 1,
@@ -68,6 +89,14 @@ export interface FrlgRomProfile extends Gen3RomProfile {
   readonly profileId: FrlgLayout["profileId"];
   readonly gameCode: FrlgLayout["gameCode"];
   readonly revision: 0;
+}
+
+export function isFrlgProfile(profile: GameRomProfile | null): profile is FrlgRomProfile {
+  return (
+    profile?.profileId === BPRD_REV0_LAYOUT.profileId ||
+    profile?.profileId === BPRE_REV0_LAYOUT.profileId ||
+    profile?.profileId === BPGD_REV0_LAYOUT.profileId
+  );
 }
 
 const makeFrlgError = (message: string): Error => new FrlgProfileError({ message });
@@ -85,7 +114,7 @@ export function assertFrlgRom(rom: Buffer, layout: FrlgLayout, label = "ROM"): v
   assertGen3GbaRom(
     rom,
     {
-      familyLabel: "German FRLG",
+      familyLabel: "FRLG",
       gameCode: layout.gameCode,
       revision: layout.revision,
       gameFreakVersion: layout.gameFreakVersion,

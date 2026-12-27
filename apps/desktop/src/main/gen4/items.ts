@@ -5,9 +5,8 @@ import {
   type BagPocketSpec,
   type BagQuickPresetDef,
 } from "../bag-codec.ts";
-import type { GameRomProfile } from "../game-contracts.ts";
 import { resolveGen4ItemSpriteSlug } from "../item-sprites.ts";
-import type { PlatinumRomProfile } from "./platinum-profile.ts";
+import { isPlatinumProfile, type PlatinumRomProfile } from "./platinum-profile.ts";
 
 export const PLATINUM_BAG_BYTE_SIZE = 0x770;
 export const PLATINUM_RARE_CANDY_ID = 50;
@@ -116,10 +115,6 @@ export function resolvePlatinumItemSpriteSlug(
       ? profile.tmHmMoves[itemId - 328]
       : undefined;
   return resolveGen4ItemSpriteSlug(itemId, tmMoveId);
-}
-
-function isPlatinumProfile(profile: GameRomProfile | null): profile is PlatinumRomProfile {
-  return profile !== null && profile.profileId === "cpud_rev0";
 }
 
 const platinumBag = createBagCodec<PlatinumRomProfile>({

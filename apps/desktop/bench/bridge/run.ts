@@ -33,23 +33,16 @@ const activeChildren = new Set<ChildProcess>();
 export async function readBridgeProfileSource(profile: MemoryProfileId): Promise<string> {
   const profilesDir = join(LUA_DIR, "profiles");
   const { gameId, system } = MEMORY_PROFILE_META[profile];
-  if (gameId === "black2") {
-    const layout = await readFile(join(LUA_DIR, "layouts", profile + ".lua"), "utf8");
-    return buildBridgeProfile(
-      profile,
-      layout,
-      await readFile(join(profilesDir, "black2.lua"), "utf8"),
-    ).luaSource;
-  }
-  if (system === "gba") {
-    const [layout, family, source] = await Promise.all([
-      readFile(join(LUA_DIR, "layouts", `${profile}.lua`), "utf8"),
-      readFile(join(profilesDir, gameId === "emerald" ? "emerald.lua" : "frlg.lua"), "utf8"),
-      readFile(join(profilesDir, "gen3.lua"), "utf8"),
-    ]);
-    return buildBridgeProfile(profile, layout, family, source).luaSource;
-  }
-  return readFile(join(profilesDir, `${profile}.lua`), "utf8");
+  const layout = (name: string) => readFile(join(LUA_DIR, "layouts", `${name}.lua`), "utf8");
+  const engine = (name: string) => readFile(join(profilesDir, `${name}.lua`), "utf8");
+  const sources = await Promise.all([
+    ...(profile === "bprd_rev0" || profile === "bpgd_rev0" ? [layout("frlg_de")] : []),
+    layout(profile),
+    ...(system === "gba"
+      ? [engine(gameId === "emerald" ? "emerald" : "frlg"), engine("gen3")]
+      : [engine(gameId)]),
+  ]);
+  return buildBridgeProfile(profile, ...sources).luaSource;
 }
 
 function cleanupChildren(): void {

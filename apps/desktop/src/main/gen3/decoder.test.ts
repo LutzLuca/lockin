@@ -246,6 +246,9 @@ describe("Gen III PK3 decoder & FRLG live assembler", () => {
     expect(decoded?.isNicknamed).toBe(true);
     expect(decoded?.displayName).toBe("FLAMME");
     expect(decoded?.metLocationName).toBe("Ingame-Tausch");
+    expect(decodeGen3PartyMon(shinyCharmander, 0, "bpre_rev0")?.metLocationName).toBe(
+      "In-game trade",
+    );
 
     const shedinja = buildSyntheticGen3Mon({
       pid: 0xdeadbeef,
@@ -287,6 +290,7 @@ describe("Gen III PK3 decoder & FRLG live assembler", () => {
 
   it.each([
     { profile: "bprd_rev0" },
+    { profile: "bpre_rev0" },
     { profile: "bpgd_rev0" },
     { profile: "bped_rev0" },
     { profile: "bpee_rev0" },
@@ -416,13 +420,13 @@ describe("Gen III PK3 decoder & FRLG live assembler", () => {
     },
   );
 
-  it.each(["bprd_rev0", "bpgd_rev0"] as const)(
+  it.each(["bprd_rev0", "bpre_rev0", "bpgd_rev0"] as const)(
     "%s assembles overworld, PC box deltas, trainer item diffs, and preserves real party during Poké Dude tutorials",
     (id) => {
       const profile: FrlgRomProfile = {
         ...makeTestProfile(),
         profileId: id,
-        gameCode: id === "bpgd_rev0" ? "BPGD" : "BPRD",
+        gameCode: id === "bpgd_rev0" ? "BPGD" : id === "bpre_rev0" ? "BPRE" : "BPRD",
       };
       const assembler = new FrlgLiveAssembler(profile.profileId, profile);
 
@@ -606,7 +610,7 @@ describe("Gen III PK3 decoder & FRLG live assembler", () => {
     },
   );
 
-  it("decodes German FRLG eggs that store the Japanese タマゴ nickname with languageId=1", () => {
+  it("localizes Gen III eggs that store the Japanese タマゴ nickname with languageId=1", () => {
     const profile = makeTestProfile();
     const eggBytes = buildSyntheticGen3Mon({
       pid: 0x12345678,
@@ -627,16 +631,19 @@ describe("Gen III PK3 decoder & FRLG live assembler", () => {
     expect(decoded?.metLocationName).toBe("Pokémon-Ei");
     expect(decoded?.eggLocationId).toBe(0xfd);
     expect(decoded?.eggLocationName).toBe("Pokémon-Ei");
-    const english = decodeGen3PartyMon(eggBytes, 0, {
-      ...profile,
-      profileId: "bpee_rev0",
-      gameCode: "BPEE",
-    });
-    expect(english).toMatchObject({
-      displayName: "Egg",
-      nickname: "タマゴ",
-      metLocationName: "Pokémon Egg",
-    });
+    for (const [profileId, gameCode] of [
+      ["bpre_rev0", "BPRE"],
+      ["bpee_rev0", "BPEE"],
+    ] as const) {
+      for (const source of [{ ...profile, profileId, gameCode }, profileId]) {
+        expect(decodeGen3PartyMon(eggBytes, 0, source)).toMatchObject({
+          nickname: "タマゴ",
+          displayName: "Egg",
+          metLocationName: "Pokémon Egg",
+          eggLocationName: "Pokémon Egg",
+        });
+      }
+    }
   });
 
   it("preserves bred egg collection location in eggLocationId and decodes Unown form from PID", () => {

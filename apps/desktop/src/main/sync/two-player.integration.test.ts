@@ -6,9 +6,12 @@ import {
   DEFAULT_RANDOMIZER_SETTINGS,
   DEFAULT_RUN_RULES,
   EMPTY_SESSION_CAPABILITIES,
+  MEMORY_PROFILE_META,
   decodeEffectivePresetSettings,
   decodeRnqsFromBase64,
+  formatRomEntryLabel,
   type LiveSessionStatus,
+  type MemoryProfileId,
   type RandomizerSettings,
   type SoulLinkRoomSnapshot,
 } from "@lockin/domain";
@@ -20,6 +23,7 @@ import {
   type StartedWranglerWorker,
 } from "../../../../sync-worker/src/wrangler-test-helper.ts";
 import { createIdleSessionStatus, type BizHawkLaunchOptions } from "../bizhawk.ts";
+import { makeFakeGbaRom, makeFakeNdsRom } from "../rom-test-fixtures.ts";
 import { SafeRamError } from "../safe-ram.ts";
 import { LockinService, type BizHawkSessionLike } from "../service.ts";
 
@@ -29,13 +33,11 @@ vi.mock(import("../randomizer.ts"), async (importOriginal) => ({
   detectJavaVersion: () => Effect.succeed("openjdk 21"),
 }));
 
-function makeFakePlatinumRom(): Buffer {
-  const rom = Buffer.alloc(0x400, 0);
-  rom.write("POKEMON PL", 0x00, "ascii");
-  rom.write("CPUD", 0x0c, "ascii");
-  rom.write("01", 0x10, "ascii");
-  rom[0x1e] = 0;
-  return rom;
+function makeRom(id: MemoryProfileId) {
+  const { gameCode, system } = MEMORY_PROFILE_META[id];
+  return system === "nds"
+    ? makeFakeNdsRom("POKEMON PL", gameCode)
+    : makeFakeGbaRom(gameCode === "BPGD" ? "POKEMON LEAF" : "POKEMON FIRE", gameCode);
 }
 
 async function waitForRoomCondition(
@@ -138,18 +140,29 @@ describe("Two-player desktop LockinService sync integration", () => {
       }
     }, 20_000);
 
-    it("runs room-first lobby, ROM readiness gating, auto-provisioning, live sync, and unanimous next-run vote", async () => {
+    it.each([
+      ["cpud_rev0", "cpue_rev0"],
+      ["cpue_rev0", "cpue_rev0"],
+      ["bpre_rev0", "bprd_rev0"],
+      ["bpgd_rev0", "bpre_rev0"],
+    ] as const)("%s and %s sync lobbies and runs", runMixedLobby, 45_000);
+
+    async function runMixedLobby(host: MemoryProfileId, guest: MemoryProfileId) {
       const worker = requireSharedWorker();
       const rootDir = await mkdtemp(join(tmpdir(), "lockin-2p-e2e-"));
       const aliceDir = join(rootDir, "alice");
       const bobDir = join(rootDir, "bob");
-      const fakeRomPath = join(rootDir, "platinum-de.nds");
-      const bobRomPath = join(rootDir, "bob-platinum-de.nds");
-      const bobMovedRomPath = join(rootDir, "bob-platinum-moved.nds");
+      const extension = MEMORY_PROFILE_META[host].system;
+      const fakeRomPath = join(rootDir, `alice.${extension}`);
+      const bobRomPath = join(rootDir, `bob.${extension}`);
+      const bobMovedRomPath = join(rootDir, `bob-moved.${extension}`);
       const fakeBizhawkPath = join(rootDir, "EmuHawk.exe");
-      const platBytes = makeFakePlatinumRom();
-      await writeFile(fakeRomPath, platBytes);
-      await writeFile(bobRomPath, platBytes);
+      await writeFile(fakeRomPath, makeRom(host));
+      // The same CPUE build can have two different whole-ROM hashes.
+      const alternateDump = host === guest;
+      const guestBytes = makeRom(guest);
+      if (alternateDump) guestBytes[0x1ff] = 1;
+      await writeFile(bobRomPath, guestBytes);
       await writeFile(fakeBizhawkPath, "dummy-emu");
 
       const alice = new LockinService(aliceDir);
@@ -163,11 +176,14 @@ describe("Two-player desktop LockinService sync integration", () => {
           alice.saveSettings({ ...baseSettings, bizhawkPath: fakeBizhawkPath }),
           bob.saveSettings({ ...baseSettings, bizhawkPath: fakeBizhawkPath }),
         ]);
+        const otherRomPath = join(rootDir, `additional.${extension}`);
+        await writeFile(otherRomPath, makeRom(alternateDump ? "cpud_rev0" : guest));
+        const otherRom = await alice.addRomToLibrary(otherRomPath);
         const aliceRom = await alice.addRomToLibrary(fakeRomPath);
 
         // 1. Alice creates a blank Soul Link lobby (no challenge exists yet); Bob joins.
         const aliceRoom = await alice.createSyncRoom({
-          roomName: "Platinum Duo",
+          roomName: "Mixed Duo",
           displayName: "Alice",
           serverUrl: worker.baseUrl,
         });
@@ -195,16 +211,16 @@ describe("Two-player desktop LockinService sync integration", () => {
           ),
         ]);
 
-        // 2. Alice selects Pokémon Platinum in lobby setup -> Alice is ready, Bob is missing_rom.
+        // 2. Alice selects her ROM in lobby setup -> Alice is ready, Bob is missing_rom.
         await alice.updateRoomSetup({
           roomId: aliceRoom.roomId,
           expectedSetupRevision: 0,
           gameId: aliceRom.gameId,
-          gameLabel: "Pokémon Platinum (DE)",
+          gameLabel: formatRomEntryLabel(aliceRom),
           preferredRomSha256: aliceRom.sha256,
         });
 
-        await waitForRoomCondition(
+        const lobby = await waitForRoomCondition(
           alice,
           aliceRoom.roomId,
           (s) =>
@@ -212,21 +228,31 @@ describe("Two-player desktop LockinService sync integration", () => {
             s.projected.members.find((m) => m.isLocal)?.lobbyState?.readiness === "ready" &&
             s.projected.members.find((m) => !m.isLocal)?.lobbyState?.readiness === "missing_rom",
         );
+        const advertised = lobby.projected.members.find((m) => m.isLocal)?.lobbyState
+          ?.availableGames;
+        expect(advertised?.map((game) => game.sha256).toSorted()).toEqual(
+          [aliceRom.sha256, otherRom.sha256].toSorted(),
+        );
 
         // Promote fails while Bob is missing the ROM.
         await expect(
           alice.promoteSyncRoom({ roomId: aliceRoom.roomId, expectedSetupRevision: 1 }),
         ).rejects.toThrow(/ready/i);
 
-        // 3. Bob adds Platinum DE to his ROM Library -> Bob automatically becomes ready.
-        await bob.addRomToLibrary(bobRomPath);
-        await waitForRoomCondition(
-          alice,
-          aliceRoom.roomId,
-          (s) =>
-            s.projected.members.find((m) => !m.isLocal)?.lobbyState?.readiness === "ready" &&
-            s.projected.members.find((m) => !m.isLocal)?.lobbyState?.readySetupRevision === 1,
-        );
+        // 3. Bob can join with a different hash, even if a different language sorts first.
+        if (alternateDump) await bob.addRomToLibrary(otherRomPath);
+        const bobRom = await bob.addRomToLibrary(bobRomPath);
+        expect(aliceRom.memoryProfile).toBe(host);
+        expect(bobRom.memoryProfile).toBe(guest);
+        expect(bobRom.sha256).not.toBe(aliceRom.sha256);
+        await waitForRoomCondition(alice, aliceRoom.roomId, (s) => {
+          const guestLobby = s.projected.members.find((m) => !m.isLocal)?.lobbyState;
+          return (
+            guestLobby?.readiness === "ready" &&
+            guestLobby.matchedRomLabel === formatRomEntryLabel(bobRom) &&
+            guestLobby.readySetupRevision === 1
+          );
+        });
 
         // 4. Alice promotes the lobby -> Both desktops auto-provision Challenge + Attempt #1 and bind them!
         await alice.promoteSyncRoom({ roomId: aliceRoom.roomId, expectedSetupRevision: 1 });
@@ -252,6 +278,8 @@ describe("Two-player desktop LockinService sync integration", () => {
           ),
         ]);
 
+        expect((await alice.listChallenges())[0]?.baseRomSha256).toBe(aliceRom.sha256);
+        expect((await bob.listChallenges())[0]?.baseRomSha256).toBe(bobRom.sha256);
         const aliceAttempt1Id = aliceActive.projected.members.find(
           (m) => m.isLocal,
         )?.boundAttemptId;
@@ -367,7 +395,7 @@ describe("Two-player desktop LockinService sync integration", () => {
         await Promise.all([alice.dispose(), bob.dispose()]);
         await removeDirWithRetries(rootDir);
       }
-    }, 45_000);
+    }
 
     it("saves & closes the active Soul Link emulator and auto-launches the next run on unanimous vote without disrupting unrelated sessions", async () => {
       const worker = requireSharedWorker();
@@ -378,7 +406,7 @@ describe("Two-player desktop LockinService sync integration", () => {
       const romPath = join(rootDir, "platinum-de.nds");
 
       await writeFile(fakeBizhawk, "fake-bizhawk", "utf8");
-      await writeFile(romPath, makeFakePlatinumRom());
+      await writeFile(romPath, makeRom("cpud_rev0"));
 
       interface RecordedSession {
         readonly attemptId: string;
@@ -671,7 +699,7 @@ describe("Two-player desktop LockinService sync integration", () => {
       const romPath = join(rootDir, "platinum-de.nds");
 
       await writeFile(fakeBizhawk, "fake-bizhawk", "utf8");
-      await writeFile(romPath, makeFakePlatinumRom());
+      await writeFile(romPath, makeRom("cpud_rev0"));
 
       const openCloseGates: DeferredGate[] = [];
       const createTrackedCloseGate = (): DeferredGate => {
@@ -1009,7 +1037,7 @@ describe("Two-player desktop LockinService sync integration", () => {
         };
         await Promise.all([applyTools(alice), applyTools(bob)]);
 
-        const platRomBytes = makeFakePlatinumRom();
+        const platRomBytes = makeRom("cpud_rev0");
         const aliceRomPath = join(rootDir, "alice-plat.nds");
         const bobRomPath = join(rootDir, "bob-plat.nds");
         await writeFile(aliceRomPath, platRomBytes);
@@ -1142,7 +1170,7 @@ describe("Two-player desktop LockinService sync integration", () => {
       const bobDir = join(rootDir, "bob");
       const fakeRomPath = join(rootDir, "platinum-de.nds");
       const fakeBizhawkPath = join(rootDir, "EmuHawk.exe");
-      await writeFile(fakeRomPath, makeFakePlatinumRom());
+      await writeFile(fakeRomPath, makeRom("cpud_rev0"));
       await writeFile(fakeBizhawkPath, "dummy-emu");
 
       let worker = await startLocalWrangler(persistDir);

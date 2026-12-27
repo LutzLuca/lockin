@@ -28,6 +28,7 @@ import {
   type BizHawkBlack2RamSnapshot,
   type BizHawkEmeraldRamSnapshot,
   type BizHawkMemoryProfile,
+  type BizHawkPlatinumRamSnapshot,
   type BizHawkPcBoxesDelta,
   type BizHawkFrlgRamSnapshot,
   type BizHawkRamSnapshot,
@@ -51,7 +52,11 @@ import bpeeLayout from "./lua/layouts/bpee_rev0.lua?raw";
 import iredLayout from "./lua/layouts/ired_rev0.lua?raw";
 import ireoLayout from "./lua/layouts/ireo_rev0.lua?raw";
 import black2ProfileLua from "./lua/profiles/black2.lua?raw";
-import cpudRev0ProfileLua from "./lua/profiles/cpud_rev0.lua?raw";
+import platinumProfileLua from "./lua/profiles/platinum.lua?raw";
+import cpudLayout from "./lua/layouts/cpud_rev0.lua?raw";
+import cpueLayout from "./lua/layouts/cpue_rev0.lua?raw";
+import frlgDeLayout from "./lua/layouts/frlg_de.lua?raw";
+import bpreLayout from "./lua/layouts/bpre_rev0.lua?raw";
 import {
   SafeRamError,
   formatSafeRamRegionLabel,
@@ -70,7 +75,7 @@ export {
   BizHawkFrameParser,
   type BizHawkEmeraldRamSnapshot,
   type BizHawkFrlgRamSnapshot,
-  type BizHawkCpudRamSnapshot,
+  type BizHawkPlatinumRamSnapshot,
   type BizHawkPcBoxesDelta,
   type BizHawkRamSnapshot,
 } from "./bridge-contracts.ts";
@@ -155,17 +160,34 @@ export interface BizHawkBridgeProfileEntry<TSnap extends BizHawkRamSnapshot = Bi
 
 function gen3Bridge(
   id: BizHawkFrlgRamSnapshot["profile"] | BizHawkEmeraldRamSnapshot["profile"],
-  layout: string,
+  ...layouts: readonly string[]
 ): BizHawkBridgeProfileEntry<BizHawkFrlgRamSnapshot | BizHawkEmeraldRamSnapshot> {
   return {
     ...buildBridgeProfile(
       id,
-      layout,
+      ...layouts,
       MEMORY_PROFILE_META[id].gameId === "emerald" ? emeraldProfileLua : frlgProfileLua,
       gen3Lua,
     ),
     estimateBattleBytes: ({ battle }) =>
       battle ? (battle.activeSlots?.length ?? 0) * 4 + (battle.enemyPartyB64?.length ?? 0) : 0,
+  };
+}
+
+function platinumBridge(
+  id: BizHawkPlatinumRamSnapshot["profile"],
+  layout: string,
+): BizHawkBridgeProfileEntry<BizHawkPlatinumRamSnapshot> {
+  return {
+    ...buildBridgeProfile(id, layout, platinumProfileLua),
+    estimateBattleBytes: (snap) =>
+      snap.battle
+        ? (snap.battle.activeSlots?.length ?? 0) * 4 +
+          (snap.battle.enemyPartyB64?.length ?? 0) +
+          (snap.battle.playerPartyB64?.length ?? 0) +
+          (snap.battle.partnerPartyB64?.length ?? 0) +
+          (snap.battle.enemy2PartyB64?.length ?? 0)
+        : 0,
   };
 }
 
@@ -187,21 +209,11 @@ function black2Bridge(
 export const BIZHAWK_BRIDGE_PROFILES = {
   ired_rev0: black2Bridge("ired_rev0", iredLayout),
   ireo_rev0: black2Bridge("ireo_rev0", ireoLayout),
-  cpud_rev0: {
-    luaSource: cpudRev0ProfileLua,
-    errorPrefix: "CPUD RAM probe error",
-    errorCode: "cpud_ram_probe_error",
-    estimateBattleBytes: (snap) =>
-      snap.battle
-        ? (snap.battle.activeSlots?.length ?? 0) * 4 +
-          (snap.battle.enemyPartyB64?.length ?? 0) +
-          (snap.battle.playerPartyB64?.length ?? 0) +
-          (snap.battle.partnerPartyB64?.length ?? 0) +
-          (snap.battle.enemy2PartyB64?.length ?? 0)
-        : 0,
-  },
-  bprd_rev0: gen3Bridge("bprd_rev0", bprdLayout),
-  bpgd_rev0: gen3Bridge("bpgd_rev0", bpgdLayout),
+  cpud_rev0: platinumBridge("cpud_rev0", cpudLayout),
+  cpue_rev0: platinumBridge("cpue_rev0", cpueLayout),
+  bpre_rev0: gen3Bridge("bpre_rev0", bpreLayout),
+  bprd_rev0: gen3Bridge("bprd_rev0", frlgDeLayout, bprdLayout),
+  bpgd_rev0: gen3Bridge("bpgd_rev0", frlgDeLayout, bpgdLayout),
   bped_rev0: gen3Bridge("bped_rev0", bpedLayout),
   bpee_rev0: gen3Bridge("bpee_rev0", bpeeLayout),
 } satisfies {
@@ -223,7 +235,9 @@ export function estimateRamSnapshotBytes(snap: BizHawkRamSnapshot): number {
     case "ireo_rev0":
       return base + BIZHAWK_BRIDGE_PROFILES[snap.profile].estimateBattleBytes(snap);
     case "cpud_rev0":
-      return base + BIZHAWK_BRIDGE_PROFILES.cpud_rev0.estimateBattleBytes(snap);
+    case "cpue_rev0":
+      return base + BIZHAWK_BRIDGE_PROFILES[snap.profile].estimateBattleBytes(snap);
+    case "bpre_rev0":
     case "bprd_rev0":
     case "bpgd_rev0":
     case "bped_rev0":

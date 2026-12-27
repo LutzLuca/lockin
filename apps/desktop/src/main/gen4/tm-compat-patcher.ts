@@ -1,8 +1,4 @@
-import type {
-  GameRomPatchAdapter,
-  TmCompatPatchOptions,
-  TmCompatPatchResult,
-} from "../game-contracts.ts";
+import type { TmCompatPatchOptions, TmCompatPatchResult } from "../game-contracts.ts";
 import { parseNitroFiles, parseNarcMembers } from "../nds.ts";
 import { computeTmHmBitmaskBytes, decodeVanillaLearnsetSets } from "../tm-compat-core.ts";
 import { PLATINUM_MAX_MOVE, PLATINUM_MAX_SPECIES } from "./decoder.ts";
@@ -11,7 +7,9 @@ import {
   PLATINUM_HM_COUNT,
   PLATINUM_TM_COUNT,
   PlatinumProfileError,
-  assertPlatinumCpudRev0Rom,
+  assertPlatinumRom,
+  CPUD_REV0_LAYOUT,
+  type PlatinumLayout,
   extractPlatinumTmHmMoves,
   readPlatinumArm9Binary,
 } from "./platinum-profile.ts";
@@ -90,14 +88,17 @@ function parseGen4LevelUpMember(data: Buffer, index: number): ReadonlySet<number
   });
 }
 
-export function patchPlatinumAttackBasedTmCompat(params: {
-  readonly baseRom: Buffer;
-  readonly randomizedRom: Buffer;
-  readonly options: TmCompatPatchOptions;
-}): TmCompatPatchResult {
+export function patchPlatinumAttackBasedTmCompat(
+  params: {
+    readonly baseRom: Buffer;
+    readonly randomizedRom: Buffer;
+    readonly options: TmCompatPatchOptions;
+  },
+  layout: PlatinumLayout = CPUD_REV0_LAYOUT,
+): TmCompatPatchResult {
   const { baseRom, randomizedRom, options } = params;
-  assertPlatinumCpudRev0Rom(baseRom, "base ROM");
-  assertPlatinumCpudRev0Rom(randomizedRom, "randomized ROM");
+  assertPlatinumRom(baseRom, layout, "base ROM");
+  assertPlatinumRom(randomizedRom, layout, "randomized ROM");
 
   const randomizedTmHmMoves = extractPlatinumTmHmMoves(readPlatinumArm9Binary(randomizedRom).arm);
   if (randomizedTmHmMoves.length < PLATINUM_TM_COUNT) {
@@ -203,7 +204,3 @@ export function patchPlatinumAttackBasedTmCompat(params: {
     },
   };
 }
-
-export const PLATINUM_ROM_PATCH_ADAPTER: GameRomPatchAdapter = {
-  patchAttackBasedTmCompat: patchPlatinumAttackBasedTmCompat,
-};

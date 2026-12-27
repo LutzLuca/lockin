@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import { readdir, stat } from "node:fs/promises";
 import { extname, join, resolve } from "node:path";
 import {
-  formatGameDisplayName,
   matchRomLibraryEntry,
   type RomIdentity,
   type RomLibraryEntry,
@@ -287,10 +286,6 @@ export function scanRomFolderToLibrary(
   now: () => number = () => Date.now(),
 ): Promise<ScanRomFolderResult> {
   return Effect.runPromise(scanRomFolderToLibraryEffect(rawDirPath, store, now));
-}
-
-export function formatRomEntryLabel(entry: Pick<RomLibraryEntry, "gameId" | "language">): string {
-  return formatGameDisplayName(entry.gameId, entry.language).replace(/^Pokemon\b/, "Pokémon");
 }
 
 export const matchRomInLibrary = matchRomLibraryEntry;

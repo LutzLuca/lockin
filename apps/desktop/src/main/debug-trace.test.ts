@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { BizHawkCpudRamSnapshot, BizHawkPcBoxesDelta } from "./bizhawk.ts";
+import type { BizHawkPlatinumRamSnapshot, BizHawkPcBoxesDelta } from "./bizhawk.ts";
 import { DebugTraceRecorder } from "./debug-trace.ts";
 import {
   GEN4_PC_BOX_BYTES,
@@ -7,7 +7,7 @@ import {
   PlatinumLiveAssembler,
 } from "./gen4/decoder.ts";
 
-function makeSnapshot(overrides?: Partial<BizHawkCpudRamSnapshot>): BizHawkCpudRamSnapshot {
+function makeSnapshot(overrides?: Partial<BizHawkPlatinumRamSnapshot>): BizHawkPlatinumRamSnapshot {
   const party = new Uint8Array(GEN4_PARTY_STRUCT_SIZE);
   new DataView(party.buffer).setUint32(0, 6, true);
   return {

@@ -298,7 +298,14 @@ describe("BizHawk bridge schema, wire framing & preference persistence", () => {
     const bad = parser.push(Buffer.from("12 {not-json!!}\n", "utf8"));
     expect(bad.protocolError).not.toBeNull();
 
-    // BPRD rev 0 GBA snapshot, PC delta, and encrypted Bag response decode cleanly.
+    expect(
+      parseSingleMessage(snapJson.replace("cpud_rev0", "cpue_rev0")).messages[0],
+    ).toMatchObject({
+      type: "ram_snapshot",
+      profile: "cpue_rev0",
+    });
+
+    // FRLG snapshots and encrypted Bag responses share a wire format.
     const bprdSnap = JSON.stringify({
       type: "ram_snapshot",
       profile: "bprd_rev0",
@@ -317,6 +324,12 @@ describe("BizHawk bridge schema, wire framing & preference persistence", () => {
       partyCount: 1,
       partyB64: "AAAA",
       battle: null,
+    });
+    expect(
+      parseSingleMessage(bprdSnap.replace("bprd_rev0", "bpre_rev0")).messages[0],
+    ).toMatchObject({
+      type: "ram_snapshot",
+      profile: "bpre_rev0",
     });
     const bprdBag = JSON.stringify({
       type: "region_data",

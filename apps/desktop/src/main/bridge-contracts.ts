@@ -134,14 +134,14 @@ const baseRamSnapshotFields = {
   partyB64: Schema.NullOr(Schema.String),
 };
 
-const BridgeCpudRamSnapshot = Schema.Struct({
+const BridgePlatinumRamSnapshot = Schema.Struct({
   ...baseRamSnapshotFields,
-  profile: Schema.Literal("cpud_rev0"),
+  profile: Schema.Literals(["cpud_rev0", "cpue_rev0"]),
   runningFieldMap: Schema.Number,
   location: Schema.NullOr(BridgeLocationSchema),
   battle: Schema.NullOr(BridgeBattleSchema),
 });
-export type BizHawkCpudRamSnapshot = Schema.Schema.Type<typeof BridgeCpudRamSnapshot>;
+export type BizHawkPlatinumRamSnapshot = Schema.Schema.Type<typeof BridgePlatinumRamSnapshot>;
 
 const BridgeGen3LocationSchema = Schema.Struct({
   mapGroup: Schema.Number,
@@ -184,7 +184,7 @@ const gen3SnapshotFields = {
 
 const BridgeFrlgRamSnapshot = Schema.Struct({
   ...gen3SnapshotFields,
-  profile: Schema.Literals(["bprd_rev0", "bpgd_rev0"]),
+  profile: Schema.Literals(["bprd_rev0", "bpre_rev0", "bpgd_rev0"]),
   battle: Schema.NullOr(Schema.Struct(gen3BattleFields)),
 });
 export type BizHawkFrlgRamSnapshot = Schema.Schema.Type<typeof BridgeFrlgRamSnapshot>;
@@ -244,7 +244,7 @@ const BridgeBlack2RamSnapshot = Schema.Struct({
 });
 export type BizHawkBlack2RamSnapshot = Schema.Schema.Type<typeof BridgeBlack2RamSnapshot>;
 const BridgeRamSnapshot = Schema.Union([
-  BridgeCpudRamSnapshot,
+  BridgePlatinumRamSnapshot,
   BridgeFrlgRamSnapshot,
   BridgeEmeraldRamSnapshot,
   BridgeBlack2RamSnapshot,

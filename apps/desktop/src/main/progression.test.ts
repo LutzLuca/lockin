@@ -3,9 +3,18 @@ import { existsSync } from "node:fs";
 import { describe, expect, it } from "@effect/vitest";
 import { Effect } from "effect";
 import { getGameBossMilestones, PROFILE_REGISTRY, type GameRomProfile } from "./game-profile.ts";
-import { BPGD_REV0_LAYOUT, BPRD_REV0_LAYOUT, loadFrlgRomProfile } from "./gen3/frlg-profile.ts";
+import {
+  BPGD_REV0_LAYOUT,
+  BPRD_REV0_LAYOUT,
+  BPRE_REV0_LAYOUT,
+  loadFrlgRomProfile,
+} from "./gen3/frlg-profile.ts";
 import { FRLG_BOSS_MILESTONES } from "./gen3/progression.ts";
-import { loadPlatinumRomProfile } from "./gen4/platinum-profile.ts";
+import {
+  CPUD_REV0_LAYOUT,
+  CPUE_REV0_LAYOUT,
+  loadPlatinumRomProfile,
+} from "./gen4/platinum-profile.ts";
 import { PLATINUM_BOSS_MILESTONES } from "./gen4/progression.ts";
 import { IRED_REV0_LAYOUT, loadBlack2RomProfile } from "./gen5/black2-profile.ts";
 import { BLACK2_BOSS_MILESTONES } from "./gen5/progression.ts";
@@ -121,6 +130,7 @@ describe("Boss milestone tables & ROM trainer ace level extraction", () => {
 
   for (const [layout, path] of [
     [BPRD_REV0_LAYOUT, LOCAL_FR_ROM],
+    [BPRE_REV0_LAYOUT, process.env["LOCKIN_TEST_BPRE_ROM"] ?? ""],
     [BPGD_REV0_LAYOUT, process.env["LOCKIN_TEST_LEAFGREEN_ROM"] ?? ""],
   ] as const) {
     it.effect(
@@ -130,6 +140,15 @@ describe("Boss milestone tables & ROM trainer ace level extraction", () => {
           if (!path || !existsSync(path)) return;
           const profile = yield* loadFrlgRomProfile(path, layout);
           expect(profile.trainerMaxLevels.length).toBe(743);
+          if (layout.gameCode === "BPRE") {
+            expect(profile.speciesNames[252]).toBe("TREECKO");
+            expect(profile.moves[354]).toBe("PSYCHO BOOST");
+            expect(profile.items[68]).toBe("RARE CANDY");
+            expect(profile.locations[profile.mapLocations[0x300] ?? -1]).toBe("PALLET TOWN");
+            expect(profile.tmHmMoves).toHaveLength(58);
+            expect(profile.tmHmMoves[0]).toBe(264);
+            expect(profile.tmHmMoves[57]).toBe(291);
+          }
           for (const spec of FRLG_BOSS_MILESTONES) {
             const romMax = Math.max(
               ...spec.trainerIds.map((id) => profile.trainerMaxLevels[id] ?? 0),
@@ -140,19 +159,35 @@ describe("Boss milestone tables & ROM trainer ace level extraction", () => {
     );
   }
 
-  it.effect(
-    "matches every Platinum boss ace level against the real CPUD rev 0 ROM when present",
-    () =>
-      Effect.gen(function* () {
-        if (!LOCAL_PT_ROM || !existsSync(LOCAL_PT_ROM)) return;
-        const profile = yield* loadPlatinumRomProfile(LOCAL_PT_ROM);
-        expect(profile.trainerMaxLevels.length).toBeGreaterThan(920);
-        for (const spec of PLATINUM_BOSS_MILESTONES) {
-          const romMax = Math.max(
-            ...spec.trainerIds.map((id) => profile.trainerMaxLevels[id] ?? 0),
-          );
-          expect(romMax, `Platinum ${spec.id}`).toBe(spec.aceLevel);
-        }
-      }),
-  );
+  for (const [layout, path] of [
+    [CPUD_REV0_LAYOUT, LOCAL_PT_ROM],
+    [CPUE_REV0_LAYOUT, process.env["LOCKIN_TEST_CPUE_ROM"] ?? ""],
+  ] as const) {
+    it.effect(
+      `matches every boss ace level against the real ${layout.gameCode} rev 0 ROM when present`,
+      () =>
+        Effect.gen(function* () {
+          if (!path || !existsSync(path)) return;
+          const profile = yield* loadPlatinumRomProfile(path, layout);
+          if (layout.gameCode === "CPUE") {
+            expect(profile.saveDataPointer).toBe(0x021c0794);
+            expect(profile.fieldSystemPointer).toBe(0x021c07dc);
+            expect(profile.speciesNames[493]).toBe("ARCEUS");
+            expect(profile.moves[467]).toBe("Shadow Force");
+            expect(profile.items[50]).toBe("Rare Candy");
+            expect(profile.locations[1]).toBe("Twinleaf Town");
+            expect(profile.tmHmMoves).toHaveLength(100);
+            expect(profile.tmHmMoves[0]).toBe(264);
+            expect(profile.tmHmMoves[99]).toBe(431);
+          }
+          expect(profile.trainerMaxLevels.length).toBeGreaterThan(920);
+          for (const spec of PLATINUM_BOSS_MILESTONES) {
+            const romMax = Math.max(
+              ...spec.trainerIds.map((id) => profile.trainerMaxLevels[id] ?? 0),
+            );
+            expect(romMax, `Platinum ${spec.id}`).toBe(spec.aceLevel);
+          }
+        }),
+    );
+  }
 });

@@ -1,8 +1,8 @@
 import type { RomBossMilestoneSpec } from "../game-contracts.ts";
 
-// Mandatory Platinum (CPUD rev 0) bosses verified against pret/pokeplatinum.
+// Mandatory Platinum (CPUD and CPUE rev 0) bosses verified against pret/pokeplatinum.
 // Excludes the opening Lv 5 Route 201 starter fight (unavoidable at Lv 5, pre-Poké Balls).
-// Badge bits follow BADGE_ID_* (Relic=4, Cobble=2, Fen=3); boss_flag bits match lua/profiles/cpud_rev0.lua.
+// Badge bits follow BADGE_ID_* (Relic=4, Cobble=2, Fen=3); boss_flag bits match lua/profiles/platinum.lua.
 export const PLATINUM_BOSS_MILESTONES: readonly RomBossMilestoneSpec[] = [
   {
     id: "pt_rival_r203",

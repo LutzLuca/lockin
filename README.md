@@ -6,12 +6,12 @@ Local-first Windows desktop launcher and live companion for Pokémon **Nuzlocke*
 
 Lockin supports live tracking, level caps and interactive region maps for these builds.
 
-- **Pokémon FireRed (German, `BPRD` rev 0) and LeafGreen (German, `BPGD` rev 0)** via BizHawk (mGBA core)
+- **Pokémon FireRed (German `BPRD` and English USA/Europe `BPRE`, rev 0) and LeafGreen (German, `BPGD` rev 0)** via BizHawk (mGBA core)
 - **Pokémon Emerald (German `BPED` and English `BPEE`, rev 0)** via BizHawk (mGBA core)
-- **Pokémon Platinum (German, `CPUD` rev 0)** via BizHawk (melonDS core)
+- **Pokémon Platinum (German `CPUD` and English USA `CPUE`, rev 0)** via BizHawk (melonDS core)
 - **Pokémon Black 2 (German `IRED` and English `IREO`, rev 0)** via BizHawk (melonDS core).
 
-Soul Link players can pair German and English copies of the same game in Emerald or Black 2. Lockin prefers the host's exact ROM when available and matches encounters by location ID across languages. FireRed and LeafGreen can also pair with each other.
+Soul Link players can mix German and English copies of FireRed, Emerald, Platinum and Black 2. Lockin prefers the host’s exact ROM, then the selected language when available, and matches encounters by location ID. FireRed and LeafGreen can also pair with each other.
 
 ## Player Quickstart (Windows)
 
@@ -122,12 +122,14 @@ pnpm package:win  # Build self-contained Windows x64 NSIS installer + SHA256SUMS
 
 ### Verifying English rev 0 profiles
 
-Set `LOCKIN_TEST_BPEE_ROM` and `LOCKIN_TEST_IREO_ROM` to clean, extracted cartridge files to include the English retail catalog tests in `pnpm check`. The tests read the files without changing them.
+Set `LOCKIN_TEST_BPRE_ROM`, `LOCKIN_TEST_BPEE_ROM`, `LOCKIN_TEST_CPUE_ROM` or `LOCKIN_TEST_IREO_ROM` to extracted rev 0 ROM paths to include the corresponding English catalog and boss level checks in `pnpm check`. The tests read the files without changing them.
 
+- **FireRed `BPRE`** matched retail SHA-1 `41cb23d8dccc8ebd7c649cd8fbb58eeace6e2fdc`. ROM literals and the [English symbol table](https://github.com/40Cakes/pokebot-gen3/blob/d8c6a71378c2592e6e0dbf97790a99f913cc546d/modules/data/symbols/pokefirered.sym) confirmed the RAM roots, Thumb callbacks, blocking tasks and Teachy TV range. Both 58-entry TM/HM tables agreed.
 - **Emerald `BPEE`** All 20 [Thumb callbacks and tasks](apps/desktop/src/main/lua/layouts/bpee_rev0.lua) have ROM references and match the [Emerald symbols](https://github.com/pret/pokeemerald/blob/34801648e774770df81fe27968075429778ebe31/pokeemerald.sym). The [shared RAM layout](apps/desktop/src/main/lua/profiles/emerald.lua) matches the save and PC pointer slots at `0x03005D8C/90/94`, `gMain` at `0x030022C0`, `gTasks` at `0x03005E00`, and the script, menu, party and battle globals.
+- **Platinum `CPUE`** was checked with a CPUE dump (SHA-1 `c5072bf51a5ecc51ade99d3506c023f5bac3eeb3`). Its whole-file hash differs from the No-Intro image (`ce81046eda7d232513069519cb2085349896dec7`). The secure area starts with `FF DE FF E7 FF DE FF E7` at file offset `0x4000`, and the ARM9 CRC32 matched `4D104949`. Checks covered the save, field and application pointers, encounter tasks, battle template at `0x020EA358`, overlays 5 and 16, all 593 map labels and the personal, move, trainer and message archives.
 - **Black 2 `IREO`** The [build layout](apps/desktop/src/main/lua/layouts/ireo_rev0.lua) matches the [Black 2 symbols](https://github.com/fuddlesworth/pokebw2/tree/0d9be105b563c48dbff260a1e8d2e127f91ae35b/config/b2_us/arm9) and decoded binaries. ARM9 references GameSystem at `0x021410F4`, capture power at `0x021410C0 + 0x0A/0x24` and machines at `0x02090C84`. Overlay 36 uses `0x0217F6D5` and `0x0218185D` for field update and event provider. Battle and return use `0x02199C09` in overlay 167 and `0x0219CEF5` in overlay 166. CRC32 values for **decompressed** ARM9, overlay 36 and overlay 167 are `FAF9D733`, `4CF872D1` and `26B6E3C0`.
 
-**Live verification pending for both English builds.** The write gates have been exercised with simulated RAM. Before relying on writes, use disposable saves in BizHawk with mGBA and melonDS (DS mode). Confirm that only idle overworld play allows edits. Check menus, Bag, Party, PC, shops, dialogue, scripted movement, warps, saving, battle entry and return. Verify that a savestate restore or changed region rejects stale writes, then check readback and save/reload persistence for Bag, Pokémon, battle style and Repel changes.
+**Live verification pending for all four English builds.** The write gates have been exercised with simulated RAM. Before relying on writes, use disposable saves in BizHawk with mGBA and melonDS (DS mode). Check party and PC updates, wild captures and trainer battles at normal speed and in turbo. Confirm that only idle overworld play allows edits. Check menus, Bag, Party, PC, shops, dialogue, scripted movement, warps, saving, battle entry and return. Verify that a savestate restore or changed region rejects stale writes, then check readback and save/reload persistence for Bag, Pokémon, battle style and Repel changes.
 
 ### Releasing a New Windows Build
 

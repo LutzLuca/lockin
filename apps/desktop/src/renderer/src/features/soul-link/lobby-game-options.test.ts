@@ -55,4 +55,20 @@ describe("Soul Link game options", () => {
       ["platinum", ["host"]],
     ]);
   });
+
+  it("distinguishes different Platinum dumps with the same language label", () => {
+    const game = { gameId: "platinum", gameLabel: "Platinum (EN)" };
+    const host = player(
+      "host",
+      { ...game, sha256: "a".repeat(64) },
+      { ...game, sha256: "b".repeat(64) },
+    );
+    const guest = player("guest", { ...game, sha256: "c".repeat(64) });
+    const options = buildLobbyGameOptions([host, guest], "host", DEFAULT_ROOM_SETUP);
+    expect(options.map((option) => option.displayLabel)).toEqual([
+      "Platinum (EN) · aaaaaaaa",
+      "Platinum (EN) · bbbbbbbb",
+    ]);
+    expect(options.every((option) => option.gameLabel === game.gameLabel)).toBe(true);
+  });
 });

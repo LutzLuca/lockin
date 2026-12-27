@@ -371,7 +371,7 @@ export function decodeGen3StoredMon(
     nickname.length > 0 &&
     speciesName.length > 0 &&
     nickname.toUpperCase() !== speciesName.toUpperCase();
-  const english = profileId === "bpee_rev0";
+  const english = profileId === "bpee_rev0" || profileId === "bpre_rev0";
   const eggName = english ? "Egg" : "Ei";
   const displayName = isEgg ? eggName : nickname || speciesName;
 
@@ -758,6 +758,7 @@ const EMERALD_LIVE_FAMILY: Gen3LiveFamilyConfig = {
 function isGen3RamSnapshot(snap: BizHawkRamSnapshot): snap is Gen3RamSnapshot {
   return (
     snap.profile === "bprd_rev0" ||
+    snap.profile === "bpre_rev0" ||
     snap.profile === "bpgd_rev0" ||
     snap.profile === "bped_rev0" ||
     snap.profile === "bpee_rev0"

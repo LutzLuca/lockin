@@ -5,10 +5,9 @@ import {
   type BagPocketSpec,
   type BagQuickPresetDef,
 } from "../bag-codec.ts";
-import type { GameRomProfile } from "../game-contracts.ts";
 import { resolveGen3ItemSpriteSlug } from "../item-sprites.ts";
 import { isEmeraldProfile } from "./emerald-profile.ts";
-import { BPGD_REV0_LAYOUT, BPRD_REV0_LAYOUT, type FrlgRomProfile } from "./frlg-profile.ts";
+import { isFrlgProfile } from "./frlg-profile.ts";
 import type { Gen3RomProfile } from "./rom-profile.ts";
 
 // SaveBlock1 bag region runs from bagPocket_Items (+0x310) through end of bagPocket_Berries (+0x5F8).
@@ -180,13 +179,6 @@ function getMissingContainerReason(
     return "Obtain the Berry Pouch in-game before editing Berries.";
   }
   return null;
-}
-
-function isFrlgProfile(profile: GameRomProfile | null): profile is FrlgRomProfile {
-  return (
-    profile?.profileId === BPRD_REV0_LAYOUT.profileId ||
-    profile?.profileId === BPGD_REV0_LAYOUT.profileId
-  );
 }
 
 const frlgBag = createBagCodec<Gen3RomProfile>({

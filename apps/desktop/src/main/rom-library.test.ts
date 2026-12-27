@@ -2,6 +2,7 @@ import { mkdtemp, rm, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { makeFakeGbaRom, makeFakeNdsRom } from "./rom-test-fixtures.ts";
 import type { StoredRomLibraryRow } from "./db.ts";
 import {
   addRomToLibrary,
@@ -22,32 +23,6 @@ async function makeTempDir(): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), "lockin-romlib-"));
   tempDirs.push(dir);
   return dir;
-}
-
-function makeFakeGbaRom(title: string, gameCode: string, revision = 0): Uint8Array {
-  const buf = new Uint8Array(0x200);
-  for (let i = 0; i < Math.min(12, title.length); i++) buf[0xa0 + i] = title.charCodeAt(i);
-  for (let i = 0; i < 4; i++) buf[0xac + i] = gameCode.charCodeAt(i);
-  buf[0xb0] = 0x30;
-  buf[0xb1] = 0x31;
-  buf[0xb2] = 0x96;
-  buf[0xbc] = revision;
-  let chk = 0;
-  for (let i = 0xa0; i <= 0xbc; i++) {
-    chk = (chk - (buf[i] ?? 0)) & 0xff;
-  }
-  buf[0xbd] = (chk - 0x19) & 0xff;
-  return buf;
-}
-
-function makeFakeNdsRom(title: string, gameCode: string, revision = 0): Uint8Array {
-  const buf = new Uint8Array(0x200);
-  for (let i = 0; i < Math.min(12, title.length); i++) buf[i] = title.charCodeAt(i);
-  for (let i = 0; i < 4; i++) buf[0x0c + i] = gameCode.charCodeAt(i);
-  buf[0x10] = 0x30;
-  buf[0x11] = 0x31;
-  buf[0x1e] = revision;
-  return buf;
 }
 
 function makeMemoryStore(): RomLibraryStore {
@@ -151,7 +126,7 @@ describe("ROM Library", () => {
     const supportedPath = join(dir, "firered-de.gba");
     const unsupportedRevPath = join(dir, "firered-en.gba");
     await writeFile(supportedPath, makeFakeGbaRom("POKEMON FIRE", "BPRD", 0));
-    await writeFile(unsupportedRevPath, makeFakeGbaRom("POKEMON FIRE", "BPRE", 0));
+    await writeFile(unsupportedRevPath, makeFakeGbaRom("POKEMON FIRE", "BPRE", 1));
 
     const entry = await addRomToLibrary(supportedPath, store);
     expect(entry.gameId).toBe("firered");
@@ -199,7 +174,7 @@ describe("ROM Library", () => {
 
     await writeFile(platA, romA);
     await writeFile(platB, romB);
-    await writeFile(unsupported, makeFakeNdsRom("POKEMON PL", "CPUE", 0));
+    await writeFile(unsupported, makeFakeNdsRom("POKEMON PL", "CPUE", 10));
 
     const scan = await scanRomFolderToLibrary(dir, store);
     expect(scan.added).toBe(2);

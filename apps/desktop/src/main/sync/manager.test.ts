@@ -100,7 +100,39 @@ function makePresetPayload(
 }
 
 describe("mixed-language Soul Link", () => {
+  it("prefers the selected language across Platinum dumps while giving an exact hash priority", () => {
+    const room = makeRoomWithPreset(null);
+    const env = makeLobbyEnv(true);
+    const german = env.romLibrary[0];
+    if (!german) throw new Error("Missing German Platinum fixture");
+    const english: RomLibraryEntry = {
+      ...german,
+      id: "rom-plat-en",
+      gameCode: "CPUE",
+      language: "en",
+      memoryProfile: "cpue_rev0",
+      filePath: "C:\\ROMs\\platinum-en.nds",
+      sha256: "b".repeat(64),
+    };
+    const select = (preferredRomSha256: string, romLibrary: readonly RomLibraryEntry[]) =>
+      evaluateLocalLobbyState(
+        {
+          ...room,
+          setup: { ...room.setup, gameLabel: "Pokémon Platinum (EN)", preferredRomSha256 },
+        },
+        { ...env, romLibrary },
+      );
+    const otherDump = "c".repeat(64);
+    const result = select(otherDump, [german, english]);
+    expect(result.matchedRomPath).toBe(english.filePath);
+    expect(result.lobbyState?.matchedRomLabel).toBe("Pokémon Platinum (EN)");
+    expect(select(german.sha256, [english, german]).matchedRomPath).toBe(german.filePath);
+    expect(select(otherDump, [german]).matchedRomPath).toBe(german.filePath);
+  });
+
   it.each([
+    ["bprd_rev0", "bpre_rev0"],
+    ["cpud_rev0", "cpue_rev0"],
     ["bped_rev0", "bpee_rev0"],
     ["ired_rev0", "ireo_rev0"],
   ] as const)("advertises %s and %s separately and honors the selected hash", (de, en) => {
@@ -137,8 +169,12 @@ describe("mixed-language Soul Link", () => {
   });
 
   it.each([
+    ["bprd_rev0", "bpre_rev0"],
+    ["cpud_rev0", "cpue_rev0"],
     ["bped_rev0", "bpee_rev0"],
     ["bpee_rev0", "bped_rev0"],
+    ["bpre_rev0", "bprd_rev0"],
+    ["cpue_rev0", "cpud_rev0"],
     ["ired_rev0", "ireo_rev0"],
     ["ireo_rev0", "ired_rev0"],
   ] as const)("allows a %s host to pair with %s", (host, local) => {

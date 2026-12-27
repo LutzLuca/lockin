@@ -1,10 +1,10 @@
 import type { LiveBattleState } from "@lockin/domain";
-import type { BizHawkCpudRamSnapshot } from "../bridge-contracts.ts";
+import type { BizHawkPlatinumRamSnapshot } from "../bridge-contracts.ts";
 import { resolveGen4ItemSpriteSlug } from "../item-sprites.ts";
 import { dexCaught, gen34CatchOdds } from "../live/catch-odds.ts";
 import type { PlatinumRomProfile } from "./platinum-profile.ts";
 
-type Context = NonNullable<NonNullable<BizHawkCpudRamSnapshot["battle"]>["catchContext"]>;
+type Context = NonNullable<NonNullable<BizHawkPlatinumRamSnapshot["battle"]>["catchContext"]>;
 
 export function platinumCatchOdds(
   battle: LiveBattleState,

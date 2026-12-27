@@ -1593,6 +1593,7 @@ export class LockinService {
       const matchedRom = matchRomInLibrary(romLibrary, {
         gameId: freshRoom.setup.gameId,
         preferredSha256: freshRoom.setup.preferredRomSha256,
+        preferredGameLabel: freshRoom.setup.gameLabel,
       });
       if (!matchedRom) {
         const label = freshRoom.setup.gameLabel ?? freshRoom.setup.gameId;

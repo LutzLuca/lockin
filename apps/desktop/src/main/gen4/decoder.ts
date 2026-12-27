@@ -11,7 +11,7 @@ import type {
   PokemonStatusCondition,
 } from "@lockin/domain";
 import type {
-  BizHawkCpudRamSnapshot,
+  BizHawkPlatinumRamSnapshot,
   BizHawkPcBoxesDelta,
   BizHawkRamSnapshot,
 } from "../bridge-contracts.ts";
@@ -139,11 +139,15 @@ function reportDiag(ctx: DecodeContext | undefined, reason: DecodeDiagnosticReas
   reportDecodeDiagnostic(ctx, reason);
 }
 
+type Gen4DecodeSource = PlatinumRomProfile | PlatinumRomProfile["profileId"];
+
 export function decodeGen4StoredMon(
   raw: Uint8Array,
-  profile?: PlatinumRomProfile | null,
+  source?: Gen4DecodeSource | null,
   diagCtx?: DecodeContext,
 ): DecodedPokemonSummary | "empty" | null {
+  const profile = typeof source === "string" ? null : source;
+  const profileId = typeof source === "string" ? source : source?.profileId;
   if (raw.length !== GEN4_STORED_MON_SIZE) {
     reportDiag(diagCtx, "bad_length");
     return null;
@@ -270,13 +274,7 @@ export function decodeGen4StoredMon(
   const originGameId = blockC[23] ?? 0;
   const speciesName = profile?.speciesNames[speciesId] || `Species #${speciesId}`;
   const nickname = nickDecoded.text;
-  const displayName = isEgg
-    ? "Ei"
-    : isNicknamed && nickname.length > 0
-      ? nickname
-      : nickname.length > 0
-        ? nickname
-        : speciesName;
+  const displayName = isEgg ? (profileId === "cpue_rev0" ? "Egg" : "Ei") : nickname || speciesName;
 
   const pidHex = pid.toString(16).padStart(8, "0");
   const otIdHex = otId.toString(16).padStart(8, "0");
@@ -386,7 +384,7 @@ export function decryptGen4PartyTail(
 export function decodeGen4PartyMon(
   raw: Uint8Array,
   slot: number,
-  profile?: PlatinumRomProfile | null,
+  profile?: Gen4DecodeSource | null,
   diagCtx?: DecodeContext,
 ): DecodedPartyPokemon | null {
   if (raw.length !== GEN4_PARTY_MON_SIZE) {
@@ -424,7 +422,7 @@ export function decodeGen4PartyMon(
 
 export function decodeGen4PartyBuffer(
   buf: Uint8Array,
-  profile?: PlatinumRomProfile | null,
+  profile?: Gen4DecodeSource | null,
   options?: {
     readonly allowReducedCapacity?: boolean;
     readonly diagSource?: DecodeDiagnosticSource;
@@ -466,7 +464,7 @@ export function decodeGen4PcBox(
   boxBytes: Uint8Array,
   boxIndex: number,
   boxName: string,
-  profile?: PlatinumRomProfile | null,
+  profile?: Gen4DecodeSource | null,
   onDiagnostic?: (diag: DecodeDiagnostic) => void,
 ): readonly DecodedBoxPokemon[] | null {
   if (boxBytes.length !== GEN4_PC_BOX_BYTES) {
@@ -506,7 +504,7 @@ function decodeGen4BoxNames(raw: Uint8Array): readonly string[] | null {
   return names;
 }
 
-function classifyBattleKind(battle: NonNullable<BizHawkCpudRamSnapshot["battle"]>): BattleKind {
+function classifyBattleKind(battle: NonNullable<BizHawkPlatinumRamSnapshot["battle"]>): BattleKind {
   const t = battle.battleType;
   if ((t & (0x004 | 0x080 | 0x200)) !== 0) return "unsupported";
   if ((t & 0x400) !== 0) return "tutorial";
@@ -541,6 +539,7 @@ export function mapNativeBattleOutcome(rawCode: number): BattleOutcome {
 }
 
 export class PlatinumLiveAssembler implements LiveStateAssembler {
+  readonly #profileId: PlatinumRomProfile["profileId"];
   readonly #profile: PlatinumRomProfile | null;
   readonly #shell: LiveAssemblerShell;
   #lastConfirmedParty: readonly DecodedPartyPokemon[] = [];
@@ -555,10 +554,12 @@ export class PlatinumLiveAssembler implements LiveStateAssembler {
   constructor(
     profile: PlatinumRomProfile | null = null,
     traceObserver: LiveAssemblerTraceObserver | null = null,
+    profileId: PlatinumRomProfile["profileId"] = profile?.profileId ?? "cpud_rev0",
   ) {
+    this.#profileId = profileId;
     this.#profile = profile;
     this.#shell = new LiveAssemblerShell({
-      profileId: "cpud_rev0",
+      profileId,
       traceObserver,
       onEpochReset: () => this.#resetForEpoch(),
       pcBoxOptions: {
@@ -569,7 +570,7 @@ export class PlatinumLiveAssembler implements LiveStateAssembler {
           return names;
         },
         decodeBox: (bytes, boxIndex, boxName, onDiagnostic) =>
-          decodeGen4PcBox(bytes, boxIndex, boxName, this.#profile, onDiagnostic),
+          decodeGen4PcBox(bytes, boxIndex, boxName, this.#profile ?? this.#profileId, onDiagnostic),
       },
     });
   }
@@ -594,7 +595,7 @@ export class PlatinumLiveAssembler implements LiveStateAssembler {
   }
 
   applyRamSnapshot(snap: BizHawkRamSnapshot, nowMs = Date.now()): LiveGameState | null {
-    if (snap.profile !== "cpud_rev0") {
+    if (snap.profile !== this.#profileId) {
       return this.#shell.state;
     }
     if (!this.#shell.acceptRamSnapshot(snap, nowMs).accepted) {
@@ -615,7 +616,7 @@ export class PlatinumLiveAssembler implements LiveStateAssembler {
     if (snap.saveValid && snap.partyB64) {
       const decodedParty = decodeGen4PartyBuffer(
         Buffer.from(snap.partyB64, "base64"),
-        this.#profile,
+        this.#profile ?? this.#profileId,
         { diagSource: "save_party", onDiagnostic },
       );
       if (decodedParty) {
@@ -667,7 +668,7 @@ export class PlatinumLiveAssembler implements LiveStateAssembler {
       if (kind !== "tutorial" && b.playerPartyB64) {
         const liveParty = decodeGen4PartyBuffer(
           Buffer.from(b.playerPartyB64, "base64"),
-          this.#profile,
+          this.#profile ?? this.#profileId,
           { allowReducedCapacity: true, diagSource: "battle_player", onDiagnostic },
         );
         if (liveParty && liveParty.length > 0) {
@@ -681,7 +682,7 @@ export class PlatinumLiveAssembler implements LiveStateAssembler {
       if (b.enemyPartyB64) {
         const enemy1 = decodeGen4PartyBuffer(
           Buffer.from(b.enemyPartyB64, "base64"),
-          this.#profile,
+          this.#profile ?? this.#profileId,
           { allowReducedCapacity: true, diagSource: "battle_enemy", onDiagnostic },
         );
         if (enemy1) {
@@ -692,7 +693,7 @@ export class PlatinumLiveAssembler implements LiveStateAssembler {
       if (b.enemy2PartyB64) {
         const enemy2 = decodeGen4PartyBuffer(
           Buffer.from(b.enemy2PartyB64, "base64"),
-          this.#profile,
+          this.#profile ?? this.#profileId,
           { allowReducedCapacity: true, diagSource: "battle_enemy", onDiagnostic },
         );
         if (enemy2) {
@@ -802,7 +803,7 @@ export class PlatinumLiveAssembler implements LiveStateAssembler {
 
     const boxedPokemon = this.#shell.pcBoxes.flatten();
     const state: LiveGameState = {
-      profile: "cpud_rev0",
+      profile: snap.profile,
       epoch: snap.epoch,
       seq: snap.seq,
       frame: snap.frame,

@@ -45,7 +45,7 @@ const HOENN_BADGES: readonly GymBadgeDefinition[] = [
   { badgeId: 24, bit: 7, badgeName: "Rain", leaderName: "Juan", aceLevel: 46 },
 ];
 
-// Boss flag bits match lua/profiles/frlg.lua (7..11), emerald.lua (9..13), and cpud_rev0.lua (14..18).
+// Boss flag bits match lua/profiles/frlg.lua (7..11), emerald.lua (9..13), and platinum.lua (14..18).
 const KANTO_LEAGUE: GameLeagueSpec = {
   order: "sequential",
   trainers: [

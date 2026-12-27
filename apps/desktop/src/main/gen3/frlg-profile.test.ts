@@ -7,6 +7,7 @@ import {
 } from "./charmap.ts";
 import {
   BPRD_REV0_LAYOUT,
+  BPRE_REV0_LAYOUT,
   BPGD_REV0_LAYOUT,
   deriveFrlgRomProfile,
   FrlgProfileError,
@@ -156,6 +157,26 @@ describe("Gen III charmap", () => {
 });
 
 describe("deriveFrlgRomProfile", () => {
+  it("reads English FireRed from its own pointer slots and rejects a German Game Freak header", () => {
+    const rom = Buffer.concat([makeRom(), Buffer.alloc(0x800)]);
+    writeGbaHeader(rom, "BPRE");
+    expect(() => deriveFrlgRomProfile(rom, BPRE_REV0_LAYOUT)).toThrow(/Game Freak header/);
+    rom.writeUInt32LE(2, 0x104);
+    rom.writeUInt32LE(0x08000000 + NATIONAL_DEX, 0x4323c);
+    rom.writeUInt16LE(252, NATIONAL_DEX + 276 * 2);
+    rom.set(encodeGen3String("TREECKO", 11), SPECIES_NAMES + 277 * 11);
+    rom.writeUInt32LE(0x08000000 + TM_HM_MOVES, 0x125a8c);
+    rom.writeUInt16LE(264, TM_HM_MOVES);
+    rom.writeUInt32LE(0x08000000 + MAP_GROUPS, 0x5524c);
+    rom.copyWithin(0x3f1cac, MAP_NAME_POINTERS, MAP_NAME_POINTERS + 109 * 4);
+    rom.set(encodeGen3String("PALLET TOWN", 16), FIRST_MAP_NAME);
+    const profile = deriveFrlgRomProfile(rom, BPRE_REV0_LAYOUT);
+    expect(profile.profileId).toBe("bpre_rev0");
+    expect(profile.speciesNames[252]).toBe("TREECKO");
+    expect(profile.locations[0x58]).toBe("PALLET TOWN");
+    expect(profile.tmHmMoves[0]).toBe(264);
+  });
+
   it("uses LeafGreen's TM and map tables and rejects mixed build headers", () => {
     const rom = makeRom();
     writeGbaHeader(rom, "BPGD");
