@@ -83,7 +83,7 @@ export const LiveStatePanel = memo(function LiveStatePanel({
 }) {
   const resolvedGameId = resolveLiveGameId(gameId, liveState?.profile ?? null);
   const levelCap = tracker?.levelCap;
-  const spec = getRegionMapSpec(resolvedGameId);
+  const spec = getRegionMapSpec(resolvedGameId, liveState?.profile);
   const map = useMemo(
     () =>
       spec && liveState ? projectRegionMap({ spec, liveState, tracker, room, levelCap }) : null,

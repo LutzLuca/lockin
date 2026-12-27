@@ -27,13 +27,16 @@ const EMERALD_POLICY: ProfilePolicy = {
   isE4GauntletActive: (mask) => ((mask >>> 9) & 1) === 1 && ((mask >>> 13) & 1) === 0,
 };
 
+const BLACK2_POLICY: ProfilePolicy = {
+  areaKeyNamespace: "b2w2",
+  isTrackableLocationId: isDefaultTrackableLocationId,
+  isHealingBerryItem: (itemId) => itemId >= 149 && itemId <= 163,
+  isE4GauntletActive: (mask) => (mask & 15) !== 0 && (mask & 16) === 0,
+};
+
 export const PROFILE_POLICIES: Readonly<Record<MemoryProfileId, ProfilePolicy>> = {
-  ired_rev0: {
-    areaKeyNamespace: "b2w2",
-    isTrackableLocationId: isDefaultTrackableLocationId,
-    isHealingBerryItem: (itemId) => itemId >= 149 && itemId <= 163,
-    isE4GauntletActive: (mask) => (mask & 15) !== 0 && (mask & 16) === 0,
-  },
+  ired_rev0: BLACK2_POLICY,
+  ireo_rev0: BLACK2_POLICY,
   cpud_rev0: {
     areaKeyNamespace: null,
     isTrackableLocationId: isDefaultTrackableLocationId,
@@ -44,6 +47,7 @@ export const PROFILE_POLICIES: Readonly<Record<MemoryProfileId, ProfilePolicy>> 
   bprd_rev0: FRLG_POLICY,
   bpgd_rev0: FRLG_POLICY,
   bped_rev0: EMERALD_POLICY,
+  bpee_rev0: EMERALD_POLICY,
 };
 
 const POLICY_BY_LOC_PREFIX = new Map<string, ProfilePolicy>(

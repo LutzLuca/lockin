@@ -492,7 +492,9 @@ export const MEMORY_PROFILE_IDS = [
   "bprd_rev0",
   "bpgd_rev0",
   "bped_rev0",
+  "bpee_rev0",
   "ired_rev0",
+  "ireo_rev0",
 ] as const;
 export const MemoryProfileIdSchema = Schema.Literals(MEMORY_PROFILE_IDS);
 export type MemoryProfileId = Schema.Schema.Type<typeof MemoryProfileIdSchema>;
@@ -523,6 +525,14 @@ export const MEMORY_PROFILE_META: Readonly<Record<MemoryProfileId, MemoryProfile
     revision: 0,
     displayName: "German Black 2 (IRED rev 0)",
   },
+  ireo_rev0: {
+    id: "ireo_rev0",
+    gameId: "black2",
+    system: "nds",
+    gameCode: "IREO",
+    revision: 0,
+    displayName: "English Black 2 (IREO rev 0)",
+  },
   bprd_rev0: {
     id: "bprd_rev0",
     gameId: "firered",
@@ -546,6 +556,14 @@ export const MEMORY_PROFILE_META: Readonly<Record<MemoryProfileId, MemoryProfile
     gameCode: "BPED",
     revision: 0,
     displayName: "German Emerald (BPED rev 0)",
+  },
+  bpee_rev0: {
+    id: "bpee_rev0",
+    gameId: "emerald",
+    system: "gba",
+    gameCode: "BPEE",
+    revision: 0,
+    displayName: "English Emerald (BPEE rev 0)",
   },
 };
 

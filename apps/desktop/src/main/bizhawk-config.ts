@@ -3,16 +3,11 @@ import { inflateRawSync } from "node:zlib";
 import { MEMORY_PROFILE_META, type MemoryProfileId } from "@lockin/domain";
 import { Option, Schema } from "effect";
 
-export function buildGen3BridgeProfile(
-  id: MemoryProfileId,
-  layout: string,
-  family: string,
-  source: string,
-) {
+export function buildBridgeProfile(id: MemoryProfileId, ...parts: readonly string[]) {
   const code = MEMORY_PROFILE_META[id].gameCode;
   const errorPrefix = `${code} RAM probe error`;
   return {
-    luaSource: `local PROFILE_ID = "${id}"\nlocal ERROR_PREFIX = "${errorPrefix}"\n${layout}\n${family}\n${source}`,
+    luaSource: `local PROFILE_ID = "${id}"\nlocal ERROR_PREFIX = "${errorPrefix}"\n${parts.join("\n")}`,
     errorPrefix,
     errorCode: `${code.toLowerCase()}_ram_probe_error`,
   };

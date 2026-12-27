@@ -25,6 +25,7 @@ interface DsBoxFormat<P> {
   readonly maxItemId: number;
   readonly maxMoveId: number;
   readonly originGameId: number;
+  readonly languageId: number;
   readonly metLocation: number;
   readonly defaultTrainerName: string;
   readonly kind: "pk4" | "pk5";
@@ -113,7 +114,7 @@ export function encodeDsBoxedPokemon<P extends GameRomProfile>(
   blockA[0x0c] = profile?.speciesBaseFriendship[input.speciesId] ?? 70;
   blockA[0x0d] = abilityId;
   blockA[0x0e] = 0; // markings
-  blockA[0x0f] = 5; // German
+  blockA[0x0f] = format.languageId;
   blockA[0x10] = evs.hp;
   blockA[0x11] = evs.atk;
   blockA[0x12] = evs.def;

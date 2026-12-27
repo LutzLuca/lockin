@@ -30,6 +30,8 @@ import {
 } from "./gen3/decoder.ts";
 import {
   BPED_REV0_LAYOUT,
+  BPEE_REV0_LAYOUT,
+  isEmeraldProfile,
   EMERALD_MAX_ITEM,
   loadEmeraldRomProfile,
   type EmeraldLayout,
@@ -70,13 +72,19 @@ import { loadPlatinumRomProfile, type PlatinumRomProfile } from "./gen4/platinum
 import { PLATINUM_POKEMON_ADAPTER } from "./gen4/pokemon-codec.ts";
 import { PLATINUM_BOSS_MILESTONES } from "./gen4/progression.ts";
 import { PLATINUM_ROM_PATCH_ADAPTER } from "./gen4/tm-compat-patcher.ts";
-import { isBlack2Profile, loadBlack2RomProfile } from "./gen5/black2-profile.ts";
+import {
+  isBlack2Profile,
+  loadBlack2RomProfile,
+  IRED_REV0_LAYOUT,
+  IREO_REV0_LAYOUT,
+  type Black2Layout,
+} from "./gen5/black2-profile.ts";
 import { black2CatchOdds } from "./gen5/catch-odds.ts";
 import { Black2LiveAssembler } from "./gen5/decoder.ts";
 import { BLACK2_BAG_ADAPTER } from "./gen5/items.ts";
-import { BLACK2_POKEMON_ADAPTER } from "./gen5/pokemon-codec.ts";
+import { black2PokemonAdapter } from "./gen5/pokemon-codec.ts";
 import { BLACK2_BOSS_MILESTONES } from "./gen5/progression.ts";
-import { BLACK2_ROM_PATCH_ADAPTER } from "./gen5/tm-compat-patcher.ts";
+import { patchBlack2AttackBasedTmCompat } from "./gen5/tm-compat-patcher.ts";
 import { DS_OPTIONS_ADAPTER } from "./nds-options.ts";
 import { DS_REPEL_ADAPTER } from "./nds-repel.ts";
 import { inspectRomHeader, type RomHeaderInfo } from "./rom.ts";
@@ -118,17 +126,16 @@ function frlgProfile(profile: GameRomProfile | null): FrlgRomProfile | null {
   return isFrlgProfile(profile) ? profile : null;
 }
 
-function isEmeraldProfile(profile: GameRomProfile | null): profile is EmeraldRomProfile {
-  return profile?.profileId === BPED_REV0_LAYOUT.profileId;
-}
-
 function emeraldProfile(profile: GameRomProfile | null): EmeraldRomProfile | null {
   return isEmeraldProfile(profile) ? profile : null;
 }
 
 function gen3PokemonAdapter(layout: FrlgLayout | EmeraldLayout): GamePokemonAdapter {
-  const emerald = layout.profileId === "bped_rev0";
-  const getProfile = emerald ? emeraldProfile : frlgProfile;
+  const emerald = layout.gameFreakVersion === 3;
+  const getProfile = (profile: GameRomProfile | null) => {
+    if (profile?.profileId !== layout.profileId) return null;
+    return emerald ? emeraldProfile(profile) : frlgProfile(profile);
+  };
   const maxItemId = emerald ? EMERALD_MAX_ITEM : FRLG_MAX_ITEM;
   return {
     boxCount: GEN3_PC_BOX_COUNT,
@@ -140,9 +147,7 @@ function gen3PokemonAdapter(layout: FrlgLayout | EmeraldLayout): GamePokemonAdap
     decodeTrainerInfo: (bytes) => decodeGen3TrainerInfo(bytes, layout.defaultTrainerName),
     encodeBoxedSpawn: ({ input, trainer, profile }) =>
       encodeGen3BoxedPokemon({
-        originGame: layout.gameFreakVersion,
-        defaultTrainerName: layout.defaultTrainerName,
-        maxItemId,
+        layout,
         input,
         trainer,
         profile: getProfile(profile),
@@ -155,6 +160,7 @@ function gen3PokemonAdapter(layout: FrlgLayout | EmeraldLayout): GamePokemonAdap
         auxCount ?? 0,
         getProfile(profile),
         debugIgnoredKeys,
+        layout.profileId,
       ),
     patchPartySlot: ({ partyBytes, auxCount, edit, profile }) =>
       patchGen3PartySlot({
@@ -162,7 +168,7 @@ function gen3PokemonAdapter(layout: FrlgLayout | EmeraldLayout): GamePokemonAdap
         partyCount: auxCount ?? 0,
         edit,
         profile: getProfile(profile),
-        maxItemId,
+        profileId: layout.profileId,
       }),
     buildSpeciesCatalog: (profile) => buildGen3SpeciesCatalog(getProfile(profile)),
     buildMoveCatalog: (profile) => buildGen3MoveCatalog(getProfile(profile)),
@@ -235,22 +241,36 @@ function emeraldEntry<Id extends EmeraldLayout["profileId"]>(
   };
 }
 
-export const PROFILE_REGISTRY: {
-  readonly [Id in MemoryProfileId]: GameProfileEntry & { readonly id: Id };
-} = {
-  ired_rev0: {
-    id: "ired_rev0",
+function black2Entry<Id extends Black2Layout["profileId"]>(
+  layout: Black2Layout & { readonly profileId: Id },
+): GameProfileEntry & { readonly id: Id } {
+  const id = layout.profileId;
+  return {
+    id,
     catchOdds: black2CatchOdds,
-    load: loadBlack2RomProfile,
+    load: (path) => loadBlack2RomProfile(path, layout),
     create: (profile, observer) =>
-      new Black2LiveAssembler(isBlack2Profile(profile) ? profile : null, observer),
+      new Black2LiveAssembler(
+        id,
+        isBlack2Profile(profile) && profile.profileId === id ? profile : null,
+        observer,
+      ),
     bag: BLACK2_BAG_ADAPTER,
     options: DS_OPTIONS_ADAPTER,
     repel: DS_REPEL_ADAPTER,
-    pokemon: BLACK2_POKEMON_ADAPTER,
-    romPatcher: BLACK2_ROM_PATCH_ADAPTER,
+    pokemon: black2PokemonAdapter(layout),
+    romPatcher: {
+      patchAttackBasedTmCompat: (params) => patchBlack2AttackBasedTmCompat(layout, params),
+    },
     milestones: BLACK2_BOSS_MILESTONES,
-  },
+  };
+}
+
+export const PROFILE_REGISTRY: {
+  readonly [Id in MemoryProfileId]: GameProfileEntry & { readonly id: Id };
+} = {
+  ired_rev0: black2Entry(IRED_REV0_LAYOUT),
+  ireo_rev0: black2Entry(IREO_REV0_LAYOUT),
   cpud_rev0: {
     id: "cpud_rev0",
     catchOdds: platinumCatchOdds,
@@ -267,6 +287,7 @@ export const PROFILE_REGISTRY: {
   bprd_rev0: frlgEntry(BPRD_REV0_LAYOUT),
   bpgd_rev0: frlgEntry(BPGD_REV0_LAYOUT),
   bped_rev0: emeraldEntry(BPED_REV0_LAYOUT),
+  bpee_rev0: emeraldEntry(BPEE_REV0_LAYOUT),
 };
 
 export const SUPPORTED_LIVE_GAMES_LABEL = formatMemoryProfileList(MEMORY_PROFILE_IDS);

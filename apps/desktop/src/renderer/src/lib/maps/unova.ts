@@ -55,7 +55,7 @@ export const UNOVA_REGION_MAP: RegionMapSpec = {
       viewBox: { x: 0, y: 0, width: 256, height: 168 },
       cellSize: 7,
       maxWidthPx: 512,
-      // IRED location bank 109. The first cell anchors the player and partner pins.
+      // Black 2 location bank 109. The first cell anchors the player and partner pins.
       nodes: [
         node(117, "Eventura City", "city", true, [[14, 153]], [146]),
         node(122, "Dausing", "city", false, [[33, 127]]),

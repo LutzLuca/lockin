@@ -1,7 +1,7 @@
 import type { GameRomPatchAdapter } from "../game-contracts.ts";
 import { parseNitroFiles, parseNarcMembers } from "../nds.ts";
 import { computeTmHmBitmaskBytes, decodeVanillaLearnsetSets } from "../tm-compat-core.ts";
-import { black2MachineMoves, readBlack2Arm9 } from "./black2-profile.ts";
+import { black2MachineMoves, readBlack2Arm9, type Black2Layout } from "./black2-profile.ts";
 import { GEN5_VANILLA_LEARNSETS } from "./vanilla-learnsets.ts";
 
 const TM_COUNT = 95;
@@ -42,41 +42,46 @@ export function black2LevelUpMoves(data: Buffer | undefined) {
   throw new Error("Unterminated Black 2 level-up learnset.");
 }
 
-export const BLACK2_ROM_PATCH_ADAPTER: GameRomPatchAdapter = {
-  patchAttackBasedTmCompat({ baseRom, randomizedRom, options }) {
-    readBlack2Arm9(baseRom);
-    const machines = black2MachineMoves(readBlack2Arm9(randomizedRom));
-    if (machines.length !== TM_COUNT + HM_COUNT) throw new Error("Missing Black 2 TM/HM table.");
-    // Personal bits are in TM order, but ARM9 places HMs between TM92 and TM93.
-    const randomizedTmMoves = [...machines.slice(0, 92), ...machines.slice(98)];
-    const original = personalRecords(parseNitroFiles(baseRom));
-    const patchedRom = Buffer.from(randomizedRom);
-    const files = parseNitroFiles(patchedRom);
-    const records = personalRecords(files);
-    const levelUps = options.includeRandomizedLevelUpSanity ? archive(files, "a/0/1/8") : null;
-    const learnsets = decodeVanillaLearnsetSets(GEN5_VANILLA_LEARNSETS);
-    let tmBitsSet = 0;
-    for (const [index, vanillaMoves] of learnsets) {
-      const base = original[index];
-      const record = records[index];
-      if (!base || !record) throw new Error(`Missing Black 2 personal record ${index}.`);
-      const result = computeTmHmBitmaskBytes({
-        existingBytes: record.subarray(MASK_OFFSET, MASK_OFFSET + MASK_BYTES),
-        vanillaBytes: base.subarray(MASK_OFFSET, MASK_OFFSET + MASK_BYTES),
-        tmCount: TM_COUNT,
-        hmCount: HM_COUNT,
-        randomizedTmMoves,
-        vanillaMoves,
-        randomizedLevelUpMoves: levelUps ? black2LevelUpMoves(levelUps[index]) : undefined,
-        isUniversalTmLearner: UNIVERSAL_TM_SPECIES.has(index),
-        fullHMCompat: options.fullHMCompat,
-      });
-      record.set(result.bytes, MASK_OFFSET);
-      tmBitsSet += result.tmBitsSet;
-    }
-    return {
-      patchedRom,
-      stats: { speciesPatched: learnsets.size, tmCount: TM_COUNT, hmCount: HM_COUNT, tmBitsSet },
-    };
-  },
-};
+export function patchBlack2AttackBasedTmCompat(
+  layout: Black2Layout,
+  {
+    baseRom,
+    randomizedRom,
+    options,
+  }: Parameters<GameRomPatchAdapter["patchAttackBasedTmCompat"]>[0],
+) {
+  readBlack2Arm9(baseRom, layout);
+  const machines = black2MachineMoves(readBlack2Arm9(randomizedRom, layout));
+  if (machines.length !== TM_COUNT + HM_COUNT) throw new Error("Missing Black 2 TM/HM table.");
+  // Personal bits are in TM order, but ARM9 places HMs between TM92 and TM93.
+  const randomizedTmMoves = [...machines.slice(0, 92), ...machines.slice(98)];
+  const original = personalRecords(parseNitroFiles(baseRom));
+  const patchedRom = Buffer.from(randomizedRom);
+  const files = parseNitroFiles(patchedRom);
+  const records = personalRecords(files);
+  const levelUps = options.includeRandomizedLevelUpSanity ? archive(files, "a/0/1/8") : null;
+  const learnsets = decodeVanillaLearnsetSets(GEN5_VANILLA_LEARNSETS);
+  let tmBitsSet = 0;
+  for (const [index, vanillaMoves] of learnsets) {
+    const base = original[index];
+    const record = records[index];
+    if (!base || !record) throw new Error(`Missing Black 2 personal record ${index}.`);
+    const result = computeTmHmBitmaskBytes({
+      existingBytes: record.subarray(MASK_OFFSET, MASK_OFFSET + MASK_BYTES),
+      vanillaBytes: base.subarray(MASK_OFFSET, MASK_OFFSET + MASK_BYTES),
+      tmCount: TM_COUNT,
+      hmCount: HM_COUNT,
+      randomizedTmMoves,
+      vanillaMoves,
+      randomizedLevelUpMoves: levelUps ? black2LevelUpMoves(levelUps[index]) : undefined,
+      isUniversalTmLearner: UNIVERSAL_TM_SPECIES.has(index),
+      fullHMCompat: options.fullHMCompat,
+    });
+    record.set(result.bytes, MASK_OFFSET);
+    tmBitsSet += result.tmBitsSet;
+  }
+  return {
+    patchedRom,
+    stats: { speciesPatched: learnsets.size, tmCount: TM_COUNT, hmCount: HM_COUNT, tmBitsSet },
+  };
+}

@@ -75,6 +75,7 @@ describe("buildRomLibraryView", () => {
       gameId: "emerald",
       system: "gba",
       gameCode: "BPEE",
+      revision: 1,
       language: "en",
       filePath: "C:\\ROMs\\Emerald.gba",
       available: true,
@@ -166,7 +167,14 @@ describe("buildRomLibraryView", () => {
     const entries = [
       makeRom({ id: "1", gameId: "platinum", system: "nds", gameCode: "CPUD" }),
       makeRom({ id: "2", gameId: "firered", system: "gba", gameCode: "BPRD" }),
-      makeRom({ id: "3", gameId: "emerald", system: "gba", gameCode: "BPEE", memoryProfile: null }),
+      makeRom({
+        id: "3",
+        gameId: "emerald",
+        system: "gba",
+        gameCode: "BPEE",
+        revision: 1,
+        memoryProfile: null,
+      }),
       makeRom({
         id: "4",
         gameId: "heartgold",
@@ -287,6 +295,7 @@ describe("SetupView markup", () => {
             system: "gba",
             language: "en",
             gameCode: "BPEE",
+            revision: 1,
             filePath: "C:\\ROMs\\Emerald.gba",
             available: true,
             memoryProfile: null,

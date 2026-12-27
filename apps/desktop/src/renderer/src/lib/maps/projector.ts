@@ -1,4 +1,5 @@
 import type {
+  AreaChoice,
   AreaSlotView,
   LiveGameState,
   LiveLevelCapView,
@@ -23,6 +24,7 @@ import type {
 } from "./types.ts";
 
 export interface RegionMapTrackerInput {
+  readonly availableAreas?: readonly AreaChoice[];
   readonly areaSlots: readonly (Pick<
     AreaSlotView,
     | "areaKey"
@@ -247,6 +249,12 @@ export function projectRegionMap({
   const slotsByCanonicalId = new Map<number, RegionMapTrackerInput["areaSlots"][number][]>();
   const localizedNameByCanonicalId = new Map<number, string>();
   if (tracker) {
+    for (const area of tracker.availableAreas ?? []) {
+      const id = parseAreaKeyLocationId(area.areaKey, spec.areaNamespace);
+      if (id !== null && isUsableAreaName(area.areaName, area.areaKey)) {
+        localizedNameByCanonicalId.set(id, area.areaName);
+      }
+    }
     for (const slot of tracker.areaSlots) {
       const locId = parseAreaKeyLocationId(slot.areaKey, spec.areaNamespace);
       if (locId === null) continue;
@@ -258,8 +266,12 @@ export function projectRegionMap({
       } else {
         slotsByCanonicalId.set(mapped.canonicalId, [slot]);
       }
-      if (locId === mapped.canonicalId && isUsableAreaName(slot.areaName, slot.areaKey)) {
-        localizedNameByCanonicalId.set(mapped.canonicalId, formatGameName(slot.areaName));
+      if (
+        locId === mapped.canonicalId &&
+        !localizedNameByCanonicalId.has(locId) &&
+        isUsableAreaName(slot.areaName, slot.areaKey)
+      ) {
+        localizedNameByCanonicalId.set(mapped.canonicalId, slot.areaName);
       }
     }
   }
@@ -468,8 +480,8 @@ export function projectRegionMap({
       isUsableAreaName(liveState.location.name, "")
         ? formatGameName(liveState.location.name)
         : null;
-    const displayName =
-      liveDirectName ?? localizedNameByCanonicalId.get(node.locationId) ?? node.label;
+    const localName = localizedNameByCanonicalId.get(node.locationId);
+    const displayName = liveDirectName ?? (localName ? formatGameName(localName) : node.label);
 
     const rawSlots = slotsByCanonicalId.get(node.locationId) ?? [];
     const primaryWildSlot =

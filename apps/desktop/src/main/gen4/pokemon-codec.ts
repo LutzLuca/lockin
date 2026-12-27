@@ -125,6 +125,7 @@ export function encodeGen4BoxedPokemon(params: {
       maxMoveId: PLATINUM_MAX_MOVE,
       maxItemId: PLATINUM_MAX_ITEM,
       originGameId: GEN4_ORIGIN_PLATINUM,
+      languageId: 5,
       metLocation: GEN4_FARAWAY_MET_LOCATION,
       defaultTrainerName: "LUCIA",
       kind: "pk4",

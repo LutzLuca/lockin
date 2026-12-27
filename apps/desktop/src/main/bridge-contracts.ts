@@ -191,14 +191,14 @@ export type BizHawkFrlgRamSnapshot = Schema.Schema.Type<typeof BridgeFrlgRamSnap
 
 const BridgeEmeraldRamSnapshot = Schema.Struct({
   ...gen3SnapshotFields,
-  profile: Schema.Literal("bped_rev0"),
+  profile: Schema.Literals(["bped_rev0", "bpee_rev0"]),
   battle: Schema.NullOr(
     Schema.Struct({ ...gen3BattleFields, trainerId2: Schema.NullOr(Schema.Number) }),
   ),
 });
 export type BizHawkEmeraldRamSnapshot = Schema.Schema.Type<typeof BridgeEmeraldRamSnapshot>;
 
-const BridgeIredBattle = Schema.Struct({
+const BridgeBlack2Battle = Schema.Struct({
   faintedWildSlot: Schema.optionalKey(Schema.Literals([0, 1])),
   catchContext: Schema.optionalKey(
     Schema.Struct({
@@ -228,9 +228,9 @@ const BridgeIredBattle = Schema.Struct({
   activeSlots: Schema.NullOr(Schema.Array(Schema.Int)),
   hp: Schema.Array(Schema.Int),
 });
-const BridgeIredRamSnapshot = Schema.Struct({
+const BridgeBlack2RamSnapshot = Schema.Struct({
   ...baseRamSnapshotFields,
-  profile: Schema.Literal("ired_rev0"),
+  profile: Schema.Literals(["ired_rev0", "ireo_rev0"]),
   epoch: Schema.Int,
   seq: Schema.Int,
   frame: Schema.Int,
@@ -240,14 +240,14 @@ const BridgeIredRamSnapshot = Schema.Struct({
   e4HealingItemCount: Schema.NullOr(Schema.Int),
   repelSteps: Schema.NullOr(Schema.Int),
   zone: Schema.NullOr(Schema.Int),
-  battle: Schema.NullOr(BridgeIredBattle),
+  battle: Schema.NullOr(BridgeBlack2Battle),
 });
-export type BizHawkIredRamSnapshot = Schema.Schema.Type<typeof BridgeIredRamSnapshot>;
+export type BizHawkBlack2RamSnapshot = Schema.Schema.Type<typeof BridgeBlack2RamSnapshot>;
 const BridgeRamSnapshot = Schema.Union([
   BridgeCpudRamSnapshot,
   BridgeFrlgRamSnapshot,
   BridgeEmeraldRamSnapshot,
-  BridgeIredRamSnapshot,
+  BridgeBlack2RamSnapshot,
 ]);
 export type BizHawkRamSnapshot = Schema.Schema.Type<typeof BridgeRamSnapshot>;
 

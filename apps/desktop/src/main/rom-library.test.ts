@@ -74,6 +74,53 @@ function makeMemoryStore(): RomLibraryStore {
 }
 
 describe("ROM Library", () => {
+  it.each([
+    {
+      gameId: "emerald",
+      en: "BPEE",
+      de: "BPED",
+      profile: "bpee_rev0",
+      system: "gba",
+      make: makeFakeGbaRom,
+      title: "POKEMON EMER",
+    },
+    {
+      gameId: "black2",
+      en: "IREO",
+      de: "IRED",
+      profile: "ireo_rev0",
+      system: "nds",
+      make: makeFakeNdsRom,
+      title: "POKEMON B2",
+    },
+  ] as const)(
+    "indexes $en and prefers an exact Soul Link hash before falling back to $de",
+    async ({ gameId, en, de, profile, system, make, title }) => {
+      const dir = await makeTempDir();
+      const store = makeMemoryStore();
+      const add = async (code: string, revision = 0) => {
+        const path = join(dir, code + revision + "." + system);
+        await writeFile(path, make(title, code, revision));
+        return addRomToLibrary(path, store);
+      };
+      const german = await add(de);
+      const english = await add(en);
+      expect(english).toMatchObject({
+        gameId,
+        memoryProfile: profile,
+        language: "en",
+        postPatchCapabilities: { attackBasedTmCompat: true },
+      });
+      await expect(add(en, 1)).rejects.toThrow(/Unsupported ROM/);
+      const target = { gameId, preferredSha256: english.sha256 };
+      expect(matchRomInLibrary([german, english], target)).toBe(english);
+      expect(matchRomInLibrary([german], target)).toBe(german);
+      expect(matchRomInLibrary([english], { gameId, preferredSha256: german.sha256 })).toBe(
+        english,
+      );
+    },
+  );
+
   it("prefers the selected Kanto edition and accepts the sister build for Soul Link", async () => {
     const dir = await makeTempDir();
     const store = makeMemoryStore();
