@@ -322,6 +322,10 @@ interface SpriteCacheEntry {
   readonly requiredContentType?: SpriteAssetPayload["contentType"];
 }
 
+function pokemonSpriteKey(req: ParsedPokemonSpriteRequest): string {
+  return `pokemon/${req.variant}/${req.shiny ? "shiny" : "normal"}/${req.speciesId}`;
+}
+
 export class SpriteCache {
   readonly #cacheDir: string;
   readonly #fetchImpl: SpriteFetcher;
@@ -343,23 +347,25 @@ export class SpriteCache {
     this.#now = options?.now ?? (() => Date.now());
   }
 
-  get cacheDir(): string {
-    return this.#cacheDir;
+  canWarmPokemonSprite(req: ParsedPokemonSpriteRequest): boolean {
+    if (!Number.isInteger(req.speciesId) || req.speciesId < 1 || req.speciesId > MAX_SPECIES_ID)
+      return false;
+    const until = this.#warmFailedUntilMs.get(pokemonSpriteKey(req));
+    return until === undefined || this.#now() >= until;
   }
 
   getKnownPokemonSpriteRelativePath(req: ParsedPokemonSpriteRequest): string | null {
-    const key = `pokemon/${req.variant}/${req.shiny ? "shiny" : "normal"}/${req.speciesId}`;
+    const key = pokemonSpriteKey(req);
     return this.#knownLocalPaths.get(key) ?? null;
   }
 
   async ensurePokemonSpriteRelativePath(req: ParsedPokemonSpriteRequest): Promise<string | null> {
-    const key = `pokemon/${req.variant}/${req.shiny ? "shiny" : "normal"}/${req.speciesId}`;
+    const key = pokemonSpriteKey(req);
     const existing = this.#knownLocalPaths.get(key);
     if (existing !== undefined) return existing;
-    const warmCooldownUntil = this.#warmFailedUntilMs.get(key);
-    if (warmCooldownUntil !== undefined && this.#now() < warmCooldownUntil) return null;
+    if (!this.canWarmPokemonSprite(req)) return null;
 
-    const payload = await this.getPokemonSprite(req);
+    const payload = await this.getPokemonSprite(req).catch(() => null);
     const known = this.#knownLocalPaths.get(key);
     if (payload && !payload.ephemeral && known !== undefined) {
       this.#warmFailedUntilMs.delete(key);
@@ -474,7 +480,7 @@ export class SpriteCache {
 
   async getPokemonSprite(req: ParsedPokemonSpriteRequest): Promise<SpriteAssetPayload | null> {
     return this.#getSprite({
-      path: `pokemon/${req.variant}/${req.shiny ? "shiny" : "normal"}/${req.speciesId}`,
+      path: pokemonSpriteKey(req),
       extensions: req.variant === "gen5-ani" ? ["gif", "png"] : ["png"],
       candidates: buildUpstreamSpriteCandidates(req),
     });

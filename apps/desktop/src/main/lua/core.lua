@@ -27,6 +27,8 @@ local pendingEdgePayloads = {}
 local stateLoadPending = false
 local activeProfile = nil
 local activeOverlay = nil
+local overlayNeedsTick = false
+local overlayAckPending = false
 local profileLoadError = nil
 local STEADY_REPEL_TARGET_STEPS = 250
 local STEADY_REPEL_REFILL_THRESHOLD = 200
@@ -549,12 +551,11 @@ if type(profileFile) == "string" and profileFile ~= "" then
   end
 end
 
-if type(overlayFile) == "string" and overlayFile ~= "" then
+if activeProfile and type(overlayFile) == "string" and overlayFile ~= "" then
   local okLoad, factory = pcall(dofile, scriptDir .. overlayFile)
   if okLoad and type(factory) == "function" then
     local okInit, overlayObj = pcall(factory, host, {
       spriteDir = config.spriteDir,
-      ndsHybridTopRight = config.ndsHybridTopRight,
     })
     if okInit and type(overlayObj) == "table" then
       activeOverlay = overlayObj
@@ -576,6 +577,10 @@ end)
 
 local function resetTrackingState()
   if restored then rememberEpoch() end
+  if activeOverlay then
+    pcall(activeOverlay.invalidate)
+    overlayNeedsTick = true
+  end
   pendingEdgePayloads = {}
   lastFrame = nil
   local notifyClearedPending = not steadyRepelEnabled and (pendingRepelClear or steadyRepelPending)
@@ -1094,10 +1099,6 @@ local function handleCommand(raw)
     handleWriteRegion(line:sub(14))
   elseif line:sub(1, 17) == "SET_STEADY_REPEL:" then
     handleSetSteadyRepel(line:sub(18))
-  elseif line:sub(1, 8) == "OVERLAY:" then
-    if activeOverlay and activeOverlay.setPayload then
-      pcall(activeOverlay.setPayload, line:sub(9))
-    end
   elseif line == "RESYNC" then
     resyncTrackingState()
   elseif line == "FLUSH" then
@@ -1218,27 +1219,37 @@ event.onframeend(function()
     pcall(syncSteadyRepel, frame, false)
   end
 
-  if activeOverlay and activeOverlay.tick then
-    local okTick, tickErr = pcall(activeOverlay.tick, frame)
+  if isWallIntervalDue(lastCommandPollClock, lastCommandPollFrame, frame, 0.08, 120) then
+    overlayNeedsTick = true
+    lastCommandPollFrame = frame
+    lastCommandPollClock = os.clock()
+    local ok, cmd = pcall(comm.socketServerResponse)
+    if ok and cmd and cmd:sub(1, 8) == "OVERLAY:" then
+      -- A display update must not consume the poll reserved for a timed command.
+      local overlay = cmd
+      ok, cmd = pcall(comm.socketServerResponse)
+      if ok and cmd and cmd ~= "" then handleCommand(cmd) end
+      if not pendingClose and activeOverlay and #overlay <= 32768 then
+        pcall(activeOverlay.setPayload, overlay:sub(9))
+      end
+      overlayAckPending = true
+    elseif ok and cmd and cmd ~= "" then
+      handleCommand(cmd)
+    end
+    if overlayAckPending then
+      overlayAckPending = not sendJson('{"type":"overlay_ready"}')
+    end
+  end
+
+  if not pendingClose and activeOverlay and overlayNeedsTick then
+    local okTick, result = pcall(activeOverlay.tick, frame)
+    overlayNeedsTick = okTick and result == true
     if not okTick then
-      pcall(console.log, "[Lockin overlay] tick error: " .. tostring(tickErr))
+      pcall(console.log, "[Lockin overlay] tick error: " .. tostring(result))
       if activeOverlay.cleanup then
         pcall(activeOverlay.cleanup)
       end
       activeOverlay = nil
-    end
-  end
-
-  if isWallIntervalDue(lastCommandPollClock, lastCommandPollFrame, frame, 0.08, 120) then
-    lastCommandPollFrame = frame
-    lastCommandPollClock = os.clock()
-    local ok, cmd = pcall(function()
-      return comm.socketServerResponse()
-    end)
-    if ok and cmd and cmd ~= "" then
-      for line in cmd:gmatch("[^\r\n]+") do
-        handleCommand(line)
-      end
     end
   end
 end)

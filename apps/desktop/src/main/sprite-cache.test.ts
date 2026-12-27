@@ -476,6 +476,13 @@ describe("sprite-cache", () => {
       },
     });
 
+    const invalid = await Promise.all(
+      [0, -1, 0.5, 1026].map((speciesId) =>
+        unwritable.ensurePokemonSpriteRelativePath({ variant: "gen5", shiny: false, speciesId }),
+      ),
+    );
+    expect(invalid).toEqual([null, null, null, null]);
+    expect(fetchCount).toBe(0);
     const first = await unwritable.ensurePokemonSpriteRelativePath({
       variant: "gen5",
       shiny: false,

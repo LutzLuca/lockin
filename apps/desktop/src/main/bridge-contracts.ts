@@ -308,6 +308,7 @@ const BridgeSteadyRepelState = Schema.Struct({
 
 export const BizHawkBridgeMessage = Schema.Union([
   BridgeHello,
+  Schema.Struct({ type: Schema.Literal("overlay_ready") }),
   BridgeHeartbeat,
   BridgeCheckpointSaved,
   BridgeCheckpointFailed,

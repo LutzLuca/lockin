@@ -32,8 +32,6 @@ interface OverlayEnemyRow {
   readonly label: string;
   readonly level: number;
   readonly status: string | null;
-  readonly hp: number;
-  readonly maxHp: number;
   readonly isActive: boolean;
   readonly isFainted: boolean;
   readonly isShiny: boolean;
@@ -89,6 +87,7 @@ export interface OverlaySpriteNeed {
 }
 
 interface OverlayModel {
+  readonly epoch?: number;
   readonly mode: OverlayMode;
   readonly visible: boolean;
   readonly area: string | null;
@@ -216,11 +215,13 @@ function deriveAreaStatus(
 
   const hint = liveState.battle ? tracker.liveEncounterHint : null;
   const areaKey = hint?.areaKey ?? tracker.currentAreaKey;
+  const kind = hint?.encounterKind;
+  const matchesKind = (candidate: string) =>
+    kind === "wild" || kind === "safari"
+      ? candidate === kind
+      : candidate === "wild" || candidate === "safari";
   const slot: AreaSlotView | undefined = areaKey
-    ? tracker.areaSlots.find(
-        (s) =>
-          s.areaKey === areaKey && (s.encounterKind === "wild" || s.encounterKind === "safari"),
-      )
+    ? tracker.areaSlots.find((s) => s.areaKey === areaKey && matchesKind(s.encounterKind))
     : undefined;
 
   const matchingGroup =
@@ -228,7 +229,10 @@ function deriveAreaStatus(
       ? room.projected.groups.find(
           (g) =>
             g.areaKey === areaKey &&
-            (g.slotKey?.includes(":wild:") === true || g.slotKey?.includes(":safari:") === true),
+            (slot
+              ? g.slotKey === slot.slotKey
+              : (matchesKind("wild") && g.slotKey?.includes(":wild:") === true) ||
+                (matchesKind("safari") && g.slotKey?.includes(":safari:") === true)),
         )
       : undefined;
 
@@ -252,17 +256,17 @@ function deriveAreaStatus(
   if (slot?.status === "failed") {
     return { label: "Missed", tone: "danger" };
   }
-  if (slot?.status === "open") {
-    return {
-      label: slot.encounterKind === "safari" ? "Safari open" : "Wild open",
-      tone: "ok",
-    };
-  }
   if (
     areaKey &&
     tracker.pokemon.some((p) => p.unresolved && p.status !== "ignored" && p.areaKey === areaKey)
   ) {
     return { label: "Check Journal", tone: "warn" };
+  }
+  if (slot?.status === "open") {
+    return {
+      label: slot.encounterKind === "safari" ? "Safari open" : "Wild open",
+      tone: "ok",
+    };
   }
   if (hint && hint.slotStatus === "open") {
     if (hint.encounterKind === "safari") return { label: "Safari open", tone: "ok" };
@@ -364,13 +368,13 @@ function buildWildEnemyVerdict(
       ? (hint.enemies.find((e) => e.slot === enemy.slot && e.speciesId === enemy.speciesId) ?? null)
       : null;
 
-  if (hint && (!enemy || hintEnemy)) {
+  if (hint && hintEnemy) {
     const attempts =
       !hint.exemptFromDupes && hint.maxAttempts !== null
         ? `${hint.attemptsUsed}/${hint.maxAttempts}`
         : null;
 
-    const isShiny = hintEnemy ? hintEnemy.isShiny : hint.enemies.some((e) => e.isShiny);
+    const isShiny = hintEnemy.isShiny;
     if (isShiny && shinyClause !== "off") {
       return {
         kind: "shiny",
@@ -413,17 +417,12 @@ function buildWildEnemyVerdict(
         tone: hint.slotStatus === "failed" ? "danger" : "muted",
       };
     }
-    const isDupe = hintEnemy
-      ? hintEnemy.isDuplicateFamily
-      : hint.enemies.length > 0 && hint.enemies.every((e) => e.isDuplicateFamily);
-    if (isDupe && !hint.exemptFromDupes) {
-      const familyRootId = hintEnemy?.familyRootId ?? hint.enemies[0]?.familyRootId;
+    if (hintEnemy.isDuplicateFamily && !hint.exemptFromDupes) {
       const capHit = hint.maxAttempts !== null && hint.attemptsUsed >= hint.maxAttempts;
       return {
         kind: "dupes",
         label: capHit ? "Dupes (Final)" : "Dupes Reroll",
-        detail:
-          familyRootId !== undefined ? resolveDupeOwnerDetail(familyRootId, tracker, room) : null,
+        detail: resolveDupeOwnerDetail(hintEnemy.familyRootId, tracker, room),
         attempts,
         tone: capHit ? "danger" : "warn",
       };
@@ -502,7 +501,7 @@ function summarizeWildBattleVerdict(
 ): WildVerdict {
   const alive = enemyRows.filter((e) => !e.row.isFainted);
   if (alive.length === 0) {
-    return buildWildEnemyVerdict(battle, null, tracker, room);
+    return enemyRows[0]?.verdict ?? buildWildEnemyVerdict(battle, null, tracker, room);
   }
   if (alive.length === 1) {
     const single = alive[0];
@@ -603,8 +602,6 @@ function buildBattleView(
           label: formatGameName(enemy.speciesName),
           level: enemy.level,
           status: formatShortStatus(enemy.statusConditions),
-          hp: enemy.hp,
-          maxHp: enemy.maxHp,
           isActive,
           isFainted: enemy.hp <= 0,
           isShiny: enemy.isShiny,
@@ -647,8 +644,6 @@ function buildBattleView(
       label: formatGameName(enemy.speciesName),
       level: enemy.level,
       status: formatShortStatus(enemy.statusConditions),
-      hp: enemy.hp,
-      maxHp: enemy.maxHp,
       isActive,
       isFainted: enemy.hp <= 0,
       isShiny: enemy.isShiny,
@@ -862,7 +857,8 @@ function buildParty(
       tone = "warn";
     }
 
-    const allLinks: OverlayPartyLink[] = [];
+    const allLinks: Omit<OverlayPartyLink, "spritePath">[] = [];
+    const partnerSprites: (OverlaySpriteNeed | undefined)[] = [];
     if (tracked && isActiveRoom && room && activePartnerMembers.length > 0) {
       const group = groupByLocalPokemonId.get(tracked.pokemonId);
       for (let partnerIndex = 0; partnerIndex < activePartnerMembers.length; partnerIndex++) {
@@ -877,7 +873,6 @@ function buildParty(
             maxHp: -1,
             state: "empty",
             tone: "muted",
-            spritePath: null,
           });
           continue;
         }
@@ -889,10 +884,9 @@ function buildParty(
           room,
         );
         const isPartnerEgg = trackedMon?.isEgg === true || livePartyMon?.isEgg === true;
-        const spritePath =
-          !isPartnerEgg && slot.speciesId !== null && slot.speciesId > 0
-            ? lookupSprite(slot.speciesId, slot.isShiny)
-            : null;
+        if (!isPartnerEgg && slot.speciesId !== null && slot.speciesId > 0) {
+          partnerSprites[partnerIndex] = { speciesId: slot.speciesId, shiny: slot.isShiny };
+        }
         const liveHp =
           !isPartnerEgg && livePartyMon && livePartyMon.maxHp > 0
             ? { hp: livePartyMon.hp, maxHp: livePartyMon.maxHp }
@@ -906,7 +900,6 @@ function buildParty(
             maxHp: -1,
             state: "broken",
             tone: "danger",
-            spritePath,
           });
         } else if (slot.status === "link_broken") {
           allLinks.push({
@@ -916,7 +909,6 @@ function buildParty(
             maxHp: -1,
             state: "broken",
             tone: "danger",
-            spritePath,
           });
         } else if (
           slot.status === "dead" ||
@@ -935,7 +927,6 @@ function buildParty(
             maxHp: liveHp.maxHp,
             state: "dead",
             tone: "danger",
-            spritePath,
           });
         } else if (slot.status === "linked_dead_grace") {
           const pName = isPartnerEgg
@@ -950,7 +941,6 @@ function buildParty(
             maxHp: liveHp.maxHp,
             state: "grace",
             tone: "warn",
-            spritePath,
           });
         } else if (isPartnerEgg) {
           allLinks.push({
@@ -960,7 +950,6 @@ function buildParty(
             maxHp: -1,
             state: "alive",
             tone: "muted",
-            spritePath: null,
           });
         } else if (slot.displayNameMon) {
           allLinks.push({
@@ -970,7 +959,6 @@ function buildParty(
             maxHp: liveHp.maxHp,
             state: "alive",
             tone: "muted",
-            spritePath,
           });
         } else {
           allLinks.push({
@@ -980,7 +968,6 @@ function buildParty(
             maxHp: -1,
             state: "empty",
             tone: "muted",
-            spritePath: null,
           });
         }
       }
@@ -988,30 +975,23 @@ function buildParty(
 
     // Keep up to 2 visual link tiles, surfacing critical partner states (KO/broken/grace) first
     // in 4+ player rooms while reporting omitted partners via extraLinksCount.
-    let visibleLinks = allLinks;
-    let extraLinksCount = 0;
-    if (allLinks.length > 2) {
-      const prioritized = allLinks.toSorted((a, b) => {
-        const diff = LINK_SEVERITY_RANK[a.state] - LINK_SEVERITY_RANK[b.state];
-        return diff !== 0 ? diff : a.partnerIndex - b.partnerIndex;
-      });
-      const topTwo: OverlayPartyLink[] = [];
-      for (let idx = 0; idx < 2; idx++) {
-        const item = prioritized[idx];
-        if (!item) break;
-        topTwo.push({
-          partnerIndex: idx,
-          label: item.label,
-          hp: item.hp,
-          maxHp: item.maxHp,
-          state: item.state,
-          tone: item.tone,
-          spritePath: item.spritePath,
-        });
-      }
-      visibleLinks = topTwo;
-      extraLinksCount = allLinks.length - 2;
+    const extraLinksCount = Math.max(0, allLinks.length - 2);
+    if (extraLinksCount > 0) {
+      allLinks.sort((a, b) => LINK_SEVERITY_RANK[a.state] - LINK_SEVERITY_RANK[b.state]);
+      allLinks.length = 2;
     }
+    const visibleLinks = allLinks.map((link, index) => {
+      const sprite = partnerSprites[link.partnerIndex];
+      return {
+        partnerIndex: index,
+        label: link.label,
+        hp: link.hp,
+        maxHp: link.maxHp,
+        state: link.state,
+        tone: link.tone,
+        spritePath: sprite ? lookupSprite(sprite.speciesId, sprite.shiny) : null,
+      };
+    });
 
     return {
       name,
@@ -1141,12 +1121,13 @@ export function buildOverlayModel(input: OverlayProjectionInput): OverlayModel {
         }
       : null;
 
-  const repel: OverlayBadgePill | null = session.steadyRepel.enabled
-    ? {
-        label: session.steadyRepel.pending ? "Repel..." : "Steady Repel",
-        tone: session.steadyRepel.pending ? "warn" : "info",
-      }
-    : null;
+  const repel: OverlayBadgePill | null =
+    session.capabilities.steadyRepel && session.steadyRepel.enabled
+      ? {
+          label: session.steadyRepel.pending ? "Repel..." : "Steady Repel",
+          tone: session.steadyRepel.pending ? "warn" : "info",
+        }
+      : null;
 
   const battle = liveState.battle
     ? buildBattleView(liveState.battle, tracker, room, hideUnseenTrainerPokemon, lookupSprite)
@@ -1158,6 +1139,7 @@ export function buildOverlayModel(input: OverlayProjectionInput): OverlayModel {
   return {
     mode,
     visible: true,
+    epoch: liveState.epoch,
     area,
     areaStatus,
     cap,
@@ -1172,30 +1154,34 @@ export function buildOverlayModel(input: OverlayProjectionInput): OverlayModel {
 
 function cleanField(value: string | null | undefined): string {
   if (!value) return "";
-  return value.replaceAll(/[\r\n\t]+/g, " ").trim();
+  return value
+    .slice(0, 128)
+    .replaceAll(/[\r\n\t]+/g, " ")
+    .trim();
 }
 
 export const OFF_OVERLAY_COMMAND = `OVERLAY:${Buffer.from("M\toff\t0", "utf8").toString("base64")}`;
 
 export function serializeOverlayCommand(model: OverlayModel): string {
-  const lines: string[] = [`M\t${model.mode}\t${model.visible ? "1" : "0"}`];
+  const lines: string[] = [`M\t${model.mode}\t${model.visible ? "1" : "0"}\t${model.epoch ?? ""}`];
 
   if (model.visible) {
-    lines.push(
-      [
-        "H",
-        cleanField(model.area),
-        cleanField(model.areaStatus?.label),
-        model.areaStatus?.tone ?? "",
-        cleanField(model.cap?.label),
-        cleanField(model.cap?.detail),
-        model.cap?.tone ?? "",
-        cleanField(model.e4Items?.label),
-        model.e4Items?.tone ?? "",
-        cleanField(model.repel?.label),
-        model.repel?.tone ?? "",
-      ].join("\t"),
-    );
+    if (model.epoch !== undefined)
+      lines.push(
+        [
+          "H",
+          cleanField(model.area),
+          cleanField(model.areaStatus?.label),
+          model.areaStatus?.tone ?? "",
+          cleanField(model.cap?.label),
+          cleanField(model.cap?.detail),
+          model.cap?.tone ?? "",
+          cleanField(model.e4Items?.label),
+          model.e4Items?.tone ?? "",
+          cleanField(model.repel?.label),
+          model.repel?.tone ?? "",
+        ].join("\t"),
+      );
 
     if (model.battle) {
       lines.push(
@@ -1219,8 +1205,6 @@ export function serializeOverlayCommand(model: OverlayModel): string {
             cleanField(enemy.label),
             String(enemy.level),
             cleanField(enemy.status),
-            String(enemy.hp),
-            String(enemy.maxHp),
             flags,
             cleanField(enemy.spritePath),
             cleanField(enemy.verdictLabel),
