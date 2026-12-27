@@ -4,7 +4,6 @@ import {
   WireRandomizerPostOptionsSchema,
   decodeEffectivePresetSettings,
   isRandomizerSettingsModified,
-  areSoulLinkGamesCompatible,
   matchRomLibraryEntry,
   validateRandomizerSettings,
   type ImportedRnqsPreset,
@@ -39,66 +38,12 @@ import { Button } from "../../components/ui/button.tsx";
 import { cn } from "../../components/ui/cn.ts";
 import { RulesModal } from "../challenges/rules-modal.tsx";
 import { RandomizerModal } from "../randomizer/randomizer-modal.tsx";
+import { buildLobbyGameOptions, type LobbyGameOption } from "./lobby-game-options.ts";
 import { RoomCodeCopyButton } from "./room-code-copy-button.tsx";
 
 const decodeWirePostOptionsJson = Schema.decodeUnknownSync(
   Schema.fromJsonString(WireRandomizerPostOptionsSchema),
 );
-
-interface LobbyGameOption {
-  readonly gameId: string;
-  readonly gameLabel: string;
-  readonly preferredRomSha256: string;
-  readonly ownerNames: readonly string[];
-  readonly missingNames: readonly string[];
-  readonly sharedByAll: boolean;
-}
-
-function buildLobbyGameOptions(
-  activeMembers: readonly SoulLinkMemberProjection[],
-): readonly LobbyGameOption[] {
-  const byGameId = new Map<string, { gameLabel: string; preferredRomSha256: string }>();
-  for (const member of activeMembers) {
-    for (const game of member.lobbyState?.availableGames ?? []) {
-      if (!byGameId.has(game.gameId)) {
-        byGameId.set(game.gameId, { gameLabel: game.gameLabel, preferredRomSha256: game.sha256 });
-      }
-    }
-  }
-
-  const options: LobbyGameOption[] = [];
-  for (const [gameId, info] of byGameId.entries()) {
-    const ownerNames: string[] = [];
-    const missingNames: string[] = [];
-    for (const member of activeMembers) {
-      if (
-        member.lobbyState?.availableGames.some((game) =>
-          areSoulLinkGamesCompatible(gameId, game.gameId),
-        ) === true
-      ) {
-        ownerNames.push(member.displayName);
-      } else {
-        missingNames.push(member.displayName);
-      }
-    }
-    options.push({
-      gameId,
-      gameLabel: info.gameLabel,
-      preferredRomSha256: info.preferredRomSha256,
-      ownerNames,
-      missingNames,
-      sharedByAll: activeMembers.length > 0 && missingNames.length === 0,
-    });
-  }
-
-  return options.toSorted((a, b) => {
-    if (a.sharedByAll !== b.sharedByAll) return a.sharedByAll ? -1 : 1;
-    if (a.ownerNames.length !== b.ownerNames.length) {
-      return b.ownerNames.length - a.ownerNames.length;
-    }
-    return a.gameLabel.localeCompare(b.gameLabel);
-  });
-}
 
 function getMemberReadiness(
   member: SoulLinkMemberProjection,
@@ -247,7 +192,10 @@ export function SoulLinkLobby({
   );
   const hostMember = activeMembers.find((m) => m.memberId === snapshot.hostMemberId);
   const hasGameSelected = Boolean(snapshot.setup.gameId);
-  const gameOptions = useMemo(() => buildLobbyGameOptions(activeMembers), [activeMembers]);
+  const gameOptions = useMemo(
+    () => buildLobbyGameOptions(activeMembers, snapshot.hostMemberId, snapshot.setup),
+    [activeMembers, snapshot.hostMemberId, snapshot.setup],
+  );
   const sharedGames = gameOptions.filter((g) => g.sharedByAll);
   const partialGames = gameOptions.filter((g) => !g.sharedByAll);
   const localAvailableRomCount = romLibrary.filter(
@@ -448,10 +396,10 @@ export function SoulLinkLobby({
                 <div className="text-xs text-fg-muted">Games everyone can play</div>
                 <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,14rem),1fr))] gap-3">
                   {sharedGames.map((opt) => {
-                    const selected = snapshot.setup.gameId === opt.gameId;
+                    const { selected } = opt;
                     return (
                       <button
-                        key={opt.gameId}
+                        key={opt.preferredRomSha256}
                         type="button"
                         disabled={!isHost || busy || isOffline}
                         onClick={() => handleSelectGame(opt)}
@@ -477,10 +425,10 @@ export function SoulLinkLobby({
                 <div className="text-xs text-fg-subtle">Available on some players</div>
                 <div className="space-y-1.5">
                   {partialGames.map((opt) => {
-                    const selected = snapshot.setup.gameId === opt.gameId;
+                    const { selected } = opt;
                     return (
                       <div
-                        key={opt.gameId}
+                        key={opt.preferredRomSha256}
                         className="flex items-center justify-between gap-2 rounded-md bg-bg/70 px-3 py-2"
                       >
                         <div className="flex min-w-0 items-center gap-2.5">

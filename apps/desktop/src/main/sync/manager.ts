@@ -269,12 +269,12 @@ export function evaluateLocalLobbyState(
     return { lobbyState: null, matchedRomPath: null };
   }
 
-  const seenGames = new Set<string>();
+  const seenProfiles = new Set<MemoryProfileId>();
   const availableGames: AvailableGameSummary[] = [];
   for (const entry of env.romLibrary) {
     if (!entry.available || entry.memoryProfile === null) continue;
-    if (seenGames.has(entry.gameId)) continue;
-    seenGames.add(entry.gameId);
+    if (seenProfiles.has(entry.memoryProfile)) continue;
+    seenProfiles.add(entry.memoryProfile);
     availableGames.push({
       gameId: entry.gameId,
       gameLabel: formatRomEntryLabel(entry),

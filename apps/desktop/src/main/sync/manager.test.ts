@@ -3,6 +3,7 @@ import {
   DEFAULT_RANDOMIZER_SETTINGS,
   DEFAULT_RUN_RULES,
   MemberLobbyStateSchema,
+  MEMORY_PROFILE_META,
   encodeBase64Bytes,
   encodeRnqsBytes,
   type RandomizerSettings,
@@ -45,7 +46,10 @@ function makeRoomWithPreset(preset: RoomPresetPayload | null): SyncRoomRecord {
   };
 }
 
-function makeLobbyEnv(supportsAttackBasedTmCompat: boolean): LocalLobbyEnvironment {
+function makeLobbyEnv(
+  supportsAttackBasedTmCompat: boolean,
+  overrides: Partial<RomLibraryEntry> = {},
+): LocalLobbyEnvironment {
   const rom: RomLibraryEntry = {
     id: "rom-plat",
     filePath: "C:\\ROMs\\platinum.nds",
@@ -64,6 +68,7 @@ function makeLobbyEnv(supportsAttackBasedTmCompat: boolean): LocalLobbyEnvironme
     available: true,
     createdAtMs: 1_700_000_000_000,
     updatedAtMs: 1_700_000_000_000,
+    ...overrides,
   };
   return {
     romLibrary: [rom],
@@ -93,6 +98,72 @@ function makePresetPayload(
     ...(postOptions !== undefined ? { postOptions } : {}),
   };
 }
+
+describe("mixed-language Soul Link", () => {
+  it.each([
+    ["bped_rev0", "bpee_rev0"],
+    ["ired_rev0", "ireo_rev0"],
+  ] as const)("advertises %s and %s separately and honors the selected hash", (de, en) => {
+    const german = MEMORY_PROFILE_META[de];
+    const english = MEMORY_PROFILE_META[en];
+    const env = makeLobbyEnv(true, {
+      gameId: german.gameId,
+      gameCode: german.gameCode,
+      system: german.system,
+      memoryProfile: de,
+    });
+    const second = makeLobbyEnv(true, {
+      gameId: english.gameId,
+      gameCode: english.gameCode,
+      system: english.system,
+      memoryProfile: en,
+      language: "en",
+      sha256: "b".repeat(64),
+      filePath: "english",
+    });
+    const room = makeRoomWithPreset(null);
+    const result = evaluateLocalLobbyState(
+      {
+        ...room,
+        setup: { ...room.setup, gameId: english.gameId, preferredRomSha256: "b".repeat(64) },
+      },
+      { ...env, romLibrary: [...env.romLibrary, ...second.romLibrary, ...env.romLibrary] },
+    );
+    expect(decodeLobbyState(result.lobbyState).availableGames.map((game) => game.sha256)).toEqual([
+      "a".repeat(64),
+      "b".repeat(64),
+    ]);
+    expect(result.matchedRomPath).toBe("english");
+  });
+
+  it.each([
+    ["bped_rev0", "bpee_rev0"],
+    ["bpee_rev0", "bped_rev0"],
+    ["ired_rev0", "ireo_rev0"],
+    ["ireo_rev0", "ired_rev0"],
+  ] as const)("allows a %s host to pair with %s", (host, local) => {
+    const room = makeRoomWithPreset(null);
+    const target = MEMORY_PROFILE_META[host];
+    const build = MEMORY_PROFILE_META[local];
+    const language = build.gameCode.endsWith("D") ? "de" : "en";
+    const env = makeLobbyEnv(true, {
+      gameId: build.gameId,
+      system: build.system,
+      gameCode: build.gameCode,
+      language,
+      memoryProfile: local,
+      sha256: "b".repeat(64),
+      filePath: build.gameCode + "." + build.system,
+    });
+    const result = evaluateLocalLobbyState(
+      { ...room, setup: { ...room.setup, gameId: target.gameId, gameLabel: target.displayName } },
+      env,
+    );
+    expect(result.lobbyState?.readiness).toBe("ready");
+    expect(result.lobbyState?.matchedRomLabel).toContain("(" + language.toUpperCase() + ")");
+    expect(result.matchedRomPath).toBe(build.gameCode + "." + build.system);
+  });
+});
 
 describe("evaluateLocalLobbyState randomizer post-option validation", () => {
   it("reports ready when ROM supports attack-based TM compat and preset is valid", () => {

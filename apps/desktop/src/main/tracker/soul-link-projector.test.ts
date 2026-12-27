@@ -1,5 +1,6 @@
 import {
   DEFAULT_ROOM_SETUP,
+  formatCanonicalAreaKey,
   type AttemptEventPayload,
   type LiveGameState,
   type MemberPresence,
@@ -11,6 +12,7 @@ import {
   type SoulLinkOverridePayload,
 } from "@lockin/domain";
 import { describe, expect, it } from "vitest";
+import { getAreaKeyNamespace } from "../profile-policy.ts";
 import { LiveObservationDetector } from "./detector.ts";
 import { projectSoulLinkState } from "./soul-link-projector.ts";
 import {
@@ -259,6 +261,49 @@ function makeStaticPayload(
 }
 
 describe("projectSoulLinkState", () => {
+  it.each([
+    ["bped_rev0", "bpee_rev0", 0, "WURZELHEIM", "LITTLEROOT TOWN", "hoenn:loc:0"],
+    ["ired_rev0", "ireo_rev0", 117, "Eventura City", "Aspertia City", "b2w2:loc:117"],
+  ] as const)(
+    "links %s and %s encounters by location despite different names",
+    (de, en, id, german, english, key) => {
+      const areaKeyNamespace = getAreaKeyNamespace(en);
+      const alice = makePokemonObtainedPayload({
+        pokemonId: "a",
+        speciesId: 25,
+        speciesName: "Pikachu",
+        metLocationId: id,
+        areaKey: formatCanonicalAreaKey(id, null, getAreaKeyNamespace(de)),
+        areaName: german,
+      });
+      const bob = makePokemonObtainedPayload({
+        pokemonId: "b",
+        speciesId: 41,
+        speciesName: "Zubat",
+        metLocationId: id,
+        areaKey: formatCanonicalAreaKey(id, null, areaKeyNamespace),
+        areaName: english,
+      });
+      const result = projectSoulLinkState({
+        room: makeRoom({ primaryTypeClause: false }),
+        runNumber: 1,
+        localMemberId: "bob",
+        areaKeyNamespace,
+        members: makeMembers(["alice", "Alice"], ["bob", "Bob"]),
+        bindings: makeBindings(["alice", "att-a"], ["bob", "att-b"]),
+        logEntries: [
+          logEvent(1, "a-start", "alice", "att-a", 1, 0, makeChallengeStartedPayload(key, german)),
+          logEvent(2, "b-start", "bob", "att-b", 1, 1, makeChallengeStartedPayload(key, english)),
+          logEvent(3, "a-catch", "alice", "att-a", 2, 2, alice),
+          logEvent(4, "b-catch", "bob", "att-b", 2, 3, bob),
+        ],
+      });
+      expect(result.groups.find((group) => group.areaKey === key)).toMatchObject({
+        status: "linked",
+      });
+    },
+  );
+
   it("Acceptance Gate #1: reproduces the Starly shared-dupe race identically across both upload orders", () => {
     const room = makeRoom({ sharedDupesClause: true, primaryTypeClause: false });
     const members = makeMembers(["alice", "Alice"], ["bob", "Bob"]);
