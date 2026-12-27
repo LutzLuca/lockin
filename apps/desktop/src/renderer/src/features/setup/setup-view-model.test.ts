@@ -96,6 +96,7 @@ describe("buildRomLibraryView", () => {
       gameId: "heartgold",
       system: "nds",
       gameCode: "IPKE",
+      revision: 10,
       language: "en",
       filePath: "C:\\ROMs\\HeartGold.nds",
       available: false,
@@ -180,6 +181,7 @@ describe("buildRomLibraryView", () => {
         gameId: "heartgold",
         system: "nds",
         gameCode: "IPKE",
+        revision: 10,
         memoryProfile: null,
       }),
       makeRom({

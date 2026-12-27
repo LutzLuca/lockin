@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { inflateRawSync } from "node:zlib";
 import { MEMORY_PROFILE_META, type MemoryProfileId } from "@lockin/domain";
 import { Option, Schema } from "effect";
+import { HGSS_LAYOUTS, isHgssProfileId, type Gen4RomProfile } from "./gen4/hgss-profile.ts";
 
 export function buildBridgeProfile(id: MemoryProfileId, ...parts: readonly string[]) {
   const code = MEMORY_PROFILE_META[id].gameCode;
@@ -11,6 +12,19 @@ export function buildBridgeProfile(id: MemoryProfileId, ...parts: readonly strin
     errorPrefix,
     errorCode: `${code.toLowerCase()}_ram_probe_error`,
   };
+}
+
+export function buildGen4BridgeProfile(
+  id: Gen4RomProfile["profileId"],
+  layout: string,
+  engine: string,
+) {
+  if (!isHgssProfileId(id)) return buildBridgeProfile(id, layout, "local hgss = nil", engine);
+  const build = HGSS_LAYOUTS[id];
+  const pointers = `local SAVE_PTR = ${build.saveDataPointer}
+local FIELD_PTR = ${build.fieldSystemPointer}
+local FIELD_MAIN_CB = ${build.fieldMain}`;
+  return buildBridgeProfile(id, pointers, layout, engine);
 }
 
 const JsonObjectSchema = Schema.Record(Schema.String, Schema.Unknown);

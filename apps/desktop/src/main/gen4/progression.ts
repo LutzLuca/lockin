@@ -1,8 +1,9 @@
+import { HGSS_BADGES, HGSS_LEAGUE } from "@lockin/domain";
 import type { RomBossMilestoneSpec } from "../game-contracts.ts";
 
 // Mandatory Platinum (CPUD and CPUE rev 0) bosses verified against pret/pokeplatinum.
 // Excludes the opening Lv 5 Route 201 starter fight (unavoidable at Lv 5, pre-Poké Balls).
-// Badge bits follow BADGE_ID_* (Relic=4, Cobble=2, Fen=3); boss_flag bits match lua/profiles/platinum.lua.
+// Badge bits follow BADGE_ID_* (Relic=4, Cobble=2, Fen=3); boss_flag bits match lua/profiles/gen4.lua.
 export const PLATINUM_BOSS_MILESTONES: readonly RomBossMilestoneSpec[] = [
   {
     id: "pt_rival_r203",
@@ -219,5 +220,82 @@ export const PLATINUM_BOSS_MILESTONES: readonly RomBossMilestoneSpec[] = [
     aceLevel: 62,
     completion: { kind: "boss_flag", bit: 18 },
     trainerIds: [267],
+  },
+];
+
+// Badge bit order differs from the suggested route through the two regions.
+const hgssGyms = HGSS_BADGES.map(
+  ({ leaderName, badgeName, bit, aceLevel, trainerId }) =>
+    ({
+      id: "hgss_" + badgeName.toLowerCase(),
+      label: leaderName + " (" + badgeName + " Badge)",
+      kind: "gym",
+      aceLevel,
+      completion: { kind: "badge", bit },
+      trainerIds: [trainerId],
+    }) as const,
+);
+export const HGSS_BOSS_MILESTONES: readonly RomBossMilestoneSpec[] = [
+  ...hgssGyms.slice(0, 2),
+  {
+    id: "hgss_azalea",
+    label: "Rival (Azalea Town)",
+    kind: "rival",
+    aceLevel: 18,
+    completion: { kind: "boss_flag", bit: 5 },
+    trainerIds: [1, 266, 269],
+  },
+  ...hgssGyms.slice(2, 3),
+  {
+    id: "hgss_burned_tower",
+    label: "Rival (Burned Tower)",
+    kind: "rival",
+    aceLevel: 22,
+    completion: { kind: "boss_flag", bit: 6 },
+    trainerIds: [263, 267, 270],
+  },
+  ...hgssGyms.slice(3, 7),
+  {
+    id: "hgss_underground",
+    label: "Rival (Goldenrod Underground)",
+    kind: "rival",
+    aceLevel: 34,
+    completion: { kind: "boss_flag", bit: 7 },
+    trainerIds: [271, 288, 289],
+  },
+  ...hgssGyms.slice(7, 8),
+  {
+    id: "hgss_victory_road",
+    label: "Rival (Victory Road)",
+    kind: "rival",
+    aceLevel: 40,
+    completion: { kind: "boss_flag", bit: 8 },
+    trainerIds: [264, 268, 272],
+  },
+  ...HGSS_LEAGUE.trainers.map(({ id, name, roleLabel, isChampion, bit, aceLevel, trainerId }) => ({
+    id,
+    label: name + " (" + roleLabel + ")",
+    kind: isChampion ? ("champion" as const) : ("e4" as const),
+    aceLevel,
+    completion: { kind: "boss_flag" as const, bit },
+    trainerIds: [trainerId],
+  })),
+  {
+    id: "hgss_mt_moon",
+    label: "Rival (Mt. Moon)",
+    kind: "rival",
+    optional: true,
+    aceLevel: 50,
+    completion: { kind: "boss_flag", bit: 9 },
+    trainerIds: [285, 286, 287],
+  },
+  ...hgssGyms.slice(8),
+  {
+    id: "hgss_red",
+    label: "Red (Mt. Silver)",
+    kind: "boss",
+    aceLevel: 88,
+    completion: { kind: "boss_flag", bit: 10 },
+    trainerIds: [260],
   },
 ];

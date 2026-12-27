@@ -149,6 +149,8 @@ export function encodeDsBoxedPokemon<P extends GameRomProfile>(
   viewD.setUint16(0x18, format.metLocation, true);
   blockD[0x1a] = 0; // pokerus
   blockD[0x1b] = 4; // Poké Ball
+  if (format.kind === "pk4" && (format.originGameId === 7 || format.originGameId === 8))
+    blockD[0x1e] = 4;
   blockD[0x1c] = (input.level & 0x7f) | ((trainer.otGender & 1) << 7);
 
   const selector = ((pid >>> 13) & 31) % 24;

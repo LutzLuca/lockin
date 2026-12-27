@@ -1,5 +1,12 @@
-import { hasWildEncounterAreaKey, type LiveGameState } from "@lockin/domain";
+import {
+  HGSS_PROFILE_IDS,
+  MEMORY_PROFILE_META,
+  hasWildEncounterAreaKey,
+  type LiveGameState,
+} from "@lockin/domain";
 import { describe, expect, it } from "vitest";
+import { buildBadgeSpriteUrl, buildPokemonSpriteUrl } from "../../hooks/sprite-url.ts";
+import { projectBadgeProgress } from "../badges.ts";
 import { HOENN_REGION_MAP } from "./hoenn.ts";
 import { KANTO_REGION_MAP } from "./kanto.ts";
 import {
@@ -1001,3 +1008,71 @@ describe("region map registry and projector", () => {
     }
   });
 });
+
+it.each(HGSS_PROFILE_IDS)(
+  "projects both regions, the League and all 16 badges for %s",
+  (profile) => {
+    const { gameId } = MEMORY_PROFILE_META[profile];
+    const spec = getRegionMapSpec(gameId);
+    if (!spec) throw new Error("Missing HGSS map");
+    expect(spec.areaNamespace).toBe("hgss");
+    const ids = spec.subMaps.flatMap((sub) =>
+      sub.nodes.flatMap((n) => [n.locationId, ...(n.aliasLocationIds ?? [])]),
+    );
+    expect(new Set(ids).size).toBe(ids.length);
+    for (const sub of spec.subMaps) {
+      for (const gym of sub.gyms)
+        expect(sub.nodes.some((n) => n.locationId === gym.locationId)).toBe(true);
+      for (const n of sub.nodes)
+        for (const [x, y] of n.cells)
+          expect(x >= 0 && y >= 0 && x < sub.imageWidth && y < sub.imageHeight).toBe(true);
+    }
+    const map = (locationId: number, badges: number, bossProgressMask: number) =>
+      projectRegionMap({
+        spec,
+        liveState: makeLiveState({
+          profile,
+          location: { locationId, name: "", mapHeaderId: 33, settled: true },
+          trainer: {
+            tid: 1,
+            sid: 2,
+            badges,
+            badgeCount: badges.toString(2).split("1").length - 1,
+            bossProgressMask,
+          },
+        }),
+      });
+    const johto = map(177, 0, 0);
+    expect(johto.subMap.id).toBe("johto");
+    for (const id of [131, 231, 232]) {
+      expect(johto.nodes.find((n) => n.locationId === id)?.encounterStatus).toBe("none");
+    }
+    expect(johto.nodes.find((n) => n.isPlayerHere)?.label).toBe("Route 29");
+    expect(johto.nodes.find((n) => n.gym?.status === "next")?.gym?.leaderName).toBe("Falkner");
+    const league = map(147, 255, 15);
+    expect(league.nodes.find((n) => n.gym?.status === "next")?.gym?.leaderName).toBe("Lance");
+    const rotomRoom = map(121, 255, 31);
+    expect(rotomRoom.subMap.id).toBe("hgss-kanto");
+    expect(rotomRoom.nodes.find((n) => n.isPlayerHere)?.label).toBe("Saffron City");
+    const kanto = map(139, 0x80ff, 31);
+    expect(kanto.subMap.id).toBe("hgss-kanto");
+    expect(kanto.nodes.find((n) => n.isPlayerHere)?.gym?.status).toBe("earned");
+    expect(kanto.nodes.find((n) => n.gym?.status === "next")?.gym?.leaderName).toBe("Janine");
+    const badges = projectBadgeProgress({
+      gameId,
+      badgeMask: 65535,
+      bossProgressMask: 31,
+      levelCap: null,
+    });
+    expect(badges.stage).toBe("gyms");
+    expect(badges.badges.filter((b) => b.status === "earned")).toHaveLength(16);
+    expect(new Set(badges.badges.map((b) => b.badgeId)).size).toBe(16);
+    for (const badge of badges.badges)
+      expect(buildBadgeSpriteUrl(badge.badgeId)).toBe(
+        "lockin-sprite://badge/" + badge.badgeId + ".png",
+      );
+    expect(buildPokemonSpriteUrl({ speciesId: 152, spriteStyle: "game-native", gameId })).toBe(
+      "lockin-sprite://pokemon/hgss/152.png",
+    );
+  },
+);

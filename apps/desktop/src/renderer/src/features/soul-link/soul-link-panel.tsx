@@ -1,5 +1,7 @@
 import {
   formatFailedEncounterReason,
+  GYM_BADGES_BY_GAME,
+  GameIdSchema,
   type ImportedRnqsPreset,
   type RandomizerPresetRecord,
   type RomLibraryEntry,
@@ -247,7 +249,15 @@ function PairEditPopover({
   );
 }
 
-function StatsPopover({ stats }: { readonly stats: SoulLinkRoomStats }) {
+function StatsPopover({
+  stats,
+  gameId,
+}: {
+  readonly stats: SoulLinkRoomStats;
+  readonly gameId: string | null;
+}) {
+  const game = GameIdSchema.literals.find((id) => id === gameId);
+  const totalBadges = game ? (GYM_BADGES_BY_GAME[game]?.length ?? 8) : 8;
   const { currentRun, allRunsTotal, runs } = stats;
   return (
     <Popover>
@@ -285,7 +295,7 @@ function StatsPopover({ stats }: { readonly stats: SoulLinkRoomStats }) {
               <span className="font-mono tabular-nums">
                 {allRunsTotal.totalKilledMons} total
                 {allRunsTotal.bestBadgesReached !== null
-                  ? ` / Best ${allRunsTotal.bestBadgesReached}/8`
+                  ? ` / Best ${allRunsTotal.bestBadgesReached}/${totalBadges}`
                   : ""}
               </span>
             </div>
@@ -298,8 +308,8 @@ function StatsPopover({ stats }: { readonly stats: SoulLinkRoomStats }) {
                   <span className="font-mono text-fg">Run #{r.runNumber}</span>
                   <span className="text-fg-muted capitalize">{r.outcome}</span>
                   <span className="font-mono text-fg-muted tabular-nums">
-                    {r.badgesReached !== null ? `${r.badgesReached}/8` : "-"} / {r.totalKilledMons}{" "}
-                    dead
+                    {r.badgesReached !== null ? `${r.badgesReached}/${totalBadges}` : "-"} /{" "}
+                    {r.totalKilledMons} dead
                   </span>
                 </div>
               ))}
@@ -481,7 +491,7 @@ export function SoulLinkPanel({
             </Button>
           )}
 
-          {snapshot.stats && <StatsPopover stats={snapshot.stats} />}
+          {snapshot.stats && <StatsPopover stats={snapshot.stats} gameId={snapshot.setup.gameId} />}
 
           <Button
             size="sm"

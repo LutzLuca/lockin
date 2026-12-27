@@ -148,7 +148,11 @@ export function Progression({
           badgeProgress.badges.length > 0 && (
             <div
               aria-label={`Badges ${trainer.badgeCount} of ${badgeProgress.badges.length}`}
-              className="flex items-center gap-0.5"
+              className={
+                badgeProgress.badges.length > 8
+                  ? "grid grid-cols-8 gap-0.5"
+                  : "flex items-center gap-0.5"
+              }
             >
               {badgeProgress.badges.map((badge) => (
                 <Tooltip key={badge.badgeId}>

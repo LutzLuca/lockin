@@ -487,7 +487,10 @@ export interface ChallengeWithAttempts extends ChallengeRecord {
 
 export type SessionState = "idle" | "launching" | "connected" | "disconnected" | "error";
 
+export const HGSS_PROFILE_IDS = ["ipke_rev0", "ipkd_rev0", "ipge_rev0", "ipgd_rev0"] as const;
+export type HgssProfileId = (typeof HGSS_PROFILE_IDS)[number];
 export const MEMORY_PROFILE_IDS = [
+  ...HGSS_PROFILE_IDS,
   "cpud_rev0",
   "cpue_rev0",
   "bprd_rev0",
@@ -511,6 +514,38 @@ export interface MemoryProfileMeta {
 }
 
 export const MEMORY_PROFILE_META: Readonly<Record<MemoryProfileId, MemoryProfileMeta>> = {
+  ipke_rev0: {
+    id: "ipke_rev0",
+    gameId: "heartgold",
+    system: "nds",
+    gameCode: "IPKE",
+    revision: 0,
+    displayName: "English HeartGold (IPKE rev 0)",
+  },
+  ipkd_rev0: {
+    id: "ipkd_rev0",
+    gameId: "heartgold",
+    system: "nds",
+    gameCode: "IPKD",
+    revision: 0,
+    displayName: "German HeartGold (IPKD rev 0)",
+  },
+  ipge_rev0: {
+    id: "ipge_rev0",
+    gameId: "soulsilver",
+    system: "nds",
+    gameCode: "IPGE",
+    revision: 0,
+    displayName: "English SoulSilver (IPGE rev 0)",
+  },
+  ipgd_rev0: {
+    id: "ipgd_rev0",
+    gameId: "soulsilver",
+    system: "nds",
+    gameCode: "IPGD",
+    revision: 0,
+    displayName: "German SoulSilver (IPGD rev 0)",
+  },
   cpud_rev0: {
     id: "cpud_rev0",
     gameId: "platinum",
@@ -644,7 +679,11 @@ export type RomLibraryEntry = Schema.Schema.Type<typeof RomLibraryEntrySchema>;
 
 export function areSoulLinkGamesCompatible(a: string, b: string): boolean {
   return (
-    a === b || (a === "firered" && b === "leafgreen") || (a === "leafgreen" && b === "firered")
+    a === b ||
+    (a === "heartgold" && b === "soulsilver") ||
+    (a === "soulsilver" && b === "heartgold") ||
+    (a === "firered" && b === "leafgreen") ||
+    (a === "leafgreen" && b === "firered")
   );
 }
 
@@ -778,6 +817,7 @@ export interface DecodedPokemonSummary {
   readonly eggLocationName: string | null;
   readonly metLevel: number;
   readonly originGameId: number;
+  readonly caughtInContest?: true;
 }
 
 export interface DecodedPartyPokemon extends DecodedPokemonSummary {
@@ -798,6 +838,7 @@ export interface DecodedBoxPokemon extends DecodedPokemonSummary {
 export const BattleKindSchema = Schema.Literals([
   "wild",
   "trainer",
+  "contest",
   "safari",
   "roaming",
   "static",
@@ -940,6 +981,8 @@ export const BATTLE_KIND_TO_ENCOUNTER_KIND: Readonly<
   safari: "safari",
   roaming: "roaming",
   trainer: null,
+  // The contest only awards the final selection after judging.
+  contest: null,
   tutorial: null,
   unsupported: null,
   unknown: null,
@@ -1034,8 +1077,8 @@ export const E4ItemUsedPayloadSchema = Schema.Struct({
 
 export const BadgesUpdatedPayloadSchema = Schema.Struct({
   type: Schema.Literal("badges_updated"),
-  badgeCount: intRange(0, 8),
-  badgesMask: intRange(0, 255),
+  badgeCount: intRange(0, 16),
+  badgesMask: intRange(0, 65535),
   ...NullableAreaRefFields,
 });
 

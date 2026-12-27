@@ -302,6 +302,56 @@ describe("LiveObservationDetector", () => {
     expect(afterRestore).toEqual([]);
   });
 
+  it.each([3, 0])(
+    "keeps the surviving right foe when a Gen IV split-party capture reaches the PC later (battler %i)",
+    (caughtBattlerIdx) => {
+      const detector = new LiveObservationDetector();
+      const left = makePartyMon({ pid: 12, speciesId: 16, hp: 0 });
+      const right = makePartyMon({ pid: 13, speciesId: 19, slot: 1, isShiny: true });
+      const battle = makeWildBattle({
+        battleType: 0x4a,
+        isDouble: true,
+        isPartner: true,
+        enemies: [left, right],
+        activeEnemyIndices: [0, 1],
+        activeSlots: [0, 0, 0, 0],
+        caughtBattlerIdx,
+        locationId: 177,
+        locationName: "Route 29",
+        mapHeaderId: 33,
+        outcome: "captured",
+        rawOutcomeCode: 4,
+      });
+      const baseline = makeState({
+        profile: "ipkd_rev0",
+        party: [makePartyMon()],
+        hasPokeballs: true,
+      });
+      detector.observe(baseline);
+      detector.observe({ ...baseline, frame: 110, scene: "battle", battle });
+      const resolved = detector
+        .observe({ ...baseline, frame: 120 })
+        .find((e) => e.payload.type === "encounter_resolved");
+      expect(resolved?.payload).toMatchObject({
+        speciesId: 19,
+        areaKey: "hgss:loc:177",
+        isShiny: true,
+        outcome: "captured",
+      });
+      const obtained = detector
+        .observe({
+          ...baseline,
+          frame: 130,
+          boxedCount: 1,
+          boxedPokemon: [makeBoxMon({ pid: right.pid, speciesId: 19, isShiny: true })],
+        })
+        .find((e) => e.payload.type === "pokemon_obtained");
+      expect(obtained?.payload).toMatchObject({
+        linkedEncounterEventId: resolved?.id,
+        originKind: "wild_capture",
+      });
+    },
+  );
   it("prevents mid-battle capture fabrication, tracks wild double catch by PID, handles traded egg hatch, and respects manual challenge_started", () => {
     let seqId = 0;
     const detector = new LiveObservationDetector([], () => `ev-${++seqId}`);

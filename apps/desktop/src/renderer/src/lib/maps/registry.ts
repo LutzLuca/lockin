@@ -1,4 +1,5 @@
 import type { GameId, MemoryProfileId } from "@lockin/domain";
+import { HGSS_REGION_MAP } from "./hgss.ts";
 import { HOENN_REGION_MAP } from "./hoenn.ts";
 import { KANTO_REGION_MAP } from "./kanto.ts";
 import { SINNOH_REGION_MAP } from "./sinnoh.ts";
@@ -7,6 +8,7 @@ import type { RegionMapSpec } from "./types.ts";
 
 const REGION_MAPS: readonly RegionMapSpec[] = [
   KANTO_REGION_MAP,
+  HGSS_REGION_MAP,
   HOENN_REGION_MAP,
   SINNOH_REGION_MAP,
   UNOVA_REGION_MAP,

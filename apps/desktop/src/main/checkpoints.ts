@@ -114,7 +114,7 @@ export class AutoCheckpointTracker {
     this.#lastSavedFrame = frame;
     this.#lastFailedAtMs = null;
     this.#pendingMilestone = null;
-    if (typeof badgeCount === "number" && badgeCount >= 0 && badgeCount <= 8) {
+    if (typeof badgeCount === "number" && badgeCount >= 0 && badgeCount <= 16) {
       this.#lastSeenBadgeCount = badgeCount;
     }
   }
@@ -130,7 +130,7 @@ export class AutoCheckpointTracker {
       this.#pendingMilestone = null;
       if (state.trainer && state.warning === null) {
         const count = state.trainer.badgeCount;
-        if (count >= 0 && count <= 8) {
+        if (count >= 0 && count <= 16) {
           this.#lastSeenBadgeCount = count;
         }
       }

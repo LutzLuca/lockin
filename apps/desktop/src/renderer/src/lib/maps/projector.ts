@@ -235,6 +235,7 @@ export function projectRegionMap({
     spec.subMaps.find((m) => m.id === spec.defaultSubMapId) ??
     fallbackSubMap;
 
+  const totalBadges = spec.subMaps.flatMap((sub) => sub.gyms).filter((g) => g.bit !== null).length;
   const localMember = room?.projected.members.find((m) => m.isLocal) ?? null;
   const linkedStatusByPokemonId = localMember?.pokemonEffectiveStatus ?? null;
 
@@ -332,6 +333,7 @@ export function projectRegionMap({
       cell: mapped?.anchor ?? null,
       areaName: formattedAreaName,
       badgeCount: tel?.badgeCount ?? null,
+      totalBadges,
       battleEnemySummary,
     });
 
@@ -346,6 +348,7 @@ export function projectRegionMap({
       locationId: mapped.canonicalId,
       areaName: formattedAreaName ?? "",
       badgeCount: tel?.badgeCount ?? null,
+      totalBadges,
       battleEnemySummary,
     };
     const existing = partnersByCanonicalId.get(mapped.canonicalId);
@@ -425,11 +428,7 @@ export function projectRegionMap({
       ? (badgeProgress.league.find((t) => t.status === "next") ?? null)
       : null;
 
-  const regularGyms = activeSubMap.gyms.filter((g) => !g.isLeague && g.bit !== null);
-  const nextRegularGym = regularGyms.find(
-    (g) => g.bit !== null && ((badgeMask >>> g.bit) & 1) === 0,
-  );
-  const allRegularGymsEarned = regularGyms.length > 0 && nextRegularGym === undefined;
+  const nextBadge = badgeProgress.badges.find((badge) => badge.status === "next");
 
   const gymByLocationId = new Map<number, ProjectedGymPin>();
   for (const gym of activeSubMap.gyms) {
@@ -437,10 +436,10 @@ export function projectRegionMap({
     if (gym.isLeague) {
       const championDefeated =
         gym.championBossBit !== undefined && ((bossMask >>> gym.championBossBit) & 1) !== 0;
-      status = championDefeated ? "earned" : allRegularGymsEarned ? "next" : "locked";
+      status = championDefeated ? "earned" : badgeProgress.stage === "league" ? "next" : "locked";
     } else if (gym.bit !== null && ((badgeMask >>> gym.bit) & 1) !== 0) {
       status = "earned";
-    } else if (gym === nextRegularGym) {
+    } else if (gym.bit === nextBadge?.bit) {
       status = "next";
     } else {
       status = "locked";

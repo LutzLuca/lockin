@@ -8,6 +8,7 @@ import { Effect, Option } from "effect";
 import {
   applyPathOverrides,
   buildBridgeProfile,
+  buildGen4BridgeProfile,
   decodeJsonObjectOption,
   decodeRecordOption,
   extractZipEntryFromBuffer,
@@ -16,6 +17,7 @@ import {
 } from "../../src/main/bizhawk-config.ts";
 import type { GameRomProfile } from "../../src/main/game-contracts.ts";
 import { detectMemoryProfile, loadGameRomProfile } from "../../src/main/game-profile.ts";
+import { isHgssProfileId } from "../../src/main/gen4/hgss-profile.ts";
 import { inspectRomHeader } from "../../src/main/rom.ts";
 import { replayWireTrace, type RecordedBenchEvent } from "./replay.ts";
 import {
@@ -35,6 +37,13 @@ export async function readBridgeProfileSource(profile: MemoryProfileId): Promise
   const { gameId, system } = MEMORY_PROFILE_META[profile];
   const layout = (name: string) => readFile(join(LUA_DIR, "layouts", `${name}.lua`), "utf8");
   const engine = (name: string) => readFile(join(profilesDir, `${name}.lua`), "utf8");
+  if (isHgssProfileId(profile) || profile === "cpud_rev0" || profile === "cpue_rev0") {
+    const [build, source] = await Promise.all([
+      gameId === "platinum" ? layout(profile) : engine("hgss"),
+      engine("gen4"),
+    ]);
+    return buildGen4BridgeProfile(profile, build, source).luaSource;
+  }
   const sources = await Promise.all([
     ...(profile === "bprd_rev0" || profile === "bpgd_rev0" ? [layout("frlg_de")] : []),
     layout(profile),

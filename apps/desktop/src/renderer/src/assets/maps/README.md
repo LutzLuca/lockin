@@ -25,6 +25,8 @@ Black 2 uses PokéWiki's [Einall Town Map for Black 2 and White 2](<https://www.
 provided reference coordinates. Locations and encounter availability follow the
 German IRED rev 0 zone headers and location bank 109.
 
+The HeartGold and SoulSilver maps (`johto.svg` and `hgss-kanto.svg`) are original schematics. Their interactive locations use HGSS map section IDs across languages.
+
 Pokémon artwork belongs to its respective rights holders (Nintendo, Creatures,
 GAME FREAK); the `pret` projects do not grant ownership of that artwork. These
 checked-in PNGs are used alongside the user's own local ROMs in the desktop

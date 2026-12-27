@@ -6,7 +6,7 @@ function resolvePokemonSpriteVariant(params: {
   readonly mode: PokemonSpriteMode;
   readonly spriteStyle?: SpriteStyle | undefined;
   readonly gameId?: GameId | null | undefined;
-}): "gen5-ani" | "gen5" | "frlg" | "emerald" | "platinum" | "icon" {
+}): "gen5-ani" | "gen5" | "frlg" | "emerald" | "platinum" | "hgss" | "icon" {
   const { mode, spriteStyle = "gen5-animated", gameId } = params;
   if (mode === "icon") {
     return "icon";
@@ -14,6 +14,7 @@ function resolvePokemonSpriteVariant(params: {
   if (spriteStyle === "game-native") {
     if (gameId === "firered" || gameId === "leafgreen") return "frlg";
     if (gameId === "emerald") return "emerald";
+    if (gameId === "heartgold" || gameId === "soulsilver") return "hgss";
     if (gameId === "platinum") return "platinum";
     return "gen5";
   }
@@ -36,7 +37,7 @@ function isBrowserPreview(): boolean {
 }
 
 function buildBrowserPreviewSpriteUrl(
-  variant: "gen5-ani" | "gen5" | "frlg" | "emerald" | "platinum" | "icon",
+  variant: "gen5-ani" | "gen5" | "frlg" | "emerald" | "platinum" | "hgss" | "icon",
   speciesId: number,
   isShiny: boolean,
 ): string {
@@ -50,8 +51,9 @@ function buildBrowserPreviewSpriteUrl(
       return `${POKEAPI_SPRITES_BASE}/versions/generation-iii/firered-leafgreen/${shinyPath}${speciesId}.png`;
     case "emerald":
       return `${POKEAPI_SPRITES_BASE}/versions/generation-iii/emerald/${shinyPath}${speciesId}.png`;
+    case "hgss":
     case "platinum":
-      return `${POKEAPI_SPRITES_BASE}/versions/generation-iv/platinum/${shinyPath}${speciesId}.png`;
+      return `${POKEAPI_SPRITES_BASE}/versions/generation-iv/${variant === "hgss" ? "heartgold-soulsilver" : "platinum"}/${shinyPath}${speciesId}.png`;
     case "icon":
     default:
       return `${POKEAPI_SPRITES_BASE}/versions/generation-vii/icons/${speciesId}.png`;

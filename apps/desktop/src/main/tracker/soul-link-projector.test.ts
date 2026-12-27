@@ -2743,3 +2743,37 @@ describe("projectSoulLinkState", () => {
     ).toBe("linked_dead");
   });
 });
+
+it("links English and German National Park captures by section across HGSS editions", () => {
+  const key = "hgss:loc:207";
+  const room = makeRoom({ sharedDupesClause: true, primaryTypeClause: false });
+  const gold = makeWildPayload("hg-scyther", 123, "Scyther", key, "National Park");
+  const silver = makeWildPayload("ss-pinsir", 127, "Pinsir", key, "Nationalpark");
+  const projection = projectSoulLinkState({
+    room: { ...room, setup: { ...room.setup, gameId: "heartgold" } },
+    runNumber: 1,
+    localMemberId: "alice",
+    members: makeMembers(["alice", "Alice"], ["bob", "Bob"]),
+    bindings: makeBindings(["alice", "hg"], ["bob", "ss"]),
+    areaKeyNamespace: "hgss",
+    logEntries: [
+      logEvent(
+        1,
+        "a-start",
+        "alice",
+        "hg",
+        1,
+        0,
+        makeChallengeStartedPayload(key, "National Park"),
+      ),
+      logEvent(2, "b-start", "bob", "ss", 1, 1, makeChallengeStartedPayload(key, "Nationalpark")),
+      logEvent(3, "a-catch", "alice", "hg", 2, 2, { ...gold, metLocationId: 207 }),
+      logEvent(4, "b-catch", "bob", "ss", 2, 3, { ...silver, metLocationId: 207 }),
+    ],
+  });
+  expect(
+    projection.groups
+      .find((g) => g.groupId === "slot:hgss:loc:207:wild:0")
+      ?.members.map((member) => member.pokemonId),
+  ).toEqual(["hg-scyther", "ss-pinsir"]);
+});

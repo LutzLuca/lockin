@@ -20,7 +20,7 @@ import {
 } from "./rules.ts";
 import { boundedNonEmptyString, boundedString } from "./schema-helpers.ts";
 
-export const SYNC_PROTOCOL_VERSION = 3 as const;
+export const SYNC_PROTOCOL_VERSION = 4 as const;
 export const DEFAULT_SYNC_SERVER_URL = "http://127.0.0.1:8787";
 export const MAX_ROOM_MEMBERS = 8;
 export const MAX_PUSH_EVENTS_PER_BATCH = 100;

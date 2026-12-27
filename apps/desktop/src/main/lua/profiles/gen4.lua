@@ -1,4 +1,4 @@
--- Shared Platinum bridge. The build layout is prepended at launch.
+-- Build-specific pointers and callbacks are prepended at launch.
 return function(host)
   local readBinU16 = host.readBinU16
   local readBinU32 = host.readBinU32
@@ -15,10 +15,10 @@ return function(host)
   local RAM_START = 0x02000000
   local RAM_END = 0x02400000
   local SAVE_BODY_SIZE = 0x20000
-  local BATTLE_TMPL_3 = 0x00000010
+  local BATTLE_TMPL_3 = hgss and 12 or 0x00000010
   local PARTY_PAGE_SIZE = 0x598
   local PARTY_STRUCT_SIZE = 0x590
-  local BAG_BYTE_SIZE = 0x770
+  local BAG_BYTE_SIZE = hgss and 0x79C or 0x770
   -- SAVE_TABLE_ENTRY_ENCOUNTERS (page 25): SpecialEncounter struct (0x154) + 8-byte SaveTableEntry_BodySize overhead = 0x15C;
   -- SpecialEncounter.repelSteps (u8) sits at offset +0x14F.
   local ENCOUNTERS_PAGE_ID = 25
@@ -29,19 +29,19 @@ return function(host)
   local FULL_SAVE_REQUIRED_OFFSET = 0x0C
   local STORED_MON_SIZE = 136
   local PARTY_MON_SIZE = 236
-  local BAG_MEDICINE_OFFSET = 0x51C
+  local BAG_MEDICINE_OFFSET = hgss and 0x520 or 0x51C
   local BAG_MEDICINE_SLOTS = 40
-  local BAG_BERRIES_OFFSET = 0x5BC
+  local BAG_BERRIES_OFFSET = hgss and 0x5C0 or 0x5BC
   local BAG_BERRIES_SLOTS = 64
-  local BAG_POKEBALLS_OFFSET = 0x6BC
-  local BAG_POKEBALLS_SLOTS = 15
-  local BAG_BATTLE_ITEMS_OFFSET = 0x6F8
+  local BAG_POKEBALLS_OFFSET = hgss and 0x6C0 or 0x6BC
+  local BAG_POKEBALLS_SLOTS = hgss and 24 or 15
+  local BAG_BATTLE_ITEMS_OFFSET = hgss and 0x720 or 0x6F8
   local BAG_BATTLE_ITEMS_SLOTS = 30
   local AI_TRAINER_ITEMS_OFFSET = 0x39C
   local AI_TRAINER_ITEM_COUNTS_OFFSET = 0x3CD
   local BOX_SIZE = 4080
   local BOX_COUNT = 18
-  local BOX_NAMES_OFFSET = 0x11EE4
+  local BOX_NAMES_OFFSET = hgss and 0x12008 or 0x11EE4
   local BOX_NAMES_SIZE = 18 * 40
 
   local ALLOWED_BAG_POCKETS = {
@@ -60,6 +60,7 @@ return function(host)
   local lastBattleCaptured = false
   local latchedBattleDto = nil
   local latchedBattleLiveResult = nil
+  local latchedCaughtBattler = 0
 
   local cachedSaveAddr = nil
   local cachedPageBin = nil
@@ -169,6 +170,16 @@ return function(host)
   end
 
   local function validateSaveData(saveAddr, useCache, frame, forceVerify)
+    if hgss then
+      if not isRamPtr(saveAddr, 0x2330C) then return nil end
+      local pages = readBytes(saveAddr + 0x23014, 42 * 16)
+      if not pages then return nil end
+      if cachedSaveAddr ~= saveAddr or cachedPageBin ~= pages then
+        cachedSaveLayout = hgss.layout(host, saveAddr, pages)
+        cachedSaveAddr, cachedPageBin = saveAddr, pages
+      end
+      return cachedSaveLayout
+    end
     if not isRamPtr(saveAddr, 0x20300) then
       if useCache then
         invalidateSaveLayoutCache()
@@ -302,7 +313,7 @@ return function(host)
   -- Verified against pret/pokeplatinum generated/vars_flags.txt:
   -- VarsFlags = u16 vars[0x120] (0x000..0x23F) + u8 flags[0x16C] (0x240..0x3AB), total 0x3AC bytes.
   local function readBossProgressMask(vf)
-    local vfBin = readBytes(vf, 0x3AC)
+    local vfBin = readBytes(vf, hgss and 0x44C or 0x3AC)
     if not vfBin then
       return 0
     end
@@ -315,6 +326,11 @@ return function(host)
     local function flagSet(byteOff, bit)
       local b = string.byte(vfBin, byteOff + 1) or 0
       return (math.floor(b / (2 ^ bit)) % 2) == 1
+    end
+    if hgss then
+      cachedBossMask = hgss.bossMask(varGe, flagSet)
+      cachedVfBin = vfBin
+      return cachedBossMask
     end
     -- FLAG_GAME_COMPLETED (0x964 -> 0x240 + 0x12C = 0x36C bit 4) persists after Hall of Fame;
     -- per-member E4 flags clear on League lobby re-entry for pre-clear wipe resets.
@@ -360,7 +376,7 @@ return function(host)
     for i = 0, BAG_POKEBALLS_SLOTS - 1 do
       local off = ballsBase + i * 4
       local itemId = readBinU16(slice, off)
-      if itemId >= 1 and itemId <= 16 then
+      if (itemId >= 1 and itemId <= 16) or (hgss and itemId >= 492 and itemId <= 498) then
         local qty = readBinU16(slice, off + 2)
         if qty >= 1 and qty <= 999 then
           hasBalls = true
@@ -434,6 +450,7 @@ return function(host)
   end
 
   local function isE4GauntletActive(bossProgressMask)
+    if hgss then return bossProgressMask % 2 == 1 and math.floor(bossProgressMask / 16) % 2 == 0 end
     return math.floor(bossProgressMask / 16384) % 2 == 1
       and math.floor(bossProgressMask / 262144) % 2 == 0
   end
@@ -455,6 +472,12 @@ return function(host)
     local mon = readBytes(enemy, 0x7C)
     local extra = ',"battler":' .. battler .. ',"time":' .. (r32(system + 0x2410) or "null")
       .. ',"terrain":' .. (r32(system + 0x2400) or "null")
+    if hgss then
+      extra = extra .. ',"fishing":' .. tostring(math.floor(r8(system + 0x2478) / 8) % 2 == 1)
+    end
+    if hgss and math.floor(battleType / 4096) % 2 == 1 then
+      return encodeCatchContext(mon, nil, nil, nil, r32(system + 0x2414), nil, extra)
+    end
     if math.floor(battleType / 32) % 2 == 1 then
       return encodeCatchContext(mon, nil, nil, nil, r32(system + 0x2414), r8(ctx + 0x311C), extra)
     end
@@ -524,7 +547,7 @@ return function(host)
           taskFunc = fn
           isSafariTask = true
         end
-      elseif fn == TASK_ENCOUNTER then
+      elseif fn == TASK_ENCOUNTER or (hgss and (fn == 0x02050EB9 or fn == 0x0205128D)) then
         local d = isRamPtr(env, 0x14) and r32(env + 0x10) or nil
         if isRamPtr(d, 0x1C8) then
           taskDto = d
@@ -536,7 +559,9 @@ return function(host)
           taskDto = env
           taskFunc = fn
         end
-      elseif not taskDto and isRamPtr(env, 0x14) then
+      elseif hgss and fn == 0x0203FF45 then
+        isScriptedTask = true
+      elseif not hgss and not taskDto and isRamPtr(env, 0x14) then
         local d = r32(env + 0x10)
         if isRamPtr(d, 0x1C8) and r32(d + 0x114) == saveLayout.pc and r32(d + 0x1C0) == saveLayout.save then
           taskDto = d
@@ -564,6 +589,7 @@ return function(host)
     local dtoRecords = r32(dto + 0x144)
     local dtoSave = r32(dto + 0x1C0)
     local dtoOwned = dtoPc == saveLayout.pc and (dtoSave == saveLayout.save or dtoRecords == saveLayout.records)
+    if hgss and (dtoPc ~= saveLayout.pc or dtoSave ~= saveLayout.save) then return nil end
     if not dtoOwned then
       local dtoType = r32(dto) or 0
       local isTutorial = isBattleChild and (math.floor(dtoType / 1024) % 2 == 1)
@@ -576,16 +602,17 @@ return function(host)
     local inLiveLoop = isBattleChild
       and execState == 2
       and procState == 9
-      and isRamPtr(childData, 0x2424)
+      and isRamPtr(childData, hgss and 0x247C or 0x2424)
+      and (not hgss or r32(childData + 0x2C) == r32(dto))
       and r32(childData + 0x64) == saveLayout.pc
 
     local battleType = inLiveLoop and (r32(childData + 0x2C) or 0) or (r32(dto) or 0)
     local liveResult = inLiveLoop and r8(childData + 0x2420) or nil
     local dtoResult = r32(dto + 0x14) or 0
-    local terrain = r32(dto + 0x154) or 0
-    local mapLabel = r32(dto + 0x158) or 0
-    local mapHeaderId = r32(dto + 0x15C) or 0
-    local caughtBattlerIdx = r32(dto + 0x170) or 0
+    local terrain = r32(dto + (hgss and 0x150 or 0x154)) or 0
+    local mapLabel = r32(dto + (hgss and 0x154 or 0x158)) or 0
+    local mapHeaderId = r32(dto + (hgss and 0x158 or 0x15C)) or 0
+    local caughtBattlerIdx = hgss and 0 or r32(dto + 0x170) or 0
     local battleStatusFlags = r32(dto + 0x18C) or 0
 
     local playerPartyPtr = inLiveLoop and r32(childData + 0x68) or r32(dto + 0x04)
@@ -598,6 +625,11 @@ return function(host)
     if inLiveLoop then
       local ctx = r32(childData + 0x30)
       if liveResult == 0 then catchContext = readCatchContext(childData, ctx, battleType) end
+      -- HGSS overlay 12 Task_GetPokemon chooses the right foe when switchInFlag bit 1 is set.
+      if hgss and liveResult and liveResult % 64 == 4 and isRamPtr(ctx, 0x3109) then
+        local right = math.floor(r8(ctx + 0x3108) / 2) % 2 == 1
+        caughtBattlerIdx = right and 3 or 1
+      end
       if isRamPtr(ctx, 0x21A0) then
         activeSlots = {
           r8(ctx + 0x219C) or 6,
@@ -667,10 +699,11 @@ return function(host)
     profileId = PROFILE_ID,
     boxCount = BOX_COUNT,
     boxSize = BOX_SIZE,
-    boxesOffset = 4,
+    boxesOffset = hgss and 0 or 4,
+    boxStride = hgss and 0x1000 or BOX_SIZE,
     boxNamesOffset = BOX_NAMES_OFFSET,
     boxNamesSize = BOX_NAMES_SIZE,
-    readCurrentBox = r32,
+    readCurrentBox = hgss and function(pc) return r32(pc + 0x12000) end or r32,
     hashRegion = hashRegion,
     readBytes = readBytes,
   })
@@ -686,16 +719,34 @@ return function(host)
 
     local saveAddr = r32(SAVE_PTR)
     local fieldAddr = r32(FIELD_PTR)
-    local topApp = r32(TOP_APP_PTR)
+    local topApp = not hgss and r32(TOP_APP_PTR)
     local saveLayout = validateSaveData(saveAddr, true, frame, overrideReason ~= nil)
     local fieldActive = saveLayout ~= nil
-      and isRamPtr(topApp, 0x24)
+      and not hgss and isRamPtr(topApp, 0x24)
       and isRamPtr(fieldAddr, 0xC4)
       and r32(topApp + 4) == FIELD_MAIN_CB
       and r32(topApp + 0x1C) == fieldAddr
       and r32(fieldAddr + 0x0C) == saveAddr
 
     local runningFieldMap = fieldActive and (r32(fieldAddr + 0x68) or 0) or 0
+    local liveLocation
+    if hgss and saveLayout and isRamPtr(fieldAddr, 0x70) and r32(fieldAddr + 12) == saveAddr then
+      local mgr = r32(fieldAddr)
+      if isRamPtr(mgr, 16) and r32(mgr + 12) == 0 then
+        local parent = r32(mgr)
+        -- The field parent can be unloaded while the battle child runs.
+        fieldActive = (parent == 0 and (isRamPtr(r32(mgr + 4), 0x28) or isRamPtr(r32(fieldAddr + 0x10), 0x20)))
+          or (isRamPtr(parent, 0x20)
+          and r32(parent + 4) == FIELD_MAIN_CB and r32(parent + 0x18) == fieldAddr)
+        local loc = r32(fieldAddr + 0x20)
+        if fieldActive and isRamPtr(loc, 20) and r32(loc) < 540 then
+          liveLocation = loc
+          if parent ~= 0 and r32(parent + 0x10) == 2 and r32(mgr + 4) == 0 and r32(mgr + 8) == 0 then
+            runningFieldMap = r32(fieldAddr + 0x6C)
+          end
+        end
+      end
+    end
     local tid, sid, badges, bossProgressMask = 0, 0, 0, 0
     local hasPokeballs = false
     local e4HealingItemCount = nil
@@ -708,13 +759,14 @@ return function(host)
     local battleKey = "none"
 
     if saveLayout then
-      local trBin = readBytes(saveLayout.save + 0x8C, 12)
+      local trBin = readBytes(hgss and saveLayout.options + 0x14 or saveLayout.save + 0x8C, hgss and 16 or 12)
       if trBin then
         tid = readBinU16(trBin, 0)
         sid = readBinU16(trBin, 2)
         badges = string.byte(trBin, 11) or 0
+        if hgss then badges = badges + string.byte(trBin, 16) * 256 end
       end
-      local locBin = readBytes(saveLayout.loc, 20)
+      local locBin = readBytes(liveLocation or saveLayout.loc, 20)
       if locBin then
         mapHeaderId = readBinU32(locBin, 0)
         warpId = readBinS32(locBin, 4)
@@ -726,15 +778,18 @@ return function(host)
       if fieldActive then
         battle = inspectBattle(saveLayout, fieldAddr)
         if battle then
-          if latchedBattleDto ~= battle.dtoAddr then
+          if latchedBattleDto ~= battle.dtoAddr or (battle.inLiveLoop and battle.liveResult == 0) then
             latchedBattleDto = battle.dtoAddr
             latchedBattleLiveResult = nil
+            latchedCaughtBattler = 0
           end
           if battle.liveResult ~= nil and battle.liveResult ~= 0 then
             latchedBattleLiveResult = battle.liveResult
+            latchedCaughtBattler = battle.caughtBattlerIdx
           elseif battle.liveResult == nil and latchedBattleLiveResult ~= nil then
             -- Preserve terminal state-9 result across teardown even if an earlier frame failed to send.
             battle.liveResult = latchedBattleLiveResult
+            if hgss then battle.caughtBattlerIdx = latchedCaughtBattler end
           end
           local activeKey = battle.activeSlots and table.concat(battle.activeSlots, ",") or ""
           battlePBin = battle.playerPartyPtr and readBytes(battle.playerPartyPtr, PARTY_STRUCT_SIZE) or nil
@@ -746,6 +801,8 @@ return function(host)
           battleKey = table.concat({
             tostring(battle.dtoAddr),
             tostring(battle.taskFunc),
+            battle.isWildTask and "1" or "0",
+            battle.isScriptedTask and "1" or "0",
             tostring(battle.execState),
             tostring(battle.procState),
             battle.inLiveLoop and "1" or "0",
@@ -767,6 +824,7 @@ return function(host)
         else
           latchedBattleDto = nil
           latchedBattleLiveResult = nil
+          latchedCaughtBattler = 0
         end
       end
 
@@ -1005,6 +1063,47 @@ return function(host)
     end
   end
 
+  local profile = {
+    id = PROFILE_ID,
+    errorPrefix = ERROR_PREFIX,
+    pollFrame = pollFrame,
+    resetState = function()
+      lastEdgeKey = nil
+      lastSnapshotClock = nil
+      lastInBattle = false
+      lastBattleCaptured = false
+      latchedBattleDto = nil
+      latchedBattleLiveResult = nil
+      latchedCaughtBattler = 0
+      invalidateSaveLayoutCache()
+      lastSlowSavePollFrame = -100
+      lastSlowSavePollClock = nil
+      lastMapHeaderId = nil
+      cachedVfBin = nil
+      cachedBossMask = 0
+      cachedSaveBagAddr = nil
+      cachedSaveBagSlice = nil
+      cachedSaveE4Healing = nil
+      cachedBattleBagAddr = nil
+      cachedBattleBagSlice = nil
+      cachedBattleConsumables = nil
+      savePartyCache.reset()
+      battlePlayerPartyCache.reset()
+      battleEnemyPartyCache.reset()
+      battleEnemy2PartyCache.reset()
+      pcDelta.reset()
+    end,
+    resyncState = function()
+      -- Preserve active battle identity and outcome latches across PC/parser resyncs.
+      lastEdgeKey = nil
+      lastSnapshotClock = nil
+      pcDelta.reset()
+    end,
+  }
+
+  -- No regions, write context or steady-repel handler until HGSS persistence is verified.
+  if hgss then return profile end
+
   local function resolveSafeWriteContext(actionLabel)
     local action = actionLabel or "editing RAM"
     if not ensureMainRam() then
@@ -1228,46 +1327,11 @@ return function(host)
     pcBoxRegions["pc_box_" .. tostring(boxIdx)] = makePcBoxRegion(boxIdx)
   end
 
-  return {
-    id = PROFILE_ID,
-    errorPrefix = ERROR_PREFIX,
-    pollFrame = pollFrame,
-    resetState = function()
-      lastEdgeKey = nil
-      lastSnapshotClock = nil
-      lastInBattle = false
-      lastBattleCaptured = false
-      latchedBattleDto = nil
-      latchedBattleLiveResult = nil
-      invalidateSaveLayoutCache()
-      lastSlowSavePollFrame = -100
-      lastSlowSavePollClock = nil
-      lastMapHeaderId = nil
-      cachedVfBin = nil
-      cachedBossMask = 0
-      cachedSaveBagAddr = nil
-      cachedSaveBagSlice = nil
-      cachedSaveE4Healing = nil
-      cachedBattleBagAddr = nil
-      cachedBattleBagSlice = nil
-      cachedBattleConsumables = nil
-      savePartyCache.reset()
-      battlePlayerPartyCache.reset()
-      battleEnemyPartyCache.reset()
-      battleEnemy2PartyCache.reset()
-      pcDelta.reset()
-    end,
-    resyncState = function()
-      -- Preserve active battle identity and outcome latches across PC/parser resyncs.
-      lastEdgeKey = nil
-      lastSnapshotClock = nil
-      pcDelta.reset()
-    end,
-    resolveSafeWriteContext = resolveSafeWriteContext,
-    resolveRegion = function(name)
-      return regions[name] or pcBoxRegions[name]
-    end,
-    repel = {
+  profile.resolveSafeWriteContext = resolveSafeWriteContext
+  profile.resolveRegion = function(name)
+    return regions[name] or pcBoxRegions[name]
+  end
+  profile.repel = {
       readSteps = function()
         if not ensureMainRam() then
           return nil
@@ -1296,6 +1360,6 @@ return function(host)
         end
         return r8(saveLayout.repel) == steps
       end,
-    },
   }
+  return profile
 end

@@ -16,6 +16,7 @@ import { Duration, Effect, Option } from "effect";
 import {
   applyPathOverrides,
   buildBridgeProfile,
+  buildGen4BridgeProfile,
   clonePathEntries,
   decodeJsonObjectEffect,
   decodeRecordOption,
@@ -28,7 +29,7 @@ import {
   type BizHawkBlack2RamSnapshot,
   type BizHawkEmeraldRamSnapshot,
   type BizHawkMemoryProfile,
-  type BizHawkPlatinumRamSnapshot,
+  type BizHawkGen4RamSnapshot,
   type BizHawkPcBoxesDelta,
   type BizHawkFrlgRamSnapshot,
   type BizHawkRamSnapshot,
@@ -52,7 +53,8 @@ import bpeeLayout from "./lua/layouts/bpee_rev0.lua?raw";
 import iredLayout from "./lua/layouts/ired_rev0.lua?raw";
 import ireoLayout from "./lua/layouts/ireo_rev0.lua?raw";
 import black2ProfileLua from "./lua/profiles/black2.lua?raw";
-import platinumProfileLua from "./lua/profiles/platinum.lua?raw";
+import gen4Lua from "./lua/profiles/gen4.lua?raw";
+import hgssLua from "./lua/profiles/hgss.lua?raw";
 import cpudLayout from "./lua/layouts/cpud_rev0.lua?raw";
 import cpueLayout from "./lua/layouts/cpue_rev0.lua?raw";
 import frlgDeLayout from "./lua/layouts/frlg_de.lua?raw";
@@ -75,7 +77,7 @@ export {
   BizHawkFrameParser,
   type BizHawkEmeraldRamSnapshot,
   type BizHawkFrlgRamSnapshot,
-  type BizHawkPlatinumRamSnapshot,
+  type BizHawkGen4RamSnapshot,
   type BizHawkPcBoxesDelta,
   type BizHawkRamSnapshot,
 } from "./bridge-contracts.ts";
@@ -174,12 +176,12 @@ function gen3Bridge(
   };
 }
 
-function platinumBridge(
-  id: BizHawkPlatinumRamSnapshot["profile"],
+function gen4Bridge(
+  id: BizHawkGen4RamSnapshot["profile"],
   layout: string,
-): BizHawkBridgeProfileEntry<BizHawkPlatinumRamSnapshot> {
+): BizHawkBridgeProfileEntry<BizHawkGen4RamSnapshot> {
   return {
-    ...buildBridgeProfile(id, layout, platinumProfileLua),
+    ...buildGen4BridgeProfile(id, layout, gen4Lua),
     estimateBattleBytes: (snap) =>
       snap.battle
         ? (snap.battle.activeSlots?.length ?? 0) * 4 +
@@ -209,8 +211,12 @@ function black2Bridge(
 export const BIZHAWK_BRIDGE_PROFILES = {
   ired_rev0: black2Bridge("ired_rev0", iredLayout),
   ireo_rev0: black2Bridge("ireo_rev0", ireoLayout),
-  cpud_rev0: platinumBridge("cpud_rev0", cpudLayout),
-  cpue_rev0: platinumBridge("cpue_rev0", cpueLayout),
+  cpud_rev0: gen4Bridge("cpud_rev0", cpudLayout),
+  cpue_rev0: gen4Bridge("cpue_rev0", cpueLayout),
+  ipke_rev0: gen4Bridge("ipke_rev0", hgssLua),
+  ipkd_rev0: gen4Bridge("ipkd_rev0", hgssLua),
+  ipge_rev0: gen4Bridge("ipge_rev0", hgssLua),
+  ipgd_rev0: gen4Bridge("ipgd_rev0", hgssLua),
   bpre_rev0: gen3Bridge("bpre_rev0", bpreLayout),
   bprd_rev0: gen3Bridge("bprd_rev0", frlgDeLayout, bprdLayout),
   bpgd_rev0: gen3Bridge("bpgd_rev0", frlgDeLayout, bpgdLayout),
@@ -234,6 +240,10 @@ export function estimateRamSnapshotBytes(snap: BizHawkRamSnapshot): number {
     case "ired_rev0":
     case "ireo_rev0":
       return base + BIZHAWK_BRIDGE_PROFILES[snap.profile].estimateBattleBytes(snap);
+    case "ipke_rev0":
+    case "ipkd_rev0":
+    case "ipge_rev0":
+    case "ipgd_rev0":
     case "cpud_rev0":
     case "cpue_rev0":
       return base + BIZHAWK_BRIDGE_PROFILES[snap.profile].estimateBattleBytes(snap);

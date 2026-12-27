@@ -255,7 +255,7 @@ function MapAreaDetails({
                 </span>
                 {partner.badgeCount !== null && (
                   <span className="font-mono text-[11px] text-fg-subtle tabular-nums">
-                    {partner.badgeCount}/8
+                    {partner.badgeCount}/{partner.totalBadges}
                   </span>
                 )}
               </div>
@@ -477,11 +477,11 @@ function PartnerStatusRow({
 
       {partner.badgeCount !== null && (
         <span
-          title={`${partner.badgeCount} of 8 gym badges`}
+          title={`${partner.badgeCount} of ${partner.totalBadges} gym badges`}
           className="inline-flex shrink-0 items-center gap-1 font-mono text-[11px] text-fg-muted tabular-nums"
         >
           <Award className="h-3.5 w-3.5 text-fg-subtle" />
-          {partner.badgeCount}/8
+          {partner.badgeCount}/{partner.totalBadges}
         </span>
       )}
     </div>

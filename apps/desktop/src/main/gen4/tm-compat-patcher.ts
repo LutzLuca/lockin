@@ -1,3 +1,5 @@
+import type { HgssProfileId } from "@lockin/domain";
+import { readHgssArm9, extractHgssMachines } from "./hgss-profile.ts";
 import type { TmCompatPatchOptions, TmCompatPatchResult } from "../game-contracts.ts";
 import { parseNitroFiles, parseNarcMembers } from "../nds.ts";
 import { computeTmHmBitmaskBytes, decodeVanillaLearnsetSets } from "../tm-compat-core.ts";
@@ -29,10 +31,15 @@ const PLAYABLE_PERSONAL_INDEX_SET = new Set<number>(PLAYABLE_PERSONAL_INDICES);
 const REQUIRED_PERSONAL_COUNT =
   (PLAYABLE_PERSONAL_INDICES[PLAYABLE_PERSONAL_INDICES.length - 1] ?? PLATINUM_MAX_SPECIES) + 1;
 
-function assertValidPersonalArchive(members: readonly Buffer[], label: string): void {
+function assertValidPersonalArchive(
+  members: readonly Buffer[],
+  personalPath: string,
+  label: string,
+): void {
+  const name = personalPath.split("/").at(-1);
   if (members.length < REQUIRED_PERSONAL_COUNT) {
     throw new PlatinumProfileError({
-      message: `Incomplete poketool/personal/pl_personal.narc in ${label} (expected at least ${REQUIRED_PERSONAL_COUNT} entries, got ${members.length}).`,
+      message: `Incomplete ${personalPath} in ${label} (expected at least ${REQUIRED_PERSONAL_COUNT} entries, got ${members.length}).`,
     });
   }
   const ranges: { readonly start: number; readonly end: number; readonly index: number }[] = [];
@@ -41,7 +48,7 @@ function assertValidPersonalArchive(members: readonly Buffer[], label: string): 
     if (!member) continue;
     if (PLAYABLE_PERSONAL_INDEX_SET.has(i) && member.length !== PERSONAL_RECORD_BYTES) {
       throw new PlatinumProfileError({
-        message: `Unexpected pl_personal.narc record size in ${label} at index ${i} (expected ${PERSONAL_RECORD_BYTES}, got ${member.length}).`,
+        message: `Unexpected ${name} record size in ${label} at index ${i} (expected ${PERSONAL_RECORD_BYTES}, got ${member.length}).`,
       });
     }
     if (member.length > 0) {
@@ -58,16 +65,21 @@ function assertValidPersonalArchive(members: readonly Buffer[], label: string): 
     const curr = sorted[i];
     if (prev && curr && curr.start < prev.end) {
       throw new PlatinumProfileError({
-        message: `Overlapping pl_personal.narc member extents in ${label} between indices ${prev.index} and ${curr.index}.`,
+        message: `Overlapping ${name} member extents in ${label} between indices ${prev.index} and ${curr.index}.`,
       });
     }
   }
 }
 
-function parseGen4LevelUpMember(data: Buffer, index: number): ReadonlySet<number> {
+function parseGen4LevelUpMember(
+  data: Buffer,
+  index: number,
+  game: string,
+  levelPath: string,
+): ReadonlySet<number> {
   if (data.length < 2) {
     throw new PlatinumProfileError({
-      message: `Empty or truncated Platinum level-up learnset in wotbl.narc at index ${index}.`,
+      message: `Empty or truncated ${game} level-up learnset in ${levelPath} at index ${index}.`,
     });
   }
   const moves = new Set<number>();
@@ -84,62 +96,71 @@ function parseGen4LevelUpMember(data: Buffer, index: number): ReadonlySet<number
     count++;
   }
   throw new PlatinumProfileError({
-    message: `Unterminated Platinum level-up learnset in wotbl.narc at index ${index}.`,
+    message: `Unterminated ${game} level-up learnset in ${levelPath} at index ${index}.`,
   });
 }
 
-export function patchPlatinumAttackBasedTmCompat(
+export function patchGen4AttackBasedTmCompat(
   params: {
     readonly baseRom: Buffer;
     readonly randomizedRom: Buffer;
     readonly options: TmCompatPatchOptions;
   },
-  layout: PlatinumLayout = CPUD_REV0_LAYOUT,
+  layout: PlatinumLayout | HgssProfileId = CPUD_REV0_LAYOUT,
 ): TmCompatPatchResult {
   const { baseRom, randomizedRom, options } = params;
-  assertPlatinumRom(baseRom, layout, "base ROM");
-  assertPlatinumRom(randomizedRom, layout, "randomized ROM");
-
-  const randomizedTmHmMoves = extractPlatinumTmHmMoves(readPlatinumArm9Binary(randomizedRom).arm);
+  const hgss = typeof layout === "string";
+  const game = hgss ? "HGSS" : "Platinum";
+  const personalPath = hgss ? "a/0/0/2" : "poketool/personal/pl_personal.narc";
+  const levelPath = hgss ? "a/0/3/3" : "poketool/personal/wotbl.narc";
+  let randomizedTmHmMoves: readonly number[];
+  if (hgss) {
+    readHgssArm9(baseRom, layout);
+    randomizedTmHmMoves = extractHgssMachines(readHgssArm9(randomizedRom, layout));
+  } else {
+    assertPlatinumRom(baseRom, layout, "base ROM");
+    assertPlatinumRom(randomizedRom, layout, "randomized ROM");
+    randomizedTmHmMoves = extractPlatinumTmHmMoves(readPlatinumArm9Binary(randomizedRom).arm);
+  }
   if (randomizedTmHmMoves.length < PLATINUM_TM_COUNT) {
     throw new PlatinumProfileError({
-      message: "Could not extract randomized TM/HM move table from Platinum ARM9 binary.",
+      message: `Could not extract randomized TM/HM move table from ${game} ARM9 binary.`,
     });
   }
 
   const baseFiles = parseNitroFiles(baseRom);
-  const basePersonalNarc = baseFiles.get("poketool/personal/pl_personal.narc");
+  const basePersonalNarc = baseFiles.get(personalPath);
   if (!basePersonalNarc) {
     throw new PlatinumProfileError({
-      message: "Missing poketool/personal/pl_personal.narc in base Platinum ROM.",
+      message: `Missing ${personalPath} in base ${game} ROM.`,
     });
   }
   const basePersonalMembers = parseNarcMembers(basePersonalNarc);
-  assertValidPersonalArchive(basePersonalMembers, "base Platinum ROM");
+  assertValidPersonalArchive(basePersonalMembers, personalPath, `base ${game} ROM`);
 
   const patchedRom = Buffer.from(randomizedRom);
   const patchedFiles = parseNitroFiles(patchedRom);
-  const patchedPersonalNarc = patchedFiles.get("poketool/personal/pl_personal.narc");
+  const patchedPersonalNarc = patchedFiles.get(personalPath);
   if (!patchedPersonalNarc) {
     throw new PlatinumProfileError({
-      message: "Missing poketool/personal/pl_personal.narc in randomized Platinum ROM.",
+      message: `Missing ${personalPath} in randomized ${game} ROM.`,
     });
   }
   const patchedPersonalMembers = parseNarcMembers(patchedPersonalNarc);
-  assertValidPersonalArchive(patchedPersonalMembers, "randomized Platinum ROM");
+  assertValidPersonalArchive(patchedPersonalMembers, personalPath, `randomized ${game} ROM`);
 
   let randomizedWotblMembers: readonly Buffer[] | null = null;
   if (options.includeRandomizedLevelUpSanity) {
-    const wotblNarc = patchedFiles.get("poketool/personal/wotbl.narc");
+    const wotblNarc = patchedFiles.get(levelPath);
     if (!wotblNarc) {
       throw new PlatinumProfileError({
-        message: "Missing poketool/personal/wotbl.narc in randomized Platinum ROM.",
+        message: `Missing ${levelPath} in randomized ${game} ROM.`,
       });
     }
     randomizedWotblMembers = parseNarcMembers(wotblNarc);
     if (randomizedWotblMembers.length < REQUIRED_PERSONAL_COUNT) {
       throw new PlatinumProfileError({
-        message: `Incomplete poketool/personal/wotbl.narc in randomized Platinum ROM (expected at least ${REQUIRED_PERSONAL_COUNT} entries, got ${randomizedWotblMembers.length}).`,
+        message: `Incomplete ${levelPath} in randomized ${game} ROM (expected at least ${REQUIRED_PERSONAL_COUNT} entries, got ${randomizedWotblMembers.length}).`,
       });
     }
   }
@@ -157,7 +178,7 @@ export function patchPlatinumAttackBasedTmCompat(
       patchedMember.length !== PERSONAL_RECORD_BYTES
     ) {
       throw new PlatinumProfileError({
-        message: `Invalid pl_personal.narc entry at index ${index}.`,
+        message: `Invalid ${personalPath} entry at index ${index}.`,
       });
     }
 
@@ -166,10 +187,10 @@ export function patchPlatinumAttackBasedTmCompat(
       const wotblMember = randomizedWotblMembers[index];
       if (!wotblMember) {
         throw new PlatinumProfileError({
-          message: `Missing poketool/personal/wotbl.narc entry at index ${index}.`,
+          message: `Missing ${levelPath} entry at index ${index}.`,
         });
       }
-      randomizedLevelUpMoves = parseGen4LevelUpMember(wotblMember, index);
+      randomizedLevelUpMoves = parseGen4LevelUpMember(wotblMember, index, game, levelPath);
     }
 
     const result = computeTmHmBitmaskBytes({

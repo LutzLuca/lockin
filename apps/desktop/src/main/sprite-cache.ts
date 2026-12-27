@@ -17,7 +17,7 @@ const MAX_SPRITE_BYTES = 2 * 1024 * 1024; // 2 MiB safety cap
 const FETCH_TIMEOUT_MS = 8_000;
 const FAILURE_COOLDOWN_MS = 30_000;
 
-type SpriteVariant = "gen5-ani" | "gen5" | "frlg" | "emerald" | "platinum" | "icon";
+type SpriteVariant = "gen5-ani" | "gen5" | "frlg" | "emerald" | "platinum" | "hgss" | "icon";
 
 export interface ParsedPokemonSpriteRequest {
   readonly variant: SpriteVariant;
@@ -31,7 +31,15 @@ export interface SpriteAssetPayload {
   readonly ephemeral?: boolean;
 }
 
-const VALID_VARIANTS = new Set<string>(["gen5-ani", "gen5", "frlg", "emerald", "platinum", "icon"]);
+const VALID_VARIANTS = new Set<string>([
+  "gen5-ani",
+  "gen5",
+  "frlg",
+  "emerald",
+  "platinum",
+  "hgss",
+  "icon",
+]);
 
 function isSpriteVariant(value: string): value is SpriteVariant {
   return VALID_VARIANTS.has(value);
@@ -159,10 +167,11 @@ export function buildUpstreamSpriteCandidates(
         gen5Static,
         defaultStatic,
       ];
+    case "hgss":
     case "platinum":
       return [
         {
-          url: `${POKEAPI_POKEMON_BASE}/versions/generation-iv/platinum/${shinyPath}${speciesId}.png`,
+          url: `${POKEAPI_POKEMON_BASE}/versions/generation-iv/${variant === "hgss" ? "heartgold-soulsilver" : "platinum"}/${shinyPath}${speciesId}.png`,
           contentType: "image/png",
         },
         gen5Static,

@@ -10,7 +10,7 @@ import {
   buildMoveCatalog,
   buildSpeciesCatalog,
 } from "../pokemon-codec-helpers.ts";
-import type { GamePokemonAdapter } from "../game-contracts.ts";
+import type { GamePokemonAdapter, GameRomProfile } from "../game-contracts.ts";
 import { buildDsPcSpawnPatch, encodeDsBoxedPokemon, findDsEmptyPcSlot } from "../nds-box-editor.ts";
 import { createDsPartyEditor } from "../nds-party-editor.ts";
 import {
@@ -29,14 +29,17 @@ import {
   gen4Checksum,
   gen4Crypt,
 } from "./decoder.ts";
+import {
+  GEN4_LAYOUTS,
+  isHgssProfile,
+  isHgssProfileId,
+  type Gen4RomProfile,
+} from "./hgss-profile.ts";
 import { resolvePlatinumItemSpriteSlug } from "./items.ts";
 import {
   CPUD_REV0_LAYOUT,
-  CPUE_REV0_LAYOUT,
-  type PlatinumLayout,
   isPlatinumProfile,
   resolvePlatinumFormPersonalIndex,
-  type PlatinumRomProfile,
 } from "./platinum-profile.ts";
 import { gen4Characters } from "./tables.ts";
 
@@ -90,7 +93,7 @@ export function decodePlatinumTrainerInfo(
   defaultTrainerName: string = CPUD_REV0_LAYOUT.defaultTrainerName,
 ): ActiveTrainerIdentity {
   if (bytes.length < PLATINUM_TRAINER_REGION_SIZE) {
-    throw new Error(`Expected ${PLATINUM_TRAINER_REGION_SIZE} Platinum trainer bytes.`);
+    throw new Error(`Expected ${PLATINUM_TRAINER_REGION_SIZE} Gen IV trainer bytes.`);
   }
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const decodedName = decodeGen4String(bytes.subarray(0, 16));
@@ -111,7 +114,7 @@ export function decodePlatinumTrainerInfo(
 function getSpeciesBaseStats(
   speciesId: number,
   form: number,
-  profile: PlatinumRomProfile | null,
+  profile: Gen4RomProfile | null,
 ): BaseStatTuple {
   const personalIdx = resolvePlatinumFormPersonalIndex(speciesId, form) ?? speciesId;
   const stats = profile?.speciesBaseStats[personalIdx] ?? profile?.speciesBaseStats[speciesId];
@@ -125,26 +128,25 @@ export {
   isDsPcSlotEmpty as isGen4PcSlotEmpty,
 } from "../nds-box-editor.ts";
 
-export function encodeGen4BoxedPokemon(
-  params: {
-    readonly input: SpawnPokemonInput;
-    readonly trainer: ActiveTrainerIdentity;
-    readonly profile: PlatinumRomProfile | null;
-    readonly pidSeed?: number;
-  },
-  layout: PlatinumLayout = params.profile?.profileId === "cpue_rev0"
-    ? CPUE_REV0_LAYOUT
-    : CPUD_REV0_LAYOUT,
-) {
-  return encodeDsBoxedPokemon<PlatinumRomProfile>(
+export function encodeGen4BoxedPokemon(params: {
+  readonly input: SpawnPokemonInput;
+  readonly trainer: ActiveTrainerIdentity;
+  readonly profile: Gen4RomProfile | null;
+  readonly pidSeed?: number;
+  readonly build?: Gen4RomProfile["profileId"];
+}) {
+  const id = params.build ?? params.profile?.profileId ?? CPUD_REV0_LAYOUT.profileId;
+  const layout = GEN4_LAYOUTS[id];
+  const hgss = isHgssProfileId(id);
+  return encodeDsBoxedPokemon<Gen4RomProfile>(
     {
-      label: "Platinum",
+      label: hgss ? "HeartGold/SoulSilver" : "Platinum",
       maxSpeciesId: PLATINUM_MAX_SPECIES,
       maxMoveId: PLATINUM_MAX_MOVE,
-      maxItemId: PLATINUM_MAX_ITEM,
-      originGameId: GEN4_ORIGIN_PLATINUM,
-      metLocation: GEN4_FARAWAY_MET_LOCATION,
+      maxItemId: hgss ? 536 : PLATINUM_MAX_ITEM,
+      originGameId: "originGameId" in layout ? layout.originGameId : GEN4_ORIGIN_PLATINUM,
       languageId: layout.languageId,
+      metLocation: GEN4_FARAWAY_MET_LOCATION,
       defaultTrainerName: layout.defaultTrainerName,
       kind: "pk4",
       encodeString: encodeGen4String,
@@ -189,60 +191,53 @@ function decryptGen4PartySections(raw: Uint8Array): {
   return { pid, plainBody, plainTail: tailResult.plainTail };
 }
 
-export function createPlatinumPartyEditor(layout: PlatinumLayout) {
-  return createDsPartyEditor<PlatinumRomProfile>({
-    label: "Platinum",
+export function createGen4PartyEditor(id: Gen4RomProfile["profileId"]) {
+  return createDsPartyEditor<Gen4RomProfile>({
+    label: "Gen IV",
     slotSize: GEN4_PARTY_MON_SIZE,
     partySize: GEN4_PARTY_STRUCT_SIZE,
-    maxItemId: PLATINUM_MAX_ITEM,
+    maxItemId: isHgssProfileId(id) ? 536 : PLATINUM_MAX_ITEM,
     maxMoveId: PLATINUM_MAX_MOVE,
-    decodeMon: (raw, slot, profile) => decodeGen4PartyMon(raw, slot, profile ?? layout.profileId),
+    decodeMon: (raw, slot, profile) => decodeGen4PartyMon(raw, slot, profile ?? id),
     sections: decryptGen4PartySections,
     natureId: getNatureIdFromPid,
     baseStats: getSpeciesBaseStats,
   });
 }
-
-export function platinumPokemonAdapter(layout: PlatinumLayout): GamePokemonAdapter {
-  const editor = createPlatinumPartyEditor(layout);
+export function gen4PokemonAdapter(id: Gen4RomProfile["profileId"]): GamePokemonAdapter {
+  const maxItemId = isHgssProfileId(id) ? 536 : PLATINUM_MAX_ITEM;
+  const editor = createGen4PartyEditor(id);
+  const { defaultTrainerName } = GEN4_LAYOUTS[id];
+  const narrow = (profile: GameRomProfile | null) =>
+    (isHgssProfile(profile) || isPlatinumProfile(profile)) && profile.profileId === id
+      ? profile
+      : null;
   return {
     boxCount: GEN4_PC_BOX_COUNT,
     slotsPerBox: GEN4_PC_BOX_SLOTS,
     maxSpeciesId: PLATINUM_MAX_SPECIES,
     maxMoveId: PLATINUM_MAX_MOVE,
-    maxItemId: PLATINUM_MAX_ITEM,
-    defaultTrainerName: layout.defaultTrainerName,
-    decodeTrainerInfo: (bytes) => decodePlatinumTrainerInfo(bytes, layout.defaultTrainerName),
+    maxItemId,
+    defaultTrainerName,
+    decodeTrainerInfo: (bytes) => decodePlatinumTrainerInfo(bytes, defaultTrainerName),
     encodeBoxedSpawn: ({ input, trainer, profile }) =>
-      encodeGen4BoxedPokemon(
-        {
-          input,
-          trainer,
-          profile: isPlatinumProfile(profile) ? profile : null,
-        },
-        layout,
-      ),
+      encodeGen4BoxedPokemon({
+        input,
+        trainer,
+        build: id,
+        profile: narrow(profile),
+      }),
     findEmptyPcSlot: findDsEmptyPcSlot,
     buildPcSpawnPatch: buildDsPcSpawnPatch,
     decodeEditableParty: (partyBytes, _auxCount, profile, debugIgnoredKeys) =>
-      editor.decodeEditableParty(
-        partyBytes,
-        isPlatinumProfile(profile) ? profile : null,
-        debugIgnoredKeys,
-      ),
+      editor.decodeEditableParty(partyBytes, narrow(profile), debugIgnoredKeys),
     patchPartySlot: ({ partyBytes, edit, profile }) =>
-      editor.patchPartySlot({
-        partyBytes,
-        edit,
-        profile: isPlatinumProfile(profile) ? profile : null,
-      }),
-    buildSpeciesCatalog: (profile) =>
-      buildSpeciesCatalog(PLATINUM_MAX_SPECIES, isPlatinumProfile(profile) ? profile : null),
-    buildMoveCatalog: (profile) =>
-      buildMoveCatalog(PLATINUM_MAX_MOVE, isPlatinumProfile(profile) ? profile : null),
+      editor.patchPartySlot({ partyBytes, edit, profile: narrow(profile) }),
+    buildSpeciesCatalog: (profile) => buildSpeciesCatalog(PLATINUM_MAX_SPECIES, narrow(profile)),
+    buildMoveCatalog: (profile) => buildMoveCatalog(PLATINUM_MAX_MOVE, narrow(profile)),
     buildHeldItemCatalog: (profile) => {
-      const plat = isPlatinumProfile(profile) ? profile : null;
-      return buildHeldItemCatalog(PLATINUM_MAX_ITEM, plat, PLATINUM_INVALID_ITEM_NAMES, (itemId) =>
+      const plat = narrow(profile);
+      return buildHeldItemCatalog(maxItemId, plat, PLATINUM_INVALID_ITEM_NAMES, (itemId) =>
         resolvePlatinumItemSpriteSlug(itemId, plat),
       );
     },
