@@ -16,6 +16,7 @@ export function prepareLiveUpdate(decoded: LiveGameState, capabilities: SessionC
     currentBox: state.currentBox,
     boxedCount: state.boxedCount,
     warning: state.warning,
+    partyUnsettled: state.partyUnsettled,
     party: state.party,
     battle: state.battle,
     e4HealingItemCount: state.e4HealingItemCount,

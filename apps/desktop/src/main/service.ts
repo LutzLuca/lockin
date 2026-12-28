@@ -149,7 +149,11 @@ import {
   aggregateChallengeHistoryStats,
   summarizeAttemptTracker,
 } from "./tracker/history-stats.ts";
-import { projectAttemptState, resolveLocalEffectiveRules } from "./tracker/projector.ts";
+import {
+  currentTrackerArea,
+  projectAttemptState,
+  resolveLocalEffectiveRules,
+} from "./tracker/projector.ts";
 
 function groupEventsByAttempt(
   allEvents: readonly AttemptEventRecord[],
@@ -1070,7 +1074,12 @@ export class LockinService {
     const levelCap = this.#computeActiveLevelCapView();
     const soulLinkTracker = this.#soulLink.getProjectedTrackerForAttempt(active.attemptId);
     if (soulLinkTracker) {
-      const nextView: AttemptTrackerView = { ...soulLinkTracker, levelCap };
+      // The room projection can still describe the previous route on the first frame of a warp.
+      const nextView: AttemptTrackerView = {
+        ...soulLinkTracker,
+        ...currentTrackerArea(this.#lastGameState),
+        levelCap,
+      };
       this.#publishTrackerView(nextView);
       return nextView;
     }

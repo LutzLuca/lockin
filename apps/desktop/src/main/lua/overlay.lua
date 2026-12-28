@@ -16,9 +16,8 @@ return function(host, opts)
   if spriteDir and spriteDir:sub(-1) ~= "/" and spriteDir:sub(-1) ~= "\\" then
     spriteDir = spriteDir .. "/"
   end
-  -- Explicit boolean from bridge-config.lua when launched via Lockin (true only for unrotated,
-  -- non-inverted MelonDS Hybrid); nil only in standalone harnesses.
-  local ndsHybridTopRight = type(opts) == "table" and opts.ndsHybridTopRight or nil
+  -- Standalone harnesses can omit the flag. Never override an explicit false from BizHawk.
+  local allowHybrid = type(opts) ~= "table" or opts.ndsHybridTopRight ~= false
 
   -- Exact Lockin dark design tokens from apps/desktop/src/renderer/src/index.css
   local COLORS = {
@@ -386,7 +385,7 @@ return function(host, opts)
     -- Guarded by ndsHybridTopRight from BizHawk config so inverted/rotated/non-Hybrid layouts
     -- never get covered.
     local hybridRect = nil
-    if system == "NDS" and ndsHybridTopRight ~= false and bufw >= 768 and bufh >= 384 then
+    if system == "NDS" and allowHybrid and bufw >= 768 and bufh >= 384 then
       local ratio = bufw / bufh
       if ratio >= 1.75 and ratio <= 2.25 then
         local qx = gameLeft + math.floor(gameW * ((bufw - 256) / bufw))
@@ -395,7 +394,7 @@ return function(host, opts)
         -- Hybrid video; extend upward into that margin while stopping strictly above touchTop.
         local qy = gameTop >= 12 and math.max(6, gameTop - math.min(48, gameTop - 6)) or gameTop
         local qw = gameRight - qx
-        local qh = (touchTop - 2) - qy
+        local qh = touchTop - qy
         if qw >= 220 and qh >= 165 then
           hybridRect = { x = qx, y = qy, w = qw, h = qh, touchTop = touchTop }
         end
@@ -618,7 +617,8 @@ return function(host, opts)
     local w = q.w
     local h = q.h
 
-    drawRect(x, y, w, h, COLORS.border, COLORS.canvasBg)
+    -- BizHawk includes the far outline pixel, so stop just before the touchscreen.
+    drawRect(x, y, w - 1, h - 1, COLORS.border, COLORS.canvasBg)
 
     local cx = x + pad
     local cy = y + pad

@@ -127,7 +127,7 @@ export class Black2LiveAssembler implements LiveStateAssembler {
     const caught = b.battleType === 0 && b.caughtSlot >= 0 && b.caughtSlot < enemies.length;
     const result = b.result ?? (caught ? 5 : 7);
     const activeSlots = (b.activeSlots ?? previous?.activeSlots)?.slice() ?? null;
-    // Black 2 clears a trainer's position one frame after a KO, before the next send-out.
+    // Keep a defeated trainer mon visible through gaps before the next send-out.
     if (b.battleType === 1 && activeSlots && previous?.activeSlots) {
       for (let i = 1; i < previous.activeSlots.length; i += 2) {
         const last = previous.activeSlots[i];
@@ -209,7 +209,21 @@ export class Black2LiveAssembler implements LiveStateAssembler {
     // The field overlay is unloaded during menus, starter selection and warps.
     const inGame = snap.fieldActive || prevState?.scene === "overworld";
     const scene = !snap.saveValid ? "booting" : battle ? "battle" : inGame ? "overworld" : "title";
-    const location = snap.zone === null ? null : this.#location(snap.zone, snap.fieldActive);
+    let location = snap.zone === null ? null : this.#location(snap.zone, snap.fieldActive);
+    if (!snap.fieldActive && scene === "overworld" && prevState?.location) {
+      location =
+        prevState.location.mapHeaderId === snap.zone
+          ? prevState.location
+          : { ...prevState.location, settled: false };
+    }
+    // A Rare Candy can leave the PK5 checksum stale for one frame. Keep the confirmed
+    // party visible to both players while the detector still treats this read as unsettled.
+    const transientMenuRead =
+      !snap.fieldActive &&
+      scene === "overworld" &&
+      prevState?.partyUnsettled === false &&
+      prevState.party.length > 0 &&
+      prevState.warning === null;
     const boxedPokemon = prevState?.boxedPokemon ?? this.#shell.pcBoxes.flatten();
     const state: LiveGameState = {
       profile: snap.profile,
@@ -219,10 +233,7 @@ export class Black2LiveAssembler implements LiveStateAssembler {
       updatedAtMs: now,
       scene,
       trainer: assembleLiveTrainer(snap, scene, prevState, BLACK2_BOSS_MILESTONES),
-      location:
-        !snap.fieldActive && scene === "overworld" && prevState?.location
-          ? { ...prevState.location, settled: false }
-          : location,
+      location,
       hasPokeballs: snap.hasPokeballs,
       party,
       currentBox: this.#shell.pcBoxes.currentBox,
@@ -233,7 +244,10 @@ export class Black2LiveAssembler implements LiveStateAssembler {
       battle,
       e4HealingItemCount: battle ? null : snap.e4HealingItemCount,
       repelSteps: snap.repelSteps,
-      warning: retainedSavedParty ? "Waiting for a valid Black 2 party snapshot." : null,
+      warning:
+        retainedSavedParty && !transientMenuRead
+          ? "Waiting for a valid Black 2 party snapshot."
+          : null,
     };
     return this.#shell.commitRamState(snap, state, now, {
       usedBattleParty,

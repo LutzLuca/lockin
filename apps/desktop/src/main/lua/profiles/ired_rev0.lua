@@ -281,6 +281,34 @@ return function(host)
     end
   end
 
+  -- The server resolves a whole turn ahead and can clear a fainted position immediately.
+  -- The player's client applies damage in presentation order and keeps the outgoing mon
+  -- in its ordered BattleParty until replacement. Translate that order back to setup slots.
+  local function readClientPositions(work, player, enemy, kind, slots, hp)
+    if not valid(work, 0x430) then return end
+    local client = battleClient(work, 0)
+    local con = client and word(client + 4)
+    if not valid(con, 0xE8) or word(con) ~= work or word(con + 0xE4) ~= 0 then return end
+    local indices = { [0] = 0, [1] = 0 }
+    for i = 0, 5 do
+      local side = byte(work + 0x428 + i)
+      if side == i % 2 and (side == 0 or kind == 1) then
+        local party = con + 4 + side * 0x1C
+        local index = indices[side]
+        indices[side] = index + 1
+        if index < byte(party + 24) then
+          local mon = word(party + 4 * index)
+          if valid(mon, 28) then
+            local slot = byte(mon + 25) - side * 12
+            if battleMon(con, side == 0 and player or enemy, side, slot) == mon then
+              slots[i + 1], hp[i + 1] = slot, half(mon + 16)
+            end
+          end
+        end
+      end
+    end
+  end
+
   local function battleInfo(proc, overlay, callback, data, base)
     if not ((overlay == 167 and callback == 0x02199B49)
       or (overlay == 166 and callback == 0x0219CE35)) then return end
@@ -301,20 +329,21 @@ return function(host)
     local result = overlay == 166 and word(setup + 0xA8) or nil
     local hp, slots = {}, {}
     local catchContext, faintedWildSlot
-    local server = overlay == 167 and word(work + 8) or 0
+    if overlay == 167 then readClientPositions(work, player, enemy, kind, slots, hp) end
+    -- Wild targeting and catch odds must use the same server position and HP snapshot.
+    local server = overlay == 167 and kind ~= 1 and word(work + 8) or 0
     if valid(server, 0x48) and word(server + 12) == work then
       local con, flow = word(server + 16), word(server + 0x44)
       if valid(con, 0xE4) and word(con) == work and valid(flow, 0x1AD0) then
         local target, position, living = nil, nil, 0
         for i = 0, 5 do
           local pos = flow + 0x1AB8 + 3 * i
-          local client, id = byte(pos + 1), byte(pos + 2)
-          local slot = id - (client == 1 and 12 or 0)
-          if byte(pos) == 1 and client < 2 then
-            local mon = battleMon(con, client == 0 and player or enemy, client, slot)
+          if byte(pos) == 1 and byte(pos + 1) == 1 then
+            local slot = byte(pos + 2) - 12
+            local mon = battleMon(con, enemy, 1, slot)
             if mon then
               slots[i + 1], hp[i + 1] = slot, half(mon + 16)
-              if client == 1 and hp[i + 1] > 0 then
+              if hp[i + 1] > 0 then
                 target, position, living = mon, i, living + 1
               end
             end

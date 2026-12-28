@@ -214,6 +214,16 @@ describe("AutoCheckpointTracker", () => {
       }),
     ).toBeNull();
 
+    expect(
+      tracker.evaluate({
+        nowMs: fiveMinLater,
+        policy,
+        session: makeSession({ connectedAtMs, lastHeartbeatMs: fiveMinLater }),
+        liveState: makeLiveState({ partyUnsettled: true, warning: null }),
+        busy: false,
+      }),
+    ).toBeNull();
+
     // Back in overworld -> triggers periodic auto-checkpoint.
     expect(
       tracker.evaluate({

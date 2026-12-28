@@ -209,7 +209,12 @@ export class AutoCheckpointTracker {
     }
 
     if (session.memoryProfile !== null) {
-      if (!liveState || liveState.warning !== null || liveState.scene !== "overworld") {
+      if (
+        !liveState ||
+        liveState.warning !== null ||
+        liveState.partyUnsettled === true ||
+        liveState.scene !== "overworld"
+      ) {
         return null;
       }
     }
