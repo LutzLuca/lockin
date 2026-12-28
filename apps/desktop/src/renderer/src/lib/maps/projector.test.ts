@@ -1,4 +1,4 @@
-import type { LiveGameState } from "@lockin/domain";
+import { hasWildEncounterAreaKey, type LiveGameState } from "@lockin/domain";
 import { describe, expect, it } from "vitest";
 import { HOENN_REGION_MAP } from "./hoenn.ts";
 import { KANTO_REGION_MAP } from "./kanto.ts";
@@ -956,5 +956,22 @@ describe("region map registry and projector", () => {
       status: "linked",
       partners: [{ memberId: "m-partner", speciesName: "Snorlax", pokemonName: "Dozer" }],
     });
+  });
+
+  it("keeps domain hasWildEncounterAreaKey in lockstep with all four region maps", () => {
+    for (const spec of [KANTO_REGION_MAP, HOENN_REGION_MAP, SINNOH_REGION_MAP, UNOVA_REGION_MAP]) {
+      const prefix = spec.areaNamespace ? `${spec.areaNamespace}:loc:` : "loc:";
+      for (const subMap of spec.subMaps) {
+        for (const node of subMap.nodes) {
+          const allIds = [node.locationId, ...(node.aliasLocationIds ?? [])];
+          for (const id of allIds) {
+            expect(
+              hasWildEncounterAreaKey(`${prefix}${id}`),
+              `${spec.id} ${node.label} (${prefix}${id})`,
+            ).toBe(node.hasEncounter);
+          }
+        }
+      }
+    }
   });
 });

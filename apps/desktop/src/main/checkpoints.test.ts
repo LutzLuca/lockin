@@ -114,6 +114,7 @@ function makeSettings(overrides: Partial<ToolSettings> = {}): ToolSettings {
     showStatusEffects: false,
     showAbilitiesAndItems: false,
     spriteStyle: "gen5-animated",
+    overlayMode: "auto",
     autoCheckpointEnabled: DEFAULT_AUTO_CHECKPOINT_POLICY.enabled,
     autoCheckpointIntervalMinutes: DEFAULT_AUTO_CHECKPOINT_POLICY.intervalMinutes,
     autoCheckpointOnMilestones: DEFAULT_AUTO_CHECKPOINT_POLICY.onMilestones,
@@ -209,6 +210,16 @@ describe("AutoCheckpointTracker", () => {
         policy,
         session: makeSession({ connectedAtMs, lastHeartbeatMs: fiveMinLater }),
         liveState: makeLiveState({ scene: "battle" }),
+        busy: false,
+      }),
+    ).toBeNull();
+
+    expect(
+      tracker.evaluate({
+        nowMs: fiveMinLater,
+        policy,
+        session: makeSession({ connectedAtMs, lastHeartbeatMs: fiveMinLater }),
+        liveState: makeLiveState({ partyUnsettled: true, warning: null }),
         busy: false,
       }),
     ).toBeNull();

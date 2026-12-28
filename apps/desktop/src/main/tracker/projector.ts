@@ -317,6 +317,20 @@ export function computeDupesStateFromTrackerView(view: AttemptTrackerView): Dupe
   };
 }
 
+export function currentTrackerArea(liveState: LiveGameState | null) {
+  const location = liveState?.location;
+  return {
+    currentAreaKey: location
+      ? formatCanonicalAreaKey(
+          location.locationId,
+          location.mapHeaderId,
+          getAreaKeyNamespace(liveState.profile),
+        )
+      : null,
+    currentAreaName: location?.name ?? null,
+  };
+}
+
 export function projectAttemptState(
   attemptId: string,
   events: readonly AttemptEventRecord[],
@@ -1517,14 +1531,7 @@ export function projectAttemptState(
     updatedAtMs: slot.updatedAtMs,
   }));
 
-  const currentAreaKey = liveState?.location
-    ? formatCanonicalAreaKey(
-        liveState.location.locationId,
-        liveState.location.mapHeaderId,
-        getAreaKeyNamespace(liveState.profile),
-      )
-    : null;
-  const currentAreaName = liveState?.location?.name ?? null;
+  const { currentAreaKey, currentAreaName } = currentTrackerArea(liveState);
   rememberAreaName(currentAreaKey, currentAreaName);
 
   const areaChoicesMap = new Map<string, string>();

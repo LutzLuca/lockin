@@ -314,6 +314,69 @@ describe("Black 2 catch odds", () => {
 });
 
 describe("German Black 2", () => {
+  it("keeps the encounter area settled in the Bag only while the confirmed zone matches", () => {
+    const asm = new Black2LiveAssembler(profile);
+    const menu = { fieldActive: false, zone: 1, overlay: 165 };
+    const route = asm.applyRamSnapshot(snapshot(1, { zone: 1 }))?.location;
+    expect(asm.applyRamSnapshot(snapshot(2, { ...menu, overlay: 36 }))?.location).toEqual(route);
+    expect(asm.applyRamSnapshot(snapshot(3, menu))?.location).toMatchObject({
+      name: "Route 19",
+      settled: true,
+    });
+    expect(asm.applyRamSnapshot(snapshot(4, { ...menu, zone: 0 }))?.location?.settled).toBe(false);
+    expect(asm.applyRamSnapshot(snapshot(5, menu))?.location?.settled).toBe(false);
+    expect(asm.applyRamSnapshot(snapshot(6, { zone: 1 }))?.location).toEqual(route);
+  });
+
+  it("keeps menu telemetry through a one-frame Rare Candy tear but warns on repeated invalid reads", () => {
+    const asm = new Black2LiveAssembler(profile);
+    const menu = { fieldActive: false, overlay: 165 };
+    const invalid = { ...menu, partyB64: "AA==" };
+    asm.applyRamSnapshot(snapshot(1));
+    const torn = asm.applyRamSnapshot(snapshot(2, invalid));
+    expect(torn).toMatchObject({ partyUnsettled: true, warning: null, party: [{ level: 5 }] });
+    const leveled = Buffer.from(party(495), "base64");
+    leveled.set(pokemon(495, 1), 8);
+    leveled[8 + 136 + 4] = 6;
+    expect(
+      asm.applyRamSnapshot(snapshot(3, { ...menu, partyB64: leveled.toString("base64") })),
+    ).toMatchObject({ partyUnsettled: false, warning: null, party: [{ level: 6 }] });
+    expect(asm.applyRamSnapshot(snapshot(4, invalid))?.warning).toBeNull();
+    expect(asm.applyRamSnapshot(snapshot(5, invalid))?.warning).not.toBeNull();
+    expect(asm.applyRamSnapshot(snapshot(6, { ...invalid, epoch: 1 }))?.warning).not.toBeNull();
+  });
+
+  it("records a switched-in party member's KO before the replacement and only once", () => {
+    const asm = new Black2LiveAssembler(profile);
+    const detector = new LiveObservationDetector([]);
+    const team = party(495, 509, 519);
+    const observe = (seq: number, slot: number, hp: number) => {
+      const state = asm.applyRamSnapshot(
+        snapshot(seq, {
+          partyB64: team,
+          fieldActive: false,
+          overlay: 167,
+          hasPokeballs: true,
+          battle: {
+            ...wild,
+            battleType: 1,
+            playerPartyB64: team,
+            activeSlots: [slot, 0],
+            hp: [hp, 4],
+          },
+        }),
+      );
+      if (!state) throw new Error("Missing trainer battle");
+      return detector.observe(state).map((e) => e.payload.type);
+    };
+    observe(1, 0, 9);
+    observe(2, 1, 10);
+    expect(observe(3, 1, 0)).toEqual(["pokemon_fainted"]);
+    expect(asm.state?.scene).toBe("battle");
+    expect(observe(4, 2, 11)).not.toContain("pokemon_fainted");
+    expect(asm.state?.party.map((m) => m.hp)).toEqual([9, 0, 11]);
+  });
+
   it("keeps the run visible through starter selection, menus and warps only after entering the field", () => {
     const asm = new Black2LiveAssembler(profile);
     const menu = { fieldActive: false, overlay: null, zone: null, partyB64: party() };

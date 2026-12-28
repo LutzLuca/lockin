@@ -98,6 +98,9 @@ export type SetAttemptLevelCapOverrideInput = Schema.Schema.Type<
 export const SpriteStyleSchema = Schema.Literals(["gen5-animated", "gen5-static", "game-native"]);
 export type SpriteStyle = Schema.Schema.Type<typeof SpriteStyleSchema>;
 
+export const OverlayModeSchema = Schema.Literals(["auto", "sidebar", "off"]);
+export type OverlayMode = Schema.Schema.Type<typeof OverlayModeSchema>;
+
 export const CheckpointKindSchema = Schema.Literals(["manual", "auto"]);
 export type CheckpointKind = Schema.Schema.Type<typeof CheckpointKindSchema>;
 
@@ -145,6 +148,7 @@ export const ToolSettingsSchema = Schema.Struct({
   showStatusEffects: Schema.Boolean,
   showAbilitiesAndItems: Schema.Boolean,
   spriteStyle: SpriteStyleSchema,
+  overlayMode: OverlayModeSchema,
   autoCheckpointEnabled: Schema.Boolean,
   autoCheckpointIntervalMinutes: intRange(0, 60),
   autoCheckpointOnMilestones: Schema.Boolean,

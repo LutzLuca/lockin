@@ -13,10 +13,12 @@ import { cn } from "../../components/ui/cn.ts";
 import { Input, Select } from "../../components/ui/input.tsx";
 import { Switch } from "../../components/ui/switch.tsx";
 import {
+  OVERLAY_MODE_OPTIONS,
   SPRITE_STYLE_OPTIONS,
   buildIntervalOptions,
   buildRetentionOptions,
   buildToolsView,
+  parseOverlayMode,
   parseSpriteStyle,
   resolveSyncServerDraft,
   type ToolStatusItemView,
@@ -324,6 +326,37 @@ export function SetupView({
               }}
             >
               {SPRITE_STYLE_OPTIONS.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
+            </Select>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="min-w-0 flex-1">
+              <label htmlFor="overlay-mode-select" className="font-medium text-fg">
+                In-game overlay
+              </label>
+              <p className="mt-1 text-[13px] leading-relaxed text-fg-muted">
+                Shows route status, level cap, battle verdict, alerts, and sprites inside BizHawk
+                (visible in Discord screen-share). Auto fills the Hybrid duplicate screen or black
+                bars when available, falling back to a compact top HUD over snug windows.
+              </p>
+            </div>
+            <Select
+              id="overlay-mode-select"
+              disabled={busy || savingKey === "overlayMode"}
+              value={settings.overlayMode}
+              className="w-44 text-[13px]"
+              onChange={(event) => {
+                const nextMode = parseOverlayMode(event.target.value);
+                void saveSetting("overlayMode", "Saving in-game overlay mode...", {
+                  overlayMode: nextMode,
+                });
+              }}
+            >
+              {OVERLAY_MODE_OPTIONS.map((option) => (
                 <option key={option.value} value={option.value}>
                   {option.label}
                 </option>

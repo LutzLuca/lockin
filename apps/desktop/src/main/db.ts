@@ -10,6 +10,7 @@ import {
   GameIdSchema,
   GameSystemSchema,
   LevelCapOverrideSchema,
+  OverlayModeSchema,
   RandomizerSettingsSchema,
   RomLanguageSchema,
   RoomLogPayloadSchema,
@@ -238,6 +239,7 @@ const decodeLevelCapOverrideJson = Schema.decodeUnknownOption(
   Schema.fromJsonString(LevelCapOverrideSchema),
 );
 const decodeSpriteStyle = Schema.decodeUnknownOption(SpriteStyleSchema);
+const decodeOverlayMode = Schema.decodeUnknownOption(OverlayModeSchema);
 const decodeSteadyRepelMode = Schema.decodeUnknownOption(SteadyRepelModeSchema);
 const decodeJsonObject = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)),
@@ -301,6 +303,7 @@ function parseToolSettings(raw: string | undefined): ToolSettings {
       decodeSpriteStyle(obj.spriteStyle),
       () => "gen5-animated" as const,
     ),
+    overlayMode: Option.getOrElse(decodeOverlayMode(obj.overlayMode), () => "auto" as const),
     autoCheckpointEnabled: boolOr(
       obj.autoCheckpointEnabled,
       DEFAULT_AUTO_CHECKPOINT_POLICY.enabled,

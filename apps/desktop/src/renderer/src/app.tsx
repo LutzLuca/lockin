@@ -216,6 +216,8 @@ export function App() {
           attemptNumber={activeAttempt?.attemptNumber ?? null}
           hasRoom={Boolean(activeSessionRoom)}
           manualRepelActive={!session?.steadyRepel.enabled && (liveState?.repelSteps ?? 0) > 0}
+          overlayMode={app.settings.overlayMode}
+          overlayModeBusy={Boolean(app.busy)}
           hasTrace={app.hasTrace}
           steadyRepelBusy={app.steadyRepelBusy}
           canSaveCheckpoint={app.canSaveCheckpoint}
@@ -233,6 +235,11 @@ export function App() {
                   ? () => app.setEditingChallengeRulesId(activeChallenge.id)
                   : null
           }
+          onSelectOverlayMode={(nextMode) => {
+            void actions.saveSettingsPatch("Updating in-game overlay...", {
+              overlayMode: nextMode,
+            });
+          }}
           onToggleSteadyRepel={() => {
             if (session) void actions.setSteadyRepel(!session.steadyRepel.enabled);
           }}

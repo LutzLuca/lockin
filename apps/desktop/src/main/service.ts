@@ -40,6 +40,7 @@ import {
   type LivePokemonEditorState,
   type LiveSessionStatus,
   type MemoryProfileId,
+  type OverlayMode,
   type PlayerCorrectionPayload,
   type PromoteSyncRoomInput,
   type RandomizerPostOptions,
@@ -120,6 +121,13 @@ import {
 } from "./errors.ts";
 import { prepareLiveUpdate } from "./live/publication.ts";
 import { SerialWorkQueue } from "./live/serial-queue.ts";
+import {
+  OFF_OVERLAY_COMMAND,
+  buildOverlayModel,
+  serializeOverlayCommand,
+  type OverlaySpriteNeed,
+} from "./overlay.ts";
+import type { SpriteCache } from "./sprite-cache.ts";
 import { PokemonEditorController } from "./pokemon-editor-controller.ts";
 import { detectJavaVersion, runRandomizer, type RandomizerPostProcessHook } from "./randomizer.ts";
 import { inspectRomFile, inspectRomHeader } from "./rom.ts";
@@ -141,7 +149,11 @@ import {
   aggregateChallengeHistoryStats,
   summarizeAttemptTracker,
 } from "./tracker/history-stats.ts";
-import { projectAttemptState, resolveLocalEffectiveRules } from "./tracker/projector.ts";
+import {
+  currentTrackerArea,
+  projectAttemptState,
+  resolveLocalEffectiveRules,
+} from "./tracker/projector.ts";
 
 function groupEventsByAttempt(
   allEvents: readonly AttemptEventRecord[],
@@ -172,10 +184,12 @@ export interface BizHawkSessionLike extends SafeRamRegionClient {
   setSteadyRepel(enabled: boolean): Promise<SteadyRepelStatus>;
   isCheckpointBusy(): boolean;
   requestResync(): void;
+  setOverlayCommand?(command: string): void;
 }
 
 export interface LockinServiceOptions {
   readonly createBizHawkSession?: (options: BizHawkLaunchOptions) => BizHawkSessionLike;
+  readonly spriteCache?: SpriteCache;
 }
 
 interface PendingRoomRunSwitch {
@@ -219,6 +233,10 @@ interface ActiveSessionContext {
 export class LockinService {
   readonly #dataDir: string;
   readonly #createBizHawkSession: (options: BizHawkLaunchOptions) => BizHawkSessionLike;
+  readonly #spriteCache: SpriteCache | null;
+  readonly #warmingOverlaySprites = new Set<string>();
+  #overlaySyncTimer: NodeJS.Timeout | null = null;
+  #lastOverlayStatusKey = "";
   readonly #runtime: ManagedRuntime.ManagedRuntime<LockinDb, never>;
   readonly #listeners = new Set<(status: LiveSessionStatus) => void>();
   readonly #gameStateListeners = new Set<(state: LiveGameState | null) => void>();
@@ -246,6 +264,8 @@ export class LockinService {
   #disposed = false;
   readonly #pendingCheckpointSaves = new Set<Promise<void>>();
   #autoCheckpointPolicy: AutoCheckpointPolicy = DEFAULT_AUTO_CHECKPOINT_POLICY;
+  #overlayMode: OverlayMode = "auto";
+  #hideUnseenTrainerPokemon = true;
   readonly #autoCheckpointTracker = new AutoCheckpointTracker();
   #autoCheckpointTimer: NodeJS.Timeout | null = null;
   readonly #starterRareCandies: OneShotOverworldRamEffect;
@@ -261,6 +281,7 @@ export class LockinService {
     this.#dataDir = dataDir;
     this.#createBizHawkSession =
       options?.createBizHawkSession ?? ((launchOpts) => new BizHawkSession(launchOpts));
+    this.#spriteCache = options?.spriteCache ?? null;
     const dbPath = join(dataDir, "lockin.sqlite");
     const dbLayer = LockinDb.layer.pipe(
       Layer.provide(SqliteClient.layer({ filename: dbPath })),
@@ -359,6 +380,9 @@ export class LockinService {
       onRoomRunStateChanged: (event) => this.#handleRoomRunStateChanged(event),
       readPresetFileForSetup: (presetPath) => this.#readPresetFileForSetup(presetPath),
     });
+    this.#soulLink.subscribe(() => {
+      this.#scheduleOverlaySync(0);
+    });
   }
 
   #syncActiveDetectorWithSoulLink(): void {
@@ -383,6 +407,8 @@ export class LockinService {
     await this.#runDb((db) => db.initSchema);
     const settings = await this.getSettings();
     this.#autoCheckpointPolicy = resolveAutoCheckpointPolicy(settings);
+    this.#overlayMode = settings.overlayMode;
+    this.#hideUnseenTrainerPokemon = settings.hideUnseenTrainerPokemon;
     await this.#reconcileAllAttemptsOnStartup();
     await this.#soulLink.init();
   }
@@ -395,6 +421,115 @@ export class LockinService {
     for (const listener of this.#listeners) {
       listener(this.#lastStatus);
     }
+    const overlayStatusKey = [
+      this.#lastStatus.state,
+      this.#lastStatus.attemptId ?? "",
+      this.#lastStatus.restoreFailed ? "1" : "0",
+      this.#lastStatus.memoryProfile ?? "",
+      this.#lastStatus.steadyRepel.enabled ? "1" : "0",
+      this.#lastStatus.steadyRepel.pending ? "1" : "0",
+    ].join("|");
+    if (overlayStatusKey !== this.#lastOverlayStatusKey) {
+      this.#lastOverlayStatusKey = overlayStatusKey;
+      this.#syncOverlay();
+    }
+  }
+
+  #findActiveBoundRoom(active: ActiveSessionContext): SoulLinkRoomSnapshot | null {
+    for (const room of this.#soulLink.getSnapshots()) {
+      if (room.challengeId !== active.challengeId) continue;
+      const localMember = room.projected.members.find((m) => m.isLocal);
+      if (localMember?.boundAttemptId === active.attemptId) {
+        return room;
+      }
+    }
+    return null;
+  }
+
+  #clearOverlaySyncTimer(): void {
+    if (this.#overlaySyncTimer) {
+      clearTimeout(this.#overlaySyncTimer);
+      this.#overlaySyncTimer = null;
+    }
+  }
+
+  #scheduleOverlaySync(delayMs: number): void {
+    if (this.#disposed || !this.#active) return;
+    if (this.#overlaySyncTimer) return;
+    this.#overlaySyncTimer = setTimeout(() => {
+      this.#overlaySyncTimer = null;
+      if (!this.#disposed) {
+        this.#syncOverlay();
+      }
+    }, delayMs);
+  }
+
+  #syncOverlay(): void {
+    this.#clearOverlaySyncTimer();
+    const active = this.#active;
+    if (!active?.session.setOverlayCommand) return;
+    if (this.#overlayMode === "off") {
+      active.session.setOverlayCommand(OFF_OVERLAY_COMMAND);
+      return;
+    }
+    const room = this.#findActiveBoundRoom(active);
+    const cache = this.#spriteCache;
+    const model = buildOverlayModel({
+      mode: this.#overlayMode,
+      session: this.#lastStatus,
+      liveState: this.#lastGameState,
+      tracker: this.#lastTrackerView,
+      room,
+      hideUnseenTrainerPokemon: this.#hideUnseenTrainerPokemon,
+      timelineState: active.timeline.kind,
+      resolveSpritePath: cache
+        ? (speciesId, shiny) =>
+            cache.getKnownPokemonSpriteRelativePath({ variant: "gen5", shiny, speciesId })
+        : undefined,
+    });
+    active.session.setOverlayCommand(serializeOverlayCommand(model));
+    if (cache && model.missingSprites.length > 0) {
+      this.#warmOverlaySprites(cache, model.missingSprites);
+    }
+  }
+
+  #warmOverlaySprites(cache: SpriteCache, needs: readonly OverlaySpriteNeed[]): void {
+    const fresh: { readonly key: string; readonly need: OverlaySpriteNeed }[] = [];
+    for (const need of needs) {
+      const key = `${need.speciesId}:${need.shiny ? 1 : 0}`;
+      if (this.#warmingOverlaySprites.has(key)) continue;
+      this.#warmingOverlaySprites.add(key);
+      fresh.push({ key, need });
+    }
+    if (fresh.length === 0) return;
+
+    const concurrency = Math.min(4, fresh.length);
+    let cursor = 0;
+    let warmedAny = false;
+    const runNext = async (): Promise<void> => {
+      if (this.#disposed || cursor >= fresh.length) return;
+      const entry = fresh[cursor++];
+      if (!entry) return;
+      try {
+        const relPath = await cache.ensurePokemonSpriteRelativePath({
+          variant: "gen5",
+          shiny: entry.need.shiny,
+          speciesId: entry.need.speciesId,
+        });
+        if (relPath) warmedAny = true;
+      } catch {
+        // Ignore individual sprite warming failures; cooldown handles backoff.
+      } finally {
+        this.#warmingOverlaySprites.delete(entry.key);
+      }
+      await runNext();
+    };
+
+    void Promise.all(Array.from({ length: concurrency }, () => runNext())).then(() => {
+      if (warmedAny && !this.#disposed && this.#active) {
+        this.#scheduleOverlaySync(40);
+      }
+    });
   }
 
   #recordRewindNotice(notice: AttemptRewindNotice): void {
@@ -803,6 +938,7 @@ export class LockinService {
 
   async dispose(): Promise<void> {
     this.#disposed = true;
+    this.#clearOverlaySyncTimer();
     this.#pendingRoomRunSwitch = null;
     this.#stopAutoCheckpointTimer();
     await this.#roomRunSwitchOps.drain();
@@ -880,6 +1016,7 @@ export class LockinService {
     for (const listener of this.#trackerListeners) {
       listener(next);
     }
+    this.#syncOverlay();
   }
 
   #computeActiveLevelCapView(): LiveLevelCapView | null {
@@ -937,7 +1074,12 @@ export class LockinService {
     const levelCap = this.#computeActiveLevelCapView();
     const soulLinkTracker = this.#soulLink.getProjectedTrackerForAttempt(active.attemptId);
     if (soulLinkTracker) {
-      const nextView: AttemptTrackerView = { ...soulLinkTracker, levelCap };
+      // The room projection can still describe the previous route on the first frame of a warp.
+      const nextView: AttemptTrackerView = {
+        ...soulLinkTracker,
+        ...currentTrackerArea(this.#lastGameState),
+        levelCap,
+      };
       this.#publishTrackerView(nextView);
       return nextView;
     }
@@ -1265,6 +1407,8 @@ export class LockinService {
     }
     if (this.#active) {
       this.#recomputeActiveTrackerView();
+    } else {
+      this.#syncOverlay();
     }
     const sceneChanged = prevScene !== (next?.scene ?? null);
     this.#soulLink.notifyLiveStateUpdated(sceneChanged || next === null);
@@ -1277,6 +1421,9 @@ export class LockinService {
   async saveSettings(settings: ToolSettings): Promise<ToolSettings> {
     const saved = await this.#runDb((db) => db.saveToolSettings(settings));
     this.#autoCheckpointPolicy = resolveAutoCheckpointPolicy(saved);
+    this.#overlayMode = saved.overlayMode;
+    this.#hideUnseenTrainerPokemon = saved.hideUnseenTrainerPokemon;
+    this.#syncOverlay();
     void this.#soulLink.refreshLobbyReadiness();
     return saved;
   }
@@ -2846,6 +2993,7 @@ export class LockinService {
               if (this.#active?.session === session) {
                 loadConfirmedOrUncertain = true;
                 this.#active.timeline = { kind: "buffering", messages: [] };
+                this.#syncOverlay();
               }
             },
           });
@@ -2932,6 +3080,7 @@ export class LockinService {
             if (rewindCommitted) {
               const buffered = cur.timeline.kind === "buffering" ? cur.timeline.messages : [];
               cur.timeline = { kind: "synced" };
+              this.#syncOverlay();
               for (const msg of buffered) {
                 if (this.#active !== cur) break;
                 if (msg.kind === "ram") cur.onRamSnapshot(msg.snapshot);
@@ -2939,6 +3088,7 @@ export class LockinService {
               }
             } else if (cur.timeline.kind === "buffering") {
               cur.timeline = { kind: "synced" };
+              this.#syncOverlay();
             }
           }
         }
