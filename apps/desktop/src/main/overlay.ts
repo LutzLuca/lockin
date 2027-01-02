@@ -1,7 +1,9 @@
 import {
+  BATTLE_KIND_TO_ENCOUNTER_KIND,
   hasWildEncounterAreaKey,
   type AreaSlotView,
   type AttemptTrackerView,
+  type BattleKind,
   type LiveBattleState,
   type LiveGameState,
   type LiveLevelCapView,
@@ -114,6 +116,18 @@ interface OverlayProjectionInput {
 
 const PRESERVED_UPPERCASE_WORDS = /^(TM|HM|VM|KP|AP|EP|LP|SP|X)$/i;
 
+const BATTLE_TITLES: Readonly<Record<BattleKind, string>> = {
+  wild: "Wild encounter",
+  trainer: "Trainer battle",
+  contest: "Bug-Catching Contest",
+  safari: "Safari",
+  roaming: "Roaming",
+  static: "Static",
+  tutorial: "Tutorial",
+  unsupported: "Special battle",
+  unknown: "Battle",
+};
+
 const STATUS_SHORT: Readonly<Record<PokemonStatusCondition, string>> = {
   sleep: "SLP",
   poison: "PSN",
@@ -193,8 +207,8 @@ function formatCapView(levelCap: LiveLevelCapView | null | undefined): OverlayCa
   };
 }
 
-function isWildKind(kind: LiveBattleState["kind"]): boolean {
-  return kind === "wild" || kind === "safari" || kind === "static" || kind === "roaming";
+function isWildKind(kind: BattleKind): boolean {
+  return BATTLE_KIND_TO_ENCOUNTER_KIND[kind] !== null;
 }
 
 function deriveAreaStatus(
@@ -446,14 +460,7 @@ function buildWildEnemyVerdict(
     };
   }
 
-  const targetKind =
-    battle.kind === "safari"
-      ? "safari"
-      : battle.kind === "roaming"
-        ? "roaming"
-        : battle.kind === "static"
-          ? "static"
-          : "wild";
+  const targetKind = BATTLE_KIND_TO_ENCOUNTER_KIND[battle.kind];
   const slot = tracker?.currentAreaKey
     ? tracker.areaSlots.find(
         (s) => s.areaKey === tracker.currentAreaKey && s.encounterKind === targetKind,
@@ -574,21 +581,7 @@ function buildBattleView(
       ? isWild
         ? "Wild pair"
         : "Double battle"
-      : isWild
-        ? battle.kind === "safari"
-          ? "Safari"
-          : battle.kind === "static"
-            ? "Static"
-            : battle.kind === "roaming"
-              ? "Roaming"
-              : "Wild encounter"
-        : isTrainer
-          ? "Trainer battle"
-          : battle.kind === "tutorial"
-            ? "Tutorial"
-            : battle.kind === "unsupported"
-              ? "Special battle"
-              : "Battle";
+      : BATTLE_TITLES[battle.kind];
 
   if (isWild) {
     const wildRows: { readonly row: OverlayEnemyRow; readonly verdict: WildVerdict }[] = [];

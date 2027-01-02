@@ -1,4 +1,9 @@
-import { HGSS_PROFILE_IDS, MEMORY_PROFILE_META, resolveLiveLevelCapView } from "@lockin/domain";
+import {
+  HGSS_PROFILE_IDS,
+  MEMORY_PROFILE_META,
+  hasWildEncounterAreaKey,
+  resolveLiveLevelCapView,
+} from "@lockin/domain";
 import { existsSync } from "node:fs";
 import { describe, expect, it } from "@effect/vitest";
 import { Effect } from "effect";
@@ -181,6 +186,17 @@ describe("Boss milestone tables & ROM trainer ace level extraction", () => {
           expect(profile.wildSpeciesByMap[10]).toContain(gameId === "heartgold" ? 10 : 13);
           expect(profile.contestSpecies).toContain(123);
           expect(profile.headbuttSpeciesByMap.flat()).toContain(214);
+          const wildSections = new Set(
+            profile.mapSections.filter(
+              (_, header) =>
+                (profile.wildSpeciesByMap[header]?.length ?? 0) > 0 ||
+                (profile.headbuttSpeciesByMap[header]?.length ?? 0) > 0,
+            ),
+          );
+          for (const section of new Set(profile.mapSections)) {
+            const key = "hgss:loc:" + section;
+            expect(hasWildEncounterAreaKey(key), key).toBe(wildSections.has(section));
+          }
           expect(profile.speciesWeights[152]).toBe(64);
           expect(profile.speciesCatchRates[152]).toBe(45);
           expect(profile.tmHmMoves.slice(0, 4)).toEqual([264, 337, 352, 347]);
