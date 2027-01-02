@@ -30,10 +30,44 @@ import {
   isTrackableLocationIdForPrefix,
   resolveProfileAreaName,
 } from "./game-profile.ts";
+import { cryptDsPokemon, DS_BLOCK_POSITIONS } from "./nds-pokemon.ts";
 import { pcBoxRegionName } from "./safe-ram.ts";
 import { parseTrainerSpriteUrl } from "./sprite-cache.ts";
 
 describe("game profile registration and policies", () => {
+  it.each([
+    ["bpre_rev0", "bprd_rev0", "RED", 4],
+    ["cpue_rev0", "cpud_rev0", "DAWN", 12],
+  ] as const)(
+    "keeps %s capabilities and English spawn data without a ROM catalog",
+    (id, sibling, name, origin) => {
+      expect(getSessionCapabilities(id)).toEqual(getSessionCapabilities(sibling));
+      expect(getRomPostPatchCapabilities(id).attackBasedTmCompat).toBe(true);
+      expect(getGameBossMilestones(id)).toEqual(getGameBossMilestones(sibling));
+      expect(getAreaKeyNamespace(id)).toBe(getAreaKeyNamespace(sibling));
+      const adapter = PROFILE_REGISTRY[id].pokemon;
+      if (!adapter) throw new Error("Missing Pokémon adapter");
+      const trainer = adapter.decodeTrainerInfo(new Uint8Array(28).fill(0xff));
+      expect(trainer.otName).toBe(name);
+      const { bytes, decoded } = adapter.encodeBoxedSpawn({
+        input: { speciesId: 25, level: 5 },
+        trainer,
+        profile: null,
+      });
+      expect(decoded.originGameId).toBe(origin);
+      if (id === "bpre_rev0") {
+        expect(bytes[0x12]).toBe(2);
+        expect(decoded.metLocationName).toBe("Fateful encounter");
+      } else {
+        const raw = Buffer.from(bytes);
+        const positions = DS_BLOCK_POSITIONS[((raw.readUInt32LE(0) >>> 13) & 31) % 24];
+        if (!positions) throw new Error("Missing DS block order");
+        const plain = cryptDsPokemon(raw.subarray(8), raw.readUInt16LE(6));
+        expect(plain[positions[0] * 32 + 15]).toBe(2);
+      }
+    },
+  );
+
   it("shares Kanto rules and capabilities but preserves the selected build without ROM metadata", () => {
     expect(getAreaKeyNamespace("bpgd_rev0")).toBe("frlg");
     expect(getGameBossMilestones("bpgd_rev0")).toEqual(getGameBossMilestones("bprd_rev0"));

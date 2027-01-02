@@ -489,7 +489,9 @@ export type SessionState = "idle" | "launching" | "connected" | "disconnected" |
 
 export const MEMORY_PROFILE_IDS = [
   "cpud_rev0",
+  "cpue_rev0",
   "bprd_rev0",
+  "bpre_rev0",
   "bpgd_rev0",
   "bped_rev0",
   "bpee_rev0",
@@ -517,6 +519,14 @@ export const MEMORY_PROFILE_META: Readonly<Record<MemoryProfileId, MemoryProfile
     revision: 0,
     displayName: "German Platinum (CPUD rev 0)",
   },
+  cpue_rev0: {
+    id: "cpue_rev0",
+    gameId: "platinum",
+    system: "nds",
+    gameCode: "CPUE",
+    revision: 0,
+    displayName: "English Platinum (CPUE rev 0)",
+  },
   ired_rev0: {
     id: "ired_rev0",
     gameId: "black2",
@@ -540,6 +550,14 @@ export const MEMORY_PROFILE_META: Readonly<Record<MemoryProfileId, MemoryProfile
     gameCode: "BPRD",
     revision: 0,
     displayName: "German FireRed (BPRD rev 0)",
+  },
+  bpre_rev0: {
+    id: "bpre_rev0",
+    gameId: "firered",
+    system: "gba",
+    gameCode: "BPRE",
+    revision: 0,
+    displayName: "English FireRed (BPRE rev 0)",
   },
   bpgd_rev0: {
     id: "bpgd_rev0",
@@ -630,11 +648,16 @@ export function areSoulLinkGamesCompatible(a: string, b: string): boolean {
   );
 }
 
+export function formatRomEntryLabel(entry: Pick<RomLibraryEntry, "gameId" | "language">): string {
+  return formatGameDisplayName(entry.gameId, entry.language).replace(/^Pokemon\b/, "Pokémon");
+}
+
 export function matchRomLibraryEntry(
   entries: readonly RomLibraryEntry[],
   target: {
     readonly gameId: string;
     readonly preferredSha256?: string | null;
+    readonly preferredGameLabel?: string | null;
     readonly preferredGameCode?: string | null;
     readonly preferredRevision?: number | null;
   },
@@ -660,6 +683,13 @@ export function matchRomLibraryEntry(
           entry.revision === target.preferredRevision),
     );
     if (exactBuild) return exactBuild;
+  }
+  // The lobby advertises language in the label. Different dumps of one build can have different hashes.
+  if (target.preferredGameLabel) {
+    const sameLanguage = eligible.find(
+      (entry) => formatRomEntryLabel(entry) === target.preferredGameLabel,
+    );
+    if (sameLanguage) return sameLanguage;
   }
   return eligible[0] ?? null;
 }

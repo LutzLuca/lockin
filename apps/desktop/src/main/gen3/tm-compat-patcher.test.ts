@@ -9,6 +9,7 @@ import {
 import {
   BPGD_REV0_LAYOUT,
   BPRD_REV0_LAYOUT,
+  BPRE_REV0_LAYOUT,
   FRLG_MAX_INTERNAL_SPECIES,
   FRLG_MAX_NATIONAL_SPECIES,
   FrlgProfileError,
@@ -43,7 +44,7 @@ function writeGbaHeader(rom: Buffer, gameCode = "BPRD", revision = 0): void {
   rom[0xbd] = -checksum & 0xff;
 }
 
-describe.each([BPRD_REV0_LAYOUT, BPGD_REV0_LAYOUT])(
+describe.each([BPRE_REV0_LAYOUT, BPRD_REV0_LAYOUT, BPGD_REV0_LAYOUT])(
   "$gameCode attack-based TM compatibility patcher",
   (layout) => {
     function makeSyntheticFrlgRom(options?: {
@@ -58,7 +59,7 @@ describe.each([BPRD_REV0_LAYOUT, BPGD_REV0_LAYOUT])(
 
       writeGbaHeader(rom, layout.gameCode);
       rom.writeUInt32LE(layout.gameFreakVersion, 0x100);
-      rom.writeUInt32LE(5, 0x104);
+      rom.writeUInt32LE(layout.gameFreakLanguage, 0x104);
       writePtr(layout.pointerOffsets.nationalDex, NATIONAL_DEX_TABLE);
       writePtr(layout.pointerOffsets.tmHmMoves, TM_HM_MOVES_TABLE);
 

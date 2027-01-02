@@ -74,13 +74,13 @@ const FRLG_INVALID_ITEM_NAMES = new Set(["????????"]);
 
 export function decodeGen3TrainerInfo(
   bytes: Uint8Array,
-  defaultTrainerName = "ROT",
+  layout: Gen3Layout,
 ): ActiveTrainerIdentity {
   if (bytes.length < FRLG_TRAINER_REGION_SIZE) {
     throw new Error(`Expected ${FRLG_TRAINER_REGION_SIZE} Gen III trainer bytes.`);
   }
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const decodedName = decodeGen3String(bytes.subarray(0, 8));
+  const decodedName = decodeGen3String(bytes.subarray(0, 8), layout.gameFreakLanguage);
   const otGender: 0 | 1 = (bytes[8] ?? 0) === 1 ? 1 : 0;
   const tid = view.getUint16(0x0a, true);
   const sid = view.getUint16(0x0c, true);
@@ -88,15 +88,12 @@ export function decodeGen3TrainerInfo(
     otName:
       !decodedName.hasUnknown && decodedName.text.length > 0
         ? decodedName.text
-        : defaultTrainerName,
+        : layout.defaultTrainerName,
     otGender,
     tid,
     sid,
   };
 }
-
-export const decodeFrlgTrainerInfo = (bytes: Uint8Array): ActiveTrainerIdentity =>
-  decodeGen3TrainerInfo(bytes, "ROT");
 
 function getSpeciesBaseStats(speciesId: number, profile: Gen3RomProfile | null): BaseStatTuple {
   const stats = profile?.speciesBaseStats[speciesId];

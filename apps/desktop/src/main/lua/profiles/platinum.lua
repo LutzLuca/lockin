@@ -1,4 +1,4 @@
--- German Platinum (CPUD rev 0) NDS profile module loaded by core.lua.
+-- Shared Platinum bridge. The build layout is prepended at launch.
 return function(host)
   local readBinU16 = host.readBinU16
   local readBinU32 = host.readBinU32
@@ -15,31 +15,20 @@ return function(host)
   local RAM_START = 0x02000000
   local RAM_END = 0x02400000
   local SAVE_BODY_SIZE = 0x20000
-  local CPUD_SAVE_PTR = 0x021C0934
-  local CPUD_FIELD_PTR = 0x021C097C
-  local CPUD_TOP_APP_PTR = 0x02101ECC
-  local CPUD_FIELD_MAIN_CB = 0x0203CD71
-  local CPUD_BATTLE_TMPL_0 = 0x0203D25D
-  local CPUD_BATTLE_TMPL_1 = 0x0203D261
-  local CPUD_BATTLE_TMPL_2 = 0x0203D275
-  local CPUD_BATTLE_TMPL_3 = 0x00000010
-  local CPUD_TASK_WILD = 0x02050F85
-  local CPUD_TASK_SAFARI = 0x02051119
-  local CPUD_TASK_ENCOUNTER = 0x02050BD5
-  local CPUD_TASK_BATTLE_RUN = 0x02050B19
+  local BATTLE_TMPL_3 = 0x00000010
   local PARTY_PAGE_SIZE = 0x598
   local PARTY_STRUCT_SIZE = 0x590
-  local CPUD_BAG_BYTE_SIZE = 0x770
+  local BAG_BYTE_SIZE = 0x770
   -- SAVE_TABLE_ENTRY_ENCOUNTERS (page 25): SpecialEncounter struct (0x154) + 8-byte SaveTableEntry_BodySize overhead = 0x15C;
   -- SpecialEncounter.repelSteps (u8) sits at offset +0x14F.
-  local CPUD_ENCOUNTERS_PAGE_ID = 25
-  local CPUD_ENCOUNTERS_PAGE_SIZE = 0x15C
-  local CPUD_ENCOUNTERS_STRUCT_SIZE = 0x154
-  local CPUD_REPEL_ENCOUNTERS_OFFSET = 0x14F
-  local CPUD_TRAINER_BYTE_SIZE = 28
-  local CPUD_FULL_SAVE_REQUIRED_OFFSET = 0x0C
-  local CPUD_STORED_MON_SIZE = 136
-  local CPUD_PARTY_MON_SIZE = 236
+  local ENCOUNTERS_PAGE_ID = 25
+  local ENCOUNTERS_PAGE_SIZE = 0x15C
+  local ENCOUNTERS_STRUCT_SIZE = 0x154
+  local REPEL_ENCOUNTERS_OFFSET = 0x14F
+  local TRAINER_BYTE_SIZE = 28
+  local FULL_SAVE_REQUIRED_OFFSET = 0x0C
+  local STORED_MON_SIZE = 136
+  local PARTY_MON_SIZE = 236
   local BAG_MEDICINE_OFFSET = 0x51C
   local BAG_MEDICINE_SLOTS = 40
   local BAG_BERRIES_OFFSET = 0x5BC
@@ -233,9 +222,9 @@ return function(host)
     local p6Off = readBinU32(pageBin, 6 * 16 + 8)
     local p20Size = readBinU32(pageBin, 20 * 16 + 4)
     local p20Off = readBinU32(pageBin, 20 * 16 + 8)
-    local p25Id = readBinU32(pageBin, CPUD_ENCOUNTERS_PAGE_ID * 16)
-    local p25Size = readBinU32(pageBin, CPUD_ENCOUNTERS_PAGE_ID * 16 + 4)
-    local p25Off = readBinU32(pageBin, CPUD_ENCOUNTERS_PAGE_ID * 16 + 8)
+    local p25Id = readBinU32(pageBin, ENCOUNTERS_PAGE_ID * 16)
+    local p25Size = readBinU32(pageBin, ENCOUNTERS_PAGE_ID * 16 + 4)
+    local p25Off = readBinU32(pageBin, ENCOUNTERS_PAGE_ID * 16 + 8)
     local p37Size = readBinU32(pageBin, 37 * 16 + 4)
     local p37Off = readBinU32(pageBin, 37 * 16 + 8)
     local p37Block = readBinU16(pageBin, 37 * 16 + 14)
@@ -243,13 +232,13 @@ return function(host)
     if
       p1Size < 0x2C
       or p2Size ~= PARTY_PAGE_SIZE
-      or p3Size < CPUD_BAG_BYTE_SIZE
+      or p3Size < BAG_BYTE_SIZE
       or p4Id ~= 4
       or p4Size < 0x3AC
       or p6Size ~= 0xA8
       or p20Size ~= 0x1C4
-      or p25Id ~= CPUD_ENCOUNTERS_PAGE_ID
-      or p25Size ~= CPUD_ENCOUNTERS_PAGE_SIZE
+      or p25Id ~= ENCOUNTERS_PAGE_ID
+      or p25Size ~= ENCOUNTERS_PAGE_SIZE
       or p37Size ~= 0x121D0
       or p37Block ~= 1
     then
@@ -279,11 +268,11 @@ return function(host)
     if
       not isRamPtr(optionsAddr, 0x2C)
       or not isRamPtr(partyAddr, PARTY_STRUCT_SIZE)
-      or not isRamPtr(bagAddr, CPUD_BAG_BYTE_SIZE)
+      or not isRamPtr(bagAddr, BAG_BYTE_SIZE)
       or not isRamPtr(varsFlagsAddr, 0x3AC)
       or not isRamPtr(locAddr, 0xA8)
       or not isRamPtr(recordsAddr, 0x1C4)
-      or not isRamPtr(encountersAddr, CPUD_ENCOUNTERS_STRUCT_SIZE)
+      or not isRamPtr(encountersAddr, ENCOUNTERS_STRUCT_SIZE)
       or not isRamPtr(pcAddr, 0x121D0)
     then
       return nil
@@ -298,7 +287,7 @@ return function(host)
       loc = locAddr,
       records = recordsAddr,
       encounters = encountersAddr,
-      repel = encountersAddr + CPUD_REPEL_ENCOUNTERS_OFFSET,
+      repel = encountersAddr + REPEL_ENCOUNTERS_OFFSET,
       pc = pcAddr,
     }
     if useCache then
@@ -310,7 +299,7 @@ return function(host)
     return layout
   end
 
-  -- Verified against pret/pokeplatinum generated/vars_flags.txt & CPUD rev 0:
+  -- Verified against pret/pokeplatinum generated/vars_flags.txt:
   -- VarsFlags = u16 vars[0x120] (0x000..0x23F) + u8 flags[0x16C] (0x240..0x3AB), total 0x3AC bytes.
   local function readBossProgressMask(vf)
     local vfBin = readBytes(vf, 0x3AC)
@@ -355,7 +344,7 @@ return function(host)
     return mask
   end
 
-  local BAG_TAIL_SLICE_SIZE = CPUD_BAG_BYTE_SIZE - BAG_MEDICINE_OFFSET
+  local BAG_TAIL_SLICE_SIZE = BAG_BYTE_SIZE - BAG_MEDICINE_OFFSET
 
   local function readSaveBagMetrics(bagAddr)
     local slice = readBytes(bagAddr + BAG_MEDICINE_OFFSET, BAG_TAIL_SLICE_SIZE)
@@ -425,7 +414,7 @@ return function(host)
   end
 
   local function readBagBattleConsumableCount(bagAddr)
-    if not isRamPtr(bagAddr, CPUD_BAG_BYTE_SIZE) then
+    if not isRamPtr(bagAddr, BAG_BYTE_SIZE) then
       return nil
     end
     local slice = readBytes(bagAddr + BAG_MEDICINE_OFFSET, BAG_TAIL_SLICE_SIZE)
@@ -470,7 +459,7 @@ return function(host)
       return encodeCatchContext(mon, nil, nil, nil, r32(system + 0x2414), r8(ctx + 0x311C), extra)
     end
     local bag = r32(system + 0x58)
-    if not isRamPtr(bag, CPUD_BAG_BYTE_SIZE) then return nil end
+    if not isRamPtr(bag, BAG_BYTE_SIZE) then return nil end
     local balls = readBytes(bag + BAG_POKEBALLS_OFFSET, BAG_POKEBALLS_SLOTS * 4)
     if not balls or not balls:find(REPEAT_BALL_ID, 1, true) then
       return encodeCatchContext(mon, balls, nil, r32(ctx + 0x150), nil, nil, extra)
@@ -492,10 +481,10 @@ return function(host)
       local child = r32(mgr + 4)
       if isRamPtr(child, 0x28) then
         if
-          r32(child) == CPUD_BATTLE_TMPL_0
-          and r32(child + 4) == CPUD_BATTLE_TMPL_1
-          and r32(child + 8) == CPUD_BATTLE_TMPL_2
-          and r32(child + 12) == CPUD_BATTLE_TMPL_3
+          r32(child) == BATTLE_TMPL_0
+          and r32(child + 4) == BATTLE_TMPL_1
+          and r32(child + 8) == BATTLE_TMPL_2
+          and r32(child + 12) == BATTLE_TMPL_3
         then
           isBattleChild = true
           execState = r32(child + 0x10) or -1
@@ -521,28 +510,28 @@ return function(host)
       seen[task] = true
       local fn = r32(task + 4) or 0
       local env = r32(task + 0x0C)
-      if fn == CPUD_TASK_WILD then
+      if fn == TASK_WILD then
         local d = isRamPtr(env, 0x14) and r32(env + 0x10) or nil
         if isRamPtr(d, 0x1C8) then
           taskDto = d
           taskFunc = fn
           isWildTask = true
         end
-      elseif fn == CPUD_TASK_SAFARI then
+      elseif fn == TASK_SAFARI then
         local d = isRamPtr(env, 0x14) and r32(env + 0x10) or nil
         if isRamPtr(d, 0x1C8) then
           taskDto = d
           taskFunc = fn
           isSafariTask = true
         end
-      elseif fn == CPUD_TASK_ENCOUNTER then
+      elseif fn == TASK_ENCOUNTER then
         local d = isRamPtr(env, 0x14) and r32(env + 0x10) or nil
         if isRamPtr(d, 0x1C8) then
           taskDto = d
           taskFunc = fn
           isScriptedTask = true
         end
-      elseif fn == CPUD_TASK_BATTLE_RUN then
+      elseif fn == TASK_BATTLE_RUN then
         if isRamPtr(env, 0x1C8) and not taskDto then
           taskDto = env
           taskFunc = fn
@@ -638,7 +627,7 @@ return function(host)
 
     local isTrainerBattle = (battleType % 2) == 1
     local battleBagPtr = (inLiveLoop and isTrainerBattle) and r32(childData + 0x58) or nil
-    local activeBagPtr = isRamPtr(battleBagPtr, CPUD_BAG_BYTE_SIZE) and battleBagPtr or saveLayout.bag
+    local activeBagPtr = isRamPtr(battleBagPtr, BAG_BYTE_SIZE) and battleBagPtr or saveLayout.bag
     local playerBagConsumableCount = isTrainerBattle and readBagBattleConsumableCount(activeBagPtr) or nil
     local rawTrainerId = r32(dto + 0x1C) or 0
     local trainerId = (rawTrainerId > 0 and rawTrainerId < 2000) and rawTrainerId or nil
@@ -675,7 +664,7 @@ return function(host)
   end
 
   local pcDelta = createPcDeltaTracker({
-    profileId = "cpud_rev0",
+    profileId = PROFILE_ID,
     boxCount = BOX_COUNT,
     boxSize = BOX_SIZE,
     boxesOffset = 4,
@@ -695,14 +684,14 @@ return function(host)
       return
     end
 
-    local saveAddr = r32(CPUD_SAVE_PTR)
-    local fieldAddr = r32(CPUD_FIELD_PTR)
-    local topApp = r32(CPUD_TOP_APP_PTR)
+    local saveAddr = r32(SAVE_PTR)
+    local fieldAddr = r32(FIELD_PTR)
+    local topApp = r32(TOP_APP_PTR)
     local saveLayout = validateSaveData(saveAddr, true, frame, overrideReason ~= nil)
     local fieldActive = saveLayout ~= nil
       and isRamPtr(topApp, 0x24)
       and isRamPtr(fieldAddr, 0xC4)
-      and r32(topApp + 4) == CPUD_FIELD_MAIN_CB
+      and r32(topApp + 4) == FIELD_MAIN_CB
       and r32(topApp + 0x1C) == fieldAddr
       and r32(fieldAddr + 0x0C) == saveAddr
 
@@ -957,7 +946,7 @@ return function(host)
         )
         or "null"
 
-      local payload = '{"type":"ram_snapshot","profile":"cpud_rev0","epoch":'
+      local payload = '{"type":"ram_snapshot","profile":"' .. PROFILE_ID .. '","epoch":'
         .. tostring(getEpoch())
         .. ',"seq":'
         .. tostring(nextSeq())
@@ -1021,16 +1010,16 @@ return function(host)
     if not ensureMainRam() then
       return nil, false, "Main RAM domain is not ready yet."
     end
-    local saveAddr = r32(CPUD_SAVE_PTR)
-    local fieldAddr = r32(CPUD_FIELD_PTR)
-    local topApp = r32(CPUD_TOP_APP_PTR)
+    local saveAddr = r32(SAVE_PTR)
+    local fieldAddr = r32(FIELD_PTR)
+    local topApp = r32(TOP_APP_PTR)
     local saveLayout = validateSaveData(saveAddr)
     if not saveLayout then
       return nil, false, "Load your save in BizHawk before " .. action .. "."
     end
     local fieldActive = isRamPtr(topApp, 0x24)
       and isRamPtr(fieldAddr, 0xC4)
-      and r32(topApp + 4) == CPUD_FIELD_MAIN_CB
+      and r32(topApp + 4) == FIELD_MAIN_CB
       and r32(topApp + 0x1C) == fieldAddr
       and r32(fieldAddr + 0x0C) == saveAddr
     if not fieldActive then
@@ -1066,7 +1055,7 @@ return function(host)
   end
 
   local function isValidGen4Header(slotBin)
-    if #slotBin < CPUD_STORED_MON_SIZE then
+    if #slotBin < STORED_MON_SIZE then
       return false
     end
     local flags = readBinU16(slotBin, 4)
@@ -1077,10 +1066,10 @@ return function(host)
   local regions = {
     bag = {
       actionLabel = "editing the Bag",
-      size = CPUD_BAG_BYTE_SIZE,
+      size = BAG_BYTE_SIZE,
       read = function(saveLayout)
-        local bin = readBytes(saveLayout.bag, CPUD_BAG_BYTE_SIZE)
-        local hash = hashRegion(saveLayout.bag, CPUD_BAG_BYTE_SIZE)
+        local bin = readBytes(saveLayout.bag, BAG_BYTE_SIZE)
+        local hash = hashRegion(saveLayout.bag, BAG_BYTE_SIZE)
         return bin, (hash ~= "" and hash or nil), nil
       end,
       validateWrite = function(_, patches)
@@ -1122,11 +1111,11 @@ return function(host)
     repel = utilities.repel,
     trainer = {
       actionLabel = "reading Trainer identity",
-      size = CPUD_TRAINER_BYTE_SIZE,
+      size = TRAINER_BYTE_SIZE,
       read = function(saveLayout)
         local trainerAddr = saveLayout.options + 0x04
-        local bin = readBytes(trainerAddr, CPUD_TRAINER_BYTE_SIZE)
-        local hash = hashRegion(trainerAddr, CPUD_TRAINER_BYTE_SIZE)
+        local bin = readBytes(trainerAddr, TRAINER_BYTE_SIZE)
+        local hash = hashRegion(trainerAddr, TRAINER_BYTE_SIZE)
         return bin, (hash ~= "" and hash or nil), nil
       end,
       validateWrite = function()
@@ -1156,10 +1145,10 @@ return function(host)
         end
         local patch = patches[1]
         if
-          #patch.bytes ~= CPUD_PARTY_MON_SIZE
+          #patch.bytes ~= PARTY_MON_SIZE
           or patch.offset < 8
-          or ((patch.offset - 8) % CPUD_PARTY_MON_SIZE) ~= 0
-          or ((patch.offset - 8) / CPUD_PARTY_MON_SIZE) >= count
+          or ((patch.offset - 8) % PARTY_MON_SIZE) ~= 0
+          or ((patch.offset - 8) / PARTY_MON_SIZE) >= count
         then
           return false, "Rejected out-of-bounds or misaligned Party slot patch."
         end
@@ -1197,13 +1186,13 @@ return function(host)
         end
         local patch = patches[1]
         if
-          #patch.bytes ~= CPUD_STORED_MON_SIZE
-          or (patch.offset % CPUD_STORED_MON_SIZE) ~= 0
-          or (patch.offset + CPUD_STORED_MON_SIZE) > BOX_SIZE
+          #patch.bytes ~= STORED_MON_SIZE
+          or (patch.offset % STORED_MON_SIZE) ~= 0
+          or (patch.offset + STORED_MON_SIZE) > BOX_SIZE
         then
           return false, "Rejected out-of-bounds or misaligned PC box slot patch."
         end
-        local curSlot = currentBin:sub(patch.offset + 1, patch.offset + CPUD_STORED_MON_SIZE)
+        local curSlot = currentBin:sub(patch.offset + 1, patch.offset + STORED_MON_SIZE)
         local curEmpty = host.isDsPcSlotEmpty(curSlot)
         local newEmpty = host.isDsPcSlotEmpty(patch.bytes)
         if not curEmpty and not newEmpty then
@@ -1221,11 +1210,11 @@ return function(host)
           return false, "Failed writing PC Box memory."
         end
         -- Match SaveData_SetFullSaveRequired() in pokeplatinum so in-game Save flushes Block 1 (PC Boxes) to flash.
-        writeBytes(saveLayout.save + CPUD_FULL_SAVE_REQUIRED_OFFSET, "\1\0\0\0")
+        writeBytes(saveLayout.save + FULL_SAVE_REQUIRED_OFFSET, "\1\0\0\0")
         return true, nil
       end,
       postWrite = function(frame)
-        local saveAddr = r32(CPUD_SAVE_PTR)
+        local saveAddr = r32(SAVE_PTR)
         local liveSave = validateSaveData(saveAddr)
         if liveSave then
           sendPcBoxesIfNeeded(liveSave, frame, true)
@@ -1240,8 +1229,8 @@ return function(host)
   end
 
   return {
-    id = "cpud_rev0",
-    errorPrefix = "CPUD RAM probe error",
+    id = PROFILE_ID,
+    errorPrefix = ERROR_PREFIX,
     pollFrame = pollFrame,
     resetState = function()
       lastEdgeKey = nil
@@ -1283,7 +1272,7 @@ return function(host)
         if not ensureMainRam() then
           return nil
         end
-        local saveLayout = validateSaveData(r32(CPUD_SAVE_PTR))
+        local saveLayout = validateSaveData(r32(SAVE_PTR))
         if not saveLayout then
           return nil
         end

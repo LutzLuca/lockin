@@ -8,6 +8,7 @@ export type Gen3CatchOddsAdapter = typeof frlgCatchOdds;
 
 export const GEN3_CATCH_ODDS = {
   bprd_rev0: frlgCatchOdds,
+  bpre_rev0: frlgCatchOdds,
   bpgd_rev0: frlgCatchOdds,
   bped_rev0: emeraldCatchOdds,
   bpee_rev0: emeraldCatchOdds,

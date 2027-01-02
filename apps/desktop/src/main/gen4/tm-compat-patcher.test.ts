@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { buildNarc } from "../nds-test-fixtures.ts";
 import { readBit } from "../tm-compat-core.ts";
-import { PlatinumProfileError } from "./platinum-profile.ts";
+import { CPUE_REV0_LAYOUT, PlatinumProfileError } from "./platinum-profile.ts";
 import { patchPlatinumAttackBasedTmCompat } from "./tm-compat-patcher.ts";
 
 const PERSONAL_COUNT = 508;
@@ -142,7 +142,31 @@ function readPersonalCompat(rom: Buffer, index: number): Buffer {
   return rom.subarray(gmifBody + memberStart + 0x1c, gmifBody + memberStart + 0x2c);
 }
 
-describe("Platinum (CPUD rev 0) attack-based TM compatibility patcher", () => {
+describe("Platinum rev 0 attack-based TM compatibility patcher", () => {
+  it("patches CPUE personal records and rejects different builds or revisions", () => {
+    const baseRom = makeSyntheticPlatinumRom();
+    baseRom.write("CPUE", 0x0c);
+    const randomizedRom = Buffer.from(baseRom);
+    const patch = () =>
+      patchPlatinumAttackBasedTmCompat(
+        {
+          baseRom,
+          randomizedRom,
+          options: { fullHMCompat: true, includeRandomizedLevelUpSanity: true },
+        },
+        CPUE_REV0_LAYOUT,
+      );
+    const result = patch();
+    expect(result.stats.speciesPatched).toBe(505);
+    expect(readBit(readPersonalCompat(result.patchedRom, 507), 99)).toBe(true);
+    expect(readBit(readPersonalCompat(randomizedRom, 507), 99)).toBe(false);
+    randomizedRom[0x1e] = 10;
+    expect(patch).toThrow(/CPUE rev 0/);
+    randomizedRom[0x1e] = 0;
+    randomizedRom.write("CPUD", 0x0c);
+    expect(patch).toThrow(/CPUE rev 0/);
+  });
+
   it("patches pl_personal.narc strictly in-place across species and alt forms 496..507 while fixing HM bits and preserving header/eggs/padding", () => {
     const baseRom = makeSyntheticPlatinumRom({
       personalMutator: (members) => {

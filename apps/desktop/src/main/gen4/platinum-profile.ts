@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { Data, Effect } from "effect";
+import type { GameRomProfile } from "../game-contracts.ts";
 import type { FormPersonalIndexResolver } from "../pokemon-types.ts";
 import { parseNitroFiles, parseNarcMembers, decodeNdsBlz } from "../nds.ts";
 import { gen4Characters } from "./tables.ts";
@@ -38,9 +39,36 @@ export class PlatinumProfileError extends Data.TaggedError("PlatinumProfileError
   readonly cause?: unknown;
 }> {}
 
+export const CPUD_REV0_LAYOUT = {
+  profileId: "cpud_rev0",
+  gameCode: "CPUD",
+  languageId: 5,
+  defaultTrainerName: "LUCIA",
+  saveDataPointer: 0x021c0934,
+  fieldSystemPointer: 0x021c097c,
+} as const;
+
+export const CPUE_REV0_LAYOUT = {
+  profileId: "cpue_rev0",
+  gameCode: "CPUE",
+  languageId: 2,
+  defaultTrainerName: "DAWN",
+  saveDataPointer: 0x021c0794,
+  fieldSystemPointer: 0x021c07dc,
+} as const;
+
+export type PlatinumLayout = typeof CPUD_REV0_LAYOUT | typeof CPUE_REV0_LAYOUT;
+
+export function isPlatinumProfile(profile: GameRomProfile | null): profile is PlatinumRomProfile {
+  return (
+    profile?.profileId === CPUD_REV0_LAYOUT.profileId ||
+    profile?.profileId === CPUE_REV0_LAYOUT.profileId
+  );
+}
+
 export interface PlatinumRomProfile {
-  readonly profileId: "cpud_rev0";
-  readonly gameCode: "CPUD";
+  readonly profileId: PlatinumLayout["profileId"];
+  readonly gameCode: PlatinumLayout["gameCode"];
   readonly revision: 0;
   readonly saveDataPointer: number;
   readonly fieldSystemPointer: number;
@@ -123,10 +151,10 @@ export const PLATINUM_TM_COUNT = 92;
 export const PLATINUM_HM_COUNT = PLATINUM_HM_MOVES.length;
 const PLATINUM_TMHM_COUNT = PLATINUM_TM_COUNT + PLATINUM_HM_COUNT;
 
-export function assertPlatinumCpudRev0Rom(rom: Buffer, label = "ROM"): void {
-  if (rom.length < 0x200 || rom.toString("ascii", 12, 16) !== "CPUD" || rom[0x1e] !== 0) {
+export function assertPlatinumRom(rom: Buffer, layout: PlatinumLayout, label = "ROM"): void {
+  if (rom.length < 0x200 || rom.toString("latin1", 12, 16) !== layout.gameCode || rom[0x1e] !== 0) {
     throw new PlatinumProfileError({
-      message: `Expected German Pokemon Platinum (CPUD rev 0) NDS header for ${label}.`,
+      message: `Expected Pokemon Platinum (${layout.gameCode} rev 0) NDS header for ${label}.`,
     });
   }
 }
@@ -194,8 +222,8 @@ export function extractPlatinumTmHmMoves(arm: Buffer): readonly number[] {
   return [];
 }
 
-function derivePlatinumRomProfile(rom: Buffer): PlatinumRomProfile {
-  assertPlatinumCpudRev0Rom(rom);
+export function derivePlatinumRomProfile(rom: Buffer, layout: PlatinumLayout): PlatinumRomProfile {
+  assertPlatinumRom(rom, layout);
 
   const files = parseNitroFiles(rom);
   const msgNarc = files.get("msgdata/pl_msg.narc");
@@ -255,8 +283,16 @@ function derivePlatinumRomProfile(rom: Buffer): PlatinumRomProfile {
 
   const savePtrs = uniqueRamPtrs(savePointers);
   const fieldPtrs = uniqueRamPtrs(fieldPointers);
-  if (savePtrs.length !== 1 || fieldPtrs.length !== 1) {
-    throw new Error("Could not uniquely verify CPUD ARM9 SaveData/FieldSystem pointers.");
+  if (
+    savePtrs.length !== 1 ||
+    fieldPtrs.length !== 1 ||
+    armBase !== 0x02000000 ||
+    savePtrs[0] !== layout.saveDataPointer ||
+    fieldPtrs[0] !== layout.fieldSystemPointer
+  ) {
+    throw new Error(
+      `Could not uniquely verify ${layout.gameCode} ARM9 SaveData/FieldSystem pointers.`,
+    );
   }
 
   const speciesNames = readBank(412);
@@ -362,11 +398,11 @@ function derivePlatinumRomProfile(rom: Buffer): PlatinumRomProfile {
   }
 
   return {
-    profileId: "cpud_rev0",
-    gameCode: "CPUD",
+    profileId: layout.profileId,
+    gameCode: layout.gameCode,
     revision: 0,
-    saveDataPointer: savePtrs[0] ?? 0x021c0934,
-    fieldSystemPointer: fieldPtrs[0] ?? 0x021c097c,
+    saveDataPointer: layout.saveDataPointer,
+    fieldSystemPointer: layout.fieldSystemPointer,
     speciesNames,
     abilities,
     items,
@@ -390,11 +426,12 @@ function derivePlatinumRomProfile(rom: Buffer): PlatinumRomProfile {
 
 export function loadPlatinumRomProfile(
   romPath: string,
+  layout: PlatinumLayout,
 ): Effect.Effect<PlatinumRomProfile, PlatinumProfileError> {
   return Effect.tryPromise({
     try: async () => {
       const rom = await readFile(romPath);
-      return derivePlatinumRomProfile(rom);
+      return derivePlatinumRomProfile(rom, layout);
     },
     catch: (cause) =>
       new PlatinumProfileError({

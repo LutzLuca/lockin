@@ -42,3 +42,49 @@ export function buildNarc(members: readonly Buffer[]): Buffer {
   }
   return out;
 }
+
+export function buildMiniNdsRom(
+  entries: readonly { readonly name: string; readonly data: Buffer }[],
+): Buffer {
+  // Single root directory (id 0xf000) in FNT + matching FAT entries.
+  const fntOffset = 0x100;
+  const subtableParts: Buffer[] = [];
+  for (const e of entries) {
+    const nameBytes = Buffer.from(e.name, "ascii");
+    subtableParts.push(Buffer.from([nameBytes.length]), nameBytes);
+  }
+  subtableParts.push(Buffer.from([0]));
+  const subtable = Buffer.concat(subtableParts);
+  const fntHeader = Buffer.alloc(8);
+  fntHeader.writeUInt32LE(8, 0); // subtable offset relative to FNT
+  fntHeader.writeUInt16LE(0, 4); // first fileId
+  fntHeader.writeUInt16LE(1, 6); // total dirs
+  const fnt = Buffer.concat([fntHeader, subtable]);
+
+  const fatOffset = fntOffset + fnt.length + ((4 - (fnt.length % 4)) % 4);
+  const fat = Buffer.alloc(entries.length * 8);
+  let dataPos = fatOffset + fat.length;
+  const dataParts: Buffer[] = [];
+  for (let i = 0; i < entries.length; i += 1) {
+    const e = entries[i];
+    if (!e) continue;
+    fat.writeUInt32LE(dataPos, i * 8);
+    fat.writeUInt32LE(dataPos + e.data.length, i * 8 + 4);
+    dataPos += e.data.length;
+    dataParts.push(e.data);
+  }
+
+  const rom = Buffer.alloc(dataPos);
+  rom.writeUInt32LE(fntOffset, 0x40);
+  rom.writeUInt32LE(fnt.length, 0x44);
+  rom.writeUInt32LE(fatOffset, 0x48);
+  rom.writeUInt32LE(fat.length, 0x4c);
+  fnt.copy(rom, fntOffset);
+  fat.copy(rom, fatOffset);
+  let cursor = fatOffset + fat.length;
+  for (const part of dataParts) {
+    part.copy(rom, cursor);
+    cursor += part.length;
+  }
+  return rom;
+}

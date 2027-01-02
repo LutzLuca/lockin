@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type {
-  BizHawkCpudRamSnapshot,
+  BizHawkPlatinumRamSnapshot,
   BizHawkPcBoxesDelta,
   BizHawkRamSnapshot,
 } from "../bizhawk.ts";
@@ -26,7 +26,7 @@ import {
   resolvePlatinumLocationId,
   resolvePlatinumLocationName,
 } from "./decoder.ts";
-import type { PlatinumRomProfile } from "./platinum-profile.ts";
+import { CPUD_REV0_LAYOUT, CPUE_REV0_LAYOUT, type PlatinumRomProfile } from "./platinum-profile.ts";
 
 // Real Lv. 5 Ledian captured live from German Platinum (CPUD rev 0) BizHawk 2.11.1 Main RAM.
 const LIVE_CPUD_LEDIAN_HEX =
@@ -303,10 +303,24 @@ describe("Gen IV PK4/EK4 decoder & Platinum live assembler", () => {
     expect(isGen4Shiny(0x12345678, 0x99991111)).toBe(false);
   });
 
-  it("uses the Platinum battle environment, current target and Great Marsh stock", () => {
+  const platinumTest = it.each([CPUD_REV0_LAYOUT, CPUE_REV0_LAYOUT]);
+  platinumTest("$gameCode uses the build language for eggs with or without a catalog", (layout) => {
+    const egg = buildSyntheticGen4Mon({ pid: 0x11223344, speciesId: 393, isEgg: true });
+    for (const source of [{ ...profile, ...layout }, layout.profileId]) {
+      expect(decodeGen4PartyMon(egg, 0, source)?.displayName).toBe(
+        layout.profileId === "cpue_rev0" ? "Egg" : "Ei",
+      );
+    }
+  });
+
+  platinumTest("$gameCode catch odds and Great Marsh stock", (layout) => {
     const rates = Array.from({ length: 494 }, () => 0);
     rates[396] = 45;
-    const assembler = new PlatinumLiveAssembler({ ...profile, speciesCatchRates: rates });
+    const assembler = new PlatinumLiveAssembler({
+      ...profile,
+      ...layout,
+      speciesCatchRates: rates,
+    });
     const mon = Buffer.alloc(0x7c);
     mon.writeUInt16LE(396);
     mon.writeUInt32LE(777, 0x68);
@@ -340,7 +354,7 @@ describe("Gen IV PK4/EK4 decoder & Platinum live assembler", () => {
       time: 1,
       terrain: 7,
     };
-    type Battle = NonNullable<BizHawkCpudRamSnapshot["battle"]>;
+    type Battle = NonNullable<BizHawkPlatinumRamSnapshot["battle"]>;
     let seq = 0;
     const read = (
       context: Partial<NonNullable<Battle["catchContext"]>> = {},
@@ -348,7 +362,7 @@ describe("Gen IV PK4/EK4 decoder & Platinum live assembler", () => {
     ) =>
       assembler.applyRamSnapshot({
         type: "ram_snapshot",
-        profile: "cpud_rev0",
+        profile: layout.profileId,
         epoch: 1,
         seq: ++seq,
         frame: seq,
@@ -432,8 +446,16 @@ describe("Gen IV PK4/EK4 decoder & Platinum live assembler", () => {
     expect(read({}, { liveResult: 4 })).toBeUndefined();
   });
 
-  it("assembles battle live/teardown outcomes, PC deltas, and epoch resets without losing confirmed roster", () => {
-    const assembler = new PlatinumLiveAssembler(profile);
+  platinumTest("$gameCode battle outcomes, PC deltas and epoch resets", (layout) => {
+    const english = layout.profileId === "cpue_rev0";
+    const town = english ? "Twinleaf Town" : "Zweiblattdorf";
+    const species = english ? "STARLY" : "Staralili";
+    const assembler = new PlatinumLiveAssembler({
+      ...profile,
+      ...layout,
+      speciesNames: profile.speciesNames.with(396, species),
+      locations: profile.locations.with(1, town),
+    });
     const partyBuf = buildPartyBuffer([Buffer.from(LIVE_CPUD_LEDIAN_HEX, "hex")]);
     const enemyBuf = buildPartyBuffer([
       buildSyntheticGen4Mon({ pid: 0x01020304, speciesId: 396, level: 3, hp: 15, maxHp: 15 }),
@@ -469,7 +491,7 @@ describe("Gen IV PK4/EK4 decoder & Platinum live assembler", () => {
 
     const wildSnap: BizHawkRamSnapshot = {
       type: "ram_snapshot",
-      profile: "cpud_rev0",
+      profile: layout.profileId,
       epoch: 1,
       seq: 1,
       frame: 500,
@@ -486,13 +508,16 @@ describe("Gen IV PK4/EK4 decoder & Platinum live assembler", () => {
       battle: wildBattle,
     };
 
+    const other = layout.profileId === "cpue_rev0" ? "cpud_rev0" : "cpue_rev0";
+    expect(assembler.applyRamSnapshot({ ...wildSnap, profile: other }, 999)).toBeNull();
     const s1 = assembler.applyRamSnapshot(wildSnap, 1000);
+    expect(s1?.profile).toBe(layout.profileId);
     expect(s1?.scene).toBe("battle");
     expect(s1?.trainer?.badgeCount).toBe(2);
-    expect(s1?.location?.name).toBe("Zweiblattdorf");
+    expect(s1?.location?.name).toBe(town);
     expect(s1?.battle?.kind).toBe("wild");
     expect(s1?.battle?.outcome).toBe("captured");
-    expect(s1?.battle?.enemies[0]?.speciesName).toBe("Staralili");
+    expect(s1?.battle?.enemies[0]?.speciesName).toBe(species);
 
     // Teardown edge where BattleSystem is freed (liveResult=null, dtoResult=0 momentarily):
     // latched outcome must remain "captured".
@@ -529,7 +554,7 @@ describe("Gen IV PK4/EK4 decoder & Platinum live assembler", () => {
     namesBuf.set(Buffer.from(LIVE_CPUD_BOX0_NAME_HEX, "hex"), 0);
     const delta: BizHawkPcBoxesDelta = {
       type: "pc_boxes_delta",
-      profile: "cpud_rev0",
+      profile: layout.profileId,
       epoch: 1,
       seq: 3,
       frame: 502,
@@ -542,7 +567,7 @@ describe("Gen IV PK4/EK4 decoder & Platinum live assembler", () => {
     expect(r3.needsResync).toBe(false);
     expect(r3.state?.boxedCount).toBe(1);
     expect(r3.state?.boxedPokemon[0]?.boxName).toBe("BOX 1");
-    expect(r3.state?.boxedPokemon[0]?.speciesName).toBe("Staralili");
+    expect(r3.state?.boxedPokemon[0]?.speciesName).toBe(species);
 
     // Epoch bump via PC delta alone must not publish mixed old-epoch RAM state.
     const newEpochDelta = assembler.applyPcBoxesDelta({ ...delta, epoch: 2, seq: 1 }, 1990);
@@ -893,8 +918,8 @@ describe("Gen IV PK4/EK4 decoder & Platinum live assembler", () => {
     let frame = 80;
     const step = (
       party: readonly Uint8Array[],
-      battle: BizHawkCpudRamSnapshot["battle"] = null,
-      reason: BizHawkCpudRamSnapshot["reason"] = "edge",
+      battle: BizHawkPlatinumRamSnapshot["battle"] = null,
+      reason: BizHawkPlatinumRamSnapshot["reason"] = "edge",
     ) => {
       seq += 1;
       frame += 20;
@@ -923,8 +948,8 @@ describe("Gen IV PK4/EK4 decoder & Platinum live assembler", () => {
       return { state, events: state ? detector.observe(state) : [] };
     };
     const trainerBattle = (
-      overrides: Partial<NonNullable<BizHawkCpudRamSnapshot["battle"]>>,
-    ): NonNullable<BizHawkCpudRamSnapshot["battle"]> => ({
+      overrides: Partial<NonNullable<BizHawkPlatinumRamSnapshot["battle"]>>,
+    ): NonNullable<BizHawkPlatinumRamSnapshot["battle"]> => ({
       dtoAddr: 0x02200000,
       taskFunc: 0,
       isWildTask: false,

@@ -40,6 +40,8 @@ import {
 import {
   BPGD_REV0_LAYOUT,
   BPRD_REV0_LAYOUT,
+  BPRE_REV0_LAYOUT,
+  isFrlgProfile,
   FRLG_MAX_ITEM,
   loadFrlgRomProfile,
   type FrlgLayout,
@@ -68,10 +70,16 @@ import {
 import { platinumCatchOdds } from "./gen4/catch-odds.ts";
 import { PlatinumLiveAssembler } from "./gen4/decoder.ts";
 import { PLATINUM_BAG_ADAPTER } from "./gen4/items.ts";
-import { loadPlatinumRomProfile, type PlatinumRomProfile } from "./gen4/platinum-profile.ts";
-import { PLATINUM_POKEMON_ADAPTER } from "./gen4/pokemon-codec.ts";
+import {
+  loadPlatinumRomProfile,
+  CPUD_REV0_LAYOUT,
+  CPUE_REV0_LAYOUT,
+  type PlatinumLayout,
+  isPlatinumProfile,
+} from "./gen4/platinum-profile.ts";
+import { platinumPokemonAdapter } from "./gen4/pokemon-codec.ts";
 import { PLATINUM_BOSS_MILESTONES } from "./gen4/progression.ts";
-import { PLATINUM_ROM_PATCH_ADAPTER } from "./gen4/tm-compat-patcher.ts";
+import { patchPlatinumAttackBasedTmCompat } from "./gen4/tm-compat-patcher.ts";
 import {
   isBlack2Profile,
   loadBlack2RomProfile,
@@ -111,17 +119,6 @@ export {
   resolveProfileAreaName,
 } from "./profile-policy.ts";
 
-function isPlatinumProfile(profile: GameRomProfile | null): profile is PlatinumRomProfile {
-  return profile !== null && profile.profileId === "cpud_rev0";
-}
-
-function isFrlgProfile(profile: GameRomProfile | null): profile is FrlgRomProfile {
-  return (
-    profile?.profileId === BPRD_REV0_LAYOUT.profileId ||
-    profile?.profileId === BPGD_REV0_LAYOUT.profileId
-  );
-}
-
 function frlgProfile(profile: GameRomProfile | null): FrlgRomProfile | null {
   return isFrlgProfile(profile) ? profile : null;
 }
@@ -144,7 +141,7 @@ function gen3PokemonAdapter(layout: FrlgLayout | EmeraldLayout): GamePokemonAdap
     maxMoveId: GEN3_MAX_MOVE,
     maxItemId,
     defaultTrainerName: layout.defaultTrainerName,
-    decodeTrainerInfo: (bytes) => decodeGen3TrainerInfo(bytes, layout.defaultTrainerName),
+    decodeTrainerInfo: (bytes) => decodeGen3TrainerInfo(bytes, layout),
     encodeBoxedSpawn: ({ input, trainer, profile }) =>
       encodeGen3BoxedPokemon({
         layout,
@@ -241,6 +238,31 @@ function emeraldEntry<Id extends EmeraldLayout["profileId"]>(
   };
 }
 
+function platinumEntry<Id extends PlatinumLayout["profileId"]>(
+  layout: PlatinumLayout & { readonly profileId: Id },
+): GameProfileEntry & { readonly id: Id } {
+  const id = layout.profileId;
+  return {
+    id,
+    catchOdds: platinumCatchOdds,
+    load: (path) => loadPlatinumRomProfile(path, layout),
+    create: (profile, observer) =>
+      new PlatinumLiveAssembler(
+        isPlatinumProfile(profile) && profile.profileId === id ? profile : null,
+        observer,
+        id,
+      ),
+    bag: PLATINUM_BAG_ADAPTER,
+    options: DS_OPTIONS_ADAPTER,
+    repel: DS_REPEL_ADAPTER,
+    pokemon: platinumPokemonAdapter(layout),
+    romPatcher: {
+      patchAttackBasedTmCompat: (params) => patchPlatinumAttackBasedTmCompat(params, layout),
+    },
+    milestones: PLATINUM_BOSS_MILESTONES,
+  };
+}
+
 function black2Entry<Id extends Black2Layout["profileId"]>(
   layout: Black2Layout & { readonly profileId: Id },
 ): GameProfileEntry & { readonly id: Id } {
@@ -271,19 +293,9 @@ export const PROFILE_REGISTRY: {
 } = {
   ired_rev0: black2Entry(IRED_REV0_LAYOUT),
   ireo_rev0: black2Entry(IREO_REV0_LAYOUT),
-  cpud_rev0: {
-    id: "cpud_rev0",
-    catchOdds: platinumCatchOdds,
-    load: loadPlatinumRomProfile,
-    create: (profile, observer) =>
-      new PlatinumLiveAssembler(isPlatinumProfile(profile) ? profile : null, observer),
-    bag: PLATINUM_BAG_ADAPTER,
-    options: DS_OPTIONS_ADAPTER,
-    repel: DS_REPEL_ADAPTER,
-    pokemon: PLATINUM_POKEMON_ADAPTER,
-    romPatcher: PLATINUM_ROM_PATCH_ADAPTER,
-    milestones: PLATINUM_BOSS_MILESTONES,
-  },
+  cpud_rev0: platinumEntry(CPUD_REV0_LAYOUT),
+  cpue_rev0: platinumEntry(CPUE_REV0_LAYOUT),
+  bpre_rev0: frlgEntry(BPRE_REV0_LAYOUT),
   bprd_rev0: frlgEntry(BPRD_REV0_LAYOUT),
   bpgd_rev0: frlgEntry(BPGD_REV0_LAYOUT),
   bped_rev0: emeraldEntry(BPED_REV0_LAYOUT),

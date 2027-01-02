@@ -16,7 +16,7 @@ import { BPRD_REV0_LAYOUT, type FrlgRomProfile } from "./frlg-profile.ts";
 import {
   FRLG_TRAINER_REGION_SIZE,
   buildGen3PcSpawnPatch,
-  decodeFrlgTrainerInfo,
+  decodeGen3TrainerInfo,
   decodeGen3EditablePartyPokemon,
   encodeGen3BoxedPokemon,
   findGen3EmptyPcSlot,
@@ -138,7 +138,7 @@ describe("gen3 pokemon-codec (.pk3 spawner & party editor)", () => {
     view.setUint16(0x0a, 42424, true);
     view.setUint16(0x0c, 13579, true);
 
-    expect(decodeFrlgTrainerInfo(raw)).toEqual({
+    expect(decodeGen3TrainerInfo(raw, BPRD_REV0_LAYOUT)).toEqual({
       otName: "LÜTZ",
       otGender: 1,
       tid: 42424,

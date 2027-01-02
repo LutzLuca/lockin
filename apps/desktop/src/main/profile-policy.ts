@@ -27,6 +27,14 @@ const EMERALD_POLICY: ProfilePolicy = {
   isE4GauntletActive: (mask) => ((mask >>> 9) & 1) === 1 && ((mask >>> 13) & 1) === 0,
 };
 
+const PLATINUM_POLICY: ProfilePolicy = {
+  areaKeyNamespace: null,
+  isTrackableLocationId: isDefaultTrackableLocationId,
+  isHealingBerryItem: (itemId) => itemId >= 149 && itemId <= 163,
+  // Aaron (bit 14) defeated and Champion Cynthia/Game Clear (bit 18) not yet set.
+  isE4GauntletActive: (mask) => ((mask >>> 14) & 1) === 1 && ((mask >>> 18) & 1) === 0,
+};
+
 const BLACK2_POLICY: ProfilePolicy = {
   areaKeyNamespace: "b2w2",
   isTrackableLocationId: isDefaultTrackableLocationId,
@@ -37,13 +45,9 @@ const BLACK2_POLICY: ProfilePolicy = {
 export const PROFILE_POLICIES: Readonly<Record<MemoryProfileId, ProfilePolicy>> = {
   ired_rev0: BLACK2_POLICY,
   ireo_rev0: BLACK2_POLICY,
-  cpud_rev0: {
-    areaKeyNamespace: null,
-    isTrackableLocationId: isDefaultTrackableLocationId,
-    isHealingBerryItem: (itemId) => itemId >= 149 && itemId <= 163,
-    // Aaron (bit 14) defeated and Champion Cynthia/Game Clear (bit 18) not yet set.
-    isE4GauntletActive: (mask) => ((mask >>> 14) & 1) === 1 && ((mask >>> 18) & 1) === 0,
-  },
+  cpud_rev0: PLATINUM_POLICY,
+  cpue_rev0: PLATINUM_POLICY,
+  bpre_rev0: FRLG_POLICY,
   bprd_rev0: FRLG_POLICY,
   bpgd_rev0: FRLG_POLICY,
   bped_rev0: EMERALD_POLICY,

@@ -6,6 +6,7 @@ import {
   encodeRnqsBytes,
   extractRandomizerPostOptions,
   formatCanonicalAreaKey,
+  formatRomEntryLabel,
   normalizeRoomCode,
   validateRandomizerSettings,
   type ApplySoulLinkOverrideInput,
@@ -47,7 +48,7 @@ import { InvalidOperationError } from "../errors.ts";
 import type { GameRomProfile } from "../game-contracts.ts";
 import { resolvePrimaryType } from "../pokemon-types.ts";
 import { getAreaKeyNamespace, isTrackableLocationId } from "../profile-policy.ts";
-import { formatRomEntryLabel, matchRomInLibrary } from "../rom-library.ts";
+import { matchRomInLibrary } from "../rom-library.ts";
 import { computeSoulLinkRoomStats, computeSoulLinkRunSummary } from "../tracker/history-stats.ts";
 import {
   prepareSoulLinkHistory,
@@ -306,6 +307,7 @@ export function evaluateLocalLobbyState(
   const matched = matchRomInLibrary(env.romLibrary, {
     gameId: room.setup.gameId,
     preferredSha256: room.setup.preferredRomSha256,
+    preferredGameLabel: room.setup.gameLabel,
   });
   if (!matched) {
     return makeLobbyResult("missing_rom", null, null, null);

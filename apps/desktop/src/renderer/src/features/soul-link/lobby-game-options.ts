@@ -7,6 +7,7 @@ import {
 export interface LobbyGameOption {
   readonly gameId: string;
   readonly gameLabel: string;
+  readonly displayLabel: string;
   readonly preferredRomSha256: string;
   readonly ownerNames: readonly string[];
   readonly missingNames: readonly string[];
@@ -33,6 +34,10 @@ export function buildLobbyGameOptions(
       candidates.push(game);
     }
   }
+  const labelCounts = new Map<string, number>();
+  for (const candidate of candidates) {
+    labelCounts.set(candidate.gameLabel, (labelCounts.get(candidate.gameLabel) ?? 0) + 1);
+  }
   const eligible = candidates.filter((game) => game.gameId === setup.gameId);
   const selected = eligible.find((game) => game.sha256 === setup.preferredRomSha256) ?? eligible[0];
   const options: LobbyGameOption[] = [];
@@ -51,9 +56,14 @@ export function buildLobbyGameOptions(
         missingNames.push(member.displayName);
       }
     }
+    const displayLabel =
+      (labelCounts.get(info.gameLabel) ?? 0) > 1
+        ? `${info.gameLabel} · ${info.sha256.slice(0, 8)}`
+        : info.gameLabel;
     options.push({
       gameId,
       gameLabel: info.gameLabel,
+      displayLabel,
       preferredRomSha256: info.sha256,
       selected: info === selected,
       ownerNames,
@@ -67,6 +77,6 @@ export function buildLobbyGameOptions(
     if (a.ownerNames.length !== b.ownerNames.length) {
       return b.ownerNames.length - a.ownerNames.length;
     }
-    return a.gameLabel.localeCompare(b.gameLabel);
+    return a.displayLabel.localeCompare(b.displayLabel);
   });
 }

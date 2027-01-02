@@ -165,8 +165,14 @@ export function SoulLinkLobby({
     return matchRomLibraryEntry(romLibrary, {
       gameId: snapshot.setup.gameId,
       preferredSha256: snapshot.setup.preferredRomSha256,
+      preferredGameLabel: snapshot.setup.gameLabel,
     });
-  }, [romLibrary, snapshot.setup.gameId, snapshot.setup.preferredRomSha256]);
+  }, [
+    romLibrary,
+    snapshot.setup.gameId,
+    snapshot.setup.preferredRomSha256,
+    snapshot.setup.gameLabel,
+  ]);
 
   const supportsAttackBasedTmCompat = matchedLocalRom
     ? matchedLocalRom.postPatchCapabilities.attackBasedTmCompat
@@ -411,7 +417,9 @@ export function SoulLinkLobby({
                         )}
                       >
                         <GameCover gameId={opt.gameId} size="sm" />
-                        <span className="min-w-0 flex-1 truncate font-medium">{opt.gameLabel}</span>
+                        <span className="min-w-0 flex-1 wrap-anywhere font-medium">
+                          {opt.displayLabel}
+                        </span>
                         {selected && <Check className="h-4 w-4 shrink-0 text-ok" />}
                       </button>
                     );
@@ -434,7 +442,9 @@ export function SoulLinkLobby({
                         <div className="flex min-w-0 items-center gap-2.5">
                           <GameCover gameId={opt.gameId} size="sm" />
                           <div className="min-w-0">
-                            <div className="truncate font-medium text-fg">{opt.gameLabel}</div>
+                            <div className="wrap-anywhere font-medium text-fg">
+                              {opt.displayLabel}
+                            </div>
                             <div className="truncate text-xs text-warn-fg">
                               Missing: {opt.missingNames.join(", ")}
                             </div>
