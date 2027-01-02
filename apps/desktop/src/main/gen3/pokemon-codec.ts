@@ -56,12 +56,13 @@ import {
   mapGen3InternalSpeciesToNational,
   mapGen3NationalSpeciesToInternal,
 } from "./decoder.ts";
-import { EMERALD_MAX_ITEM } from "./emerald-profile.ts";
-import { FRLG_MAX_ITEM } from "./frlg-profile.ts";
+import { EMERALD_MAX_ITEM, isEmeraldProfileId, type EmeraldLayout } from "./emerald-profile.ts";
+import { FRLG_MAX_ITEM, type FrlgLayout } from "./frlg-profile.ts";
 import { GEN3_MAX_MOVE, GEN3_MAX_NATIONAL_SPECIES, type Gen3RomProfile } from "./rom-profile.ts";
 
+type Gen3Layout = EmeraldLayout | FrlgLayout;
+
 export const FRLG_TRAINER_REGION_SIZE = 14;
-const GEN3_LANGUAGE_GERMAN = 5;
 
 const GEN3_POKEBALL_ID = 4;
 const GEN3_FATEFUL_MET_LOCATION = 0xff;
@@ -79,7 +80,7 @@ export function decodeGen3TrainerInfo(
     throw new Error(`Expected ${FRLG_TRAINER_REGION_SIZE} Gen III trainer bytes.`);
   }
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const decodedName = decodeGen3String(bytes.subarray(0, 8), GEN3_LANGUAGE_GERMAN);
+  const decodedName = decodeGen3String(bytes.subarray(0, 8));
   const otGender: 0 | 1 = (bytes[8] ?? 0) === 1 ? 1 : 0;
   const tid = view.getUint16(0x0a, true);
   const sid = view.getUint16(0x0c, true);
@@ -115,16 +116,11 @@ export function encodeGen3BoxedPokemon(params: {
   readonly input: SpawnPokemonInput;
   readonly trainer: ActiveTrainerIdentity;
   readonly profile: Gen3RomProfile | null;
-  readonly originGame: 3 | 4 | 5;
-  readonly maxItemId?: number;
-  readonly defaultTrainerName?: string;
+  readonly layout: Gen3Layout;
   readonly pidSeed?: number;
 }): { readonly bytes: Uint8Array; readonly decoded: DecodedPokemonSummary } {
-  const { input, trainer, profile } = params;
-  const maxItemId =
-    params.maxItemId ?? (params.originGame === 3 ? EMERALD_MAX_ITEM : FRLG_MAX_ITEM);
-  const defaultTrainerName =
-    params.defaultTrainerName ?? (params.originGame === 3 ? "BRIX" : "ROT");
+  const { input, trainer, profile, layout } = params;
+  const maxItemId = isEmeraldProfileId(layout.profileId) ? EMERALD_MAX_ITEM : FRLG_MAX_ITEM;
   if (input.speciesId < 1 || input.speciesId > GEN3_MAX_NATIONAL_SPECIES) {
     throw new Error(
       `Gen III supports National Dex species 1..${GEN3_MAX_NATIONAL_SPECIES} (got ${input.speciesId}).`,
@@ -174,9 +170,9 @@ export function encodeGen3BoxedPokemon(params: {
   headerView.setUint32(0x00, pid, true);
   headerView.setUint32(0x04, otId, true);
   raw.set(encodeGen3String(effectiveNickname, 10, false), 0x08);
-  raw[0x12] = GEN3_LANGUAGE_GERMAN;
+  raw[0x12] = layout.gameFreakLanguage;
   raw[0x13] = 0x02; // hasSpecies
-  raw.set(encodeGen3String(trainer.otName || defaultTrainerName, 7, false), 0x14);
+  raw.set(encodeGen3String(trainer.otName || layout.defaultTrainerName, 7, false), 0x14);
   raw[0x1b] = 0;
 
   const blockG = new Uint8Array(12);
@@ -213,7 +209,7 @@ export function encodeGen3BoxedPokemon(params: {
   blockM[0x01] = GEN3_FATEFUL_MET_LOCATION;
   const originsInfo =
     (input.level & 0x7f) |
-    (params.originGame << 7) |
+    (layout.gameFreakVersion << 7) |
     (GEN3_POKEBALL_ID << 11) |
     ((trainer.otGender & 1) << 15);
   viewM.setUint16(0x02, originsInfo, true);
@@ -239,9 +235,9 @@ export function encodeGen3BoxedPokemon(params: {
   headerView.setUint16(0x1e, 0, true);
   raw.set(gen3Crypt(plain, pid, otId), 0x20);
 
-  const decoded = decodeGen3StoredMon(raw, profile);
+  const decoded = decodeGen3StoredMon(raw, profile ?? layout.profileId);
   if (decoded === null || decoded === "empty") {
-    throw new Error("Generated FRLG Pokemon failed round-trip verification.");
+    throw new Error("Generated Gen III Pokemon failed round-trip verification.");
   }
   return { bytes: raw, decoded };
 }
@@ -296,6 +292,7 @@ export function decodeGen3EditablePartyPokemon(
   partyCount: number,
   profile: Gen3RomProfile | null,
   debugIgnoredKeys: ReadonlySet<string>,
+  profileId?: Gen3Layout["profileId"],
 ): readonly EditablePartyPokemon[] {
   if (partyBytes.length < GEN3_PARTY_BUFFER_SIZE) return [];
   const count = Math.max(0, Math.min(6, Math.trunc(partyCount)));
@@ -304,7 +301,7 @@ export function decodeGen3EditablePartyPokemon(
   for (let slot = 0; slot < count; slot++) {
     const start = slot * GEN3_PARTY_MON_SIZE;
     const slice = partyBytes.subarray(start, start + GEN3_PARTY_MON_SIZE);
-    const decoded = decodeGen3PartyMon(slice, slot, profile);
+    const decoded = decodeGen3PartyMon(slice, slot, profile ?? profileId);
     if (!decoded) continue;
 
     const view = new DataView(slice.buffer, slice.byteOffset, slice.byteLength);
@@ -388,11 +385,12 @@ export function patchGen3PartySlot(params: {
   readonly partyCount: number;
   readonly edit: EditPartyPokemonInput;
   readonly profile: Gen3RomProfile | null;
-  readonly maxItemId?: number;
+  readonly profileId?: Gen3Layout["profileId"];
 }): { readonly patches: readonly SafeRamBytePatch[]; readonly summary: string } {
   const { partyBytes, partyCount, edit, profile } = params;
-  const maxItemId =
-    params.maxItemId ?? (profile?.profileId === "bped_rev0" ? EMERALD_MAX_ITEM : FRLG_MAX_ITEM);
+  const maxItemId = isEmeraldProfileId(profile?.profileId ?? params.profileId)
+    ? EMERALD_MAX_ITEM
+    : FRLG_MAX_ITEM;
   if (partyBytes.length < GEN3_PARTY_BUFFER_SIZE) {
     throw new Error("Invalid FRLG party RAM buffer.");
   }
@@ -405,7 +403,7 @@ export function patchGen3PartySlot(params: {
 
   const offset = edit.slot * GEN3_PARTY_MON_SIZE;
   const original = partyBytes.subarray(offset, offset + GEN3_PARTY_MON_SIZE);
-  const decoded = decodeGen3PartyMon(original, edit.slot, profile);
+  const decoded = decodeGen3PartyMon(original, edit.slot, profile ?? params.profileId);
   if (!decoded) {
     throw new Error(`Party slot ${edit.slot + 1} could not be decoded safely.`);
   }
@@ -556,7 +554,7 @@ export function patchGen3PartySlot(params: {
   view.setUint16(0x1c, gen3Checksum(plain), true);
   next.set(gen3Crypt(plain, decoded.pid, decoded.otId), 0x20);
 
-  const verified = decodeGen3PartyMon(next, edit.slot, profile);
+  const verified = decodeGen3PartyMon(next, edit.slot, profile ?? params.profileId);
   if (!verified) {
     throw new Error("Edited FRLG party Pokemon failed round-trip verification.");
   }

@@ -52,6 +52,17 @@ describe("game profile registration and policies", () => {
     expect(PROFILE_REGISTRY.bped_rev0.pokemon?.encodeBoxedSpawn(spawn).decoded.originGameId).toBe(
       3,
     );
+    expect(PROFILE_REGISTRY.bped_rev0.pokemon?.encodeBoxedSpawn(spawn).bytes[0x12]).toBe(5);
+    const english = PROFILE_REGISTRY.bpee_rev0.pokemon?.encodeBoxedSpawn({
+      ...spawn,
+      input: { ...spawn.input, heldItemId: 376 },
+    });
+    expect(english?.decoded).toMatchObject({
+      heldItemId: 376,
+      metLocationName: "Fateful encounter",
+    });
+    expect(english?.bytes[0x12]).toBe(2);
+    expect(english?.decoded.originGameId).toBe(3);
     expect(PROFILE_REGISTRY.bped_rev0.bag?.starterRareCandyQty).toBe(99);
     expect(getAreaKeyNamespace("bped_rev0")).toBe("hoenn");
     expect(isTrackableLocationId(0, "bped_rev0")).toBe(true);
@@ -70,6 +81,25 @@ describe("game profile registration and policies", () => {
     ]);
   });
 
+  it.each([
+    ["bpee_rev0", "bped_rev0", "0x08085E05", "0x08085E21"],
+    ["ireo_rev0", "ired_rev0", "0x021410F4", "0x02141034"],
+  ] as const)(
+    "shares %s gameplay policies while isolating the bridge layout",
+    (en, de, enPointer, dePointer) => {
+      expect(getSessionCapabilities(en)).toEqual(getSessionCapabilities(de));
+      expect(getRomPostPatchCapabilities(en)).toEqual({ attackBasedTmCompat: true });
+      expect(getGameBossMilestones(en)).toEqual(getGameBossMilestones(de));
+      expect(getAreaKeyNamespace(en)).toBe(getAreaKeyNamespace(de));
+      const { luaSource } = BIZHAWK_BRIDGE_PROFILES[en];
+      expect(luaSource).toContain(en);
+      expect(luaSource).toContain(enPointer);
+      expect(luaSource).not.toContain(dePointer);
+      expect(luaSource).not.toContain(de);
+      expect(BIZHAWK_BRIDGE_PROFILES[de].luaSource).toContain(dePointer);
+    },
+  );
+
   it("registers every MemoryProfileId across metadata, policies, runtime, bridge, and milestones", () => {
     for (const id of MEMORY_PROFILE_IDS) {
       const meta = MEMORY_PROFILE_META[id];
@@ -82,7 +112,7 @@ describe("game profile registration and policies", () => {
           gameCode: meta.gameCode,
           makerCode: "01",
           revision: meta.revision,
-          language: "de",
+          language: meta.gameCode.endsWith("D") ? "de" : "en",
           sizeBytes: 1024,
         }),
       ).toBe(id);
@@ -135,7 +165,7 @@ describe("game profile registration and policies", () => {
       sizeBytes: 536870912,
     } as const;
     expect(detectMemoryProfile({ ...header, revision: 1 })).toBeNull();
-    expect(detectMemoryProfile({ ...header, gameCode: "IREO" })).toBeNull();
+    expect(detectMemoryProfile({ ...header, gameCode: "IREO" })).toBe("ireo_rev0");
     expect(getSessionCapabilities("ired_rev0")).toEqual({
       bagEditor: true,
       pokemonEditor: true,

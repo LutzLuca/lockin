@@ -1,11 +1,11 @@
 import type { LiveBattleState } from "@lockin/domain";
-import type { BizHawkIredRamSnapshot } from "../bridge-contracts.ts";
+import type { BizHawkBlack2RamSnapshot } from "../bridge-contracts.ts";
 import { resolveGen5ItemSpriteSlug } from "../item-sprites.ts";
 import { BALL, catchOddsForBag } from "../live/catch-odds.ts";
 import type { Black2RomProfile } from "./black2-profile.ts";
 import { BLACK2_BALL_ITEM_IDS } from "./items.ts";
 
-type Context = NonNullable<NonNullable<BizHawkIredRamSnapshot["battle"]>["catchContext"]>;
+type Context = NonNullable<NonNullable<BizHawkBlack2RamSnapshot["battle"]>["catchContext"]>;
 const ONE = 4096;
 // Caught-count tiers also set the critical capture multiplier, in steps of 0.5.
 const GRASS = [1229, 2048, 2867, 3277, 3686, ONE] as const;

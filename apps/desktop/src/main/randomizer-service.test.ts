@@ -87,6 +87,7 @@ function createFakeEmeraldRom(): Uint8Array {
   const romBytes = new Uint8Array(0xc0);
   const title = "POKEMON EMER";
   const code = "BPEE";
+  romBytes[0xbc] = 1; // Only rev 0 supports the patcher.
   for (let i = 0; i < title.length; i++) romBytes[0xa0 + i] = title.charCodeAt(i);
   for (let i = 0; i < code.length; i++) romBytes[0xac + i] = code.charCodeAt(i);
   romBytes[0xb0] = "0".charCodeAt(0);

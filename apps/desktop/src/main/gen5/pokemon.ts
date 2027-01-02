@@ -11,7 +11,7 @@ import {
   isDsShiny,
 } from "../nds-pokemon.ts";
 import type { GameRomProfile } from "../game-contracts.ts";
-import { decodeGen5String } from "./black2-profile.ts";
+import { decodeGen5String, type Black2RomProfile } from "./black2-profile.ts";
 
 export const STORED_SIZE = 136;
 export const PARTY_SIZE = 220;
@@ -30,9 +30,11 @@ const STATUS: readonly (PokemonStatusCondition | null)[] = [
 ];
 export const BOX_COUNT = 24;
 
+type Gen5DecodeProfile = GameRomProfile | Black2RomProfile["profileId"] | null;
+
 export function decodePk5(
   raw: Buffer,
-  profile: GameRomProfile | null,
+  build: Gen5DecodeProfile,
 ): DecodedPokemonSummary | "empty" | null {
   if (raw.length !== STORED_SIZE) return null;
   if (raw.every((byte) => byte === 0)) return "empty";
@@ -73,9 +75,12 @@ export function decodePk5(
   const gender = (formByte >>> 1) & 3;
   const metLocationId = d.readUInt16LE(24),
     eggLocationId = d.readUInt16LE(22);
+  const profile = typeof build === "string" ? null : build;
+  const profileId = typeof build === "string" ? build : build?.profileId;
   const location = (id: number) => profile?.locations[id] || `Location #${id}`;
   const identityKey = [pid, otId].map((v) => v.toString(16).padStart(8, "0")).join(":");
   const nickname = decodeGen5String(c.subarray(0, 22));
+  const eggName = profileId === "ireo_rev0" ? "Egg" : "Ei";
   const speciesName = profile?.speciesNames[speciesId] || `Species #${speciesId}`;
   return {
     identityKey,
@@ -85,7 +90,7 @@ export function decodePk5(
     speciesId,
     speciesName,
     nickname,
-    displayName: isEgg ? "Ei" : nickname || speciesName,
+    displayName: isEgg ? eggName : nickname || speciesName,
     isEgg,
     isNicknamed: !!(ivs & 0x80000000),
     isShiny: isDsShiny(pid, otId),
@@ -107,7 +112,7 @@ export function decodePk5(
 export function decodeGen5PartyMon(
   bytes: Uint8Array,
   slot: number,
-  profile: GameRomProfile | null,
+  profile: Gen5DecodeProfile,
 ): DecodedPartyPokemon | null {
   if (bytes.length !== PARTY_SIZE) return null;
   const raw = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -134,7 +139,7 @@ export function decodeGen5PartyMon(
 
 export function decodeGen5Party(
   bytes: Buffer,
-  profile: GameRomProfile | null,
+  profile: Gen5DecodeProfile,
   battle = false,
 ): DecodedPartyPokemon[] | null {
   if (bytes.length !== PARTY_BYTES) return null;
@@ -156,7 +161,7 @@ export function decodeGen5Box(
   bytes: Uint8Array,
   box: number,
   boxName: string,
-  profile: GameRomProfile | null,
+  profile: Gen5DecodeProfile,
 ): DecodedBoxPokemon[] | null {
   if (bytes.length !== 30 * STORED_SIZE || !Number.isInteger(box) || box < 0 || box >= BOX_COUNT)
     return null;

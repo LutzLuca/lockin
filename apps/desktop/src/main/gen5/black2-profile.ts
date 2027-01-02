@@ -3,9 +3,25 @@ import { Effect } from "effect";
 import type { GameRomProfile } from "../game-contracts.ts";
 import { parseNitroFiles, parseNarcMembers, decodeNdsBlz } from "../nds.ts";
 
+export const IRED_REV0_LAYOUT = {
+  profileId: "ired_rev0",
+  gameCode: "IRED",
+  revision: 0,
+  languageId: 5,
+  defaultTrainerName: "TONY",
+} as const;
+export const IREO_REV0_LAYOUT = {
+  profileId: "ireo_rev0",
+  gameCode: "IREO",
+  revision: 0,
+  languageId: 2,
+  defaultTrainerName: "NATE",
+} as const;
+export type Black2Layout = typeof IRED_REV0_LAYOUT | typeof IREO_REV0_LAYOUT;
+
 export interface Black2RomProfile extends GameRomProfile {
-  readonly profileId: "ired_rev0";
-  readonly gameCode: "IRED";
+  readonly profileId: Black2Layout["profileId"];
+  readonly gameCode: Black2Layout["gameCode"];
   readonly speciesCatchRates: readonly number[];
   readonly moveTypes?: readonly number[];
   readonly zoneLocations: readonly number[];
@@ -14,7 +30,10 @@ export interface Black2RomProfile extends GameRomProfile {
 export function isBlack2Profile(
   profile: GameRomProfile | null | undefined,
 ): profile is Black2RomProfile {
-  return profile?.profileId === "ired_rev0";
+  return (
+    profile?.profileId === IRED_REV0_LAYOUT.profileId ||
+    profile?.profileId === IREO_REV0_LAYOUT.profileId
+  );
 }
 
 export function decodeGen5String(bytes: Uint8Array): string {
@@ -99,17 +118,21 @@ export function createBlack2FormResolver(forms: readonly (readonly [number, numb
   };
 }
 
-export function readBlack2Arm9(rom: Buffer): Buffer {
-  if (rom.length < 0x200 || rom.toString("ascii", 12, 16) !== "IRED" || rom[30] !== 0)
-    throw new Error("Expected German Black 2 rev 0");
+export function readBlack2Arm9(rom: Buffer, layout: Black2Layout): Buffer {
+  if (
+    rom.length < 0x200 ||
+    rom.toString("latin1", 12, 16) !== layout.gameCode ||
+    rom[30] !== layout.revision
+  )
+    throw new Error(`Expected Black 2 ${layout.gameCode} rev ${layout.revision}`);
   const offset = rom.readUInt32LE(32);
   const size = rom.readUInt32LE(44);
   if (offset + size > rom.length) throw new Error("Invalid Black 2 ARM9 extent");
   return rom.subarray(offset, offset + size);
 }
 
-function deriveBlack2RomProfile(rom: Buffer): Black2RomProfile {
-  const arm = readBlack2Arm9(rom);
+function deriveBlack2RomProfile(rom: Buffer, layout: Black2Layout): Black2RomProfile {
+  const arm = readBlack2Arm9(rom, layout);
   const files = parseNitroFiles(rom);
   const archive = (path: string) => {
     const data = files.get(path);
@@ -131,9 +154,9 @@ function deriveBlack2RomProfile(rom: Buffer): Black2RomProfile {
   if (!zones || zones.length !== 615 * 48 || personal.length < 650 || speciesNames.length < 650)
     throw new Error("Invalid Black 2 zone or species data");
   return {
-    profileId: "ired_rev0",
-    gameCode: "IRED",
-    revision: 0,
+    profileId: layout.profileId,
+    gameCode: layout.gameCode,
+    revision: layout.revision,
     speciesNames,
     abilities: bank(374),
     items: bank(64),
@@ -176,6 +199,6 @@ function deriveBlack2RomProfile(rom: Buffer): Black2RomProfile {
   };
 }
 
-export function loadBlack2RomProfile(path: string) {
-  return Effect.tryPromise(async () => deriveBlack2RomProfile(await readFile(path)));
+export function loadBlack2RomProfile(path: string, layout: Black2Layout) {
+  return Effect.tryPromise(async () => deriveBlack2RomProfile(await readFile(path), layout));
 }

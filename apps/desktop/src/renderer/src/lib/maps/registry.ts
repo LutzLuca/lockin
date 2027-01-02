@@ -1,4 +1,4 @@
-import type { GameId } from "@lockin/domain";
+import type { GameId, MemoryProfileId } from "@lockin/domain";
 import { HOENN_REGION_MAP } from "./hoenn.ts";
 import { KANTO_REGION_MAP } from "./kanto.ts";
 import { SINNOH_REGION_MAP } from "./sinnoh.ts";
@@ -19,6 +19,16 @@ for (const spec of REGION_MAPS) {
   }
 }
 
-export function getRegionMapSpec(gameId: GameId | null | undefined): RegionMapSpec | null {
+const englishUnova: RegionMapSpec = {
+  ...UNOVA_REGION_MAP,
+  regionName: "Unova",
+  subMaps: UNOVA_REGION_MAP.subMaps.map((map) => Object.assign({}, map, { label: "Unova" })),
+};
+
+export function getRegionMapSpec(
+  gameId: GameId | null | undefined,
+  profile?: MemoryProfileId,
+): RegionMapSpec | null {
+  if (gameId === "black2" && profile === "ireo_rev0") return englishUnova;
   return gameId ? (REGION_MAP_BY_GAME.get(gameId) ?? null) : null;
 }

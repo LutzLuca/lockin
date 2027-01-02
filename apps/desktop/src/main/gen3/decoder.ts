@@ -35,6 +35,7 @@ import { decodeGen3String } from "./charmap.ts";
 import {
   EMERALD_MAX_ITEM,
   isEmeraldTrackableMapsec,
+  isEmeraldProfileId,
   type EmeraldRomProfile,
 } from "./emerald-profile.ts";
 import {
@@ -203,16 +204,14 @@ function resolveGen3Gender(
   return (pid & 0xff) < ratio ? "female" : "male";
 }
 
-function resolveGen3SpecialLocationName(locationId: number): string | null {
-  if (locationId === 0xfd) return "Pokémon-Ei";
-  if (locationId === 0xfe) return "Ingame-Tausch";
-  if (locationId === 0xff) return "Schicksalhafte Begegnung";
+function resolveGen3SpecialLocationName(locationId: number, english: boolean): string | null {
+  if (locationId === 0xfd) return english ? "Pokémon Egg" : "Pokémon-Ei";
+  if (locationId === 0xfe) return english ? "In-game trade" : "Ingame-Tausch";
+  if (locationId === 0xff) return english ? "Fateful encounter" : "Schicksalhafte Begegnung";
   return null;
 }
 
 function resolveFrlgLocationName(locationId: number, profile?: Gen3RomProfile | null): string {
-  const special = resolveGen3SpecialLocationName(locationId);
-  if (special) return special;
   if (profile && locationId >= FRLG_MAPSEC_START && locationId <= FRLG_MAPSEC_END) {
     const name = profile.locations[locationId];
     if (name) return name;
@@ -221,8 +220,6 @@ function resolveFrlgLocationName(locationId: number, profile?: Gen3RomProfile | 
 }
 
 function resolveEmeraldLocationName(locationId: number, profile?: Gen3RomProfile | null): string {
-  const special = resolveGen3SpecialLocationName(locationId);
-  if (special) return special;
   if (profile && isEmeraldTrackableMapsec(locationId)) {
     const name = profile.locations[locationId];
     if (name) return name;
@@ -272,9 +269,11 @@ function reportDiag(ctx: DecodeContext | undefined, reason: DecodeDiagnostic["re
   reportDecodeDiagnostic(ctx, reason);
 }
 
+type Gen3DecodeProfile = Gen3RomProfile | Gen3RamSnapshot["profile"] | null;
+
 export function decodeGen3StoredMon(
   raw: Uint8Array,
-  profile?: Gen3RomProfile | null,
+  build?: Gen3DecodeProfile,
   diagCtx?: DecodeContext,
 ): DecodedPokemonSummary | "empty" | null {
   if (raw.length !== GEN3_STORED_MON_SIZE) {
@@ -307,6 +306,8 @@ export function decodeGen3StoredMon(
     return null;
   }
 
+  const profile = typeof build === "string" ? null : build;
+  const profileId = typeof build === "string" ? build : build?.profileId;
   const selector = (pid >>> 0) % 24;
   const positions = GEN3_SUBSTRUCT_POSITIONS[selector];
   if (!positions) return null;
@@ -328,7 +329,8 @@ export function decodeGen3StoredMon(
 
   const heldItemId = viewG.getUint16(2, true);
   const exp = viewG.getUint32(4, true);
-  const maxItemId = profile?.profileId === "bped_rev0" ? EMERALD_MAX_ITEM : FRLG_MAX_ITEM;
+  const emerald = isEmeraldProfileId(profileId);
+  const maxItemId = emerald ? EMERALD_MAX_ITEM : FRLG_MAX_ITEM;
   if (heldItemId > maxItemId || !VALID_GEN3_LANGUAGES.has(languageId) || exp > 1_640_000) {
     reportDiag(diagCtx, "bad_fields");
     return null;
@@ -369,7 +371,9 @@ export function decodeGen3StoredMon(
     nickname.length > 0 &&
     speciesName.length > 0 &&
     nickname.toUpperCase() !== speciesName.toUpperCase();
-  const displayName = isEgg ? "Ei" : nickname.length > 0 ? nickname : speciesName;
+  const english = profileId === "bpee_rev0";
+  const eggName = english ? "Egg" : "Ei";
+  const displayName = isEgg ? eggName : nickname || speciesName;
 
   const abilityPair = profile?.speciesAbilities[speciesId];
   const abilityId = abilityPair
@@ -393,9 +397,10 @@ export function decodeGen3StoredMon(
         28
       : 0;
   const metLocationName =
-    profile?.profileId === "bped_rev0"
+    resolveGen3SpecialLocationName(metLocationId, english) ??
+    (emerald
       ? resolveEmeraldLocationName(metLocationId, profile)
-      : resolveFrlgLocationName(metLocationId, profile);
+      : resolveFrlgLocationName(metLocationId, profile));
 
   return {
     identityKey,
@@ -427,7 +432,7 @@ export function decodeGen3StoredMon(
 export function decodeGen3PartyMon(
   raw: Uint8Array,
   slot: number,
-  profile?: Gen3RomProfile | null,
+  profile?: Gen3DecodeProfile,
   diagCtx?: DecodeContext,
 ): DecodedPartyPokemon | null {
   if (raw.length !== GEN3_PARTY_MON_SIZE) {
@@ -473,7 +478,7 @@ export function decodeGen3PartyMon(
 function decodeGen3PartyBuffer(
   buf: Uint8Array,
   count: number,
-  profile?: Gen3RomProfile | null,
+  profile?: Gen3DecodeProfile,
   options?: {
     readonly diagSource?: DecodeDiagnosticSource;
     readonly onDiagnostic?: ((diag: DecodeDiagnostic) => void) | undefined;
@@ -538,7 +543,7 @@ function decodeGen3PcBox(
   boxBytes: Uint8Array,
   boxIndex: number,
   boxName: string,
-  profile?: Gen3RomProfile | null,
+  profile?: Gen3DecodeProfile,
   onDiagnostic?: (diag: DecodeDiagnostic) => void,
 ): readonly DecodedBoxPokemon[] | null {
   if (boxBytes.length !== GEN3_PC_BOX_BYTES) {
@@ -752,7 +757,10 @@ const EMERALD_LIVE_FAMILY: Gen3LiveFamilyConfig = {
 
 function isGen3RamSnapshot(snap: BizHawkRamSnapshot): snap is Gen3RamSnapshot {
   return (
-    snap.profile === "bprd_rev0" || snap.profile === "bpgd_rev0" || snap.profile === "bped_rev0"
+    snap.profile === "bprd_rev0" ||
+    snap.profile === "bpgd_rev0" ||
+    snap.profile === "bped_rev0" ||
+    snap.profile === "bpee_rev0"
   );
 }
 
@@ -791,7 +799,7 @@ class Gen3LiveAssembler implements LiveStateAssembler {
           return names;
         },
         decodeBox: (bytes, boxIndex, boxName, onDiagnostic) =>
-          decodeGen3PcBox(bytes, boxIndex, boxName, this.#profile, onDiagnostic),
+          decodeGen3PcBox(bytes, boxIndex, boxName, profile ?? profileId, onDiagnostic),
       },
     });
   }
@@ -859,7 +867,7 @@ class Gen3LiveAssembler implements LiveStateAssembler {
         const decodedEnemies = decodeGen3PartyBuffer(
           Buffer.from(b.enemyPartyB64, "base64"),
           b.enemyPartyCount,
-          this.#profile,
+          this.#profile ?? this.#profileId,
           {
             diagSource: "battle_enemy",
             onDiagnostic,
@@ -961,7 +969,7 @@ class Gen3LiveAssembler implements LiveStateAssembler {
       const decodedParty = decodeGen3PartyBuffer(
         Buffer.from(snap.partyB64, "base64"),
         snap.partyCount,
-        this.#profile,
+        this.#profile ?? this.#profileId,
         { diagSource: "save_party", onDiagnostic },
       );
       if (decodedParty) {

@@ -4,6 +4,7 @@ import { createServer, type Server, type Socket } from "node:net";
 import { dirname, join } from "node:path";
 import {
   EMPTY_SESSION_CAPABILITIES,
+  MEMORY_PROFILE_META,
   type CheckpointKind,
   type CheckpointReason,
   type LiveSessionStatus,
@@ -14,7 +15,7 @@ import {
 import { Duration, Effect, Option } from "effect";
 import {
   applyPathOverrides,
-  buildGen3BridgeProfile,
+  buildBridgeProfile,
   clonePathEntries,
   decodeJsonObjectEffect,
   decodeRecordOption,
@@ -24,6 +25,7 @@ import {
 import {
   BizHawkFrameParser,
   type BizHawkBridgeMessage,
+  type BizHawkBlack2RamSnapshot,
   type BizHawkEmeraldRamSnapshot,
   type BizHawkMemoryProfile,
   type BizHawkPcBoxesDelta,
@@ -45,7 +47,10 @@ import frlgProfileLua from "./lua/profiles/frlg.lua?raw";
 import bpedLayout from "./lua/layouts/bped_rev0.lua?raw";
 import bprdLayout from "./lua/layouts/bprd_rev0.lua?raw";
 import bpgdLayout from "./lua/layouts/bpgd_rev0.lua?raw";
-import iredRev0ProfileLua from "./lua/profiles/ired_rev0.lua?raw";
+import bpeeLayout from "./lua/layouts/bpee_rev0.lua?raw";
+import iredLayout from "./lua/layouts/ired_rev0.lua?raw";
+import ireoLayout from "./lua/layouts/ireo_rev0.lua?raw";
+import black2ProfileLua from "./lua/profiles/black2.lua?raw";
 import cpudRev0ProfileLua from "./lua/profiles/cpud_rev0.lua?raw";
 import {
   SafeRamError,
@@ -153,10 +158,10 @@ function gen3Bridge(
   layout: string,
 ): BizHawkBridgeProfileEntry<BizHawkFrlgRamSnapshot | BizHawkEmeraldRamSnapshot> {
   return {
-    ...buildGen3BridgeProfile(
+    ...buildBridgeProfile(
       id,
       layout,
-      id === "bped_rev0" ? emeraldProfileLua : frlgProfileLua,
+      MEMORY_PROFILE_META[id].gameId === "emerald" ? emeraldProfileLua : frlgProfileLua,
       gen3Lua,
     ),
     estimateBattleBytes: ({ battle }) =>
@@ -164,18 +169,24 @@ function gen3Bridge(
   };
 }
 
-export const BIZHAWK_BRIDGE_PROFILES = {
-  ired_rev0: {
-    luaSource: iredRev0ProfileLua,
-    errorPrefix: "IRED RAM probe error",
-    errorCode: "ired_ram_probe_error",
+function black2Bridge(
+  id: BizHawkBlack2RamSnapshot["profile"],
+  layout: string,
+): BizHawkBridgeProfileEntry<BizHawkBlack2RamSnapshot> {
+  return {
+    ...buildBridgeProfile(id, layout, black2ProfileLua),
     estimateBattleBytes: ({ battle }) =>
       battle
         ? ((battle.activeSlots?.length ?? 0) + battle.hp.length) * 4 +
           battle.enemyPartyB64.length +
           battle.playerPartyB64.length
         : 0,
-  },
+  };
+}
+
+export const BIZHAWK_BRIDGE_PROFILES = {
+  ired_rev0: black2Bridge("ired_rev0", iredLayout),
+  ireo_rev0: black2Bridge("ireo_rev0", ireoLayout),
   cpud_rev0: {
     luaSource: cpudRev0ProfileLua,
     errorPrefix: "CPUD RAM probe error",
@@ -192,6 +203,7 @@ export const BIZHAWK_BRIDGE_PROFILES = {
   bprd_rev0: gen3Bridge("bprd_rev0", bprdLayout),
   bpgd_rev0: gen3Bridge("bpgd_rev0", bpgdLayout),
   bped_rev0: gen3Bridge("bped_rev0", bpedLayout),
+  bpee_rev0: gen3Bridge("bpee_rev0", bpeeLayout),
 } satisfies {
   readonly [Id in MemoryProfileId]: BizHawkBridgeProfileEntry<
     BizHawkRamSnapshot & { readonly profile: Id }
@@ -208,12 +220,14 @@ export function estimateRamSnapshotBytes(snap: BizHawkRamSnapshot): number {
     (context?.dexB64?.length ?? 0);
   switch (snap.profile) {
     case "ired_rev0":
-      return base + BIZHAWK_BRIDGE_PROFILES.ired_rev0.estimateBattleBytes(snap);
+    case "ireo_rev0":
+      return base + BIZHAWK_BRIDGE_PROFILES[snap.profile].estimateBattleBytes(snap);
     case "cpud_rev0":
       return base + BIZHAWK_BRIDGE_PROFILES.cpud_rev0.estimateBattleBytes(snap);
     case "bprd_rev0":
     case "bpgd_rev0":
     case "bped_rev0":
+    case "bpee_rev0":
       return base + BIZHAWK_BRIDGE_PROFILES[snap.profile].estimateBattleBytes(snap);
     default: {
       const exhaustive: never = snap;

@@ -2,9 +2,11 @@ import { describe, expect, it } from "vitest";
 import type { GameRomProfile } from "../game-contracts.ts";
 import { cryptDsPokemon, DS_BLOCK_POSITIONS, dsPokemonChecksum } from "../nds-pokemon.ts";
 import { buildUndoPatches } from "../safe-ram.ts";
-import { BLACK2_POKEMON_ADAPTER as editor } from "./pokemon-codec.ts";
+import { black2PokemonAdapter } from "./pokemon-codec.ts";
+import { IRED_REV0_LAYOUT, IREO_REV0_LAYOUT } from "./black2-profile.ts";
 import { decodeGen5Box, decodeGen5Party } from "./pokemon.ts";
 
+const editor = black2PokemonAdapter(IRED_REV0_LAYOUT);
 const profile: GameRomProfile = {
   profileId: "ired_rev0",
   gameCode: "IRED",
@@ -46,7 +48,7 @@ function spawn() {
   });
 }
 
-function partyFixture() {
+function partyFixture(egg = false) {
   // Selector one. Adamant nature is independent of PID % 25.
   const pid = 0x2001;
   const plain = Buffer.alloc(128);
@@ -54,6 +56,7 @@ function partyFixture() {
   plain.writeUInt16LE(33, 32);
   plain[40] = 3;
   plain[44] = 2;
+  if (egg) plain.writeUInt32LE(0x40000000, 48);
   plain[56] = 1 << 3;
   plain[57] = 3;
   plain[58] = 1; // Hidden ability flag.
@@ -76,6 +79,30 @@ function partyFixture() {
 }
 
 describe("Black 2 Pokémon editor", () => {
+  it("uses the English egg name in the editor even without ROM metadata", () => {
+    const english = black2PokemonAdapter(IREO_REV0_LAYOUT);
+    expect(
+      english.decodeEditableParty(partyFixture(true), null, null, new Set())[0]?.displayName,
+    ).toBe("Egg");
+  });
+
+  it.each([IRED_REV0_LAYOUT, IREO_REV0_LAYOUT])(
+    "writes $gameCode language in the encrypted PK5 growth block",
+    (layout) => {
+      const { bytes, decoded } = black2PokemonAdapter(layout).encodeBoxedSpawn({
+        profile: { ...profile, profileId: layout.profileId, gameCode: layout.gameCode },
+        trainer,
+        input: { speciesId: 495, level: 5 },
+      });
+      const positions = DS_BLOCK_POSITIONS[((decoded.pid >>> 13) & 31) % 24];
+      if (!positions) throw new Error("Missing block permutation");
+      const raw = Buffer.from(bytes);
+      const body = cryptDsPokemon(raw.subarray(8), raw.readUInt16LE(6));
+      expect(body[positions[0] * 32 + 15]).toBe(layout.gameCode === "IREO" ? 2 : 5);
+      expect(decoded.originGameId).toBe(23);
+    },
+  );
+
   it("uses the current trainer, PK5 ability bit and stored nature for a shiny PC spawn", () => {
     const data = Buffer.alloc(32);
     data.write("Lütz\uFFFF", "utf16le");

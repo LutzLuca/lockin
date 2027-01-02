@@ -1,6 +1,7 @@
 import {
   DEFAULT_RUN_RULES,
   EMPTY_SESSION_CAPABILITIES,
+  formatCanonicalAreaKey,
   type AttemptTrackerView,
   type DecodedPartyPokemon,
   type LiveBattleState,
@@ -9,6 +10,7 @@ import {
   type SoulLinkRoomSnapshot,
 } from "@lockin/domain";
 import { describe, expect, it } from "@effect/vitest";
+import { getAreaKeyNamespace, getSessionCapabilities } from "./game-profile.ts";
 import { buildOverlayModel, serializeOverlayCommand } from "./overlay.ts";
 
 function makeSession(overrides: Partial<LiveSessionStatus> = {}): LiveSessionStatus {
@@ -1263,24 +1265,45 @@ describe("overlay projector and wire serializer", () => {
     expect(buffering.visible).toBe(false);
   });
 
-  it("reports Wild open on fresh encounter-bearing routes without slots and keeps tutorials neutral", () => {
-    const freshOverworld = buildOverlayModel({
-      mode: "auto",
-      session: makeSession(),
-      liveState: makeLiveState({
-        profile: "ired_rev0",
-        location: { mapHeaderId: 19, locationId: 19, name: "ROUTE 20", settled: true },
-      }),
-      tracker: makeTracker({
-        areaSlots: [],
-        currentAreaKey: "b2w2:loc:19",
-        currentAreaName: "Route 20",
-      }),
-      room: null,
-      hideUnseenTrainerPokemon: true,
-    });
-    expect(freshOverworld.areaStatus).toEqual({ label: "Wild open", tone: "ok" });
+  it.each([
+    ["bped_rev0", 16, 16, "ROUTE 101", "Route 101"],
+    ["bpee_rev0", 16, 16, "ROUTE 101", "Route 101"],
+    ["ired_rev0", 437, 124, "Route 19", "Route 19"],
+    ["ireo_rev0", 437, 124, "Route 19", "Route 19"],
+  ] as const)(
+    "sends Wild open on fresh %s routes without slots",
+    (profile, mapHeaderId, locationId, name, label) => {
+      const freshOverworld = buildOverlayModel({
+        mode: "auto",
+        session: makeSession({
+          memoryProfile: profile,
+          capabilities: getSessionCapabilities(profile),
+        }),
+        liveState: makeLiveState({
+          profile,
+          location: { mapHeaderId, locationId, name, settled: true },
+        }),
+        tracker: makeTracker({
+          areaSlots: [],
+          currentAreaKey: formatCanonicalAreaKey(
+            locationId,
+            mapHeaderId,
+            getAreaKeyNamespace(profile),
+          ),
+          currentAreaName: name,
+        }),
+        room: null,
+        hideUnseenTrainerPokemon: true,
+      });
+      expect(freshOverworld.areaStatus).toEqual({ label: "Wild open", tone: "ok" });
+      const command = serializeOverlayCommand(freshOverworld);
+      expect(Buffer.from(command.slice("OVERLAY:".length), "base64").toString()).toContain(
+        `H\t${label}\tWild open\tok\t`,
+      );
+    },
+  );
 
+  it("keeps tutorials neutral", () => {
     const tutorial = buildOverlayModel({
       mode: "auto",
       session: makeSession(),

@@ -1,4 +1,3 @@
--- German Black 2, IRED rev 0.
 return function(host)
   local EMPTY_TASKS = string.rep("\0", 40)
   local REPEL_OFFSET = 0x21900 + 0x2D -- EncounterSave.repelSteps, immediately before the last used item.
@@ -20,7 +19,7 @@ return function(host)
   end
 
   local pcDelta = host.createPcDeltaTracker({
-    profileId = "ired_rev0",
+    profileId = PROFILE_ID,
     boxCount = 24,
     boxesOffset = 0x400,
     boxStride = 4096,
@@ -90,9 +89,9 @@ return function(host)
     local manager, field = word(system + 8), word(system + 32)
     if not valid(manager, 24) or word(manager + 12) ~= 0 or word(manager + 16) ~= 0
       or not valid(field, 0x158) or word(field + 4) ~= system or word(field + 8) ~= data
-      or word(system + 16) ~= 0x0218179D or word(system + 20) ~= field then return false end
+      or word(system + 16) ~= FIELD_PROVIDER or word(system + 20) ~= field then return false end
     local proc = word(manager + 8)
-    if not valid(proc, 32) or word(proc + 4) ~= 36 or word(word(proc) + 4) ~= 0x0217F615
+    if not valid(proc, 32) or word(proc + 4) ~= 36 or word(word(proc) + 4) ~= FIELD_MAIN
       or word(proc + 8) ~= 2 or word(proc + 12) ~= 0 or word(proc + 16) ~= system
       or word(word(proc + 20)) ~= field or word(proc + 24) ~= 0 or word(proc + 28) ~= 0 then return false end
     -- The loaded map can span multiple zones on a seamless route transition.
@@ -107,7 +106,7 @@ return function(host)
 
   local function resolveSafeWriteContext(action)
     if not memory.usememorydomain("Main RAM") then return nil, false, "Main RAM is unavailable." end
-    local system = word(0x02141034)
+    local system = word(GAME_SYSTEM_PTR)
     local data = valid(system, 0x38) and word(system + 28)
     local base, descriptors
     if valid(data, 0x1C4) then base, descriptors = resolveSave(data, true) end
@@ -131,7 +130,7 @@ return function(host)
   end
 
   local function header(kind, frame)
-    return '{"type":"' .. kind .. '","profile":"ired_rev0","epoch":' .. host.getEpoch()
+    return '{"type":"' .. kind .. '","profile":"' .. PROFILE_ID .. '","epoch":' .. host.getEpoch()
       .. ',"seq":' .. host.nextSeq() .. ',"frame":' .. frame
   end
 
@@ -160,8 +159,8 @@ return function(host)
     if math.floor(byte(mon + 0x155) / 8) % 16 ~= 0 then return end
     local stacks = readBalls(base)
     if stacks == "" then return end
-    -- IRED's capture Pass Power slot stores its active ID and percentage separately.
-    local power = byte(0x0214100A) == 0x30 and 100 or half(0x02141024)
+    -- Black 2's capture Pass Power slot stores its active ID and percentage separately.
+    local power = byte(CAPTURE_POWER + 0xA) == 0x30 and 100 or half(CAPTURE_POWER + 0x24)
     local extra = ',"battler":' .. pos .. ',"pid":' .. word(word(mon))
       .. ',"types":' .. half(mon + 0xF8) .. ',"form":' .. byte(mon + 0x141)
       .. ',"power":' .. power .. ',"background":' .. word(setup + 8)
@@ -310,13 +309,13 @@ return function(host)
   end
 
   local function battleInfo(proc, overlay, callback, data, base)
-    if not ((overlay == 167 and callback == 0x02199B49)
-      or (overlay == 166 and callback == 0x0219CE35)) then return end
+    if not ((overlay == 167 and callback == BATTLE_MAIN)
+      or (overlay == 166 and callback == BATTLE_RETURN)) then return end
     local param, work = word(proc + 16), word(proc + 20)
     if not valid(param, 8) then return end
     local setup = param
     if overlay == 166 then
-      -- IRED's return parameter stores GameData first, then the original BattleSetup.
+      -- Black 2's return parameter stores GameData first, then the original BattleSetup.
       if word(param) ~= data then return end
       setup = word(param + 4)
     elseif not valid(work, 32) or word(work) ~= setup then return end
@@ -388,7 +387,7 @@ return function(host)
     if not domainReady then domainReady = memory.usememorydomain("Main RAM") end
     if not domainReady then return end
     host.flushPendingEdgePayloads()
-    local system = word(0x02141034)
+    local system = word(GAME_SYSTEM_PTR)
     local data, base, overlay, callback, event, zone, proc
     if valid(system, 36) then
       data = word(system + 28)
@@ -401,7 +400,7 @@ return function(host)
       local node = word(system + 24)
       if valid(node, 20) and word(node + 16) == system then event = word(node + 4) end
     end
-    local field = base ~= nil and overlay == 36 and word(proc + 8) == 2 and callback == 0x0217F615
+    local field = base ~= nil and overlay == 36 and word(proc + 8) == 2 and callback == FIELD_MAIN
     local steps = base and byte(base + REPEL_OFFSET) or nil
     local repelActive = steps and steps > 0
     local id, badges, mask, party, hasBalls, battle, player, enemy, healing
@@ -585,6 +584,6 @@ return function(host)
       last = nil
       pcDelta.reset()
     end,
-    errorPrefix = "IRED RAM probe error",
+    errorPrefix = ERROR_PREFIX,
   }
 end

@@ -12,7 +12,7 @@ import {
   gen3Checksum,
   gen3Crypt,
 } from "./decoder.ts";
-import type { FrlgRomProfile } from "./frlg-profile.ts";
+import { BPRD_REV0_LAYOUT, type FrlgRomProfile } from "./frlg-profile.ts";
 import {
   FRLG_TRAINER_REGION_SIZE,
   buildGen3PcSpawnPatch,
@@ -149,7 +149,7 @@ describe("gen3 pokemon-codec (.pk3 spawner & party editor)", () => {
   it("encodes valid encrypted .pk3 boxed Pokemon (including Hoenn internal IDs, German text, and shiny)", () => {
     const profile = makeProfile();
     const { bytes, decoded } = encodeGen3BoxedPokemon({
-      originGame: 4,
+      layout: BPRD_REV0_LAYOUT,
       input: {
         speciesId: 252, // Treecko -> internal 277
         level: 50,
@@ -188,14 +188,14 @@ describe("gen3 pokemon-codec (.pk3 spawner & party editor)", () => {
     const profile = makeProfile();
     const box = new Uint8Array(GEN3_PC_BOX_BYTES);
     const { bytes: mon1 } = encodeGen3BoxedPokemon({
-      originGame: 4,
+      layout: BPRD_REV0_LAYOUT,
       input: { speciesId: 6, level: 36 },
       trainer: { otName: "ROT", otGender: 0, tid: 1, sid: 2 },
       profile,
       pidSeed: 1,
     });
     const { bytes: mon2 } = encodeGen3BoxedPokemon({
-      originGame: 4,
+      layout: BPRD_REV0_LAYOUT,
       input: { speciesId: 150, level: 70 },
       trainer: { otName: "ROT", otGender: 0, tid: 1, sid: 2 },
       profile,
@@ -222,7 +222,7 @@ describe("gen3 pokemon-codec (.pk3 spawner & party editor)", () => {
   it("edits party Pokemon safely (heal, level + stat recalc, moves/PP, IVs, held item) without mutating PID", () => {
     const profile = makeProfile();
     const { bytes: boxed, decoded: origSummary } = encodeGen3BoxedPokemon({
-      originGame: 4,
+      layout: BPRD_REV0_LAYOUT,
       input: {
         speciesId: 6, // Charizard
         level: 36,
@@ -330,7 +330,7 @@ describe("gen3 pokemon-codec (.pk3 spawner & party editor)", () => {
 
     // Level 1 spawn in FRLG uses EXP = 1 so withdrawing from PC computes Level 1 (not Level 0)
     const lv1 = encodeGen3BoxedPokemon({
-      originGame: 4,
+      layout: BPRD_REV0_LAYOUT,
       input: { speciesId: 6, level: 1 },
       trainer: { otName: "ROT", otGender: 0, tid: 1, sid: 2 },
       profile,
@@ -345,7 +345,7 @@ describe("gen3 pokemon-codec (.pk3 spawner & party editor)", () => {
   it("rejects editing an Egg slot", () => {
     const profile = makeProfile();
     const { bytes: boxed } = encodeGen3BoxedPokemon({
-      originGame: 4,
+      layout: BPRD_REV0_LAYOUT,
       input: { speciesId: 6, level: 5 },
       trainer: { otName: "ROT", otGender: 0, tid: 1, sid: 2 },
       profile,
@@ -384,7 +384,7 @@ describe("gen3 pokemon-codec (.pk3 spawner & party editor)", () => {
   it("ignores unchanged fields on single-field edits so stats/EXP are preserved and Undo summaries stay accurate", () => {
     const profile = makeProfile();
     const { bytes: boxed } = encodeGen3BoxedPokemon({
-      originGame: 4,
+      layout: BPRD_REV0_LAYOUT,
       input: {
         speciesId: 6,
         level: 36,

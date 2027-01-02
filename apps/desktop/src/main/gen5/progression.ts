@@ -1,6 +1,6 @@
 import type { RomBossMilestoneSpec } from "../game-contracts.ts";
 
-// IRED Normal Mode. Keep bit 5 unused for traces that included the opening starter battle.
+// Black 2 Normal Mode. Keep bit 5 unused for traces that included the opening starter battle.
 export const BLACK2_BOSS_MILESTONES: readonly RomBossMilestoneSpec[] = [
   {
     id: "b2_rival_ranch",

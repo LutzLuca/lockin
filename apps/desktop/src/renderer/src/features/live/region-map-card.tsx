@@ -518,7 +518,7 @@ export const RegionMapCard = memo(function RegionMapCard({
   readonly levelCap?: Pick<LiveLevelCapView, "capLevel" | "rule"> | null | undefined;
   readonly map: ProjectedRegionMap;
 }) {
-  const spec = getRegionMapSpec(gameId);
+  const spec = getRegionMapSpec(gameId, liveState?.profile);
   const [manualSubMapId, setManualSubMapId] = useState<string | null>(null);
   const [showEncounters, setShowEncounters] = useState(false);
   const [showGyms, setShowGyms] = useState(false);

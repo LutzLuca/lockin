@@ -285,7 +285,12 @@ describe("Gen III PK3 decoder & FRLG live assembler", () => {
     expect(mapFrlgBattleOutcome(10)).toBe("enemy_fled"); // mon teleported
   });
 
-  it.each([{ profile: "bprd_rev0" }, { profile: "bpgd_rev0" }, { profile: "bped_rev0" }] as const)(
+  it.each([
+    { profile: "bprd_rev0" },
+    { profile: "bpgd_rev0" },
+    { profile: "bped_rev0" },
+    { profile: "bpee_rev0" },
+  ] as const)(
     "reads $profile battle stats, encrypted ball stacks, National Dex flags and Safari factors",
     (version) => {
       const { profile } = version;
@@ -295,9 +300,13 @@ describe("Gen III PK3 decoder & FRLG live assembler", () => {
         ...makeTestProfile(),
         speciesCatchRates: rates,
       };
-      const emerald = profile === "bped_rev0";
+      const emerald = profile === "bped_rev0" || profile === "bpee_rev0";
       const assembler = emerald
-        ? new EmeraldLiveAssembler(profile, { ...rom, profileId: profile, gameCode: "BPED" })
+        ? new EmeraldLiveAssembler(profile, {
+            ...rom,
+            profileId: profile,
+            gameCode: profile === "bpee_rev0" ? "BPEE" : "BPED",
+          })
         : new FrlgLiveAssembler(profile, { ...rom, profileId: profile });
       const enemy = buildSyntheticGen3Mon({
         pid: 777,
@@ -618,6 +627,16 @@ describe("Gen III PK3 decoder & FRLG live assembler", () => {
     expect(decoded?.metLocationName).toBe("Pokémon-Ei");
     expect(decoded?.eggLocationId).toBe(0xfd);
     expect(decoded?.eggLocationName).toBe("Pokémon-Ei");
+    const english = decodeGen3PartyMon(eggBytes, 0, {
+      ...profile,
+      profileId: "bpee_rev0",
+      gameCode: "BPEE",
+    });
+    expect(english).toMatchObject({
+      displayName: "Egg",
+      nickname: "タマゴ",
+      metLocationName: "Pokémon Egg",
+    });
   });
 
   it("preserves bred egg collection location in eggLocationId and decodes Unown form from PID", () => {
@@ -1076,6 +1095,37 @@ describe("Gen III PK3 decoder & FRLG live assembler", () => {
       battle: null,
     };
 
+    const english = new EmeraldLiveAssembler("bpee_rev0", {
+      ...emProfile,
+      profileId: "bpee_rev0",
+      gameCode: "BPEE",
+      locations: ["LITTLEROOT TOWN"],
+    });
+    expect(english.applyRamSnapshot(owSnap)).toBeNull();
+    const enState = english.applyRamSnapshot({ ...owSnap, profile: "bpee_rev0" });
+    expect(enState?.location).toMatchObject({ locationId: 0, name: "LITTLEROOT TOWN" });
+    expect(enState?.party[0]).toMatchObject({
+      heldItemId: 376,
+      metLocationName: "LITTLEROOT TOWN",
+    });
+    const egg = buildSyntheticGen3Mon({
+      pid: 0x12345678,
+      otId: 0x00010002,
+      internalSpeciesId: 4,
+      nickname: "",
+      isEgg: true,
+      metLocationId: 0xfd,
+    });
+    const uncatalogued = new EmeraldLiveAssembler("bpee_rev0", null).applyRamSnapshot({
+      ...owSnap,
+      profile: "bpee_rev0",
+      partyCount: 2,
+      partyB64: buildGen3PartyB64([playerMon, egg]),
+    });
+    expect(uncatalogued?.party).toMatchObject([
+      { speciesId: 252, heldItemId: 376 },
+      { displayName: "Egg", metLocationName: "Pokémon Egg" },
+    ]);
     const owState = asm.applyRamSnapshot(owSnap, 1000);
     expect(owState?.location).toMatchObject({ locationId: 0, name: "WURZELHEIM", settled: true });
     expect(owState?.party[0]).toMatchObject({

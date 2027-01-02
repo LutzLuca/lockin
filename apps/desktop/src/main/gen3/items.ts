@@ -7,7 +7,7 @@ import {
 } from "../bag-codec.ts";
 import type { GameRomProfile } from "../game-contracts.ts";
 import { resolveGen3ItemSpriteSlug } from "../item-sprites.ts";
-import { BPED_REV0_LAYOUT, type EmeraldRomProfile } from "./emerald-profile.ts";
+import { isEmeraldProfile } from "./emerald-profile.ts";
 import { BPGD_REV0_LAYOUT, BPRD_REV0_LAYOUT, type FrlgRomProfile } from "./frlg-profile.ts";
 import type { Gen3RomProfile } from "./rom-profile.ts";
 
@@ -187,10 +187,6 @@ function isFrlgProfile(profile: GameRomProfile | null): profile is FrlgRomProfil
     profile?.profileId === BPRD_REV0_LAYOUT.profileId ||
     profile?.profileId === BPGD_REV0_LAYOUT.profileId
   );
-}
-
-function isEmeraldProfile(profile: GameRomProfile | null): profile is EmeraldRomProfile {
-  return profile?.profileId === BPED_REV0_LAYOUT.profileId;
 }
 
 const frlgBag = createBagCodec<Gen3RomProfile>({

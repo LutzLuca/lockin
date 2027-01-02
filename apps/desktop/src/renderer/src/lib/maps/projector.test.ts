@@ -98,6 +98,30 @@ describe("region map registry and projector", () => {
     }
   });
 
+  it("uses the English ROM's own city labels even for unvisited Unova locations", () => {
+    const spec = getRegionMapSpec("black2", "ireo_rev0");
+    if (!spec) throw new Error("Missing Unova map");
+    const map = projectRegionMap({
+      spec,
+      liveState: makeLiveState({
+        profile: "ireo_rev0",
+        location: { mapHeaderId: 437, locationId: 124, name: "Route 19", settled: true },
+      }),
+      tracker: {
+        areaSlots: [],
+        pokemon: [],
+        availableAreas: [
+          { areaKey: "b2w2:loc:117", areaName: "Aspertia City" },
+          { areaKey: "b2w2:loc:146", areaName: "Gate" },
+          { areaKey: "hoenn:loc:117", areaName: "Other region" },
+        ],
+      },
+    });
+    expect(map.regionName).toBe("Unova");
+    expect(map.nodes.find((n) => n.locationId === 117)?.displayName).toBe("Aspertia City");
+    expect(map.playerLocationId).toBe(124);
+  });
+
   it("projects Black 2 routes, interior aliases and League progress on the sequel map", () => {
     expect(getRegionMapSpec("black2")).toBe(UNOVA_REGION_MAP);
     expect(getRegionMapSpec("black")).toBeNull();

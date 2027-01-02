@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { Data, Effect } from "effect";
+import type { GameRomProfile } from "../game-contracts.ts";
 import { decodeGen3RomText, GEN3_TERMINATOR } from "./charmap.ts";
 import {
   GEN3_GF_HEADER_POINTERS,
@@ -58,7 +59,39 @@ export const BPED_REV0_LAYOUT = {
   },
 } as const;
 
-export type EmeraldLayout = typeof BPED_REV0_LAYOUT;
+export const BPEE_REV0_LAYOUT = {
+  profileId: "bpee_rev0",
+  gameCode: "BPEE",
+  revision: 0,
+  gameFreakVersion: 3,
+  gameFreakLanguage: 2,
+  defaultTrainerName: "BRENDAN",
+  pointerOffsets: GEN3_GF_HEADER_POINTERS,
+  tableOffsets: {
+    nationalDex: 0x31dc82,
+    mapGroups: 0x486578,
+    regionMapEntries: 0x5a147c,
+    trainers: 0x310030,
+    tmMoves: 0x615b94,
+    tmHmMoves: 0x616040,
+    tmHmCompat: 0x31e898,
+    levelUpLearnsets: 0x32937c,
+  },
+} as const;
+
+export type EmeraldLayout = typeof BPED_REV0_LAYOUT | typeof BPEE_REV0_LAYOUT;
+
+export function isEmeraldProfileId(
+  id: GameRomProfile["profileId"] | undefined,
+): id is EmeraldLayout["profileId"] {
+  return id === BPED_REV0_LAYOUT.profileId || id === BPEE_REV0_LAYOUT.profileId;
+}
+
+export function isEmeraldProfile(
+  profile: GameRomProfile | null | undefined,
+): profile is EmeraldRomProfile {
+  return isEmeraldProfileId(profile?.profileId);
+}
 
 export interface EmeraldRomProfile extends Gen3RomProfile {
   readonly profileId: EmeraldLayout["profileId"];
@@ -79,7 +112,7 @@ export function assertEmeraldRom(rom: Buffer, layout: EmeraldLayout, label = "RO
   assertGen3GbaRom(
     rom,
     {
-      familyLabel: "German Emerald",
+      familyLabel: "Emerald",
       gameCode: layout.gameCode,
       revision: layout.revision,
       gameFreakVersion: layout.gameFreakVersion,

@@ -6,7 +6,7 @@ import type {
   LiveGameState,
 } from "@lockin/domain";
 import type {
-  BizHawkIredRamSnapshot,
+  BizHawkBlack2RamSnapshot,
   BizHawkPcBoxesDelta,
   BizHawkRamSnapshot,
 } from "../bridge-contracts.ts";
@@ -20,7 +20,7 @@ import { black2CatchOdds } from "./catch-odds.ts";
 import { BOX_COUNT, decodeGen5Box, decodeGen5Party } from "./pokemon.ts";
 import { BLACK2_BOSS_MILESTONES } from "./progression.ts";
 
-type Battle = NonNullable<BizHawkIredRamSnapshot["battle"]>;
+type Battle = NonNullable<BizHawkBlack2RamSnapshot["battle"]>;
 const EMPTY_SLOT = 6;
 const results: readonly BattleOutcome[] = [
   "lose",
@@ -65,14 +65,20 @@ function withLiveHp(
 }
 
 export class Black2LiveAssembler implements LiveStateAssembler {
+  readonly #profileId: Black2RomProfile["profileId"];
   readonly #profile: Black2RomProfile | null;
   readonly #items = new BattleItemCounter();
   readonly #shell: LiveAssemblerShell;
 
-  constructor(profile: Black2RomProfile | null, trace: LiveAssemblerTraceObserver | null = null) {
+  constructor(
+    profileId: Black2RomProfile["profileId"],
+    profile: Black2RomProfile | null,
+    trace: LiveAssemblerTraceObserver | null = null,
+  ) {
+    this.#profileId = profileId;
     this.#profile = profile;
     this.#shell = new LiveAssemblerShell({
-      profileId: "ired_rev0",
+      profileId,
       traceObserver: trace,
       onEpochReset: () => {
         this.#items.reset();
@@ -92,7 +98,7 @@ export class Black2LiveAssembler implements LiveStateAssembler {
           );
         },
         decodeBox: (bytes, box, name, report) => {
-          const mons = decodeGen5Box(bytes, box, name, profile);
+          const mons = decodeGen5Box(bytes, box, name, profile ?? profileId);
           if (!mons) report?.({ source: "pc_box", box, reason: "bad_fields" });
           return mons;
         },
@@ -119,7 +125,11 @@ export class Black2LiveAssembler implements LiveStateAssembler {
     const previous = prevState?.battle?.dtoAddr === b.setup ? prevState.battle : null;
     if (!previous) this.#items.reset();
     const kind = battleKind(b);
-    const decoded = decodeGen5Party(Buffer.from(b.enemyPartyB64, "base64"), this.#profile, true);
+    const decoded = decodeGen5Party(
+      Buffer.from(b.enemyPartyB64, "base64"),
+      this.#profile ?? this.#profileId,
+      true,
+    );
     if (!decoded) diagnostics.push({ source: "battle_enemy", reason: "bad_fields" });
     const enemies = withLiveHp(decoded ?? previous?.enemies ?? [], b, 1, previous?.enemies);
     const location = this.#location(b.zone, true);
@@ -168,7 +178,7 @@ export class Black2LiveAssembler implements LiveStateAssembler {
   }
 
   applyRamSnapshot(snap: BizHawkRamSnapshot, now = Date.now()) {
-    if (snap.profile !== "ired_rev0") return this.#shell.state;
+    if (snap.profile !== this.#profileId) return this.#shell.state;
     if (!this.#shell.acceptRamSnapshot(snap, now).accepted) return this.#shell.state;
 
     const prevState = this.#shell.state;
@@ -177,7 +187,7 @@ export class Black2LiveAssembler implements LiveStateAssembler {
     let retainedSavedParty = false;
     const saved =
       snap.saveValid && snap.partyB64
-        ? decodeGen5Party(Buffer.from(snap.partyB64, "base64"), this.#profile)
+        ? decodeGen5Party(Buffer.from(snap.partyB64, "base64"), this.#profile ?? this.#profileId)
         : null;
     if (snap.saveValid && !saved) {
       diagnostics.push({ source: "save_party", reason: "bad_fields" });
@@ -194,7 +204,11 @@ export class Black2LiveAssembler implements LiveStateAssembler {
     if (battle && !b && prevState) party = prevState.party;
     if (b) {
       const previousParty = prevState?.battle?.dtoAddr === b.setup ? prevState.party : undefined;
-      const players = decodeGen5Party(Buffer.from(b.playerPartyB64, "base64"), this.#profile, true);
+      const players = decodeGen5Party(
+        Buffer.from(b.playerPartyB64, "base64"),
+        this.#profile ?? this.#profileId,
+        true,
+      );
       if (!players) diagnostics.push({ source: "battle_player", reason: "bad_fields" });
       // The saved party can still have pre-battle HP during a torn battle read.
       const live = players ? withLiveHp(players, b, 0, previousParty) : previousParty;

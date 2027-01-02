@@ -3,11 +3,11 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
-import type { MemoryProfileId } from "@lockin/domain";
+import { MEMORY_PROFILE_META, type MemoryProfileId } from "@lockin/domain";
 import { Effect, Option } from "effect";
 import {
   applyPathOverrides,
-  buildGen3BridgeProfile,
+  buildBridgeProfile,
   decodeJsonObjectOption,
   decodeRecordOption,
   extractZipEntryFromBuffer,
@@ -32,13 +32,22 @@ const activeChildren = new Set<ChildProcess>();
 
 export async function readBridgeProfileSource(profile: MemoryProfileId): Promise<string> {
   const profilesDir = join(LUA_DIR, "profiles");
-  if (profile === "bprd_rev0" || profile === "bpgd_rev0" || profile === "bped_rev0") {
+  const { gameId, system } = MEMORY_PROFILE_META[profile];
+  if (gameId === "black2") {
+    const layout = await readFile(join(LUA_DIR, "layouts", profile + ".lua"), "utf8");
+    return buildBridgeProfile(
+      profile,
+      layout,
+      await readFile(join(profilesDir, "black2.lua"), "utf8"),
+    ).luaSource;
+  }
+  if (system === "gba") {
     const [layout, family, source] = await Promise.all([
       readFile(join(LUA_DIR, "layouts", `${profile}.lua`), "utf8"),
-      readFile(join(profilesDir, profile === "bped_rev0" ? "emerald.lua" : "frlg.lua"), "utf8"),
+      readFile(join(profilesDir, gameId === "emerald" ? "emerald.lua" : "frlg.lua"), "utf8"),
       readFile(join(profilesDir, "gen3.lua"), "utf8"),
     ]);
-    return buildGen3BridgeProfile(profile, layout, family, source).luaSource;
+    return buildBridgeProfile(profile, layout, family, source).luaSource;
   }
   return readFile(join(profilesDir, `${profile}.lua`), "utf8");
 }

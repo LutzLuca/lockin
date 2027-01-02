@@ -3,7 +3,7 @@ import { Schema } from "effect";
 import { describe, expect, it } from "vitest";
 import {
   BizHawkBridgeMessage,
-  type BizHawkIredRamSnapshot,
+  type BizHawkBlack2RamSnapshot,
   type BizHawkPcBoxesDelta,
 } from "../bridge-contracts.ts";
 import { prepareLiveUpdate } from "../live/publication.ts";
@@ -12,6 +12,8 @@ import { resolvePrimaryType } from "../pokemon-types.ts";
 import { LiveObservationDetector } from "../tracker/detector.ts";
 import { getSpeciesFamilyRoot } from "../tracker/families.ts";
 import {
+  IRED_REV0_LAYOUT,
+  IREO_REV0_LAYOUT,
   createBlack2FormResolver,
   black2MachineMoves,
   decodeGen5MessageBank,
@@ -82,8 +84,8 @@ function party(...species: number[]) {
 
 function snapshot(
   seq: number,
-  changes: Partial<BizHawkIredRamSnapshot> = {},
-): BizHawkIredRamSnapshot {
+  changes: Partial<BizHawkBlack2RamSnapshot> = {},
+): BizHawkBlack2RamSnapshot {
   return {
     profile: "ired_rev0",
     type: "ram_snapshot",
@@ -137,12 +139,12 @@ const wild = {
   hp: [10, 9],
 };
 
-function captureFixture() {
+function captureFixture(build: Black2RomProfile = profile) {
   const speciesCatchRates = Array.from({ length: 651 }, () => 0);
   speciesCatchRates[504] = 45;
   speciesCatchRates[650] = 255;
-  const asm = new Black2LiveAssembler({
-    ...profile,
+  const asm = new Black2LiveAssembler(build.profileId, {
+    ...build,
     speciesCatchRates,
     resolveFormPersonalIndex: (_, form) => (form === 0 ? 504 : 650),
     items: Array.from({ length: 577 }, (_, id) => "Ball " + id),
@@ -161,7 +163,7 @@ function captureFixture() {
     stacks.writeUInt16LE(i + 1, i * 4 + 2);
   }
   let seq = 0;
-  type Battle = NonNullable<BizHawkIredRamSnapshot["battle"]>;
+  type Battle = NonNullable<BizHawkBlack2RamSnapshot["battle"]>;
   function read(
     ctx: Partial<NonNullable<Battle["catchContext"]>> = {},
     changes: Partial<Battle> = {},
@@ -188,7 +190,14 @@ function captureFixture() {
       },
       ...changes,
     };
-    const frame = snapshot(++seq, { overlay: 167, fieldActive: false, battle, hasPokeballs: true });
+    const frame = snapshot(++seq, {
+      profile: build.profileId,
+      overlay: 167,
+      callback: build.profileId === "ireo_rev0" ? 0x02199c09 : 0x02199b49,
+      fieldActive: false,
+      battle,
+      hasPokeballs: true,
+    });
     const msg = Schema.decodeSync(BizHawkBridgeMessage)(frame);
     if (msg.type !== "ram_snapshot") throw new Error("Expected a RAM snapshot");
     return asm.applyRamSnapshot(msg)?.battle?.catchOdds?.balls;
@@ -197,6 +206,23 @@ function captureFixture() {
 }
 
 describe("Black 2 catch odds", () => {
+  it("decodes English battle frames and rejects German snapshots and PC deltas", () => {
+    const { asm, read } = captureFixture({
+      ...profile,
+      profileId: "ireo_rev0",
+      gameCode: "IREO",
+      locations: ["", "Aspertia City", "Route 19"],
+    });
+    expect(asm.applyRamSnapshot(snapshot(1))).toBeNull();
+    expect(asm.applyPcBoxesDelta(pc()).ignored).toBe(true);
+    expect(read()?.[0]?.probability).toBeCloseTo(0.2116, 4);
+    expect(asm.state).toMatchObject({ profile: "ireo_rev0", battle: { locationName: "Route 19" } });
+    expect(asm.applyPcBoxesDelta({ ...pc(), seq: 2, profile: "ireo_rev0" }).needsResync).toBe(
+      false,
+    );
+    expect(asm.state?.currentBox).toBe(0);
+  });
+
   it("uses the current form, status, types, field, turn and capture power in Bag order", () => {
     const { mon, dex, read } = captureFixture();
     const balls = read();
@@ -313,49 +339,59 @@ describe("Black 2 catch odds", () => {
   });
 });
 
-describe("German Black 2", () => {
+describe.each([IRED_REV0_LAYOUT, IREO_REV0_LAYOUT])("$gameCode live updates", (layout) => {
+  const build = { ...profile, ...layout };
+  function frame(seq: number, changes: Partial<BizHawkBlack2RamSnapshot> = {}) {
+    return snapshot(seq, {
+      callback: layout.gameCode === "IREO" ? 0x0217f6d5 : 0x0217f615,
+      ...changes,
+      profile: layout.profileId,
+    });
+  }
+
   it("keeps the encounter area settled in the Bag only while the confirmed zone matches", () => {
-    const asm = new Black2LiveAssembler(profile);
+    const asm = new Black2LiveAssembler(build.profileId, build);
     const menu = { fieldActive: false, zone: 1, overlay: 165 };
-    const route = asm.applyRamSnapshot(snapshot(1, { zone: 1 }))?.location;
-    expect(asm.applyRamSnapshot(snapshot(2, { ...menu, overlay: 36 }))?.location).toEqual(route);
-    expect(asm.applyRamSnapshot(snapshot(3, menu))?.location).toMatchObject({
+    const route = asm.applyRamSnapshot(frame(1, { zone: 1 }))?.location;
+    expect(asm.applyRamSnapshot(frame(2, { ...menu, overlay: 36 }))?.location).toEqual(route);
+    expect(asm.applyRamSnapshot(frame(3, menu))?.location).toMatchObject({
       name: "Route 19",
       settled: true,
     });
-    expect(asm.applyRamSnapshot(snapshot(4, { ...menu, zone: 0 }))?.location?.settled).toBe(false);
-    expect(asm.applyRamSnapshot(snapshot(5, menu))?.location?.settled).toBe(false);
-    expect(asm.applyRamSnapshot(snapshot(6, { zone: 1 }))?.location).toEqual(route);
+    expect(asm.applyRamSnapshot(frame(4, { ...menu, zone: 0 }))?.location?.settled).toBe(false);
+    expect(asm.applyRamSnapshot(frame(5, menu))?.location?.settled).toBe(false);
+    expect(asm.applyRamSnapshot(frame(6, { zone: 1 }))?.location).toEqual(route);
   });
 
   it("keeps menu telemetry through a one-frame Rare Candy tear but warns on repeated invalid reads", () => {
-    const asm = new Black2LiveAssembler(profile);
+    const asm = new Black2LiveAssembler(build.profileId, build);
     const menu = { fieldActive: false, overlay: 165 };
     const invalid = { ...menu, partyB64: "AA==" };
-    asm.applyRamSnapshot(snapshot(1));
-    const torn = asm.applyRamSnapshot(snapshot(2, invalid));
+    asm.applyRamSnapshot(frame(1));
+    const torn = asm.applyRamSnapshot(frame(2, invalid));
     expect(torn).toMatchObject({ partyUnsettled: true, warning: null, party: [{ level: 5 }] });
     const leveled = Buffer.from(party(495), "base64");
     leveled.set(pokemon(495, 1), 8);
     leveled[8 + 136 + 4] = 6;
     expect(
-      asm.applyRamSnapshot(snapshot(3, { ...menu, partyB64: leveled.toString("base64") })),
+      asm.applyRamSnapshot(frame(3, { ...menu, partyB64: leveled.toString("base64") })),
     ).toMatchObject({ partyUnsettled: false, warning: null, party: [{ level: 6 }] });
-    expect(asm.applyRamSnapshot(snapshot(4, invalid))?.warning).toBeNull();
-    expect(asm.applyRamSnapshot(snapshot(5, invalid))?.warning).not.toBeNull();
-    expect(asm.applyRamSnapshot(snapshot(6, { ...invalid, epoch: 1 }))?.warning).not.toBeNull();
+    expect(asm.applyRamSnapshot(frame(4, invalid))?.warning).toBeNull();
+    expect(asm.applyRamSnapshot(frame(5, invalid))?.warning).not.toBeNull();
+    expect(asm.applyRamSnapshot(frame(6, { ...invalid, epoch: 1 }))?.warning).not.toBeNull();
   });
 
   it("records a switched-in party member's KO before the replacement and only once", () => {
-    const asm = new Black2LiveAssembler(profile);
+    const asm = new Black2LiveAssembler(build.profileId, build);
     const detector = new LiveObservationDetector([]);
     const team = party(495, 509, 519);
     const observe = (seq: number, slot: number, hp: number) => {
       const state = asm.applyRamSnapshot(
-        snapshot(seq, {
+        frame(seq, {
           partyB64: team,
           fieldActive: false,
           overlay: 167,
+          callback: layout.gameCode === "IREO" ? 0x02199c09 : 0x02199b49,
           hasPokeballs: true,
           battle: {
             ...wild,
@@ -376,9 +412,11 @@ describe("German Black 2", () => {
     expect(observe(4, 2, 11)).not.toContain("pokemon_fainted");
     expect(asm.state?.party.map((m) => m.hp)).toEqual([9, 0, 11]);
   });
+});
 
+describe("German Black 2", () => {
   it("keeps the run visible through starter selection, menus and warps only after entering the field", () => {
-    const asm = new Black2LiveAssembler(profile);
+    const asm = new Black2LiveAssembler(profile.profileId, profile);
     const menu = { fieldActive: false, overlay: null, zone: null, partyB64: party() };
     expect(asm.applyRamSnapshot(snapshot(1, menu))?.scene).toBe("title");
     asm.applyRamSnapshot(snapshot(2, { partyB64: party() }));
@@ -484,6 +522,28 @@ describe("German Black 2", () => {
     expect(decodeGen5Party(bytes, profile)).toBeNull();
   });
 
+  it("labels an egg in the active cartridge language", () => {
+    const pk = pokemon(495, 2).subarray(0, 136);
+    pk.writeUInt32LE(0x40000000, 8 + 32 + 16);
+    pk.writeUInt16LE(dsPokemonChecksum(pk.subarray(8)), 6);
+    expect(decodePk5(pk, profile)).toMatchObject({ isEgg: true, displayName: "Ei" });
+    expect(decodePk5(pk, { ...profile, profileId: "ireo_rev0", gameCode: "IREO" })).toMatchObject({
+      isEgg: true,
+      displayName: "Egg",
+    });
+    const bytes = Buffer.from(party(495), "base64");
+    bytes.set(pk, 8);
+    const asm = new Black2LiveAssembler("ireo_rev0", null);
+    const state = asm.applyRamSnapshot(
+      snapshot(1, {
+        profile: "ireo_rev0",
+        callback: 0x0217f6d5,
+        partyB64: bytes.toString("base64"),
+      }),
+    );
+    expect(state?.party[0]).toMatchObject({ isEgg: true, displayName: "Egg" });
+  });
+
   it("rejects Bad Eggs, invalid species and party counts and accepts native empty slots", () => {
     expect(decodePk5(pokemon(495, 4).subarray(0, 136), null)).toBeNull();
     expect(decodePk5(pokemon(650).subarray(0, 136), null)).toBeNull();
@@ -497,7 +557,7 @@ describe("German Black 2", () => {
   });
 
   it("retains a torn box and party, rejects stale snapshots, and clears both on restore", () => {
-    const asm = new Black2LiveAssembler(profile);
+    const asm = new Black2LiveAssembler(profile.profileId, profile);
     const box = Buffer.alloc(4080);
     box.set(pokemon(649).subarray(0, 136), 29 * 136);
     const delta = pc();
@@ -534,7 +594,7 @@ describe("German Black 2", () => {
   });
 
   it("ignores duplicate and foreign PC deltas while waiting for a fresh box", () => {
-    const asm = new Black2LiveAssembler(profile);
+    const asm = new Black2LiveAssembler(profile.profileId, profile);
     const delta = pc();
     asm.applyPcBoxesDelta(delta);
     asm.applyRamSnapshot(snapshot(2));
@@ -550,7 +610,7 @@ describe("German Black 2", () => {
   });
 
   it("does not revive a fainted player or repeat the faint on a torn battle party", () => {
-    const asm = new Black2LiveAssembler(profile);
+    const asm = new Black2LiveAssembler(profile.profileId, profile);
     const detector = new LiveObservationDetector([]);
     const observe = (seq: number, playerPartyB64: string) => {
       const state = asm.applyRamSnapshot(
@@ -571,7 +631,7 @@ describe("German Black 2", () => {
   });
 
   it("uses Cheren's cap during Hugh's dialogue without changing the saved flags", () => {
-    const asm = new Black2LiveAssembler(profile);
+    const asm = new Black2LiveAssembler(profile.profileId, profile);
     const battle = { ...wild, battleType: 1, trainerId: 168, result: 1 };
     asm.applyRamSnapshot(snapshot(1, { fieldActive: false, overlay: 166, battle }));
     asm.applyRamSnapshot(snapshot(2, { fieldActive: false, overlay: null }));
@@ -608,7 +668,7 @@ describe("German Black 2", () => {
   it.each([0, null])(
     "requires a confirmed rival win before advancing the cap (result %s)",
     (result) => {
-      const asm = new Black2LiveAssembler(profile);
+      const asm = new Black2LiveAssembler(profile.profileId, profile);
       const battle = { ...wild, battleType: 1, trainerId: 168, result };
       asm.applyRamSnapshot(snapshot(1, { fieldActive: false, battle }));
       expect(asm.applyRamSnapshot(snapshot(2))?.trainer?.pendingMilestoneId).toBeUndefined();
@@ -616,7 +676,7 @@ describe("German Black 2", () => {
   );
 
   it("tracks trainer and player item use through battle return and resets on restore", () => {
-    const asm = new Black2LiveAssembler(profile);
+    const asm = new Black2LiveAssembler(profile.profileId, profile);
     const trainer = { ...wild, battleType: 1, trainerId: 156 };
     const observe = (
       seq: number,
@@ -654,8 +714,8 @@ describe("German Black 2", () => {
   });
 
   it("keeps last confirmed HP through a faint, return and field reload", () => {
-    const asm = new Black2LiveAssembler(profile);
-    const observe = (seq: number, battle: BizHawkIredRamSnapshot["battle"], overlay = 167) =>
+    const asm = new Black2LiveAssembler(profile.profileId, profile);
+    const observe = (seq: number, battle: BizHawkBlack2RamSnapshot["battle"], overlay = 167) =>
       asm.applyRamSnapshot(snapshot(seq, { fieldActive: false, overlay, battle }));
     observe(1, wild);
     observe(2, { ...wild, hp: [8, 0] });
@@ -673,7 +733,7 @@ describe("German Black 2", () => {
   it.each([1, 2])(
     "keeps the fainted foe visible until replacement or exit with %i trainer Pokémon",
     (count) => {
-      const asm = new Black2LiveAssembler(profile);
+      const asm = new Black2LiveAssembler(profile.profileId, profile);
       const trainer = {
         ...wild,
         battleType: 1,
@@ -717,7 +777,7 @@ describe("German Black 2", () => {
   );
 
   it("retains a fainted second foe when the bridge omits trailing empty positions", () => {
-    const asm = new Black2LiveAssembler(profile);
+    const asm = new Black2LiveAssembler(profile.profileId, profile);
     const trainer = { ...wild, battleType: 1, style: 1, enemyPartyB64: party(504, 506, 509) };
     const observe = (seq: number, activeSlots: number[], hp: number[]) =>
       asm.applyRamSnapshot(snapshot(seq, { battle: { ...trainer, activeSlots, hp } }))?.battle;
@@ -731,10 +791,10 @@ describe("German Black 2", () => {
   });
 
   it("links a delayed capture if the return overlay was missed and ignores the tutorial", () => {
-    const asm = new Black2LiveAssembler(profile);
+    const asm = new Black2LiveAssembler(profile.profileId, profile);
     asm.applyPcBoxesDelta(pc());
     const detector = new LiveObservationDetector([]);
-    const observe = (seq: number, changes: Partial<BizHawkIredRamSnapshot> = {}) => {
+    const observe = (seq: number, changes: Partial<BizHawkBlack2RamSnapshot> = {}) => {
       const state = asm.applyRamSnapshot(snapshot(seq, { hasPokeballs: true, ...changes }));
       if (!state) throw new Error("Missing state");
       return detector.observe(state).map((e) => e.payload);
@@ -751,9 +811,9 @@ describe("German Black 2", () => {
   });
 
   it("projects a starter, live HP and a capture across battle return without double counting", () => {
-    const asm = new Black2LiveAssembler(profile);
+    const asm = new Black2LiveAssembler(profile.profileId, profile);
     const detector = new LiveObservationDetector([]);
-    const observe = (snap: BizHawkIredRamSnapshot) => {
+    const observe = (snap: BizHawkBlack2RamSnapshot) => {
       const msg = Schema.decodeSync(BizHawkBridgeMessage)(snap);
       if (msg.type !== "ram_snapshot") throw new Error("not RAM");
       const state = asm.applyRamSnapshot(msg);

@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import { encodeGen3String } from "./charmap.ts";
 import {
   BPED_REV0_LAYOUT,
+  BPEE_REV0_LAYOUT,
+  type EmeraldLayout,
   EMERALD_EXTRA_MAPSEC_END,
   EMERALD_MAP_GROUP_COUNTS,
   EMERALD_MAX_ABILITY,
@@ -14,11 +16,11 @@ import {
 } from "./emerald-profile.ts";
 import { GEN3_ROM_BASE_ADDRESS, GEN3_TM_HM_COUNT } from "./rom-profile.ts";
 
-function buildSyntheticEmeraldRom(): Buffer {
-  // Needs room past BPED_REV0_LAYOUT.tableOffsets.tmHmMoves (0x627508) plus synthetic tables.
+function buildSyntheticEmeraldRom(layout: EmeraldLayout = BPED_REV0_LAYOUT): Buffer {
+  // Needs room past layout.tableOffsets.tmHmMoves (0x627508) plus synthetic tables.
   const rom = Buffer.alloc(0x640000, 0);
   rom.write("POKEMON EMER", 0xa0, "ascii");
-  rom.write("BPED", 0xac, "ascii");
+  rom.write(layout.gameCode, 0xac, "ascii");
   rom.write("01", 0xb0, "ascii");
   rom[0xb2] = 0x96;
   rom[0xbc] = 0;
@@ -29,8 +31,8 @@ function buildSyntheticEmeraldRom(): Buffer {
   }
   rom[0xbd] = (checksum - 0x19) & 0xff;
 
-  rom.writeUInt32LE(BPED_REV0_LAYOUT.gameFreakVersion, 0x100);
-  rom.writeUInt32LE(BPED_REV0_LAYOUT.gameFreakLanguage, 0x104);
+  rom.writeUInt32LE(layout.gameFreakVersion, 0x100);
+  rom.writeUInt32LE(layout.gameFreakLanguage, 0x104);
 
   const speciesNamesOff = 0x1000;
   const moveNamesOff = 0x3000;
@@ -51,14 +53,17 @@ function buildSyntheticEmeraldRom(): Buffer {
   rom.writeUInt32LE(GEN3_ROM_BASE_ADDRESS + battleMovesOff, 0x1cc);
 
   // National Dex: internal 1..251 -> 1..251, internal 277 -> Treecko (252)
-  const natDexOff = BPED_REV0_LAYOUT.tableOffsets.nationalDex;
+  const natDexOff = layout.tableOffsets.nationalDex;
   for (let internal = 1; internal <= 251; internal++) {
     rom.writeUInt16LE(internal, natDexOff + (internal - 1) * 2);
   }
   rom.writeUInt16LE(252, natDexOff + (277 - 1) * 2);
 
   // Treecko (internal 277 -> national 252)
-  rom.set(encodeGen3String("GECKARBOR", 11, false), speciesNamesOff + 277 * 11);
+  rom.set(
+    encodeGen3String(layout.gameCode === "BPEE" ? "TREECKO" : "GECKARBOR", 11, false),
+    speciesNamesOff + 277 * 11,
+  );
   const treeckoInfo = speciesInfoOff + 277 * 28;
   rom[treeckoInfo + 0x00] = 40; // HP
   rom[treeckoInfo + 0x01] = 45; // Atk
@@ -87,13 +92,13 @@ function buildSyntheticEmeraldRom(): Buffer {
   rom.set(encodeGen3String("ALTE KARTE", 14, false), itemsOff + EMERALD_MAX_ITEM * 44);
 
   // 58 TM/HM moves (HM08 at index 57 -> Dive 291)
-  const tmHmOff = BPED_REV0_LAYOUT.tableOffsets.tmHmMoves;
+  const tmHmOff = layout.tableOffsets.tmHmMoves;
   for (let i = 0; i < GEN3_TM_HM_COUNT; i++) {
     rom.writeUInt16LE(i === 57 ? 291 : 1, tmHmOff + i * 2);
   }
 
   // Region map entries (8-byte struct with name pointer at +4)
-  const regEntriesOff = BPED_REV0_LAYOUT.tableOffsets.regionMapEntries;
+  const regEntriesOff = layout.tableOffsets.regionMapEntries;
   let nextNameOff = mapNamesOff;
   const writeRegionName = (section: number, name: string) => {
     const encoded = encodeGen3String(name, name.length + 1, false);
@@ -104,7 +109,7 @@ function buildSyntheticEmeraldRom(): Buffer {
   for (let section = 0; section <= EMERALD_EXTRA_MAPSEC_END; section++) {
     if (!isEmeraldTrackableMapsec(section)) continue;
     if (section === 0) {
-      writeRegionName(section, "WURZELHEIM");
+      writeRegionName(section, layout.gameCode === "BPEE" ? "LITTLEROOT TOWN" : "WURZELHEIM");
     } else if (section === 16) {
       writeRegionName(section, "ROUTE 101");
     } else if (section === 199) {
@@ -115,7 +120,7 @@ function buildSyntheticEmeraldRom(): Buffer {
   }
 
   // Map groups (34 groups): default all maps to section 0 (Littleroot Town), map 0:16 to Route 101 (16), map 24:1 to Mirage Tower (199)
-  const mapGroupsOff = BPED_REV0_LAYOUT.tableOffsets.mapGroups;
+  const mapGroupsOff = layout.tableOffsets.mapGroups;
   const defaultHeaderOff = mapHeadersOff;
   rom[defaultHeaderOff + 0x14] = 0;
   const route101HeaderOff = mapHeadersOff + 0x20;
@@ -139,7 +144,7 @@ function buildSyntheticEmeraldRom(): Buffer {
   }
 
   // Trainers: Roxanne (265) ace Lv 15, Wallace (335) ace Lv 58
-  const trainersOff = BPED_REV0_LAYOUT.tableOffsets.trainers;
+  const trainersOff = layout.tableOffsets.trainers;
   const writeTrainer = (id: number, levels: readonly number[], partyOff: number) => {
     const entry = trainersOff + id * 40;
     rom[entry] = 0; // default stride 8
@@ -156,6 +161,20 @@ function buildSyntheticEmeraldRom(): Buffer {
 }
 
 describe("deriveEmeraldRomProfile", () => {
+  it("uses the English tables and requires matching cartridge and Game Freak language", () => {
+    const rom = buildSyntheticEmeraldRom(BPEE_REV0_LAYOUT);
+    const profile = deriveEmeraldRomProfile(rom, BPEE_REV0_LAYOUT);
+    expect(profile).toMatchObject({ profileId: "bpee_rev0", gameCode: "BPEE", revision: 0 });
+    expect(profile.speciesNames[252]).toBe("TREECKO");
+    expect(profile.locations[0]).toBe("LITTLEROOT TOWN");
+    expect(profile.mapLocations[16]).toBe(16);
+    expect(profile.trainerMaxLevels[335]).toBe(58);
+    expect(profile.tmHmMoves[57]).toBe(291);
+    expect(() => deriveEmeraldRomProfile(rom, BPED_REV0_LAYOUT)).toThrow(/BPED rev 0/);
+    rom.writeUInt32LE(5, 0x104);
+    expect(() => deriveEmeraldRomProfile(rom, BPEE_REV0_LAYOUT)).toThrow(/Game Freak header/);
+  });
+
   it("parses German Emerald (BPED rev 0) catalogs, Littleroot loc 0, extra Hoenn mapsecs, and trainer levels", () => {
     const profile = deriveEmeraldRomProfile(buildSyntheticEmeraldRom(), BPED_REV0_LAYOUT);
 

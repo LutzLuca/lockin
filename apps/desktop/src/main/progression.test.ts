@@ -7,7 +7,7 @@ import { BPGD_REV0_LAYOUT, BPRD_REV0_LAYOUT, loadFrlgRomProfile } from "./gen3/f
 import { FRLG_BOSS_MILESTONES } from "./gen3/progression.ts";
 import { loadPlatinumRomProfile } from "./gen4/platinum-profile.ts";
 import { PLATINUM_BOSS_MILESTONES } from "./gen4/progression.ts";
-import { loadBlack2RomProfile } from "./gen5/black2-profile.ts";
+import { IRED_REV0_LAYOUT, loadBlack2RomProfile } from "./gen5/black2-profile.ts";
 import { BLACK2_BOSS_MILESTONES } from "./gen5/progression.ts";
 
 const LOCAL_FR_ROM = process.env["LOCKIN_TEST_FIRERED_ROM"] ?? "";
@@ -74,7 +74,7 @@ describe("Boss milestone tables & ROM trainer ace level extraction", () => {
     () =>
       Effect.gen(function* () {
         if (!LOCAL_B2_ROM || !existsSync(LOCAL_B2_ROM)) return;
-        const profile = yield* loadBlack2RomProfile(LOCAL_B2_ROM);
+        const profile = yield* loadBlack2RomProfile(LOCAL_B2_ROM, IRED_REV0_LAYOUT);
         for (const spec of BLACK2_BOSS_MILESTONES) {
           const romMax = Math.max(
             ...spec.trainerIds.map((id) => profile.trainerMaxLevels[id] ?? 0),
