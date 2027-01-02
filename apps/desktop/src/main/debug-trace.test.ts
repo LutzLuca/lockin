@@ -1,13 +1,10 @@
+import { HGSS_PROFILE_IDS } from "@lockin/domain";
 import { describe, expect, it } from "vitest";
-import type { BizHawkPlatinumRamSnapshot, BizHawkPcBoxesDelta } from "./bizhawk.ts";
+import type { BizHawkGen4RamSnapshot, BizHawkPcBoxesDelta } from "./bizhawk.ts";
 import { DebugTraceRecorder } from "./debug-trace.ts";
-import {
-  GEN4_PC_BOX_BYTES,
-  GEN4_PARTY_STRUCT_SIZE,
-  PlatinumLiveAssembler,
-} from "./gen4/decoder.ts";
+import { GEN4_PC_BOX_BYTES, GEN4_PARTY_STRUCT_SIZE, Gen4LiveAssembler } from "./gen4/decoder.ts";
 
-function makeSnapshot(overrides?: Partial<BizHawkPlatinumRamSnapshot>): BizHawkPlatinumRamSnapshot {
+function makeSnapshot(overrides?: Partial<BizHawkGen4RamSnapshot>): BizHawkGen4RamSnapshot {
   const party = new Uint8Array(GEN4_PARTY_STRUCT_SIZE);
   new DataView(party.buffer).setUint32(0, 6, true);
   return {
@@ -49,72 +46,85 @@ function makePcDelta(overrides?: Partial<BizHawkPcBoxesDelta>): BizHawkPcBoxesDe
 }
 
 describe("DebugTraceRecorder", () => {
-  it("skips routine heartbeats, retains first clean recovery after a rejection, and replays cleanly", () => {
-    const recorder = new DebugTraceRecorder("cpud_rev0", { startedAtMs: 1000 });
-    const assembler = new PlatinumLiveAssembler(null, {
-      onRamDecision: (snapshot, decision, atMs) => {
-        recorder.recordRamSnapshot(snapshot, decision, atMs);
-      },
-      onPcDecision: (delta, decision, atMs) => {
-        recorder.recordPcBoxesDelta(delta, decision, atMs);
-      },
-    });
+  it.each(["cpud_rev0", ...HGSS_PROFILE_IDS] as const)(
+    "%s skips routine heartbeats, retains first clean recovery after a rejection, and replays cleanly",
+    (profile) => {
+      const recorder = new DebugTraceRecorder(profile, { startedAtMs: 1000 });
+      const assembler = new Gen4LiveAssembler(profile, null, {
+        onRamDecision: (snapshot, decision, atMs) => {
+          recorder.recordRamSnapshot(snapshot, decision, atMs);
+        },
+        onPcDecision: (delta, decision, atMs) => {
+          recorder.recordPcBoxesDelta(delta, decision, atMs);
+        },
+      });
 
-    const initSnap = makeSnapshot({ seq: 1, frame: 100, reason: "init" });
-    assembler.applyRamSnapshot(initSnap, 1100);
+      const initSnap = makeSnapshot({ profile, seq: 1, frame: 100, reason: "init" });
+      assembler.applyRamSnapshot(initSnap, 1100);
 
-    // Routine clean heartbeat is skipped.
-    assembler.applyRamSnapshot(makeSnapshot({ seq: 2, frame: 130, reason: "heartbeat" }), 1200);
+      // Routine clean heartbeat is skipped.
+      assembler.applyRamSnapshot(
+        makeSnapshot({ profile, seq: 2, frame: 130, reason: "heartbeat" }),
+        1200,
+      );
 
-    // Torn party read is recorded with its exact diagnostic reason.
-    const badParty = new Uint8Array(GEN4_PARTY_STRUCT_SIZE);
-    new DataView(badParty.buffer).setUint32(0, 99, true); // invalid capacity
-    assembler.applyRamSnapshot(
-      makeSnapshot({
-        seq: 3,
-        frame: 131,
-        reason: "edge",
-        partyB64: Buffer.from(badParty).toString("base64"),
-      }),
-      1216,
-    );
+      // Torn party read is recorded with its exact diagnostic reason.
+      const badParty = new Uint8Array(GEN4_PARTY_STRUCT_SIZE);
+      new DataView(badParty.buffer).setUint32(0, 99, true); // invalid capacity
+      assembler.applyRamSnapshot(
+        makeSnapshot({
+          profile,
+          seq: 3,
+          frame: 131,
+          reason: "edge",
+          partyB64: Buffer.from(badParty).toString("base64"),
+        }),
+        1216,
+      );
 
-    // First clean heartbeat after a rejection MUST be retained as recovery evidence.
-    assembler.applyRamSnapshot(makeSnapshot({ seq: 4, frame: 160, reason: "heartbeat" }), 1700);
+      // First clean heartbeat after a rejection MUST be retained as recovery evidence.
+      assembler.applyRamSnapshot(
+        makeSnapshot({ profile, seq: 4, frame: 160, reason: "heartbeat" }),
+        1700,
+      );
 
-    // Subsequent routine heartbeat is skipped again.
-    assembler.applyRamSnapshot(makeSnapshot({ seq: 5, frame: 190, reason: "heartbeat" }), 2200);
+      // Subsequent routine heartbeat is skipped again.
+      assembler.applyRamSnapshot(
+        makeSnapshot({ profile, seq: 5, frame: 190, reason: "heartbeat" }),
+        2200,
+      );
 
-    const exported = recorder.exportTrace(2500);
-    expect(exported.version).toBe(1);
-    expect(exported.counters.ramSnapshotsReceived).toBe(5);
-    expect(exported.counters.ramHeartbeatsSkipped).toBe(2);
-    expect(exported.counters.decodeRejections).toBe(1);
-    expect(exported.entries).toHaveLength(3);
+      const exported = recorder.exportTrace(2500);
+      expect(exported.version).toBe(1);
+      expect(exported.counters.ramSnapshotsReceived).toBe(5);
+      expect(exported.counters.ramHeartbeatsSkipped).toBe(2);
+      expect(exported.counters.decodeRejections).toBe(1);
+      expect(exported.entries).toHaveLength(3);
 
-    const tornEntry = exported.entries[1];
-    expect(tornEntry?.kind).toBe("ram_snapshot");
-    if (tornEntry?.kind === "ram_snapshot") {
-      expect(tornEntry.decision.retainedSavedParty).toBe(true);
-      expect(tornEntry.decision.diagnostics).toEqual([
-        { source: "save_party", reason: "bad_header" },
-      ]);
-    }
-
-    // Exported trace entries replay cleanly into a fresh PlatinumLiveAssembler.
-    const replayAssembler = new PlatinumLiveAssembler(null);
-    let replayedState = null;
-    for (const entry of exported.entries) {
-      if (entry.kind === "ram_snapshot") {
-        replayedState = replayAssembler.applyRamSnapshot(entry.snapshot, entry.receivedAtMs);
-      } else if (entry.kind === "pc_boxes_delta") {
-        replayedState = replayAssembler.applyPcBoxesDelta(entry.delta, entry.receivedAtMs).state;
+      const tornEntry = exported.entries[1];
+      expect(tornEntry?.kind).toBe("ram_snapshot");
+      if (tornEntry?.kind === "ram_snapshot") {
+        expect(tornEntry.decision.retainedSavedParty).toBe(true);
+        expect(tornEntry.decision.diagnostics).toEqual([
+          { source: "save_party", reason: "bad_header" },
+        ]);
       }
-    }
-    expect(replayedState?.frame).toBe(160);
-    expect(replayedState?.scene).toBe("overworld");
-    expect(replayedState?.warning).toBeNull();
-  });
+
+      // Exported trace entries replay cleanly into a fresh assembler.
+      const replayAssembler = new Gen4LiveAssembler(profile, null);
+      let replayedState = null;
+      for (const entry of exported.entries) {
+        if (entry.kind === "ram_snapshot") {
+          replayedState = replayAssembler.applyRamSnapshot(entry.snapshot, entry.receivedAtMs);
+        } else if (entry.kind === "pc_boxes_delta") {
+          replayedState = replayAssembler.applyPcBoxesDelta(entry.delta, entry.receivedAtMs).state;
+        }
+      }
+      expect(replayedState?.frame).toBe(160);
+      expect(replayedState?.scene).toBe("overworld");
+      expect(replayedState?.warning).toBeNull();
+    },
+  );
 
   it("enforces entry/byte caps, preserves latest PC baseline, and flags incomplete PC delta chains", () => {
     const recorder = new DebugTraceRecorder("cpud_rev0", {

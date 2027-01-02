@@ -94,6 +94,24 @@ export interface PlatinumRomProfile {
 
 function decodeGen4RomMessageText(bytes: Uint8Array): string {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  // Trainer names can pack nine-bit characters into fifteen-bit words.
+  if (bytes.length >= 2 && view.getUint16(0, true) === 0xf100) {
+    let text = "",
+      bits = 0,
+      count = 0;
+    for (let pos = 2; pos + 1 < bytes.length; pos += 2) {
+      bits |= (view.getUint16(pos, true) & 0x7fff) << count;
+      count += 15;
+      while (count >= 9) {
+        const code = bits & 511;
+        if (code === 511) return text.trim();
+        if (code > 1) text += gen4Characters[code] ?? "?";
+        count -= 9;
+        bits >>>= 9;
+      }
+    }
+    throw new Error("Unterminated compressed Gen IV text.");
+  }
   let out = "";
   for (let i = 0; i + 1 < bytes.length; i += 2) {
     const code = view.getUint16(i, true);
@@ -114,14 +132,14 @@ function decodeGen4RomMessageText(bytes: Uint8Array): string {
   return out.trim();
 }
 
-function decodePlatinumMessageBank(data: Buffer): readonly string[] {
+export function decodeGen4MessageBank(data: Buffer): readonly string[] {
   if (data.length < 4) {
-    throw new Error("Invalid Platinum message bank.");
+    throw new Error("Invalid Gen IV message bank.");
   }
   const count = data.readUInt16LE(0);
   const key = data.readUInt16LE(2);
   if (4 + count * 8 > data.length) {
-    throw new Error("Invalid Platinum message table.");
+    throw new Error("Invalid Gen IV message table.");
   }
   return Array.from({ length: count }, (_, i) => {
     const k = (765 * (i + 1) * key) & 0xffff;
@@ -129,7 +147,7 @@ function decodePlatinumMessageBank(data: Buffer): readonly string[] {
     const offset = (data.readUInt32LE(4 + i * 8) ^ mask) >>> 0;
     const charLen = (data.readUInt32LE(8 + i * 8) ^ mask) >>> 0;
     if (offset + charLen * 2 > data.length) {
-      throw new Error("Invalid Platinum message string extent.");
+      throw new Error("Invalid Gen IV message string extent.");
     }
     const plain = Buffer.alloc(charLen * 2);
     let seed = ((i + 1) * 596947) & 0xffff;
@@ -177,18 +195,22 @@ export function readPlatinumArm9Binary(rom: Buffer): {
   };
 }
 
-function scanPlatinumTmHmTable(arm: Buffer): readonly number[] | null {
+export function scanGen4TmHmTable(
+  arm: Buffer,
+  prefix: Buffer,
+  hmMoves: readonly number[],
+): readonly number[] | null {
   let searchFrom = 0;
   while (searchFrom < arm.length) {
-    const prefixIdx = arm.indexOf(DPP_TM_DATA_PREFIX, searchFrom);
+    const prefixIdx = arm.indexOf(prefix, searchFrom);
     if (prefixIdx === -1) return null;
-    const tableStart = prefixIdx + DPP_TM_DATA_PREFIX.length;
+    const tableStart = prefixIdx + prefix.length;
     if (tableStart + PLATINUM_TMHM_COUNT * 2 > arm.length) return null;
 
     let hmMatches = true;
-    for (let i = 0; i < PLATINUM_HM_MOVES.length; i++) {
+    for (let i = 0; i < hmMoves.length; i++) {
       const moveId = arm.readUInt16LE(tableStart + (92 + i) * 2);
-      if (moveId !== PLATINUM_HM_MOVES[i]) {
+      if (moveId !== hmMoves[i]) {
         hmMatches = false;
         break;
       }
@@ -212,11 +234,11 @@ function scanPlatinumTmHmTable(arm: Buffer): readonly number[] | null {
 }
 
 export function extractPlatinumTmHmMoves(arm: Buffer): readonly number[] {
-  const direct = scanPlatinumTmHmTable(arm);
+  const direct = scanGen4TmHmTable(arm, DPP_TM_DATA_PREFIX, PLATINUM_HM_MOVES);
   if (direct) return direct;
   const decompressed = decodeNdsBlz(arm);
   if (decompressed) {
-    const decoded = scanPlatinumTmHmTable(decompressed);
+    const decoded = scanGen4TmHmTable(decompressed, DPP_TM_DATA_PREFIX, PLATINUM_HM_MOVES);
     if (decoded) return decoded;
   }
   return [];
@@ -236,7 +258,7 @@ export function derivePlatinumRomProfile(rom: Buffer, layout: PlatinumLayout): P
     if (!raw) {
       throw new Error(`Missing Platinum text bank #${id}.`);
     }
-    return decodePlatinumMessageBank(raw);
+    return decodeGen4MessageBank(raw);
   };
 
   // Extract SaveData_Ptr and FieldSystem_GetPoketch literal pool addresses from ARM9 binary.
@@ -298,7 +320,7 @@ export function derivePlatinumRomProfile(rom: Buffer, layout: PlatinumLayout): P
   const speciesNames = readBank(412);
   const abilities = readBank(610);
   const items = readBank(392);
-  const moves = banks[647] ? decodePlatinumMessageBank(banks[647]) : [];
+  const moves = banks[647] ? decodeGen4MessageBank(banks[647]) : [];
   const tmHmMoves = extractPlatinumTmHmMoves(arm);
   const locations = readBank(433);
   const eventLocations = readBank(434);
@@ -308,6 +330,36 @@ export function derivePlatinumRomProfile(rom: Buffer, layout: PlatinumLayout): P
     throw new Error("Incomplete Platinum text banks in ROM.");
   }
 
+  return {
+    profileId: layout.profileId,
+    gameCode: layout.gameCode,
+    revision: 0,
+    saveDataPointer: layout.saveDataPointer,
+    fieldSystemPointer: layout.fieldSystemPointer,
+    speciesNames,
+    abilities,
+    items,
+    moves,
+    tmHmMoves,
+    locations,
+    specialLocations,
+    eventLocations,
+    resolveFormPersonalIndex: resolvePlatinumFormPersonalIndex,
+    ...readGen4Tables(
+      files.get("poketool/personal/pl_personal.narc"),
+      files.get("poketool/waza/pl_waza_tbl.narc") ?? files.get("poketool/waza/waza_tbl.narc"),
+      files.get("poketool/trainer/trdata.narc"),
+      files.get("poketool/trainer/trpoke.narc"),
+    ),
+  };
+}
+
+export function readGen4Tables(
+  personalNarc: Buffer | undefined,
+  wazaNarc: Buffer | undefined,
+  trdataNarc: Buffer | undefined,
+  trpokeNarc: Buffer | undefined,
+) {
   let speciesCatchRates: number[] = [];
   let speciesPrimaryTypes: number[] = [];
   let speciesBaseStats: (readonly [number, number, number, number, number, number])[] = [];
@@ -315,7 +367,7 @@ export function derivePlatinumRomProfile(rom: Buffer, layout: PlatinumLayout): P
   let speciesAbilities: (readonly [number, number])[] = [];
   let speciesGenderRatios: number[] = [];
   let speciesBaseFriendship: number[] = [];
-  const personalNarc = files.get("poketool/personal/pl_personal.narc");
+
   if (personalNarc) {
     try {
       const personalMembers = parseNarcMembers(personalNarc);
@@ -359,8 +411,7 @@ export function derivePlatinumRomProfile(rom: Buffer, layout: PlatinumLayout): P
   }
 
   let movePps: number[] = [];
-  const wazaNarc =
-    files.get("poketool/waza/pl_waza_tbl.narc") ?? files.get("poketool/waza/waza_tbl.narc");
+
   if (wazaNarc) {
     try {
       const wazaMembers = parseNarcMembers(wazaNarc);
@@ -371,8 +422,7 @@ export function derivePlatinumRomProfile(rom: Buffer, layout: PlatinumLayout): P
   }
 
   let trainerMaxLevels: number[] = [];
-  const trdataNarc = files.get("poketool/trainer/trdata.narc");
-  const trpokeNarc = files.get("poketool/trainer/trpoke.narc");
+
   if (trdataNarc && trpokeNarc) {
     try {
       const trdataMembers = parseNarcMembers(trdataNarc);
@@ -398,21 +448,7 @@ export function derivePlatinumRomProfile(rom: Buffer, layout: PlatinumLayout): P
   }
 
   return {
-    profileId: layout.profileId,
-    gameCode: layout.gameCode,
-    revision: 0,
-    saveDataPointer: layout.saveDataPointer,
-    fieldSystemPointer: layout.fieldSystemPointer,
-    speciesNames,
-    abilities,
-    items,
-    moves,
     movePps,
-    tmHmMoves,
-    locations,
-    specialLocations,
-    eventLocations,
-    resolveFormPersonalIndex: resolvePlatinumFormPersonalIndex,
     speciesPrimaryTypes,
     speciesCatchRates,
     speciesBaseStats,

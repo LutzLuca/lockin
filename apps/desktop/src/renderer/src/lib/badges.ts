@@ -60,7 +60,18 @@ export function projectBadgeProgress({
 }): BadgeProgressView {
   const definitions = (gameId && GYM_BADGES_BY_GAME[gameId]) || [];
   const mask = badgeMask ?? 0;
-  const next = definitions.find(({ bit }) => (mask & (1 << bit)) === 0);
+  const spec = gameId ? LEAGUE_SPECS_BY_GAME[gameId] : undefined;
+  const required = spec?.requiredBadges ?? definitions.length;
+  const remaining = definitions.slice(0, required).find(({ bit }) => (mask & (1 << bit)) === 0);
+  const league = spec && !remaining ? projectLeagueProgress(spec, bossProgressMask) : [];
+  const inLeague =
+    league.length > 0 &&
+    (required === definitions.length || league.some((t) => t.status !== "earned"));
+  const next =
+    remaining ??
+    (inLeague
+      ? undefined
+      : definitions.slice(required).find(({ bit }) => (mask & (1 << bit)) === 0));
   const badges: BadgeProgress[] = [];
   for (const badge of definitions) {
     const earned = (mask & (1 << badge.bit)) !== 0;
@@ -70,10 +81,7 @@ export function projectBadgeProgress({
     });
   }
 
-  const allBadgesEarned = badges.length > 0 && next === undefined;
-  const leagueSpec = allBadgesEarned && gameId ? LEAGUE_SPECS_BY_GAME[gameId] : undefined;
-  const league = leagueSpec ? projectLeagueProgress(leagueSpec, bossProgressMask) : [];
-  const stage: "gyms" | "league" = league.length > 0 ? "league" : "gyms";
+  const stage = inLeague ? "league" : "gyms";
 
   if (!levelCap || levelCap.capLevel === null || levelCap.rule.kind === "none") {
     return { stage, badges, league, aceCap: null, restCap: null };

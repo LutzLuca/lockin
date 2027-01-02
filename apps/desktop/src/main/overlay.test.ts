@@ -2,6 +2,8 @@ import {
   DEFAULT_RUN_RULES,
   EMPTY_SESSION_CAPABILITIES,
   formatCanonicalAreaKey,
+  HGSS_PROFILE_IDS,
+  resolveLiveLevelCapView,
   type AttemptTrackerView,
   type DecodedPartyPokemon,
   type LiveBattleState,
@@ -10,8 +12,18 @@ import {
   type SoulLinkRoomSnapshot,
 } from "@lockin/domain";
 import { describe, expect, it } from "@effect/vitest";
-import { getAreaKeyNamespace, getSessionCapabilities } from "./game-profile.ts";
+import {
+  getAreaKeyNamespace,
+  getGameBossMilestones,
+  getSessionCapabilities,
+} from "./game-profile.ts";
 import { buildOverlayModel, serializeOverlayCommand } from "./overlay.ts";
+import { projectAttemptState } from "./tracker/projector.ts";
+import {
+  makeAttemptEventRecord,
+  makeChallengeStartedPayload,
+  makeTestWildBattle,
+} from "./tracker/test-fixtures.ts";
 
 function makeSession(overrides: Partial<LiveSessionStatus> = {}): LiveSessionStatus {
   return {
@@ -164,6 +176,82 @@ function makeTracker(overrides: Partial<AttemptTrackerView> = {}): AttemptTracke
 }
 
 describe("overlay projector and wire serializer", () => {
+  it.each(HGSS_PROFILE_IDS)(
+    "projects both regions and the 16-badge cap into the %s HUD",
+    (profile) => {
+      const attemptId = "attempt-1";
+      const session = makeSession({
+        attemptId,
+        memoryProfile: profile,
+        capabilities: getSessionCapabilities(profile),
+      });
+      const events = [
+        makeAttemptEventRecord(1, makeChallengeStartedPayload("hgss:loc:177", "Route 29")),
+      ];
+      const trainer = { tid: 1, sid: 2, badges: 0xffff, badgeCount: 16, bossProgressMask: 511 };
+      const modelAt = (mapHeaderId: number, locationId: number, name: string) => {
+        const liveState = makeLiveState({
+          profile,
+          trainer,
+          location: { mapHeaderId, locationId, name, settled: true },
+        });
+        const tracker = projectAttemptState(attemptId, events, { liveState });
+        expect(tracker.badgesReached).toBe(16);
+        const levelCap = resolveLiveLevelCapView({
+          milestones: getGameBossMilestones(profile),
+          progress: trainer,
+          override: null,
+          rule: { kind: "flat", offset: 0 },
+          ruleSource: "local",
+          party: liveState.party,
+          inBattle: false,
+        });
+        return buildOverlayModel({
+          mode: "auto",
+          session,
+          liveState,
+          tracker: { ...tracker, levelCap },
+          room: null,
+          hideUnseenTrainerPokemon: true,
+        });
+      };
+      const johto = modelAt(33, 177, "Route 29");
+      expect(johto.areaStatus?.label).toBe("Wild open");
+      expect(johto.repel).toBeNull();
+      const kanto = modelAt(10, 150, "Route 2");
+      const wire = Buffer.from(
+        serializeOverlayCommand(kanto).slice("OVERLAY:".length),
+        "base64",
+      ).toString();
+      expect(wire).toContain("M\tauto\t1\t1\nH\tRoute 2\tWild open\tok\tCap 88\tRed (Mt. Silver)");
+      expect(modelAt(403, 121, "Rotom’s Room").areaStatus).toBeNull();
+    },
+  );
+
+  it("labels the Bug-Catching Contest without claiming the National Park wild slot", () => {
+    const profile = "ipke_rev0";
+    const battle = makeTestWildBattle({
+      kind: "contest",
+      battleType: 0x1000,
+      locationId: 207,
+      locationName: "National Park",
+    });
+    const model = buildOverlayModel({
+      mode: "auto",
+      session: makeSession({ memoryProfile: profile }),
+      liveState: makeLiveState({ profile, scene: "battle", battle }),
+      tracker: makeTracker({ areaSlots: [], currentAreaKey: "hgss:loc:207" }),
+      room: null,
+      hideUnseenTrainerPokemon: true,
+    });
+    expect(model.areaStatus).toBeNull();
+    expect(model.battle).toMatchObject({
+      title: "Bug-Catching Contest",
+      kind: "other",
+      verdictLabel: null,
+    });
+  });
+
   it("hides overlay when mode is off or while on title screen without errors", () => {
     const off = buildOverlayModel({
       mode: "off",

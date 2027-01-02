@@ -1,4 +1,9 @@
-import { resolveLiveLevelCapView } from "@lockin/domain";
+import {
+  HGSS_PROFILE_IDS,
+  MEMORY_PROFILE_META,
+  hasWildEncounterAreaKey,
+  resolveLiveLevelCapView,
+} from "@lockin/domain";
 import { existsSync } from "node:fs";
 import { describe, expect, it } from "@effect/vitest";
 import { Effect } from "effect";
@@ -15,7 +20,8 @@ import {
   CPUE_REV0_LAYOUT,
   loadPlatinumRomProfile,
 } from "./gen4/platinum-profile.ts";
-import { PLATINUM_BOSS_MILESTONES } from "./gen4/progression.ts";
+import { loadHgssRomProfile } from "./gen4/hgss-profile.ts";
+import { HGSS_BOSS_MILESTONES, PLATINUM_BOSS_MILESTONES } from "./gen4/progression.ts";
 import { IRED_REV0_LAYOUT, loadBlack2RomProfile } from "./gen5/black2-profile.ts";
 import { BLACK2_BOSS_MILESTONES } from "./gen5/progression.ts";
 
@@ -159,6 +165,53 @@ describe("Boss milestone tables & ROM trainer ace level extraction", () => {
     );
   }
 
+  for (const id of HGSS_PROFILE_IDS) {
+    const { gameCode, gameId } = MEMORY_PROFILE_META[id];
+    const path = process.env["LOCKIN_TEST_" + gameCode + "_ROM"];
+    if (!path) continue;
+    it.effect(
+      "extracts localized text, encounters and all boss levels from " + gameCode + " rev 0",
+      () =>
+        Effect.gen(function* () {
+          const profile = yield* loadHgssRomProfile(path, id);
+          const german = gameCode.endsWith("D");
+          expect(profile.speciesNames[152]).toBe(german ? "ENDIVIE" : "CHIKORITA");
+          expect(profile.trainerNames[20]).toBe(german ? "Falk" : "Falkner");
+          expect(profile.items[494]).toBe(german ? "Köderball" : "Lure Ball");
+          expect(profile.locations[126]).toBe(german ? "Neuborkia" : "New Bark Town");
+          expect(profile.mapSections).toHaveLength(540);
+          expect(profile.mapSections[33]).toBe(177);
+          expect(profile.mapSections[403]).toBe(121);
+          expect(profile.mapSections[10]).toBe(150);
+          expect(profile.wildSpeciesByMap[10]).toContain(gameId === "heartgold" ? 10 : 13);
+          expect(profile.contestSpecies).toContain(123);
+          expect(profile.headbuttSpeciesByMap.flat()).toContain(214);
+          const wildSections = new Set(
+            profile.mapSections.filter(
+              (_, header) =>
+                (profile.wildSpeciesByMap[header]?.length ?? 0) > 0 ||
+                (profile.headbuttSpeciesByMap[header]?.length ?? 0) > 0,
+            ),
+          );
+          for (const section of new Set(profile.mapSections)) {
+            const key = "hgss:loc:" + section;
+            expect(hasWildEncounterAreaKey(key), key).toBe(wildSections.has(section));
+          }
+          expect(profile.speciesWeights[152]).toBe(64);
+          expect(profile.speciesCatchRates[152]).toBe(45);
+          expect(profile.tmHmMoves.slice(0, 4)).toEqual([264, 337, 352, 347]);
+          expect(profile.tmHmMoves[96]).toBe(250);
+          expect(profile.trainerMaxLevels).toHaveLength(738);
+          for (const spec of HGSS_BOSS_MILESTONES) {
+            expect(
+              Math.max(...spec.trainerIds.map((trainer) => profile.trainerMaxLevels[trainer] ?? 0)),
+              spec.id,
+            ).toBe(spec.aceLevel);
+          }
+        }),
+      { timeout: 30000 },
+    );
+  }
   for (const [layout, path] of [
     [CPUD_REV0_LAYOUT, LOCAL_PT_ROM],
     [CPUE_REV0_LAYOUT, process.env["LOCKIN_TEST_CPUE_ROM"] ?? ""],
@@ -169,6 +222,8 @@ describe("Boss milestone tables & ROM trainer ace level extraction", () => {
         Effect.gen(function* () {
           if (!path || !existsSync(path)) return;
           const profile = yield* loadPlatinumRomProfile(path, layout);
+          expect(profile.profileId).toBe(layout.profileId);
+          expect(profile.gameCode).toBe(layout.gameCode);
           if (layout.gameCode === "CPUE") {
             expect(profile.saveDataPointer).toBe(0x021c0794);
             expect(profile.fieldSystemPointer).toBe(0x021c07dc);

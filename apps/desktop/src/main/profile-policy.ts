@@ -27,6 +27,15 @@ const EMERALD_POLICY: ProfilePolicy = {
   isE4GauntletActive: (mask) => ((mask >>> 9) & 1) === 1 && ((mask >>> 13) & 1) === 0,
 };
 
+const HGSS_POLICY: ProfilePolicy = {
+  areaKeyNamespace: "hgss",
+  isTrackableLocationId: (id) =>
+    (id >= 126 && id <= 234 && id !== 171 && id !== 233) ||
+    [6, 15, 55, 80, 81, 111, 112, 113, 114, 115, 116, 118, 121].includes(id),
+  isHealingBerryItem: (id) => id >= 149 && id <= 163,
+  isE4GauntletActive: (mask) => (mask & 1) !== 0 && (mask & 16) === 0,
+};
+
 const PLATINUM_POLICY: ProfilePolicy = {
   areaKeyNamespace: null,
   isTrackableLocationId: isDefaultTrackableLocationId,
@@ -47,6 +56,10 @@ export const PROFILE_POLICIES: Readonly<Record<MemoryProfileId, ProfilePolicy>> 
   ireo_rev0: BLACK2_POLICY,
   cpud_rev0: PLATINUM_POLICY,
   cpue_rev0: PLATINUM_POLICY,
+  ipke_rev0: HGSS_POLICY,
+  ipkd_rev0: HGSS_POLICY,
+  ipge_rev0: HGSS_POLICY,
+  ipgd_rev0: HGSS_POLICY,
   bpre_rev0: FRLG_POLICY,
   bprd_rev0: FRLG_POLICY,
   bpgd_rev0: FRLG_POLICY,

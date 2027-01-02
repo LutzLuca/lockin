@@ -85,6 +85,7 @@ export interface ProjectedPartnerPin {
   readonly locationId: number;
   readonly areaName: string;
   readonly badgeCount: number | null;
+  readonly totalBadges: number;
   readonly battleEnemySummary: string | null;
 }
 
@@ -99,6 +100,7 @@ export interface ProjectedPartnerSummary {
   readonly cell: readonly [number, number] | null;
   readonly areaName: string | null;
   readonly badgeCount: number | null;
+  readonly totalBadges: number;
   readonly battleEnemySummary: string | null;
 }
 

@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
 import {
   DEFAULT_RANDOMIZER_SETTINGS,
+  HGSS_PROFILE_IDS,
+  MEMORY_PROFILE_META,
   DEFAULT_RUN_RULES,
   MemberLobbyStateSchema,
-  MEMORY_PROFILE_META,
   encodeBase64Bytes,
   encodeRnqsBytes,
   type RandomizerSettings,
@@ -239,3 +240,35 @@ describe("evaluateLocalLobbyState randomizer post-option validation", () => {
     expect(() => decodeLobbyState(result.lobbyState)).not.toThrow();
   });
 });
+
+it.each(HGSS_PROFILE_IDS)(
+  "accepts all four HGSS host builds with a local %s cartridge",
+  (memoryProfile) => {
+    const local = MEMORY_PROFILE_META[memoryProfile];
+    const environment = makeLobbyEnv(true);
+    const base = environment.romLibrary[0];
+    if (!base) throw new Error("Missing lobby fixture");
+    const filePath = local.gameCode + ".nds";
+    const rom: RomLibraryEntry = {
+      ...base,
+      filePath,
+      gameId: local.gameId,
+      gameCode: local.gameCode,
+      language: local.gameCode.endsWith("D") ? "de" : "en",
+      memoryProfile,
+      sha256: "b".repeat(64),
+    };
+    const room = makeRoomWithPreset(
+      makePresetPayload(undefined, { tmCompatByVanillaLearnset: true }),
+    );
+    for (const host of HGSS_PROFILE_IDS) {
+      const { gameId, displayName } = MEMORY_PROFILE_META[host];
+      const result = evaluateLocalLobbyState(
+        { ...room, setup: { ...room.setup, gameId, gameLabel: displayName } },
+        { ...environment, romLibrary: [rom] },
+      );
+      expect(result.lobbyState?.readiness, host).toBe("ready");
+      expect(result.matchedRomPath).toBe(filePath);
+    }
+  },
+);

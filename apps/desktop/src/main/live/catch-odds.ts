@@ -12,6 +12,7 @@ export const BALL = {
   timer: 10,
   dusk: 13,
   quick: 15,
+  sport: 499,
 } as const;
 
 interface Target {
@@ -68,6 +69,7 @@ function bonus(id: number, target: Target, context: Conditions) {
       return 20;
     case BALL.great:
     case BALL.safari:
+    case BALL.sport:
       return 15;
     case BALL.net:
       if (target.types.some((t) => t > 17)) return undefined;
@@ -105,12 +107,13 @@ export function gen34CatchOdds(
     Inventory & {
       readonly rate: number | undefined;
       readonly lastBall: number;
+      readonly specialRate?: (id: number) => number | undefined;
     },
 ) {
   return catchOddsForBag(battle, target, context, (itemId) => {
-    if (itemId > context.lastBall) return undefined;
+    if (itemId > context.lastBall && !context.specialRate) return undefined;
     const multiplier = bonus(itemId, target, context);
-    const rate = context.rate;
+    const rate = itemId > context.lastBall ? context.specialRate?.(itemId) : context.rate;
     if (multiplier === undefined || rate === undefined || rate < 1) return undefined;
     return throwProbability(rate, multiplier, target.hp, target.maxHp, target.status);
   });
@@ -125,7 +128,7 @@ export function catchOddsForBag(
   if (
     !battle.inLiveLoop ||
     battle.outcome !== "in_progress" ||
-    !["wild", "static", "roaming", "safari"].includes(battle.kind)
+    !["wild", "static", "roaming", "safari", "contest"].includes(battle.kind)
   )
     return undefined;
   // The battler buffer can still describe the previous encounter during entry.
@@ -156,7 +159,10 @@ export function catchOddsForBag(
     balls.push({ itemId, name, quantity, probability, spriteSlug: context.sprite(itemId) });
   }
 
-  if (battle.kind === "safari") {
+  if (battle.kind === "contest") {
+    if (context.safariBalls !== null && context.safariBalls <= 20)
+      add(BALL.sport, context.safariBalls);
+  } else if (battle.kind === "safari") {
     if (context.safariBalls !== null && context.safariBalls <= 30)
       add(BALL.safari, context.safariBalls);
   } else if (context.pocket) {

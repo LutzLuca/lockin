@@ -6,6 +6,7 @@ import {
   formatMemoryProfileList,
   type BossMilestoneDefinition,
   type MemoryProfileId,
+  type HgssProfileId,
   type RomPostPatchCapabilities,
   type SessionCapabilities,
 } from "@lockin/domain";
@@ -67,9 +68,10 @@ import {
   patchEmeraldAttackBasedTmCompat,
   patchFrlgAttackBasedTmCompat,
 } from "./gen3/tm-compat-patcher.ts";
-import { platinumCatchOdds } from "./gen4/catch-odds.ts";
-import { PlatinumLiveAssembler } from "./gen4/decoder.ts";
+import { gen4CatchOdds } from "./gen4/catch-odds.ts";
+import { Gen4LiveAssembler } from "./gen4/decoder.ts";
 import { PLATINUM_BAG_ADAPTER } from "./gen4/items.ts";
+import { isHgssProfile, loadHgssRomProfile } from "./gen4/hgss-profile.ts";
 import {
   loadPlatinumRomProfile,
   CPUD_REV0_LAYOUT,
@@ -77,9 +79,9 @@ import {
   type PlatinumLayout,
   isPlatinumProfile,
 } from "./gen4/platinum-profile.ts";
-import { platinumPokemonAdapter } from "./gen4/pokemon-codec.ts";
-import { PLATINUM_BOSS_MILESTONES } from "./gen4/progression.ts";
-import { patchPlatinumAttackBasedTmCompat } from "./gen4/tm-compat-patcher.ts";
+import { gen4PokemonAdapter } from "./gen4/pokemon-codec.ts";
+import { HGSS_BOSS_MILESTONES, PLATINUM_BOSS_MILESTONES } from "./gen4/progression.ts";
+import { patchGen4AttackBasedTmCompat } from "./gen4/tm-compat-patcher.ts";
 import {
   isBlack2Profile,
   loadBlack2RomProfile,
@@ -179,11 +181,7 @@ export interface GameProfileEntry {
     profile: GameRomProfile | null,
     observer: LiveAssemblerTraceObserver | null,
   ) => LiveStateAssembler;
-  readonly catchOdds:
-    | Gen3CatchOddsAdapter
-    | typeof platinumCatchOdds
-    | typeof black2CatchOdds
-    | null;
+  readonly catchOdds: Gen3CatchOddsAdapter | typeof gen4CatchOdds | typeof black2CatchOdds | null;
   readonly bag: GameBagAdapter | null;
   readonly options: GameOptionsAdapter | null;
   readonly repel: GameRepelAdapter | null;
@@ -238,26 +236,39 @@ function emeraldEntry<Id extends EmeraldLayout["profileId"]>(
   };
 }
 
+function hgssEntry<Id extends HgssProfileId>(id: Id): GameProfileEntry & { readonly id: Id } {
+  return {
+    id,
+    load: (path) => loadHgssRomProfile(path, id),
+    create: (profile, observer) =>
+      new Gen4LiveAssembler(id, isHgssProfile(profile) ? profile : null, observer),
+    catchOdds: gen4CatchOdds,
+    romPatcher: { patchAttackBasedTmCompat: (params) => patchGen4AttackBasedTmCompat(params, id) },
+    milestones: HGSS_BOSS_MILESTONES,
+    // Keep writes unavailable until idle, CAS and Save/Continue have been traced per build.
+    bag: null,
+    options: null,
+    repel: null,
+    pokemon: null,
+  };
+}
+
 function platinumEntry<Id extends PlatinumLayout["profileId"]>(
   layout: PlatinumLayout & { readonly profileId: Id },
 ): GameProfileEntry & { readonly id: Id } {
   const id = layout.profileId;
   return {
     id,
-    catchOdds: platinumCatchOdds,
+    catchOdds: gen4CatchOdds,
     load: (path) => loadPlatinumRomProfile(path, layout),
     create: (profile, observer) =>
-      new PlatinumLiveAssembler(
-        isPlatinumProfile(profile) && profile.profileId === id ? profile : null,
-        observer,
-        id,
-      ),
+      new Gen4LiveAssembler(id, isPlatinumProfile(profile) ? profile : null, observer),
     bag: PLATINUM_BAG_ADAPTER,
     options: DS_OPTIONS_ADAPTER,
     repel: DS_REPEL_ADAPTER,
-    pokemon: platinumPokemonAdapter(layout),
+    pokemon: gen4PokemonAdapter(id),
     romPatcher: {
-      patchAttackBasedTmCompat: (params) => patchPlatinumAttackBasedTmCompat(params, layout),
+      patchAttackBasedTmCompat: (params) => patchGen4AttackBasedTmCompat(params, layout),
     },
     milestones: PLATINUM_BOSS_MILESTONES,
   };
@@ -293,6 +304,10 @@ export const PROFILE_REGISTRY: {
 } = {
   ired_rev0: black2Entry(IRED_REV0_LAYOUT),
   ireo_rev0: black2Entry(IREO_REV0_LAYOUT),
+  ipke_rev0: hgssEntry("ipke_rev0"),
+  ipkd_rev0: hgssEntry("ipkd_rev0"),
+  ipge_rev0: hgssEntry("ipge_rev0"),
+  ipgd_rev0: hgssEntry("ipgd_rev0"),
   cpud_rev0: platinumEntry(CPUD_REV0_LAYOUT),
   cpue_rev0: platinumEntry(CPUE_REV0_LAYOUT),
   bpre_rev0: frlgEntry(BPRE_REV0_LAYOUT),

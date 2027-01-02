@@ -14,7 +14,7 @@ import { CPUD_REV0_LAYOUT, type PlatinumRomProfile } from "./platinum-profile.ts
 import {
   PLATINUM_TRAINER_REGION_SIZE,
   buildGen4PcSpawnPatch,
-  createPlatinumPartyEditor,
+  createGen4PartyEditor,
   decodePlatinumTrainerInfo,
   encodeGen4BoxedPokemon,
   encodeGen4String,
@@ -23,7 +23,7 @@ import {
 } from "./pokemon-codec.ts";
 
 const { decodeEditableParty: decodeGen4EditablePartyPokemon, patchPartySlot: patchGen4PartySlot } =
-  createPlatinumPartyEditor(CPUD_REV0_LAYOUT);
+  createGen4PartyEditor(CPUD_REV0_LAYOUT.profileId);
 
 // Real Lv. 5 Ledian captured live from German Platinum (CPUD rev 0) Main RAM.
 const LIVE_CPUD_LEDIAN_HEX =

@@ -95,6 +95,44 @@ describe("ROM Library", () => {
       );
     },
   );
+  it("pairs English and German HGSS builds while retaining the selected edition and revision", async () => {
+    const dir = await makeTempDir();
+    const store = makeMemoryStore();
+    const add = async (code: string, revision = 0) => {
+      const path = join(dir, code + revision + ".nds");
+      await writeFile(path, makeFakeNdsRom("POKEMON", code, revision));
+      return addRomToLibrary(path, store);
+    };
+    const hg = await add("IPKE");
+    const ss = await add("IPGE");
+    const de = await add("IPGD");
+    expect(hg).toMatchObject({ language: "en", memoryProfile: "ipke_rev0" });
+    expect(ss).toMatchObject({ language: "en", memoryProfile: "ipge_rev0" });
+    expect(de).toMatchObject({ language: "de", memoryProfile: "ipgd_rev0" });
+    expect(
+      matchRomInLibrary([hg, ss, de], { gameId: "soulsilver", preferredGameCode: "IPGD" }),
+    ).toBe(de);
+    expect(matchRomInLibrary([hg, de], { gameId: "soulsilver", preferredSha256: hg.sha256 })).toBe(
+      de,
+    );
+    expect(matchRomInLibrary([de], { gameId: "heartgold" })).toBe(de);
+    expect(matchRomInLibrary([hg], { gameId: "soulsilver" })).toBe(hg);
+    expect(matchRomInLibrary([ss], { gameId: "platinum" })).toBeNull();
+    await expect(add("IPKE", 10)).rejects.toThrow();
+    const hgDe = await add("IPKD");
+    expect(hgDe).toMatchObject({ language: "de", memoryProfile: "ipkd_rev0" });
+    for (const gold of [hg, hgDe]) {
+      for (const silver of [ss, de]) {
+        expect(
+          matchRomInLibrary([silver], { gameId: gold.gameId, preferredGameCode: gold.gameCode }),
+        ).toBe(silver);
+        expect(
+          matchRomInLibrary([gold], { gameId: silver.gameId, preferredGameCode: silver.gameCode }),
+        ).toBe(gold);
+      }
+    }
+    await expect(add("IPKD", 1)).rejects.toThrow();
+  });
 
   it("prefers the selected Kanto edition and accepts the sister build for Soul Link", async () => {
     const dir = await makeTempDir();

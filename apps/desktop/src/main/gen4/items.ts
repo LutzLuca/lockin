@@ -7,6 +7,7 @@ import {
 } from "../bag-codec.ts";
 import { resolveGen4ItemSpriteSlug } from "../item-sprites.ts";
 import { isPlatinumProfile, type PlatinumRomProfile } from "./platinum-profile.ts";
+import { isHgssProfile, type Gen4RomProfile } from "./hgss-profile.ts";
 
 export const PLATINUM_BAG_BYTE_SIZE = 0x770;
 export const PLATINUM_RARE_CANDY_ID = 50;
@@ -90,7 +91,7 @@ const QUICK_PRESET_DEFS: readonly BagQuickPresetDef[] = [
 
 function resolvePlatinumItemName(
   itemId: number,
-  profile?: PlatinumRomProfile | null,
+  profile?: Gen4RomProfile | null,
   fallback?: string,
 ): string {
   const fromRom = profile?.items[itemId]?.trim();
@@ -108,7 +109,7 @@ function resolvePlatinumItemName(
 
 export function resolvePlatinumItemSpriteSlug(
   itemId: number,
-  profile?: PlatinumRomProfile | null,
+  profile?: Gen4RomProfile | null,
 ): string | null {
   const tmMoveId =
     itemId >= 328 && itemId <= 427 && profile && profile.tmHmMoves.length >= 100
@@ -138,3 +139,33 @@ export const readPlatinumItemQuantity = platinumBag.readItemQuantity;
 export const computePlatinumBagPocketPatches = platinumBag.computePocketPatches;
 export const encodePlatinumBagPocketPatches = platinumBag.encodePocketPatches;
 export const PLATINUM_BAG_ADAPTER = platinumBag.adapter;
+
+const hgssChanges = {
+  tms: { capacity: 101 },
+  medicine: { offset: 0x520 },
+  berries: { offset: 0x5c0 },
+  pokeballs: { offset: 0x6c0, capacity: 24 },
+  battle_items: { offset: 0x720 },
+  items: {},
+  hms: {},
+};
+const hgssPockets = PLATINUM_BAG_POCKETS.map((pocket) =>
+  Object.assign({}, pocket, hgssChanges[pocket.id]),
+);
+// Apricorn fruit lives in a separate save page. Sport and Park Balls are event-only.
+export const HGSS_BAG = createBagCodec({
+  gameLabel: "HeartGold/SoulSilver",
+  expectedByteSize: 0x79c,
+  rareCandyItemId: 50,
+  starterRareCandyQty: 999,
+  pockets: hgssPockets,
+  editableIdsByPocket: {
+    ...EDITABLE_ITEM_IDS_BY_POCKET,
+    pokeballs: [...EDITABLE_ITEM_IDS_BY_POCKET.pokeballs, ...expandItemIdRanges([[492, 498]])],
+  },
+  quickPresetDefs: QUICK_PRESET_DEFS,
+  narrowProfile: (p) => (isHgssProfile(p) ? p : null),
+  isHmItem: (id) => id >= 420 && id <= 427,
+  resolveName: resolvePlatinumItemName,
+  resolveSpriteSlug: resolvePlatinumItemSpriteSlug,
+});

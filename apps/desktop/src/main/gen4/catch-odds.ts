@@ -1,15 +1,16 @@
-import type { LiveBattleState } from "@lockin/domain";
-import type { BizHawkPlatinumRamSnapshot } from "../bridge-contracts.ts";
+import type { DecodedPartyPokemon, LiveBattleState } from "@lockin/domain";
+import type { BizHawkGen4RamSnapshot } from "../bridge-contracts.ts";
 import { resolveGen4ItemSpriteSlug } from "../item-sprites.ts";
-import { dexCaught, gen34CatchOdds } from "../live/catch-odds.ts";
-import type { PlatinumRomProfile } from "./platinum-profile.ts";
+import { BALL, dexCaught, gen34CatchOdds } from "../live/catch-odds.ts";
+import { isHgssProfile, type Gen4RomProfile } from "./hgss-profile.ts";
 
-type Context = NonNullable<NonNullable<BizHawkPlatinumRamSnapshot["battle"]>["catchContext"]>;
+type Context = NonNullable<NonNullable<BizHawkGen4RamSnapshot["battle"]>["catchContext"]>;
 
-export function platinumCatchOdds(
+export function gen4CatchOdds(
   battle: LiveBattleState,
-  profile: PlatinumRomProfile,
+  profile: Gen4RomProfile,
   ctx: Context,
+  party: readonly DecodedPartyPokemon[] = [],
 ) {
   const mon = Buffer.from(ctx.monB64, "base64");
   if (mon.length !== 0x7c || (ctx.battler !== 1 && !(battle.isDouble && ctx.battler === 3)))
@@ -36,6 +37,59 @@ export function platinumCatchOdds(
     const plate = mon.readUInt16LE(0x78) - 298;
     types.fill([10, 11, 13, 12, 15, 1, 3, 4, 2, 14, 6, 5, 7, 16, 17, 8][plate] ?? 0);
   }
+  const playerSlot = battle.activeSlots?.[0];
+  const player = party.find((p) => p.slot === playerSlot);
+  const enemy = battle.enemies.find((p) => p.pid === mon.readUInt32LE(0x68));
+  // Apricorn balls modify the species rate before applying HP and status.
+  function specialRate(id: number) {
+    if (!isHgssProfile(profile) || rate === undefined || rate < 1) return undefined;
+    let adjusted = rate;
+    switch (id) {
+      case 492:
+        if ((profile.speciesBaseStats[species]?.[5] ?? 0) >= 100) adjusted *= 4;
+        break;
+      case 493: {
+        if (!player || battle.isDouble) return undefined;
+        const level = mon.readUInt8(0x34);
+        adjusted *=
+          Math.floor(player.level / 4) > level
+            ? 8
+            : Math.floor(player.level / 2) > level
+              ? 4
+              : player.level > level
+                ? 2
+                : 1;
+        break;
+      }
+      case 494:
+        if (ctx.fishing === undefined) return undefined;
+        if (ctx.fishing) adjusted *= 3;
+        break;
+      case 495: {
+        const weight = profile.speciesWeights[species];
+        if (weight === undefined || weight === 0) return undefined;
+        // HGSS checks the rate instead of weight for the low-weight penalty.
+        adjusted += weight >= 4096 ? 40 : weight >= 3072 ? 30 : weight >= 2048 ? 20 : -20;
+        break;
+      }
+      case 496:
+        if (!player || !enemy || !player.gender || !enemy.gender || battle.isDouble)
+          return undefined;
+        if (player.speciesId === species && player.gender !== enemy.gender) adjusted *= 8;
+        break;
+      case BALL.sport:
+        return battle.kind === "contest" ? rate : undefined;
+      case 497:
+        break;
+      case 498:
+        if ([29, 30, 31, 32, 33, 34, 173, 35, 36, 174, 39, 40, 300, 301].includes(species))
+          adjusted *= 4;
+        break;
+      default:
+        return undefined;
+    }
+    return adjusted < 0 ? 1 : Math.min(255, adjusted);
+  }
   return gen34CatchOdds(
     battle,
     {
@@ -54,7 +108,8 @@ export function platinumCatchOdds(
       pocket: ctx.ballsB64,
       key: 0,
       lastBall: 15,
-      slots: 15,
+      slots: isHgssProfile(profile) ? 24 : 15,
+      specialRate,
       safariBalls: ctx.safariBalls,
       timerBonus: turns === undefined ? undefined : Math.min(40, turns + 10),
       firstTurn: turns === undefined ? undefined : turns === 0,

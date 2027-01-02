@@ -19,6 +19,7 @@ export interface LeagueTrainerDefinition {
 }
 
 export interface GameLeagueSpec {
+  readonly requiredBadges?: number;
   readonly order: "sequential" | "any_order";
   readonly trainers: readonly LeagueTrainerDefinition[];
 }
@@ -45,7 +46,7 @@ const HOENN_BADGES: readonly GymBadgeDefinition[] = [
   { badgeId: 24, bit: 7, badgeName: "Rain", leaderName: "Juan", aceLevel: 46 },
 ];
 
-// Boss flag bits match lua/profiles/frlg.lua (7..11), emerald.lua (9..13), and platinum.lua (14..18).
+// Boss flags use bits 7..11 in FRLG, 9..13 in Emerald, 14..18 in Platinum and 0..4 in HGSS.
 const KANTO_LEAGUE: GameLeagueSpec = {
   order: "sequential",
   trainers: [
@@ -199,7 +200,90 @@ const HOENN_LEAGUE: GameLeagueSpec = {
   ],
 };
 
+export const HGSS_BADGES = [
+  { badgeId: 9, bit: 0, badgeName: "Zephyr", leaderName: "Falkner", aceLevel: 13, trainerId: 20 },
+  { badgeId: 10, bit: 1, badgeName: "Hive", leaderName: "Bugsy", aceLevel: 17, trainerId: 21 },
+  { badgeId: 11, bit: 2, badgeName: "Plain", leaderName: "Whitney", aceLevel: 19, trainerId: 30 },
+  { badgeId: 12, bit: 3, badgeName: "Fog", leaderName: "Morty", aceLevel: 25, trainerId: 31 },
+  { badgeId: 13, bit: 4, badgeName: "Storm", leaderName: "Chuck", aceLevel: 31, trainerId: 34 },
+  { badgeId: 15, bit: 6, badgeName: "Glacier", leaderName: "Pryce", aceLevel: 34, trainerId: 32 },
+  { badgeId: 14, bit: 5, badgeName: "Mineral", leaderName: "Jasmine", aceLevel: 35, trainerId: 33 },
+  { badgeId: 16, bit: 7, badgeName: "Rising", leaderName: "Clair", aceLevel: 41, trainerId: 35 },
+  { badgeId: 5, bit: 12, badgeName: "Soul", leaderName: "Janine", aceLevel: 50, trainerId: 257 },
+  {
+    badgeId: 3,
+    bit: 10,
+    badgeName: "Thunder",
+    leaderName: "Lt. Surge",
+    aceLevel: 53,
+    trainerId: 255,
+  },
+  { badgeId: 1, bit: 8, badgeName: "Boulder", leaderName: "Brock", aceLevel: 54, trainerId: 253 },
+  { badgeId: 2, bit: 9, badgeName: "Cascade", leaderName: "Misty", aceLevel: 54, trainerId: 254 },
+  { badgeId: 6, bit: 13, badgeName: "Marsh", leaderName: "Sabrina", aceLevel: 55, trainerId: 258 },
+  { badgeId: 4, bit: 11, badgeName: "Rainbow", leaderName: "Erika", aceLevel: 56, trainerId: 256 },
+  { badgeId: 7, bit: 14, badgeName: "Volcano", leaderName: "Blaine", aceLevel: 59, trainerId: 259 },
+  { badgeId: 8, bit: 15, badgeName: "Earth", leaderName: "Blue", aceLevel: 60, trainerId: 261 },
+];
+export const HGSS_LEAGUE = {
+  order: "sequential",
+  requiredBadges: 8,
+  trainers: [
+    {
+      id: "hgss_will",
+      trainerSlug: "will",
+      name: "Will",
+      roleLabel: "Elite Four #1",
+      isChampion: false,
+      bit: 0,
+      aceLevel: 42,
+      trainerId: 245,
+    },
+    {
+      id: "hgss_koga",
+      trainerSlug: "koga",
+      name: "Koga",
+      roleLabel: "Elite Four #2",
+      isChampion: false,
+      bit: 1,
+      aceLevel: 44,
+      trainerId: 247,
+    },
+    {
+      id: "hgss_bruno",
+      trainerSlug: "bruno",
+      name: "Bruno",
+      roleLabel: "Elite Four #3",
+      isChampion: false,
+      bit: 2,
+      aceLevel: 46,
+      trainerId: 418,
+    },
+    {
+      id: "hgss_karen",
+      trainerSlug: "karen",
+      name: "Karen",
+      roleLabel: "Elite Four #4",
+      isChampion: false,
+      bit: 3,
+      aceLevel: 47,
+      trainerId: 246,
+    },
+    {
+      id: "hgss_lance",
+      trainerSlug: "lance",
+      name: "Lance",
+      roleLabel: "Champion",
+      isChampion: true,
+      bit: 4,
+      aceLevel: 50,
+      trainerId: 244,
+    },
+  ],
+} as const;
 export const GYM_BADGES_BY_GAME: Partial<Record<GameId, readonly GymBadgeDefinition[]>> = {
+  heartgold: HGSS_BADGES,
+  soulsilver: HGSS_BADGES,
   firered: KANTO_BADGES,
   leafgreen: KANTO_BADGES,
   emerald: HOENN_BADGES,
@@ -226,6 +310,8 @@ export const GYM_BADGES_BY_GAME: Partial<Record<GameId, readonly GymBadgeDefinit
 };
 
 export const LEAGUE_SPECS_BY_GAME: Partial<Record<GameId, GameLeagueSpec>> = {
+  heartgold: HGSS_LEAGUE,
+  soulsilver: HGSS_LEAGUE,
   firered: KANTO_LEAGUE,
   leafgreen: KANTO_LEAGUE,
   emerald: HOENN_LEAGUE,

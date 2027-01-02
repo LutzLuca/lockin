@@ -101,6 +101,12 @@ disabledHybrid.cleanup()
 advance(250)
 local panel = rects[1]
 assert(panel.x == 512 and panel.x + panel.w == 767 and panel.y + panel.h == 191, "incorrect inclusive Hybrid outline")
+publish("M\tauto\t1\t0\nH\tRoute 2\tWild open\tok\tCap 88\tRed (Mt. Silver)\tneutral")
+local hasCap = false
+for label in pairs(texts) do
+  if label:find("^Cap 88") then hasCap = true end
+end
+assert(texts["Route 2"] and texts["Wild open"] and hasCap, "Hybrid dropped HGSS route status or cap")
 local party = string.rep("\nP\tWWWWWWWWWW\t100\t1\t40\t\tneutral\tpokemon/gen5/normal/25.png", 6)
 publish(auto .. party)
 for _, r in ipairs(rects) do

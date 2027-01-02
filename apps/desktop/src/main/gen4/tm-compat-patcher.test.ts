@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { buildNarc } from "../nds-test-fixtures.ts";
 import { readBit } from "../tm-compat-core.ts";
 import { CPUE_REV0_LAYOUT, PlatinumProfileError } from "./platinum-profile.ts";
-import { patchPlatinumAttackBasedTmCompat } from "./tm-compat-patcher.ts";
+import { patchGen4AttackBasedTmCompat } from "./tm-compat-patcher.ts";
 
 const PERSONAL_COUNT = 508;
 const PERSONAL_SIZE = 44;
@@ -148,7 +148,7 @@ describe("Platinum rev 0 attack-based TM compatibility patcher", () => {
     baseRom.write("CPUE", 0x0c);
     const randomizedRom = Buffer.from(baseRom);
     const patch = () =>
-      patchPlatinumAttackBasedTmCompat(
+      patchGen4AttackBasedTmCompat(
         {
           baseRom,
           randomizedRom,
@@ -204,7 +204,7 @@ describe("Platinum rev 0 attack-based TM compatibility patcher", () => {
     });
 
     const beforeSnapshot = Buffer.from(randomizedRom);
-    const fullResult = patchPlatinumAttackBasedTmCompat({
+    const fullResult = patchGen4AttackBasedTmCompat({
       baseRom,
       randomizedRom,
       options: { fullHMCompat: true, includeRandomizedLevelUpSanity: false },
@@ -260,7 +260,7 @@ describe("Platinum rev 0 attack-based TM compatibility patcher", () => {
     expect(readPersonalCompat(fullResult.patchedRom, 494)[0]).toBe(0x55);
 
     // fullHMCompat = false restores vanilla HM bits from baseRom.
-    const vanillaHmResult = patchPlatinumAttackBasedTmCompat({
+    const vanillaHmResult = patchGen4AttackBasedTmCompat({
       baseRom,
       randomizedRom,
       options: { fullHMCompat: false, includeRandomizedLevelUpSanity: false },
@@ -283,12 +283,12 @@ describe("Platinum rev 0 attack-based TM compatibility patcher", () => {
       },
     });
 
-    const withoutSanity = patchPlatinumAttackBasedTmCompat({
+    const withoutSanity = patchGen4AttackBasedTmCompat({
       baseRom,
       randomizedRom,
       options: { fullHMCompat: false, includeRandomizedLevelUpSanity: false },
     });
-    const withSanity = patchPlatinumAttackBasedTmCompat({
+    const withSanity = patchGen4AttackBasedTmCompat({
       baseRom,
       randomizedRom,
       options: { fullHMCompat: false, includeRandomizedLevelUpSanity: true },
@@ -302,7 +302,7 @@ describe("Platinum rev 0 attack-based TM compatibility patcher", () => {
     const baseRom = makeSyntheticPlatinumRom();
     const missingTmRom = makeSyntheticPlatinumRom({ omitTmPrefix: true });
     expect(() =>
-      patchPlatinumAttackBasedTmCompat({
+      patchGen4AttackBasedTmCompat({
         baseRom,
         randomizedRom: missingTmRom,
         options: { fullHMCompat: false, includeRandomizedLevelUpSanity: false },
@@ -312,7 +312,7 @@ describe("Platinum rev 0 attack-based TM compatibility patcher", () => {
     const wrongCode = Buffer.from(baseRom);
     wrongCode.write("CPUE", 0x0c, "ascii");
     expect(() =>
-      patchPlatinumAttackBasedTmCompat({
+      patchGen4AttackBasedTmCompat({
         baseRom,
         randomizedRom: wrongCode,
         options: { fullHMCompat: false, includeRandomizedLevelUpSanity: false },
@@ -326,7 +326,7 @@ describe("Platinum rev 0 attack-based TM compatibility patcher", () => {
     // Missing alternate forms (only 496 members instead of 508).
     const truncatedPersonal = makeSyntheticPlatinumRom({ personalCount: 496 });
     expect(() =>
-      patchPlatinumAttackBasedTmCompat({
+      patchGen4AttackBasedTmCompat({
         baseRom,
         randomizedRom: truncatedPersonal,
         options: { fullHMCompat: true, includeRandomizedLevelUpSanity: false },
@@ -336,7 +336,7 @@ describe("Platinum rev 0 attack-based TM compatibility patcher", () => {
     // Truncated wotbl.narc when level-up sanity is enabled.
     const truncatedWotbl = makeSyntheticPlatinumRom({ wotblCount: 494 });
     expect(() =>
-      patchPlatinumAttackBasedTmCompat({
+      patchGen4AttackBasedTmCompat({
         baseRom,
         randomizedRom: truncatedWotbl,
         options: { fullHMCompat: false, includeRandomizedLevelUpSanity: true },
@@ -346,7 +346,7 @@ describe("Platinum rev 0 attack-based TM compatibility patcher", () => {
     // Empty wotbl member for a playable species when level-up sanity is enabled.
     const emptyWotblEntry = makeSyntheticPlatinumRom({ emptyWotblIndex: 504 });
     expect(() =>
-      patchPlatinumAttackBasedTmCompat({
+      patchGen4AttackBasedTmCompat({
         baseRom,
         randomizedRom: emptyWotblEntry,
         options: { fullHMCompat: false, includeRandomizedLevelUpSanity: true },
@@ -363,7 +363,7 @@ describe("Platinum rev 0 attack-based TM compatibility patcher", () => {
     overlapping.writeUInt32LE(entry1Start, btafPos + 12 + 2 * 8);
     overlapping.writeUInt32LE(entry1End, btafPos + 16 + 2 * 8);
     expect(() =>
-      patchPlatinumAttackBasedTmCompat({
+      patchGen4AttackBasedTmCompat({
         baseRom,
         randomizedRom: overlapping,
         options: { fullHMCompat: true, includeRandomizedLevelUpSanity: false },

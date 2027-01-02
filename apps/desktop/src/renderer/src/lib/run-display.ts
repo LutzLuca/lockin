@@ -211,6 +211,7 @@ export function projectBattle(
   const kind = {
     wild: "Wild encounter",
     safari: "Safari",
+    contest: "Bug-Catching Contest",
     static: "Static encounter",
     roaming: "Roaming encounter",
     trainer: "Trainer battle",

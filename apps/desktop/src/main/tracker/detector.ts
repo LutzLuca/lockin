@@ -186,7 +186,19 @@ function pickCaughtEnemyFromBattlerIdx(battle: LiveBattleState): EnemySnapshot |
     const only = battle.enemies[0];
     return only ? toEnemySnapshot(only) : null;
   }
-  // In Platinum doubles/partner battles, enemy battlers are 1 (left/enemy1) and 3 (right/enemy2).
+  // Split enemy parties can both report slot zero. Active indices already include the second party's offset.
+  if (
+    battle.isDouble &&
+    battle.activeEnemyIndices.length === 2 &&
+    (battle.caughtBattlerIdx === 1 || battle.caughtBattlerIdx === 3)
+  ) {
+    const index = battle.activeEnemyIndices[battle.caughtBattlerIdx === 3 ? 1 : 0];
+    const target = index === undefined ? undefined : battle.enemies[index];
+    if (target) return toEnemySnapshot(target);
+  }
+  // The target slot can disappear before the terminal snapshot reaches the detector.
+  const surviving = battle.enemies.filter((mon) => mon.hp > 0);
+  if (surviving.length === 1 && surviving[0]) return toEnemySnapshot(surviving[0]);
   if (battle.caughtBattlerIdx === 1 || battle.caughtBattlerIdx === 3) {
     const fallbackIdx = battle.caughtBattlerIdx === 3 ? 1 : 0;
     const activeSlot = battle.activeSlots?.[battle.caughtBattlerIdx];
@@ -796,6 +808,13 @@ export class LiveObservationDetector {
     ) {
       originKind = "starter";
     } else {
+      if (
+        mon.caughtInContest &&
+        state.trainer &&
+        mon.otId >>> 16 === state.trainer.sid &&
+        (mon.otId & 65535) === state.trainer.tid
+      )
+        originKind = "wild_capture";
       const origin = resolveOriginArea(mon, state.profile, areaKey, areaName);
       originAreaKey = origin.areaKey;
       originAreaName = origin.areaName;
@@ -945,11 +964,11 @@ export class LiveObservationDetector {
       partyConfirmed &&
       state.trainer !== null &&
       state.trainer.badgeCount > 0 &&
-      state.trainer.badgeCount <= 8 &&
+      state.trainer.badgeCount <= 16 &&
       state.trainer.badgeCount !== this.#lastRecordedBadgeCount
     ) {
       const badgeCount = state.trainer.badgeCount;
-      const badgesMask = state.trainer.badges & 0xff;
+      const badgesMask = state.trainer.badges & 0xffff;
       this.#lastRecordedBadgeCount = badgeCount;
       this.#emitEvent(emitted, state, {
         type: "badges_updated",

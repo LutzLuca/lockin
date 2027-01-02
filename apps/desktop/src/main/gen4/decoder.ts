@@ -11,12 +11,12 @@ import type {
   PokemonStatusCondition,
 } from "@lockin/domain";
 import type {
-  BizHawkPlatinumRamSnapshot,
+  BizHawkGen4RamSnapshot,
   BizHawkPcBoxesDelta,
   BizHawkRamSnapshot,
 } from "../bridge-contracts.ts";
 import type { LiveAssemblerTraceObserver, LiveStateAssembler } from "../game-contracts.ts";
-import { platinumCatchOdds } from "./catch-odds.ts";
+import { gen4CatchOdds } from "./catch-odds.ts";
 import { LiveAssemblerShell } from "../live/assembler.ts";
 import { BattleItemCounter } from "../live/battle-items.ts";
 import {
@@ -33,8 +33,13 @@ import {
   dsPokemonChecksum as gen4Checksum,
   isDsShiny as isGen4Shiny,
 } from "../nds-pokemon.ts";
-import type { PlatinumRomProfile } from "./platinum-profile.ts";
-import { PLATINUM_BOSS_MILESTONES } from "./progression.ts";
+import {
+  isHgssProfile,
+  isHgssProfileId,
+  GEN4_LAYOUTS,
+  type Gen4RomProfile,
+} from "./hgss-profile.ts";
+import { HGSS_BOSS_MILESTONES, PLATINUM_BOSS_MILESTONES } from "./progression.ts";
 import { gen4Characters, platinumMapLabels } from "./tables.ts";
 
 export { GEN4_BLOCK_POSITIONS, gen4Crypt, gen4Checksum, isGen4Shiny };
@@ -53,7 +58,7 @@ const PLATINUM_MAX_ABILITY = 123;
 const SHEDINJA_SPECIES_ID = 292;
 const PLATINUM_EXTENDED_LOCATION_SENTINEL = 3002;
 
-const VALID_GEN4_LANGUAGES = new Set([1, 2, 3, 4, 5, 7]);
+const VALID_GEN4_LANGUAGES = new Set([1, 2, 3, 4, 5, 7, 8]);
 
 export function decodeGen4String(bytes: Uint8Array): {
   readonly text: string;
@@ -85,7 +90,7 @@ export function resolvePlatinumLocationId(dpLocation: number, extendedLocation: 
 
 export function resolvePlatinumLocationName(
   locationId: number,
-  profile?: PlatinumRomProfile | null,
+  profile?: Gen4RomProfile | null,
 ): string {
   if (profile) {
     if (locationId >= 0 && locationId < profile.locations.length) {
@@ -106,9 +111,14 @@ export function resolvePlatinumLocationName(
 
 function resolveMapHeaderLocation(
   mapHeaderId: number,
-  profile?: PlatinumRomProfile | null,
+  profile: Gen4RomProfile | null,
+  id: Gen4RomProfile["profileId"],
 ): { readonly locationId: number | null; readonly name: string } {
-  const locationId = platinumMapLabels[mapHeaderId];
+  const locationId = !isHgssProfileId(id)
+    ? platinumMapLabels[mapHeaderId]
+    : isHgssProfile(profile)
+      ? profile.mapSections[mapHeaderId]
+      : undefined;
   if (locationId === undefined) {
     return { locationId: null, name: `Map #${mapHeaderId}` };
   }
@@ -139,7 +149,7 @@ function reportDiag(ctx: DecodeContext | undefined, reason: DecodeDiagnosticReas
   reportDecodeDiagnostic(ctx, reason);
 }
 
-type Gen4DecodeSource = PlatinumRomProfile | PlatinumRomProfile["profileId"];
+type Gen4DecodeSource = Gen4RomProfile | Gen4RomProfile["profileId"];
 
 export function decodeGen4StoredMon(
   raw: Uint8Array,
@@ -148,6 +158,7 @@ export function decodeGen4StoredMon(
 ): DecodedPokemonSummary | "empty" | null {
   const profile = typeof source === "string" ? null : source;
   const profileId = typeof source === "string" ? source : source?.profileId;
+  const hgss = profileId !== undefined && isHgssProfileId(profileId);
   if (raw.length !== GEN4_STORED_MON_SIZE) {
     reportDiag(diagCtx, "bad_length");
     return null;
@@ -216,7 +227,7 @@ export function decodeGen4StoredMon(
 
   if (
     speciesId > PLATINUM_MAX_SPECIES ||
-    heldItemId > PLATINUM_MAX_ITEM ||
+    heldItemId > (hgss ? 536 : PLATINUM_MAX_ITEM) ||
     abilityId > PLATINUM_MAX_ABILITY ||
     !VALID_GEN4_LANGUAGES.has(languageId) ||
     exp > 1_640_000
@@ -272,9 +283,17 @@ export function decodeGen4StoredMon(
   }
 
   const originGameId = blockC[23] ?? 0;
+  // Sport Ball is 24 in the HGSS field and an ordinary Poké Ball in the DP field.
+  const caughtInContest =
+    hgss &&
+    (originGameId === 7 || originGameId === 8) &&
+    blockD[0x1e] === 24 &&
+    metLocationId === 207 &&
+    !isEgg;
   const speciesName = profile?.speciesNames[speciesId] || `Species #${speciesId}`;
   const nickname = nickDecoded.text;
-  const displayName = isEgg ? (profileId === "cpue_rev0" ? "Egg" : "Ei") : nickname || speciesName;
+  const english = profileId !== undefined && GEN4_LAYOUTS[profileId].languageId === 2;
+  const displayName = isEgg ? (english ? "Egg" : "Ei") : nickname || speciesName;
 
   const pidHex = pid.toString(16).padStart(8, "0");
   const otIdHex = otId.toString(16).padStart(8, "0");
@@ -305,6 +324,7 @@ export function decodeGen4StoredMon(
     eggLocationName: eggLocationId > 0 ? resolvePlatinumLocationName(eggLocationId, profile) : null,
     metLevel,
     originGameId,
+    ...(caughtInContest ? { caughtInContest } : {}),
   };
 }
 
@@ -504,14 +524,20 @@ function decodeGen4BoxNames(raw: Uint8Array): readonly string[] | null {
   return names;
 }
 
-function classifyBattleKind(battle: NonNullable<BizHawkPlatinumRamSnapshot["battle"]>): BattleKind {
+function classifyBattleKind(
+  battle: NonNullable<BizHawkGen4RamSnapshot["battle"]>,
+  hgss: boolean,
+): BattleKind {
   const t = battle.battleType;
-  if ((t & (0x004 | 0x080 | 0x200)) !== 0) return "unsupported";
+  if ((t & (0x004 | 0x080 | 0x200)) !== 0 || (hgss && (t & 0x2000) !== 0)) return "unsupported";
   if ((t & 0x400) !== 0) return "tutorial";
+  if (hgss && (t & 0x1000) !== 0) return "contest";
   if ((t & 0x001) !== 0) return "trainer";
   if ((t & 0x100) !== 0) return "roaming";
   if ((t & 0x020) !== 0) return "safari";
-  if (battle.isScriptedTask || (battle.battleStatusFlags & (8 | 64)) !== 0) return "static";
+  if ((battle.battleStatusFlags & (8 | 64)) !== 0) return "static";
+  // Headbutt and Rock Smash run the ordinary HGSS wild task under a field script.
+  if (battle.isScriptedTask && !(hgss && battle.isWildTask)) return "static";
   if (battle.isWildTask || t === 0 || (t & 0x04a) === 0x04a) return "wild";
   return "unknown";
 }
@@ -538,9 +564,9 @@ export function mapNativeBattleOutcome(rawCode: number): BattleOutcome {
   }
 }
 
-export class PlatinumLiveAssembler implements LiveStateAssembler {
-  readonly #profileId: PlatinumRomProfile["profileId"];
-  readonly #profile: PlatinumRomProfile | null;
+export class Gen4LiveAssembler implements LiveStateAssembler {
+  readonly #id: Gen4RomProfile["profileId"];
+  readonly #profile: Gen4RomProfile | null;
   readonly #shell: LiveAssemblerShell;
   #lastConfirmedParty: readonly DecodedPartyPokemon[] = [];
   #unsettledPartyCount = 0;
@@ -552,14 +578,14 @@ export class PlatinumLiveAssembler implements LiveStateAssembler {
   readonly #items = new BattleItemCounter();
 
   constructor(
-    profile: PlatinumRomProfile | null = null,
+    id: Gen4RomProfile["profileId"],
+    profile: Gen4RomProfile | null = null,
     traceObserver: LiveAssemblerTraceObserver | null = null,
-    profileId: PlatinumRomProfile["profileId"] = profile?.profileId ?? "cpud_rev0",
   ) {
-    this.#profileId = profileId;
-    this.#profile = profile;
+    this.#id = id;
+    this.#profile = profile?.profileId === id ? profile : null;
     this.#shell = new LiveAssemblerShell({
-      profileId,
+      profileId: id,
       traceObserver,
       onEpochReset: () => this.#resetForEpoch(),
       pcBoxOptions: {
@@ -570,7 +596,7 @@ export class PlatinumLiveAssembler implements LiveStateAssembler {
           return names;
         },
         decodeBox: (bytes, boxIndex, boxName, onDiagnostic) =>
-          decodeGen4PcBox(bytes, boxIndex, boxName, this.#profile ?? this.#profileId, onDiagnostic),
+          decodeGen4PcBox(bytes, boxIndex, boxName, this.#profile ?? this.#id, onDiagnostic),
       },
     });
   }
@@ -595,7 +621,7 @@ export class PlatinumLiveAssembler implements LiveStateAssembler {
   }
 
   applyRamSnapshot(snap: BizHawkRamSnapshot, nowMs = Date.now()): LiveGameState | null {
-    if (snap.profile !== this.#profileId) {
+    if (!("runningFieldMap" in snap) || snap.profile !== this.#id) {
       return this.#shell.state;
     }
     if (!this.#shell.acceptRamSnapshot(snap, nowMs).accepted) {
@@ -616,7 +642,7 @@ export class PlatinumLiveAssembler implements LiveStateAssembler {
     if (snap.saveValid && snap.partyB64) {
       const decodedParty = decodeGen4PartyBuffer(
         Buffer.from(snap.partyB64, "base64"),
-        this.#profile ?? this.#profileId,
+        this.#profile ?? this.#id,
         { diagSource: "save_party", onDiagnostic },
       );
       if (decodedParty) {
@@ -658,17 +684,17 @@ export class PlatinumLiveAssembler implements LiveStateAssembler {
         this.#items.reset();
       }
 
-      const kind = classifyBattleKind(b);
+      const kind = classifyBattleKind(b, isHgssProfileId(this.#id));
       const effectiveRaw =
         rawDto !== 0 ? rawDto : rawLive !== 0 ? rawLive : this.#latchedOutcomeCode;
       if (effectiveRaw !== 0) {
         this.#latchedOutcomeCode = effectiveRaw;
       }
 
-      if (kind !== "tutorial" && b.playerPartyB64) {
+      if (kind !== "tutorial" && kind !== "unsupported" && b.playerPartyB64) {
         const liveParty = decodeGen4PartyBuffer(
           Buffer.from(b.playerPartyB64, "base64"),
-          this.#profile ?? this.#profileId,
+          this.#profile ?? this.#id,
           { allowReducedCapacity: true, diagSource: "battle_player", onDiagnostic },
         );
         if (liveParty && liveParty.length > 0) {
@@ -682,7 +708,7 @@ export class PlatinumLiveAssembler implements LiveStateAssembler {
       if (b.enemyPartyB64) {
         const enemy1 = decodeGen4PartyBuffer(
           Buffer.from(b.enemyPartyB64, "base64"),
-          this.#profile ?? this.#profileId,
+          this.#profile ?? this.#id,
           { allowReducedCapacity: true, diagSource: "battle_enemy", onDiagnostic },
         );
         if (enemy1) {
@@ -693,7 +719,7 @@ export class PlatinumLiveAssembler implements LiveStateAssembler {
       if (b.enemy2PartyB64) {
         const enemy2 = decodeGen4PartyBuffer(
           Buffer.from(b.enemy2PartyB64, "base64"),
-          this.#profile ?? this.#profileId,
+          this.#profile ?? this.#id,
           { allowReducedCapacity: true, diagSource: "battle_enemy", onDiagnostic },
         );
         if (enemy2) {
@@ -746,7 +772,7 @@ export class PlatinumLiveAssembler implements LiveStateAssembler {
         .filter((idx) => idx < enemies.length)
         .toSorted((a, bIdx) => a - bIdx);
 
-      const battleLoc = resolveMapHeaderLocation(b.mapHeaderId, this.#profile);
+      const battleLoc = resolveMapHeaderLocation(b.mapHeaderId, this.#profile, this.#id);
       battleState = {
         dtoAddr: b.dtoAddr,
         kind,
@@ -769,7 +795,12 @@ export class PlatinumLiveAssembler implements LiveStateAssembler {
         ...this.#items.observe(kind, b),
       };
       if (this.#profile && b.catchContext) {
-        const catchOdds = platinumCatchOdds(battleState, this.#profile, b.catchContext);
+        const catchOdds = gen4CatchOdds(
+          battleState,
+          this.#profile,
+          b.catchContext,
+          usedBattleParty ? party : undefined,
+        );
         if (catchOdds) battleState = { ...battleState, catchOdds };
       }
     } else {
@@ -791,7 +822,11 @@ export class PlatinumLiveAssembler implements LiveStateAssembler {
     const location =
       snap.saveValid && snap.location
         ? (() => {
-            const resolved = resolveMapHeaderLocation(snap.location.mapHeaderId, this.#profile);
+            const resolved = resolveMapHeaderLocation(
+              snap.location.mapHeaderId,
+              this.#profile,
+              this.#id,
+            );
             return {
               mapHeaderId: snap.location.mapHeaderId,
               locationId: resolved.locationId,
@@ -809,7 +844,12 @@ export class PlatinumLiveAssembler implements LiveStateAssembler {
       frame: snap.frame,
       updatedAtMs: nowMs,
       scene,
-      trainer: assembleLiveTrainer(snap, scene, this.#shell.state, PLATINUM_BOSS_MILESTONES),
+      trainer: assembleLiveTrainer(
+        snap,
+        scene,
+        this.#shell.state,
+        isHgssProfileId(this.#id) ? HGSS_BOSS_MILESTONES : PLATINUM_BOSS_MILESTONES,
+      ),
       location,
       hasPokeballs: snap.hasPokeballs,
       party,

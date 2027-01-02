@@ -9,9 +9,12 @@ Lockin supports live tracking, level caps and interactive region maps for these 
 - **Pokémon FireRed (German `BPRD` and English USA/Europe `BPRE`, rev 0) and LeafGreen (German, `BPGD` rev 0)** via BizHawk (mGBA core)
 - **Pokémon Emerald (German `BPED` and English `BPEE`, rev 0)** via BizHawk (mGBA core)
 - **Pokémon Platinum (German `CPUD` and English USA `CPUE`, rev 0)** via BizHawk (melonDS core)
+- **Pokémon HeartGold (US English, `IPKE` rev 0 or German, `IPKD` rev 0) and SoulSilver (US English, `IPGE` rev 0 or German, `IPGD` rev 0)** via BizHawk (melonDS core)
 - **Pokémon Black 2 (German `IRED` and English `IREO`, rev 0)** via BizHawk (melonDS core).
 
-Soul Link players can mix German and English copies of FireRed, Emerald, Platinum and Black 2. Lockin prefers the host’s exact ROM, then the selected language when available, and matches encounters by location ID. FireRed and LeafGreen can also pair with each other.
+Soul Link players can mix German and English copies of FireRed, Emerald, Platinum, HeartGold, SoulSilver and Black 2. Lockin prefers the host’s exact ROM, then the selected language when available, and matches encounters by location ID. FireRed can pair with LeafGreen and HeartGold can pair with SoulSilver. Sync protocol 4 requires an updated Worker and desktop clients for 16-badge events.
+
+HeartGold and SoulSilver track both regions, all 16 badges, the Pokémon League and Red. Live tracking is read-only for these builds. Bag and Pokémon edits, steady Repel and automatic battle style stay disabled until live write safety and save persistence are verified. The optional TM compatibility patch applies to generated ROMs.
 
 ## Player Quickstart (Windows)
 
@@ -41,7 +44,7 @@ Lockin checks [GitHub Releases](https://github.com/LutzLuca/lockin/releases) aut
 - **Configurable Rules & Saved Presets:** Dupes clause (`family` / `branch` / `off`), encounter caps, shiny clause (`joker` / `route_alternative`), level caps (`all_major` / `gyms_and_league`), E4 healing cap, battle style Set, and whole-run or prospective rule changes.
 - **Built-in Randomizer Editor & `.rnqs` Support:** Configure PokeRandoZX settings directly in Lockin, save reusable presets, or import existing `.rnqs` files.
 - **Automatic Live Tracking & Inline Corrections:** Live party, PC box, location, badge, battle, level cap, region map, and trainer item-usage tracking, plus inline corrections across `Roster`, `Area Encounters`, and `Graveyard`.
-- **Live Catch Odds** — Click the Poké Ball beside a catchable opponent to see the chance per throw and how many of each ball you have left. Balls appear in Bag order across all five supported games. Safari encounters show the remaining Safari Balls.
+- **Live Catch Odds** — Click the Poké Ball beside a catchable opponent to see the chance per throw and how many of each ball you have left. Balls appear in Bag order, including Apricorn Balls in HeartGold and SoulSilver. Safari and Bug-Catching Contest battles show the remaining Safari Balls or Sport Balls.
 - **Rolling Auto-Checkpoints & Timeline Rewind:** Manual and milestone/interval checkpoints anchored to event history, with safe restore and wipe-rollback confirmation.
 - **Overworld Bag, Steady Repel & Pokémon Editor:** Safe overworld RAM edits (e.g. one stack of Rare Candies, randomized TM names, Steady Repel, party quick-edit/spawn with undo).
 - **Real-Time Soul Link Sync (`apps/sync-worker`):** Live lobby readiness, automatic starter & route pairing, shared dupes, linked-death propagation with mid-battle grace, broken-link warnings, inline overrides, and unanimous next-run voting.

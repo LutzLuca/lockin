@@ -42,8 +42,8 @@ export function reportDecodeDiagnostic(
   });
 }
 
-export function countSetBits8(mask: number): number {
-  let value = mask & 0xff;
+export function countBadgeBits(mask: number): number {
+  let value = mask & 0xffff;
   let count = 0;
   while (value !== 0) {
     count += value & 1;

@@ -1,6 +1,13 @@
+import {
+  HGSS_PROFILE_IDS,
+  MEMORY_PROFILE_META,
+  BadgesUpdatedPayloadSchema,
+  type HgssProfileId,
+} from "@lockin/domain";
+import { Schema } from "effect";
 import { describe, expect, it } from "vitest";
 import type {
-  BizHawkPlatinumRamSnapshot,
+  BizHawkGen4RamSnapshot,
   BizHawkPcBoxesDelta,
   BizHawkRamSnapshot,
 } from "../bizhawk.ts";
@@ -13,7 +20,7 @@ import {
   GEN4_PC_BOX_COUNT,
   GEN4_PC_BOX_NAME_BYTES,
   GEN4_STORED_MON_SIZE,
-  PlatinumLiveAssembler,
+  Gen4LiveAssembler,
   decodeGen4PartyBuffer,
   decodeGen4PartyMon,
   decodeGen4PcBox,
@@ -26,6 +33,7 @@ import {
   resolvePlatinumLocationId,
   resolvePlatinumLocationName,
 } from "./decoder.ts";
+import { isHgssProfileId, type HgssRomProfile } from "./hgss-profile.ts";
 import { CPUD_REV0_LAYOUT, CPUE_REV0_LAYOUT, type PlatinumRomProfile } from "./platinum-profile.ts";
 
 // Real Lv. 5 Ledian captured live from German Platinum (CPUD rev 0) BizHawk 2.11.1 Main RAM.
@@ -100,6 +108,23 @@ function makeTestProfile(): PlatinumRomProfile {
   };
 }
 
+function makeHgssProfile(id: HgssProfileId): HgssRomProfile {
+  return {
+    ...makeTestProfile(),
+    profileId: id,
+    gameCode: MEMORY_PROFILE_META[id].gameCode,
+    locations: Array.from({ length: 235 }, (_, i) => "Area " + i),
+    items: Array.from({ length: 537 }, (_, i) => "Item " + i),
+    speciesWeights: Array.from({ length: 494 }, () => 500),
+    mapSections: Array.from({ length: 540 }, () => 177),
+    trainerNames: [],
+    trainerClasses: [],
+    wildSpeciesByMap: [],
+    headbuttSpeciesByMap: [],
+    contestSpecies: [],
+  };
+}
+
 function encodeGermanName(codes: readonly number[], byteLen: number): Uint8Array {
   const buf = new Uint8Array(byteLen);
   const view = new DataView(buf.buffer);
@@ -123,6 +148,8 @@ function buildSyntheticGen4Mon(opts: {
   isNicknamed?: boolean;
   isEgg?: boolean;
   dpMet?: number;
+  female?: boolean;
+  sportBall?: boolean;
   extMet?: number;
   dpEgg?: number;
   extEgg?: number;
@@ -156,12 +183,14 @@ function buildSyntheticGen4Mon(opts: {
   if (opts.isEgg) ivWord |= 0x40000000;
   if (opts.isNicknamed) ivWord |= 0x80000000;
   vB.setUint32(16, ivWord >>> 0, true);
+  if (opts.female) blockB[24] = 2;
   vB.setUint16(28, opts.extEgg ?? 0, true);
   vB.setUint16(30, opts.extMet ?? 0, true);
 
   const nick = encodeGermanName(opts.nicknameCodes ?? [0x013a, 0x014f, 0x014d], 22);
   blockC.set(nick, 0);
-  blockC[23] = 12; // Platinum
+  blockC[23] = opts.sportBall ? 7 : 12;
+  if (opts.sportBall) blockD[0x1e] = 24;
 
   const otName = encodeGermanName([0x0136, 0x0158, 0x0157, 0x015d], 16);
   blockD.set(otName, 0);
@@ -213,7 +242,7 @@ function buildPartyBuffer(mons: readonly Uint8Array[]): Uint8Array {
   return buf;
 }
 
-describe("Gen IV PK4/EK4 decoder & Platinum live assembler", () => {
+describe("Gen IV PK4/EK4 decoder & live assembler", () => {
   const profile = makeTestProfile();
 
   it("decodes the live captured CPUD rev 0 Ledian fixture and native empty PC slot", () => {
@@ -303,42 +332,50 @@ describe("Gen IV PK4/EK4 decoder & Platinum live assembler", () => {
     expect(isGen4Shiny(0x12345678, 0x99991111)).toBe(false);
   });
 
-  const platinumTest = it.each([CPUD_REV0_LAYOUT, CPUE_REV0_LAYOUT]);
-  platinumTest("$gameCode uses the build language for eggs with or without a catalog", (layout) => {
+  const gen4Test = it.each(["cpud_rev0", "cpue_rev0", ...HGSS_PROFILE_IDS] as const);
+
+  function makeProfile(id: BizHawkGen4RamSnapshot["profile"]) {
+    return isHgssProfileId(id)
+      ? makeHgssProfile(id)
+      : { ...profile, ...(id === "cpue_rev0" ? CPUE_REV0_LAYOUT : CPUD_REV0_LAYOUT) };
+  }
+
+  gen4Test("%s uses the build language for eggs with or without a catalog", (id) => {
     const egg = buildSyntheticGen4Mon({ pid: 0x11223344, speciesId: 393, isEgg: true });
-    for (const source of [{ ...profile, ...layout }, layout.profileId]) {
+    for (const source of [makeProfile(id), id]) {
       expect(decodeGen4PartyMon(egg, 0, source)?.displayName).toBe(
-        layout.profileId === "cpue_rev0" ? "Egg" : "Ei",
+        id.endsWith("e_rev0") ? "Egg" : "Ei",
       );
     }
   });
 
-  platinumTest("$gameCode catch odds and Great Marsh stock", (layout) => {
+  gen4Test("uses the %s battle environment, current target and Safari stock", (id) => {
+    const hgss = isHgssProfileId(id);
     const rates = Array.from({ length: 494 }, () => 0);
-    rates[396] = 45;
-    const assembler = new PlatinumLiveAssembler({
-      ...profile,
-      ...layout,
+    rates[35] = 45;
+    const assembler = new Gen4LiveAssembler(id, {
+      ...makeProfile(id),
+      speciesBaseStats: Array.from({ length: 494 }, () => [50, 50, 50, 50, 50, 100] as const),
       speciesCatchRates: rates,
     });
     const mon = Buffer.alloc(0x7c);
-    mon.writeUInt16LE(396);
+    mon.writeUInt16LE(35);
     mon.writeUInt32LE(777, 0x68);
     mon[0x24] = 6;
     mon[0x34] = 20;
     mon[0x4c] = 20;
     mon[0x50] = 100;
-    const balls = Buffer.alloc(60);
-    for (const [i, id] of [15, 13, 7, 10, 6, 9, 14, 2, 16].entries()) {
-      balls.writeUInt16LE(id, i * 4);
+    const balls = Buffer.alloc(hgss ? 96 : 60);
+    for (const [i, ballId] of [15, 13, 7, 10, 6, 9, 14, 2, 16].entries()) {
+      balls.writeUInt16LE(ballId, i * 4);
       balls.writeUInt16LE(10 - i, i * 4 + 2);
     }
     const dex = Buffer.alloc(128);
-    dex[49] = 8;
-    dex[113] = 8;
+    dex[4] = 4;
+    dex[68] = 4;
     const enemy = buildSyntheticGen4Mon({
       pid: 777,
-      speciesId: 396,
+      speciesId: 35,
       level: 20,
       hp: 20,
       maxHp: 100,
@@ -354,15 +391,16 @@ describe("Gen IV PK4/EK4 decoder & Platinum live assembler", () => {
       time: 1,
       terrain: 7,
     };
-    type Battle = NonNullable<BizHawkPlatinumRamSnapshot["battle"]>;
+    type Battle = NonNullable<BizHawkGen4RamSnapshot["battle"]>;
     let seq = 0;
     const read = (
       context: Partial<NonNullable<Battle["catchContext"]>> = {},
       overrides: Partial<Battle> = {},
+      partyB64: string | null = null,
     ) =>
       assembler.applyRamSnapshot({
         type: "ram_snapshot",
-        profile: layout.profileId,
+        profile: id,
         epoch: 1,
         seq: ++seq,
         frame: seq,
@@ -375,7 +413,7 @@ describe("Gen IV PK4/EK4 decoder & Platinum live assembler", () => {
         hasPokeballs: true,
         e4HealingItemCount: null,
         repelSteps: null,
-        partyB64: null,
+        partyB64,
         battle: {
           dtoAddr: 0x02200000,
           taskFunc: 0,
@@ -444,13 +482,39 @@ describe("Gen IV PK4/EK4 decoder & Platinum live assembler", () => {
     expect(read({ safariModifier: 5 }, safari)?.balls[0]?.probability).toBeLessThan(0.2);
     expect(read({ safariModifier: 13 }, safari)).toBeUndefined();
     expect(read({}, { liveResult: 4 })).toBeUndefined();
+    if (hgss) {
+      expect(read({ safariModifier: null }, { battleType: 0x1000 })?.balls).toMatchObject([
+        { itemId: 499, quantity: 18 },
+      ]);
+      expect(read({ safariBalls: 21 }, { battleType: 0x1000 })).toBeUndefined();
+      const pocket = Buffer.alloc(96);
+      for (const [i, item] of [4, 492, 493, 494, 495, 496, 497, 498].entries()) {
+        pocket.writeUInt16LE(item, 64 + i * 4);
+        pocket.writeUInt16LE(1, 66 + i * 4);
+      }
+      const player = buildSyntheticGen4Mon({ pid: 778, speciesId: 35, level: 85, female: true });
+      const battle = { playerPartyB64: buildGen4PartyB64([player]) };
+      const bag = { ballsB64: pocket.toString("base64") };
+      const apricorn = read({ ...bag, fishing: true }, battle)?.balls;
+      expect(apricorn?.map((b) => b.itemId)).toEqual([4, 492, 493, 494, 495, 496, 497, 498]);
+      const odds = apricorn?.map((b) => Math.round(b.probability * 10000));
+      expect(odds).toEqual([1678, 6242, 9999, 5028, 927, 9999, 1678, 6242]);
+      expect(read({ ...bag, fishing: false }, battle)?.balls[3]?.probability).toBe(
+        apricorn?.[0]?.probability,
+      );
+      expect(read(bag, battle)?.balls.some((b) => b.itemId === 494)).toBe(false);
+      // The saved lineup can have a different lead after a battle switch.
+      const torn = read(bag, { playerPartyB64: "AA==" }, battle.playerPartyB64);
+      expect(torn?.balls.map((b) => b.itemId)).toEqual([4, 492, 495, 497, 498]);
+    }
   });
 
+  const platinumTest = it.each([CPUD_REV0_LAYOUT, CPUE_REV0_LAYOUT]);
   platinumTest("$gameCode battle outcomes, PC deltas and epoch resets", (layout) => {
     const english = layout.profileId === "cpue_rev0";
     const town = english ? "Twinleaf Town" : "Zweiblattdorf";
     const species = english ? "STARLY" : "Staralili";
-    const assembler = new PlatinumLiveAssembler({
+    const assembler = new Gen4LiveAssembler(layout.profileId, {
       ...profile,
       ...layout,
       speciesNames: profile.speciesNames.with(396, species),
@@ -607,7 +671,7 @@ describe("Gen IV PK4/EK4 decoder & Platinum live assembler", () => {
     expect(decoded?.hp).toBe(16);
 
     // Transient mid-XOR torn frames must retain last confirmed party without flickering a warning.
-    const assembler = new PlatinumLiveAssembler(profile);
+    const assembler = new Gen4LiveAssembler(profile.profileId, profile);
     const validParty = buildPartyBuffer([Buffer.from(LIVE_CPUD_LEDIAN_HEX, "hex")]);
     const tornParty = new Uint8Array(validParty);
     tornParty[30] = (tornParty[30] ?? 0) ^ 0xff;
@@ -660,7 +724,7 @@ describe("Gen IV PK4/EK4 decoder & Platinum live assembler", () => {
   });
 
   it("tracks seenEnemyIndices incrementally during multi-Pokemon trainer battles and resets on exit", () => {
-    const assembler = new PlatinumLiveAssembler(profile);
+    const assembler = new Gen4LiveAssembler(profile.profileId, profile);
     const partyBuf = buildPartyBuffer([Buffer.from(LIVE_CPUD_LEDIAN_HEX, "hex")]);
     const trainerTeam = buildPartyBuffer([
       buildSyntheticGen4Mon({ pid: 0x10000001, speciesId: 74, level: 12, hp: 30, maxHp: 30 }),
@@ -798,7 +862,7 @@ describe("Gen IV PK4/EK4 decoder & Platinum live assembler", () => {
   it("tracks independent RAM/PC sequences, ignores wrong profiles, and clears battle/PC caches across epoch restores", () => {
     const ramOutcomes: string[] = [];
     const pcOutcomes: string[] = [];
-    const assembler = new PlatinumLiveAssembler(profile, {
+    const assembler = new Gen4LiveAssembler(profile.profileId, profile, {
       onRamDecision: (_snap, decision) => ramOutcomes.push(decision.outcome),
       onPcDecision: (_delta, decision) => pcOutcomes.push(decision.outcome),
     });
@@ -884,8 +948,9 @@ describe("Gen IV PK4/EK4 decoder & Platinum live assembler", () => {
     expect(pcOutcomes).toEqual(["accepted", "stale_seq", "accepted"]);
   });
 
-  it("replays faint -> replacement -> victory and capture -> party addition through PlatinumLiveAssembler and detector", () => {
-    const assembler = new PlatinumLiveAssembler(profile);
+  function replay(id: BizHawkGen4RamSnapshot["profile"]) {
+    const hgss = isHgssProfileId(id);
+    const assembler = new Gen4LiveAssembler(id, makeProfile(id));
     const detector = new LiveObservationDetector([]);
 
     const leadOpts = {
@@ -910,23 +975,19 @@ describe("Gen IV PK4/EK4 decoder & Platinum live assembler", () => {
     const enemyOpts = { pid: 0x70707070, otId: 0, speciesId: 166, level: 7, maxHp: 22 };
     const enemyAlive = buildSyntheticGen4Mon({ ...enemyOpts, hp: 22 });
     const enemyFainted = buildSyntheticGen4Mon({ ...enemyOpts, hp: 0 });
-    const wildOpts = { pid: 0x80808080, speciesId: 166, level: 4, hp: 14, maxHp: 14 };
-    const wildLedian = buildSyntheticGen4Mon({ ...wildOpts, otId: 0 });
-    const caughtLedian = buildSyntheticGen4Mon({ ...wildOpts, otId: 0x11112222, dpMet: 16 });
-
     let seq = 0;
     let frame = 80;
     const step = (
       party: readonly Uint8Array[],
-      battle: BizHawkPlatinumRamSnapshot["battle"] = null,
-      reason: BizHawkPlatinumRamSnapshot["reason"] = "edge",
+      battle: BizHawkGen4RamSnapshot["battle"] = null,
+      reason: BizHawkGen4RamSnapshot["reason"] = "edge",
     ) => {
       seq += 1;
       frame += 20;
       const state = assembler.applyRamSnapshot(
         {
           type: "ram_snapshot",
-          profile: "cpud_rev0",
+          profile: id,
           epoch: 1,
           seq,
           frame,
@@ -934,7 +995,7 @@ describe("Gen IV PK4/EK4 decoder & Platinum live assembler", () => {
           saveValid: true,
           fieldActive: true,
           runningFieldMap: battle === null ? 1 : 0,
-          trainer: { tid: 0x2222, sid: 0x1111, badges: 0, bossProgressMask: 0 },
+          trainer: { tid: 0x2222, sid: 0x1111, badges: hgss ? 65535 : 0, bossProgressMask: 0 },
           location: { mapHeaderId: 356, warpId: 0, x: 10, z: 20, facing: 0 },
           hasPokeballs: true,
           e4HealingItemCount: null,
@@ -948,8 +1009,8 @@ describe("Gen IV PK4/EK4 decoder & Platinum live assembler", () => {
       return { state, events: state ? detector.observe(state) : [] };
     };
     const trainerBattle = (
-      overrides: Partial<NonNullable<BizHawkPlatinumRamSnapshot["battle"]>>,
-    ): NonNullable<BizHawkPlatinumRamSnapshot["battle"]> => ({
+      overrides: Partial<NonNullable<BizHawkGen4RamSnapshot["battle"]>>,
+    ): NonNullable<BizHawkGen4RamSnapshot["battle"]> => ({
       dtoAddr: 0x02200000,
       taskFunc: 0,
       isWildTask: false,
@@ -962,7 +1023,7 @@ describe("Gen IV PK4/EK4 decoder & Platinum live assembler", () => {
       liveResult: 0,
       dtoResult: 0,
       terrain: 0,
-      mapLabel: 16,
+      mapLabel: hgss ? 177 : 16,
       mapHeaderId: 356,
       caughtBattlerIdx: 0,
       battleStatusFlags: 0,
@@ -978,7 +1039,82 @@ describe("Gen IV PK4/EK4 decoder & Platinum live assembler", () => {
       ...overrides,
     });
 
-    step([leadAlive, backup], null, "init");
+    return { step, trainerBattle, leadAlive, leadFainted, backup, enemyAlive, enemyFainted };
+  }
+
+  it.each(HGSS_PROFILE_IDS)("keeps link and Frontier rental teams out of %s tracking", (id) => {
+    const { step, trainerBattle, leadAlive, enemyAlive, enemyFainted } = replay(id);
+    const saved = [leadAlive];
+    step(saved, null, "init");
+    for (const battleType of [5, 0x81, 0x83, 0x8f, 0x2001]) {
+      const temporary = (mon: Uint8Array, liveResult: number) =>
+        step(
+          saved,
+          trainerBattle({
+            battleType,
+            liveResult,
+            playerPartyB64: buildGen4PartyB64([mon]),
+          }),
+        );
+      const start = temporary(enemyAlive, 0);
+      const lost = temporary(enemyFainted, 2);
+      const restored = step(saved);
+      expect(lost.state?.battle?.kind).toBe("unsupported");
+      for (const { state, events } of [start, lost, restored]) {
+        expect(events).toEqual([]);
+        expect(state?.party.map((mon) => [mon.speciesId, mon.hp])).toEqual([[393, 25]]);
+      }
+    }
+  });
+
+  it.each([
+    ["Headbutt and Rock Smash", 0x02050c19, 0, "wild"],
+    ["scripted static", 0x02050739, 0, "static"],
+    ["legendary", 0x02050c19, 8, "static"],
+  ] as const)(
+    "tracks %s under a field script as the correct encounter kind",
+    (_, taskFunc, battleStatusFlags, kind) => {
+      const { step, trainerBattle, leadAlive, backup } = replay("ipke_rev0");
+      const party = [leadAlive, backup];
+      step(party, null, "init");
+      step(
+        party,
+        trainerBattle({
+          battleType: 0,
+          taskFunc,
+          isWildTask: taskFunc === 0x02050c19,
+          isScriptedTask: true,
+          trainerId: null,
+          battleStatusFlags,
+          liveResult: 5,
+        }),
+      );
+      expect(
+        step(party).events.find((e) => e.payload.type === "encounter_resolved")?.payload,
+      ).toMatchObject({ encounterKind: kind, outcome: "fled" });
+    },
+  );
+
+  gen4Test("replays faint, replacement, victory and capture through %s and detector", (id) => {
+    const hgss = isHgssProfileId(id);
+    const { step, trainerBattle, leadAlive, leadFainted, backup, enemyFainted } = replay(id);
+    const wildOpts = { pid: 0x80808080, speciesId: 166, level: 4, hp: 14, maxHp: 14 };
+    const wildLedian = buildSyntheticGen4Mon({ ...wildOpts, otId: 0 });
+    const caughtLedian = buildSyntheticGen4Mon({
+      ...wildOpts,
+      otId: 0x11112222,
+      dpMet: hgss ? 3002 : 16,
+      extMet: hgss ? 177 : 0,
+    });
+
+    const init = step([leadAlive, backup], null, "init");
+    if (hgss) {
+      expect(init.state?.location?.locationId).toBe(177);
+      expect(init.state?.trainer?.badgeCount).toBe(16);
+      const badges = init.events.find((e) => e.payload.type === "badges_updated")?.payload;
+      expect(badges).toMatchObject({ badgesMask: 65535, badgeCount: 16 });
+      expect(Schema.is(BadgesUpdatedPayloadSchema)(badges)).toBe(true);
+    }
 
     // Trainer battle: lead faints -> replacement finishes -> victory without wipe.
     const start = step([leadAlive, backup], trainerBattle({}));
@@ -1010,7 +1146,7 @@ describe("Gen IV PK4/EK4 decoder & Platinum live assembler", () => {
       step([leadFainted, backup]).events.some((e) => e.payload.type === "party_wipe_detected"),
     ).toBe(false);
 
-    // Wild capture -> party addition on Route 201 (wild battles omit playerBagConsumableCount).
+    // Wild capture -> party addition (wild battles omit playerBagConsumableCount).
     const wildBattle = (result: number, caughtBattlerIdx: number) =>
       trainerBattle({
         dtoAddr: 0x02210000,
@@ -1029,7 +1165,7 @@ describe("Gen IV PK4/EK4 decoder & Platinum live assembler", () => {
         enemyPartyB64: buildGen4PartyB64([wildLedian]),
       });
     step([leadFainted, backup], wildBattle(0, 0));
-    step([leadFainted, backup], wildBattle(4, 1));
+    step([leadFainted, backup], wildBattle(4, hgss ? 0 : 1));
     const cap = step([leadFainted, backup, caughtLedian]);
     const resolved = cap.events.find((e) => e.payload.type === "encounter_resolved");
     const obtained = cap.events.find((e) => e.payload.type === "pokemon_obtained");
@@ -1039,10 +1175,32 @@ describe("Gen IV PK4/EK4 decoder & Platinum live assembler", () => {
       resolved?.payload.type === "encounter_resolved" &&
       obtained?.payload.type === "pokemon_obtained"
     ) {
+      if (hgss) expect(resolved.payload.areaKey).toBe("hgss:loc:177");
       expect(resolved.payload.outcome).toBe("captured");
       expect(obtained.payload.originKind).toBe("wild_capture");
       expect(obtained.payload.speciesId).toBe(166);
       expect(obtained.payload.linkedEncounterEventId).toBe(resolved.id);
+    }
+    if (hgss) {
+      const party = [leadFainted, backup, caughtLedian];
+      const contest = step(party, {
+        ...wildBattle(4, 0),
+        battleType: 0x1000,
+        playerPartyB64: buildGen4PartyB64(party),
+      });
+      expect(contest.state?.battle?.kind).toBe("contest");
+      expect(step(party).events.some((e) => e.payload.type === "encounter_resolved")).toBe(false);
+      const kept = buildSyntheticGen4Mon({
+        speciesId: 123,
+        pid: 9876,
+        otId: 0x11112222,
+        dpMet: 3002,
+        extMet: 207,
+        sportBall: true,
+      });
+      expect(
+        step([...party, kept]).events.find((e) => e.payload.type === "pokemon_obtained")?.payload,
+      ).toMatchObject({ originKind: "wild_capture", areaKey: "hgss:loc:207" });
     }
   });
 });

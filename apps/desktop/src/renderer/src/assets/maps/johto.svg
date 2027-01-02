@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="352" viewBox="0 0 256 176">
+<defs>
+ <pattern id="wave" width="22" height="12" patternUnits="userSpaceOnUse"><path d="M1 4h3l2-1h2m4 7h3l2-1h2" fill="none" stroke="#93dce3" stroke-width=".8"/></pattern>
+ <pattern id="woods" width="12" height="10" patternUnits="userSpaceOnUse"><path fill="#66b67f" d="M0 5 3 0l3 5zm6 5 3-5 3 5z"/><path fill="#91d08f" d="M1 3 3 0l2 3zm6 5 2-3 2 3z"/></pattern>
+ <pattern id="ridge" width="19" height="12" patternUnits="userSpaceOnUse"><path d="M0 11 7 1l4 5 3-3 5 8" fill="#ae936d"/><path d="M0 11 7 1 4 11m6 0 4-8-1 8" fill="#ebd599"/></pattern>
+ <path id="shore" d="M0 43 23 43 31 51V72L24 79V99L41 116V144H24L0 132ZM36 0H256V138L236 148H208L192 156H162L150 166H88L78 155V131L86 122V107L73 93H57L52 86H40V68L50 58V38L36 24ZM56 114H70V125H56Z"/>
+ <path id="road" d="M248 136H176V80H144V152H96V72H144V80M112 72V48H224L208 64V136M176 16V48M112 48H64V80H48V128H16V56M144 32V48M112 48 96 32M112 48 128 40V24M224 48V32M144 80V64M64 80V96M96 72H80M96 104H80M120 152V136M176 48V64M16 112H32"/>
+ <g id="town"><rect x="-5" y="-5" width="10" height="10" rx="2" fill="#f06459" stroke="#704751" stroke-width="1.3"/><rect x="-3" y="-3" width="6" height="6" rx=".8" fill="#ffb687" stroke="#fff9cd"/></g>
+ <path id="site" d="M0-3.5 3.5 0 0 3.5-3.5 0Z" fill="#ad7962" stroke="#fff5c8" stroke-width="1.2"/>
+</defs>
+<path fill="#64b7d5" d="M0 0h256v176H0z"/><path fill="url(#wave)" d="M0 0h256v176H0z"/>
+<g stroke-linejoin="round"><use href="#shore" stroke="#a9ebdc" stroke-width="10"/><use href="#shore" stroke="#fff0b0" stroke-width="5" fill="#9bd487"/></g>
+<path fill="url(#woods)" d="M44 0H136L116 23H78L61 40 44 26ZM87 119H131V161H90ZM157 66H206V119H157ZM3 47H23V89H3Z"/>
+<path fill="#d8bd81" d="M122 0H256V98L241 112H217V65L199 45H135Z"/><path fill="url(#ridge)" d="M135 0H256V90H220V50H135Z"/>
+<path fill="#6dbdce" stroke="#c1eaa9" stroke-width="3" d="M159 9 170 4H187L194 11V22L182 30H167L158 21Z"/>
+<path d="M182 27 174 42 160 55 158 102 166 119 165 149" fill="none" stroke="#6dbdce" stroke-width="3"/>
+<g fill="none" stroke-linejoin="round" stroke-linecap="round"><use href="#road" stroke="#577c68" stroke-width="6"/><use href="#road" stroke="#fff4c4" stroke-width="4"/><use href="#road" stroke="#edba6d" stroke-width="2"/></g>
+<use href="#town" x="224" y="136"/>
+<use href="#town" x="176" y="136"/>
+<use href="#town" x="144" y="80"/>
+<use href="#town" x="120" y="152"/>
+<use href="#town" x="32" y="128"/>
+<use href="#town" x="96" y="104"/>
+<use href="#town" x="64" y="80"/>
+<use href="#town" x="112" y="48"/>
+<use href="#town" x="176" y="48"/>
+<use href="#town" x="176" y="16"/>
+<use href="#town" x="224" y="48"/>
+<use href="#site" x="16" y="56"/>
+<use href="#site" x="144" y="64"/>
+<use href="#site" x="128" y="24"/>
+<use href="#site" x="96" y="32"/>
+<use href="#site" x="96" y="72"/>
+<use href="#site" x="80" y="104"/>
+<use href="#site" x="128" y="96"/>
+<use href="#site" x="144" y="136"/>
+<use href="#site" x="120" y="136"/>
+<use href="#site" x="64" y="96"/>
+<use href="#site" x="176" y="64"/>
+<use href="#site" x="96" y="152"/>
+<use href="#site" x="112" y="104"/>
+<use href="#site" x="144" y="32"/>
+<use href="#site" x="208" y="48"/>
+<use href="#site" x="64" y="120"/>
+<use href="#site" x="192" y="80"/>
+<use href="#site" x="224" y="32"/>
+<use href="#site" x="80" y="72"/>
+<use href="#site" x="72" y="144"/>
+<use href="#site" x="16" y="72"/>
+<use href="#site" x="16" y="104"/>
+<use href="#site" x="48" y="64"/>
+<use href="#site" x="128" y="40"/>
+<use href="#site" x="224" y="12"/>
+<use href="#site" x="32" y="112"/>
+<use href="#site" x="32" y="136"/>
+</svg>
