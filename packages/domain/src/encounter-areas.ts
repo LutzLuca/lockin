@@ -42,6 +42,7 @@ export function hasWildEncounterAreaKey(areaKey: string | null | undefined): boo
   const ns = match[1] ?? "";
   const idPart = match[2];
   if (!idPart) return false;
+  if (!Object.hasOwn(ENCOUNTER_IDS_BY_NAMESPACE, ns)) return false;
   const ids = ENCOUNTER_IDS_BY_NAMESPACE[ns];
   if (!ids) return false;
   return ids.has(Number.parseInt(idPart, 10));

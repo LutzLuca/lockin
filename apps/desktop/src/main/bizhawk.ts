@@ -257,25 +257,6 @@ interface BizHawkPrefSnapshot {
   readonly overriddenPaths: readonly OverriddenPathBackup[];
   readonly preservedKeys: readonly PreservedKeyBackup[];
   readonly checkpointSyncBackup: CheckpointSyncBackup | null;
-  readonly ndsHybridTopRight: boolean;
-}
-
-const MELONDS_CORE_KEY = "BizHawk.Emulation.Cores.Consoles.Nintendo.NDS.NDS";
-
-function detectMelonDsHybridTopRight(config: Record<string, unknown>): boolean {
-  const coreSettingsOpt = decodeRecordOption(config["CoreSettings"]);
-  if (Option.isNone(coreSettingsOpt)) return false;
-  const ndsOpt = decodeRecordOption(coreSettingsOpt.value[MELONDS_CORE_KEY]);
-  if (Option.isNone(ndsOpt)) return false;
-  const nds = ndsOpt.value;
-  const layout = nds["ScreenLayout"];
-  const isHybrid = layout === 3 || layout === "Hybrid";
-  if (!isHybrid) return false;
-  const inverted = nds["ScreenInvert"] === true;
-  if (inverted) return false;
-  const rotation = nds["ScreenRotation"];
-  const isUnrotated = rotation === undefined || rotation === 0 || rotation === "Rotate0";
-  return isUnrotated;
 }
 
 function isEnoent(error: unknown): boolean {
@@ -451,7 +432,6 @@ export function prepareAttemptBizHawkConfig(
         value: basePrefs[key],
       })),
       checkpointSyncBackup,
-      ndsHybridTopRight: detectMelonDsHybridTopRight(attemptConfig),
     };
   });
 }
@@ -517,7 +497,6 @@ function buildBridgeConfigLua(
   profileFile: string | null,
   overlayFile: string | null,
   spriteDir: string | null,
-  ndsHybridTopRight = false,
 ): string {
   const restoreLiteral = restoreCheckpointPath
     ? JSON.stringify(restoreCheckpointPath.replaceAll("\\", "/"))
@@ -526,8 +505,7 @@ function buildBridgeConfigLua(
   const profileFileLiteral = profileFile ? JSON.stringify(profileFile) : "nil";
   const overlayFileLiteral = overlayFile ? JSON.stringify(overlayFile) : "nil";
   const spriteDirLiteral = spriteDir ? JSON.stringify(spriteDir.replaceAll("\\", "/")) : "nil";
-  const hybridLiteral = ndsHybridTopRight ? "true" : "false";
-  return `return { restorePath = ${restoreLiteral}, profile = ${profileLiteral}, profileFile = ${profileFileLiteral}, overlayFile = ${overlayFileLiteral}, spriteDir = ${spriteDirLiteral}, ndsHybridTopRight = ${hybridLiteral}, epochFile = "bridge-epoch.txt" }\n`;
+  return `return { restorePath = ${restoreLiteral}, profile = ${profileLiteral}, profileFile = ${profileFileLiteral}, overlayFile = ${overlayFileLiteral}, spriteDir = ${spriteDirLiteral}, epochFile = "bridge-epoch.txt" }\n`;
 }
 
 export type PersistedSteadyRepelMode = "off" | "on" | "pending_clear";
@@ -630,6 +608,29 @@ type PendingReply =
       readonly reject: (err: CheckpointError | BizHawkError) => void;
     };
 
+// BizHawk consumes one frame per socket read. Never queue a backlog ahead of timed commands.
+export class OverlayOutbox {
+  latest: string | null = null;
+  #sent: string | null = null;
+  #ready = false;
+
+  reset(): void {
+    this.#sent = null;
+    this.#ready = false;
+  }
+
+  ready(): void {
+    this.#ready = true;
+  }
+
+  take(): string | null {
+    if (!this.#ready || this.latest === null || this.latest === this.#sent) return null;
+    this.#ready = false;
+    this.#sent = this.latest;
+    return this.latest;
+  }
+}
+
 export class BizHawkSession implements SafeRamRegionClient {
   readonly #options: BizHawkLaunchOptions;
   #server: Server | null = null;
@@ -648,8 +649,7 @@ export class BizHawkSession implements SafeRamRegionClient {
   #lastLivenessEmitMs = 0;
   #status: LiveSessionStatus;
   #steadyRepelSyncMode: PersistedSteadyRepelMode;
-  #lastOverlayCommand: string | null = null;
-  #lastSentOverlayCommand: string | null = null;
+  readonly #overlay = new OverlayOutbox();
   #reqSeq = 0;
   readonly #pendingReplies = new Map<string, PendingReply>();
 
@@ -692,21 +692,15 @@ export class BizHawkSession implements SafeRamRegionClient {
     this.#sendCommand("RESYNC");
   }
 
-  #flushLastOverlayCommand(): void {
-    if (
-      this.#lastOverlayCommand !== null &&
-      this.#lastSentOverlayCommand !== this.#lastOverlayCommand
-    ) {
-      this.#lastSentOverlayCommand = this.#lastOverlayCommand;
-      this.#sendCommand(this.#lastOverlayCommand);
-    }
+  #flushOverlay(): void {
+    if (this.#isClosing || this.#pendingReplies.size > 0 || !this.#socket?.writable) return;
+    const command = this.#overlay.take();
+    if (command !== null) this.#sendCommand(command);
   }
 
   setOverlayCommand(command: string): void {
-    this.#lastOverlayCommand = command;
-    if (this.#socket && !this.#socket.destroyed && this.#status.state === "connected") {
-      this.#flushLastOverlayCommand();
-    }
+    this.#overlay.latest = command;
+    this.#flushOverlay();
   }
 
   #sendTimedReply<A, E>(options: {
@@ -838,6 +832,7 @@ export class BizHawkSession implements SafeRamRegionClient {
       lastHeartbeatMs: now,
     };
     this.#status = { ...this.#status, ...patch };
+    if (!wasConnected) this.#overlay.ready();
     if (!wasConnected || now - this.#lastLivenessEmitMs >= 1000) {
       this.#lastLivenessEmitMs = now;
       this.#options.onStatusChange(this.#status);
@@ -882,7 +877,6 @@ export class BizHawkSession implements SafeRamRegionClient {
         profileFileName,
         overlayFileName,
         join(this.#options.dataDir, "sprite-cache"),
-        prefSnapshot.ndsHybridTopRight,
       ),
       "utf8",
     );
@@ -1226,15 +1220,16 @@ export class BizHawkSession implements SafeRamRegionClient {
         if (this.#socket && !this.#socket.destroyed) {
           this.#socket.destroy();
         }
+        this.#overlay.reset();
         this.#socket = socket;
         this.#frameParser.reset();
         socket.on("data", (chunk: Buffer) => {
-          this.#handleIncomingData(chunk);
+          if (this.#socket === socket) this.#handleIncomingData(chunk);
         });
         const handleDrop = () => {
           if (this.#socket !== socket) return;
           this.#socket = null;
-          this.#lastSentOverlayCommand = null;
+          this.#overlay.reset();
           this.#rejectPending(
             new BizHawkError({
               code: "bridge_error",
@@ -1271,6 +1266,7 @@ export class BizHawkSession implements SafeRamRegionClient {
     for (const msg of messages) {
       this.#handleMessage(msg);
     }
+    this.#flushOverlay();
     if (overflow) {
       const reason = protocolError ?? "Bridge received an oversized frame; resync requested.";
       this.#options.onBridgeEvent?.({
@@ -1311,8 +1307,7 @@ export class BizHawkSession implements SafeRamRegionClient {
           frame: msg.frame,
           detail: sanitizeSystemId(msg.system),
         });
-        // Reset sent marker BEFORE emitting connected so synchronous overlay sync sends once.
-        this.#lastSentOverlayCommand = null;
+        this.#overlay.reset();
         this.#emit({
           state: "connected",
           frameCount: msg.frame,
@@ -1329,7 +1324,11 @@ export class BizHawkSession implements SafeRamRegionClient {
             serializeSetSteadyRepelCommand(syncReqId, this.#steadyRepelSyncMode === "on"),
           );
         }
-        this.#flushLastOverlayCommand();
+        this.#overlay.ready();
+        return;
+      }
+      case "overlay_ready": {
+        this.#overlay.ready();
         return;
       }
       case "heartbeat": {

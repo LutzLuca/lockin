@@ -8,6 +8,7 @@ import { Effect, Exit, Schema } from "effect";
 import { vi } from "vitest";
 import {
   BizHawkFrameParser,
+  OverlayOutbox,
   prepareAttemptBizHawkConfig,
   readCheckpointSyncSettings,
   syncBackBizHawkPreferences,
@@ -97,6 +98,29 @@ function parseSingleMessage(json: string) {
 }
 
 describe("BizHawk bridge schema, wire framing & preference persistence", () => {
+  it("coalesces overlay frames until Lua is ready, then replays once after reconnect", () => {
+    const queue = new OverlayOutbox();
+    queue.latest = "first";
+    expect(queue.take()).toBeNull();
+    queue.ready();
+    expect(queue.take()).toBe("first");
+    for (let hp = 100; hp > 0; hp--) {
+      queue.latest = `hp=${hp}`;
+      expect(queue.take()).toBeNull();
+    }
+    const ack = parseSingleMessage('{"type":"overlay_ready"}');
+    expect(ack.messages).toEqual([{ type: "overlay_ready" }]);
+    queue.ready();
+    expect(queue.take()).toBe("hp=1");
+    queue.ready();
+    expect(queue.take()).toBeNull();
+    queue.reset();
+    expect(queue.take()).toBeNull();
+    queue.ready();
+    expect(queue.take()).toBe("hp=1");
+    expect(queue.take()).toBeNull();
+  });
+
   it("validates exact UTF-8 byte-length prefixes and decodes restore/checkpoint failure messages", () => {
     const helloPayload = '{"type":"hello","system":"NDS","game":"game","frame":12}';
     const hello = parseSingleMessage(helloPayload);

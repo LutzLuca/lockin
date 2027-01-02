@@ -959,6 +959,8 @@ describe("region map registry and projector", () => {
   });
 
   it("keeps domain hasWildEncounterAreaKey in lockstep with all four region maps", () => {
+    expect(hasWildEncounterAreaKey("constructor:loc:16")).toBe(false);
+    expect(hasWildEncounterAreaKey("__proto__:loc:16")).toBe(false);
     for (const spec of [KANTO_REGION_MAP, HOENN_REGION_MAP, SINNOH_REGION_MAP, UNOVA_REGION_MAP]) {
       const prefix = spec.areaNamespace ? `${spec.areaNamespace}:loc:` : "loc:";
       for (const subMap of spec.subMaps) {

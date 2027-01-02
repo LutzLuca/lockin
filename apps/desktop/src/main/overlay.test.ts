@@ -185,6 +185,23 @@ describe("overlay projector and wire serializer", () => {
     expect(title.visible).toBe(false);
   });
 
+  it("keeps a wipe visible with an empty party and revoked repel capability", () => {
+    const model = buildOverlayModel({
+      mode: "auto",
+      session: makeSession({
+        capabilities: EMPTY_SESSION_CAPABILITIES,
+        steadyRepel: { enabled: true, pending: false, reason: null },
+      }),
+      liveState: makeLiveState({ party: [] }),
+      tracker: makeTracker({ warnings: [{ code: "party_wipe", message: "Party wipe detected." }] }),
+      room: null,
+      hideUnseenTrainerPokemon: true,
+    });
+    expect(model.party).toEqual([]);
+    expect(model.alerts).toEqual([{ text: "Party wiped", tone: "danger" }]);
+    expect(model.repel).toBeNull();
+  });
+
   it("projects overworld route status, level cap, steady repel, and party sprites", () => {
     const model = buildOverlayModel({
       mode: "sidebar",
@@ -431,7 +448,7 @@ describe("overlay projector and wire serializer", () => {
 
     const decoded = Buffer.from(cmd.slice("OVERLAY:".length), "base64").toString("utf8");
     const lines = decoded.split("\n");
-    expect(lines[0]).toBe("M\tauto\t1");
+    expect(lines[0]).toBe("M\tauto\t1\t1");
     expect(lines[1]).toContain("Route 203 North");
   });
 
@@ -713,6 +730,50 @@ describe("overlay projector and wire serializer", () => {
     expect(decoded).toContain("K\t1\t1\tFloink\t20\t35\talive\tmuted\tpokemon/gen5/normal/498.png");
     expect(decoded).toContain("K\t1\t2\tOttaro\t0\t-1\tdead\tdanger\tpokemon/gen5/normal/501.png");
     expect(decoded).not.toContain("\nL\t");
+
+    const local = tracker.pokemon[0];
+    if (!local) throw new Error("Missing local fixture");
+    const unresolved = buildOverlayModel({
+      mode: "auto",
+      session: makeSession(),
+      liveState: makeLiveState(),
+      tracker: makeTracker({ pokemon: [{ ...local, unresolved: true }] }),
+      room: null,
+      hideUnseenTrainerPokemon: true,
+    });
+    expect(unresolved.areaStatus?.label).toBe("Check Journal");
+
+    const partner = room.projected.members[1];
+    const group = room.projected.groups[0];
+    const slot = group?.members[1];
+    if (!partner || !group || !slot) throw new Error("Missing trio fixture");
+    const fourPlayer = buildOverlayModel({
+      mode: "auto",
+      session: makeSession(),
+      liveState: makeLiveState(),
+      tracker,
+      room: {
+        ...room,
+        projected: {
+          ...room.projected,
+          members: [...room.projected.members, { ...partner, memberId: "four", telemetry: null }],
+          groups: [
+            {
+              ...group,
+              members: [
+                ...group.members,
+                { ...slot, memberId: "four", speciesId: 25, status: "link_broken" },
+              ],
+            },
+          ],
+        },
+      },
+      hideUnseenTrainerPokemon: true,
+      resolveSpritePath: () => null,
+    });
+    expect(fourPlayer.party[0]?.extraLinksCount).toBe(1);
+    expect(fourPlayer.party[0]?.links.map((link) => link.state)).toEqual(["dead", "broken"]);
+    expect(fourPlayer.missingSprites.map((sprite) => sprite.speciesId)).toEqual([501, 25, 396]);
   });
 
   it("evaluates double wild battles per active enemy and updates when one faints", () => {
@@ -827,6 +888,25 @@ describe("overlay projector and wire serializer", () => {
 
     expect(shinyFainted.battle?.verdictLabel).toBe("Dupes Reroll");
     expect(shinyFainted.battle?.verdictTone).toBe("warn");
+
+    const projectEnemies = (enemies: LiveBattleState["enemies"]) =>
+      buildOverlayModel({
+        mode: "auto",
+        session: makeSession(),
+        liveState: makeLiveState({ scene: "battle", battle: { ...doubleBattle, enemies } }),
+        tracker,
+        room: null,
+        hideUnseenTrainerPokemon: true,
+      });
+    const injured = projectEnemies([{ ...pikachu, hp: 1 }, voltorb]);
+    expect(serializeOverlayCommand(injured)).toBe(serializeOverlayCommand(bothAlive));
+    expect(
+      projectEnemies([
+        { ...pikachu, hp: 0 },
+        { ...voltorb, hp: 0 },
+      ]).battle?.verdictLabel,
+    ).toBe("KO");
+    expect(projectEnemies([]).battle?.verdictLabel).toBe("Wild");
   });
 
   it("never lets a boxed partner inherit an unrelated fainted mon's HP and hides partner Egg species", () => {
@@ -1152,6 +1232,11 @@ describe("overlay projector and wire serializer", () => {
     expect(failed.battle).toBeNull();
     expect(failed.party).toEqual([]);
     expect(failed.alerts).toEqual([{ text: "Checkpoint restore failed", tone: "danger" }]);
+    const errorPayload = Buffer.from(
+      serializeOverlayCommand(failed).slice("OVERLAY:".length),
+      "base64",
+    );
+    expect(errorPayload.toString()).toBe("M\tauto\t1\t\nA\tdanger\tCheckpoint restore failed");
 
     const desynced = buildOverlayModel({
       mode: "auto",

@@ -380,9 +380,6 @@ export class LockinService {
       onRoomRunStateChanged: (event) => this.#handleRoomRunStateChanged(event),
       readPresetFileForSetup: (presetPath) => this.#readPresetFileForSetup(presetPath),
     });
-    this.#soulLink.subscribe(() => {
-      this.#scheduleOverlaySync(0);
-    });
   }
 
   #syncActiveDetectorWithSoulLink(): void {
@@ -425,7 +422,7 @@ export class LockinService {
       this.#lastStatus.state,
       this.#lastStatus.attemptId ?? "",
       this.#lastStatus.restoreFailed ? "1" : "0",
-      this.#lastStatus.memoryProfile ?? "",
+      this.#lastStatus.capabilities.steadyRepel ? "1" : "0",
       this.#lastStatus.steadyRepel.enabled ? "1" : "0",
       this.#lastStatus.steadyRepel.pending ? "1" : "0",
     ].join("|");
@@ -454,7 +451,7 @@ export class LockinService {
   }
 
   #scheduleOverlaySync(delayMs: number): void {
-    if (this.#disposed || !this.#active) return;
+    if (this.#disposed || !this.#active?.session.setOverlayCommand) return;
     if (this.#overlaySyncTimer) return;
     this.#overlaySyncTimer = setTimeout(() => {
       this.#overlaySyncTimer = null;
@@ -494,42 +491,23 @@ export class LockinService {
   }
 
   #warmOverlaySprites(cache: SpriteCache, needs: readonly OverlaySpriteNeed[]): void {
-    const fresh: { readonly key: string; readonly need: OverlaySpriteNeed }[] = [];
     for (const need of needs) {
+      if (this.#warmingOverlaySprites.size >= 4) break;
       const key = `${need.speciesId}:${need.shiny ? 1 : 0}`;
-      if (this.#warmingOverlaySprites.has(key)) continue;
+      if (
+        this.#warmingOverlaySprites.has(key) ||
+        !cache.canWarmPokemonSprite({ variant: "gen5", ...need })
+      )
+        continue;
       this.#warmingOverlaySprites.add(key);
-      fresh.push({ key, need });
-    }
-    if (fresh.length === 0) return;
-
-    const concurrency = Math.min(4, fresh.length);
-    let cursor = 0;
-    let warmedAny = false;
-    const runNext = async (): Promise<void> => {
-      if (this.#disposed || cursor >= fresh.length) return;
-      const entry = fresh[cursor++];
-      if (!entry) return;
-      try {
-        const relPath = await cache.ensurePokemonSpriteRelativePath({
-          variant: "gen5",
-          shiny: entry.need.shiny,
-          speciesId: entry.need.speciesId,
+      void cache
+        .ensurePokemonSpriteRelativePath({ variant: "gen5", ...need })
+        .catch(() => null)
+        .finally(() => {
+          this.#warmingOverlaySprites.delete(key);
+          if (this.#overlayMode !== "off") this.#scheduleOverlaySync(40);
         });
-        if (relPath) warmedAny = true;
-      } catch {
-        // Ignore individual sprite warming failures; cooldown handles backoff.
-      } finally {
-        this.#warmingOverlaySprites.delete(entry.key);
-      }
-      await runNext();
-    };
-
-    void Promise.all(Array.from({ length: concurrency }, () => runNext())).then(() => {
-      if (warmedAny && !this.#disposed && this.#active) {
-        this.#scheduleOverlaySync(40);
-      }
-    });
+    }
   }
 
   #recordRewindNotice(notice: AttemptRewindNotice): void {
@@ -902,6 +880,7 @@ export class LockinService {
   }
 
   #resetActiveSessionState(): void {
+    this.#clearOverlaySyncTimer();
     this.#stopAutoCheckpointTimer();
     this.#autoCheckpointTracker.reset();
     this.#active = null;
@@ -1016,7 +995,7 @@ export class LockinService {
     for (const listener of this.#trackerListeners) {
       listener(next);
     }
-    this.#syncOverlay();
+    if (this.#overlayMode !== "off") this.#scheduleOverlaySync(80);
   }
 
   #computeActiveLevelCapView(): LiveLevelCapView | null {
@@ -1407,8 +1386,6 @@ export class LockinService {
     }
     if (this.#active) {
       this.#recomputeActiveTrackerView();
-    } else {
-      this.#syncOverlay();
     }
     const sceneChanged = prevScene !== (next?.scene ?? null);
     this.#soulLink.notifyLiveStateUpdated(sceneChanged || next === null);

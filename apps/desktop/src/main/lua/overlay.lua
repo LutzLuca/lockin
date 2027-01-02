@@ -3,7 +3,7 @@
 -- MelonDS Hybrid (replacing only the redundant top-right duplicate screen above the touchscreen),
 -- pillarbox/letterbox margins, docked client sidebar, or a minimal translucent HUD.
 -- Supports 2-player, 3-player, and 4+ player Soul Link associated partner sprites per party slot.
--- Only redraws when state revision or window geometry changes (zero per-frame turbo overhead).
+-- The bridge checks geometry on its existing command poll and redraws only on change.
 
 return function(host, opts)
   local SURFACE = "client"
@@ -16,7 +16,7 @@ return function(host, opts)
   if spriteDir and spriteDir:sub(-1) ~= "/" and spriteDir:sub(-1) ~= "\\" then
     spriteDir = spriteDir .. "/"
   end
-  -- Standalone harnesses can omit the flag. Never override an explicit false from BizHawk.
+  -- An explicit opt-out takes precedence over live MelonDS settings.
   local allowHybrid = type(opts) ~= "table" or opts.ndsHybridTopRight ~= false
 
   -- Exact Lockin dark design tokens from apps/desktop/src/renderer/src/index.css
@@ -49,10 +49,9 @@ return function(host, opts)
   }
 
   local state = nil
-  local stateRev = 0
   local dirty = false
   local appliedPadRight = 0
-  local lastRenderKey = nil
+  local lastGeometry = nil
   local lastGeomCheckClock = nil
   local lastGeomCheckFrame = -100
   local lastErrorClock = nil
@@ -61,57 +60,32 @@ return function(host, opts)
     return COLORS.tone[tone] or COLORS.tone.neutral
   end
 
-  local function utf8CharCount(str)
-    if not str or str == "" then
-      return 0
-    end
-    local count = 0
+  -- Segoe UI is proportional. Leave room for wide nicknames without splitting UTF-8.
+  local function textUnits(str, budget)
+    local units = 0
     for i = 1, #str do
       local b = string.byte(str, i)
       if b < 0x80 or b >= 0xC0 then
-        count = count + 1
+        local wide = b == 87 or b == 77 or b == 119 or b == 109 or b >= 0xE0
+        units = units + (wide and 1.8 or (b >= 65 and b <= 90 and 1.2 or 1))
+        if budget and units > budget then return units, i - 1 end
       end
     end
-    return count
-  end
-
-  local function utf8SubChars(str, maxChars)
-    if maxChars <= 0 or not str or str == "" then
-      return ""
-    end
-    local count = 0
-    for i = 1, #str do
-      local b = string.byte(str, i)
-      if b < 0x80 or b >= 0xC0 then
-        count = count + 1
-        if count > maxChars then
-          return str:sub(1, i - 1)
-        end
-      end
-    end
-    return str
+    return units, #str
   end
 
   local function estimateTextPx(str, charPx)
-    return math.floor(utf8CharCount(str) * (charPx or 6.2))
+    return math.ceil(textUnits(str) * (charPx or 6.2))
   end
 
   local function truncate(str, maxPx, charPx)
-    if not str or str == "" then
-      return ""
-    end
-    local cp = charPx or 6.2
-    local maxChars = math.floor(maxPx / cp)
-    if maxChars <= 0 then
-      return ""
-    end
-    if utf8CharCount(str) <= maxChars then
-      return str
-    end
-    if maxChars <= 3 then
-      return utf8SubChars(str, maxChars)
-    end
-    return utf8SubChars(str, maxChars - 2) .. ".."
+    if not str or str == "" or maxPx <= 0 then return "" end
+    local budget = maxPx / (charPx or 6.2)
+    local units, last = textUnits(str, budget)
+    if units <= budget then return str end
+    if budget < 4 then return str:sub(1, last) end
+    local _, cut = textUnits(str, budget - 2)
+    return str:sub(1, cut) .. ".."
   end
 
   local function drawRect(x, y, w, h, border, fill)
@@ -146,14 +120,39 @@ return function(host, opts)
     )
   end
 
-  local function drawSprite(relPath, x, y, w, h)
-    if not spriteDir or not relPath or relPath == "" or w <= 0 or h <= 0 then
-      return false
+  local images = {}
+  local imageCount = 0
+
+  local function releaseSprites()
+    if imageCount > 0 then
+      if gui.clearImageCache then pcall(gui.clearImageCache) end
+      images = {}
+      imageCount = 0
     end
-    local fullPath = spriteDir .. relPath
-    local ok = pcall(function()
-      gui.drawImage(fullPath, math.floor(x), math.floor(y), math.floor(w), math.floor(h), true, SURFACE)
-    end)
+  end
+
+  local function spritePath(path)
+    if not spriteDir or not path or #path > 40 then return "" end
+    local variant, id = path:match("^pokemon/gen5/(%a+)/(%d+)%.png$")
+    if (variant ~= "normal" and variant ~= "shiny") or #id > 4 then return "" end
+    return path
+  end
+
+  local function drawSprite(path, x, y, w, h)
+    if path == "" or w <= 0 or h <= 0 then return false end
+    local fullPath = images[path]
+    if fullPath == nil then
+      if imageCount >= 96 then releaseSprites() end
+      fullPath = spriteDir .. path
+      -- BizHawk logs a missing file and returns success, so check once before caching.
+      local file = io.open(fullPath, "rb")
+      if file then file:close() else fullPath = false end
+      images[path] = fullPath
+      imageCount = imageCount + 1
+    end
+    if not fullPath then return false end
+    local ok = pcall(gui.drawImage, fullPath, math.floor(x), math.floor(y), math.floor(w), math.floor(h), true, SURFACE)
+    if not ok then images[path] = false end
     return ok
   end
 
@@ -212,7 +211,7 @@ return function(host, opts)
 
   local function parsePayload(b64)
     local raw = host.base64Decode(b64)
-    if not raw or raw == "" then
+    if not raw or raw:sub(1, 2) ~= "M\t" then
       return nil
     end
     local parsed = {
@@ -238,8 +237,17 @@ return function(host, opts)
         local f = splitTabs(line)
         local tag = f[1]
         if tag == "M" then
-          parsed.mode = f[2] or "off"
+          if parsed.hasMode or (f[2] ~= "auto" and f[2] ~= "sidebar" and f[2] ~= "off") then return nil end
+          if f[3] ~= "0" and f[3] ~= "1" then return nil end
+          if f[3] == "1" and tonumber(f[4]) ~= host.getEpoch() then
+            if f[4] ~= "" then return nil end
+            parsed.errorOnly = true
+          end
+          parsed.hasMode = true
+          parsed.mode = f[2]
           parsed.visible = f[3] == "1"
+        elseif parsed.errorOnly and tag ~= "A" then
+          return nil
         elseif tag == "H" then
           parsed.area = f[2] or ""
           parsed.areaStatus = f[3] or ""
@@ -263,28 +271,29 @@ return function(host, opts)
             enemies = {},
           }
         elseif tag == "E" and parsed.battle then
-          local flags = f[7] or ""
+          if #parsed.battle.enemies >= 12 then return nil end
+          local flags = f[5] or ""
           parsed.battle.enemies[#parsed.battle.enemies + 1] = {
             label = f[2] or "",
             level = tonumber(f[3]) or 0,
             status = f[4] or "",
-            hp = tonumber(f[5]) or 0,
-            maxHp = tonumber(f[6]) or 0,
             isActive = flags:find("A", 1, true) ~= nil,
             isFainted = flags:find("F", 1, true) ~= nil,
             isShiny = flags:find("S", 1, true) ~= nil,
-            spritePath = f[8] or "",
-            verdictLabel = f[9] or "",
-            verdictTone = f[10] or "neutral",
-            verdictDetail = f[11] or "",
-            verdictAttempts = f[12] or "",
+            spritePath = spritePath(f[6]),
+            verdictLabel = f[7] or "",
+            verdictTone = f[8] or "neutral",
+            verdictDetail = f[9] or "",
+            verdictAttempts = f[10] or "",
           }
         elseif tag == "A" then
+          if #parsed.alerts >= 3 then return nil end
           parsed.alerts[#parsed.alerts + 1] = {
             tone = f[2] or "warn",
             text = f[3] or "",
           }
         elseif tag == "P" then
+          if #parsed.party >= 6 then return nil end
           parsed.party[#parsed.party + 1] = {
             name = f[2] or "",
             level = tonumber(f[3]) or 0,
@@ -292,7 +301,7 @@ return function(host, opts)
             maxHp = tonumber(f[5]) or 0,
             status = f[6] or "",
             tone = f[7] or "neutral",
-            spritePath = f[8] or "",
+            spritePath = spritePath(f[8]),
             capWarn = f[9] or "",
             extraLinksCount = tonumber(f[10]) or 0,
             links = {},
@@ -300,7 +309,7 @@ return function(host, opts)
         elseif tag == "K" then
           local partyIdx = tonumber(f[2]) or 0
           local mon = parsed.party[partyIdx]
-          if mon then
+          if mon and #mon.links < 2 then
             mon.links[#mon.links + 1] = {
               partnerIndex = tonumber(f[3]) or 1,
               label = f[4] or "",
@@ -308,13 +317,14 @@ return function(host, opts)
               maxHp = tonumber(f[6]) or -1,
               state = f[7] or "empty",
               tone = f[8] or "muted",
-              spritePath = f[9] or "",
+              spritePath = spritePath(f[9]),
             }
           end
         end
       end
     end
 
+    if parsed.errorOnly and #parsed.alerts == 0 then return nil end
     return parsed
   end
 
@@ -350,53 +360,47 @@ return function(host, opts)
     pcall(console.log, "[Lockin overlay] " .. prefix .. ": " .. tostring(err))
   end
 
+  local function hybridScale(bufw, bufh)
+    if not nds or nds.getscreenlayout() ~= "Hybrid" or nds.getscreeninvert() ~= false
+      or nds.getscreenrotation() ~= "Rotate0" then return nil end
+    -- MelonDS scales both the screens and the user-selected gap in the GL buffer.
+    local gap = nds.getscreengap()
+    local scale = bufh / (384 + gap)
+    if scale < 1 or scale % 1 ~= 0 or bufw ~= 768 * scale + math.ceil(gap * scale * 4 / 3) then
+      return nil
+    end
+    return scale
+  end
+
   local function readGeometry()
     local sw = client.screenwidth() or 0
     local sh = client.screenheight() or 0
-    if sw <= 0 or sh <= 0 then
-      return nil
-    end
+    if sw <= 0 or sh <= 0 then return nil end
     local bufw = client.bufferwidth() or 0
     local bufh = client.bufferheight() or 0
-    local okSys, sysId = pcall(emu.getsystemid)
-    local system = okSys and sysId or ""
-    local availW = math.max(1, sw - appliedPadRight)
-    local gameLeft = 0
-    local gameTop = 0
-    local gameRight = availW
-    local gameBottom = sh
-    local gameW = availW
-    local gameH = sh
+    if bufw <= 0 or bufh <= 0 then return nil end
 
-    if bufw > 0 and bufh > 0 then
-      local scale = math.min(availW / bufw, sh / bufh)
-      gameW = math.min(availW, math.floor(bufw * scale + 0.5))
-      gameH = math.min(sh, math.floor(bufh * scale + 0.5))
-      gameLeft = math.max(0, math.floor((availW - gameW) / 2))
-      gameTop = math.max(0, math.floor((sh - gameH) / 2))
-      gameRight = math.min(sw, gameLeft + gameW)
-      gameBottom = math.min(sh, gameTop + gameH)
+    -- The client transform includes integer scaling, stretch and user padding.
+    local gameLeft, gameTop = 0, 0
+    local gameRight, gameBottom = math.max(1, sw - appliedPadRight), sh
+    local okStart, origin = pcall(client.transformPoint, 0, 0)
+    local okEnd, edge = pcall(client.transformPoint, bufw, bufh)
+    local valid = okStart and okEnd and origin and edge and origin.x >= 0 and origin.y >= 0
+      and edge.x > origin.x and edge.y > origin.y and edge.x <= sw and edge.y <= sh
+    if valid then
+      gameLeft, gameTop, gameRight, gameBottom = origin.x, origin.y, edge.x, edge.y
     end
 
-    -- MelonDS unrotated, non-inverted Hybrid renders:
-    --   Left (bufw - 256) x bufh: enlarged top screen
-    --   Top-right 256 x 192: redundant duplicate of top screen (our overlay lives here)
-    --   Bottom-right 256 x 192 (starting at bufh - 192): touchscreen (STRICTLY NEVER OVERLAPPED)
-    -- Guarded by ndsHybridTopRight from BizHawk config so inverted/rotated/non-Hybrid layouts
-    -- never get covered.
     local hybridRect = nil
-    if system == "NDS" and allowHybrid and bufw >= 768 and bufh >= 384 then
-      local ratio = bufw / bufh
-      if ratio >= 1.75 and ratio <= 2.25 then
-        local qx = gameLeft + math.floor(gameW * ((bufw - 256) / bufw))
-        local touchTop = gameTop + math.floor(gameH * ((bufh - 192) / bufh))
-        -- In 16:9 fullscreen (e.g. 1920x1080), gameTop has ~60px of dead black space above the
-        -- Hybrid video; extend upward into that margin while stopping strictly above touchTop.
-        local qy = gameTop >= 12 and math.max(6, gameTop - math.min(48, gameTop - 6)) or gameTop
-        local qw = gameRight - qx
-        local qh = touchTop - qy
+    if allowHybrid and valid and state.mode == "auto" and bufw >= 768 and bufh >= 384 and emu.getsystemid() == "NDS" then
+      local ok, scale = pcall(hybridScale, bufw, bufh)
+      if ok and scale then
+        local qw = math.floor((gameRight - gameLeft) * 256 * scale / bufw)
+        local qy = math.max(0, gameTop - 48)
+        -- Stop above the midpoint even with a nonzero gap; the touchscreen is below it.
+        local qh = math.floor((gameTop + gameBottom) / 2) - qy
         if qw >= 220 and qh >= 165 then
-          hybridRect = { x = qx, y = qy, w = qw, h = qh, touchTop = touchTop }
+          hybridRect = { x = gameRight - qw, y = qy, w = qw, h = qh }
         end
       end
     end
@@ -430,12 +434,11 @@ return function(host, opts)
       or (isGrace and COLORS.tone.warn.bg or COLORS.canvasBg)
     drawRect(x, y, boxW, boxH, border, bg)
 
-    if link and link.spritePath ~= "" then
-      local hasBar = not isAlert and not isGrace and link.maxHp > 0 and boxH >= 19
-      local sp = math.min(boxW + 4, boxH + (hasBar and -2 or 4))
-      local spX = x + math.floor((boxW - sp) / 2)
-      local spY = y + math.floor(((hasBar and (boxH - 3) or boxH) - sp) / 2)
-      drawSprite(link.spritePath, spX, spY, sp, sp)
+    local hasBar = link and not isAlert and not isGrace and link.maxHp > 0 and boxH >= 19
+    local sp = math.min(boxW + 4, boxH + (hasBar and -2 or 4))
+    local spX = x + math.floor((boxW - sp) / 2)
+    local spY = y + math.floor(((hasBar and (boxH - 3) or boxH) - sp) / 2)
+    if link and drawSprite(link.spritePath, spX, spY, sp, sp) then
       -- Dim alive partner sprites slightly so they recede behind your hero mon.
       if not isAlert and not isGrace then
         drawRect(x + 1, y + 1, boxW - 2, boxH - 2, 0x00000000, COLORS.linkVeil)
@@ -469,8 +472,9 @@ return function(host, opts)
       drawText(x + math.floor(boxW / 2), y + math.floor(boxH / 2) - 6, "/", COLORS.tone.danger.fg, 9, "bold", "center")
     elseif isGrace then
       drawText(x + math.floor(boxW / 2), y + math.floor(boxH / 2) - 6, "!", COLORS.tone.warn.fg, 9, "bold", "center")
-    elseif link and link.label == "Egg" then
-      drawText(x + math.floor(boxW / 2), y + math.floor(boxH / 2) - 5, "E", COLORS.fgMuted, 8, "bold", "center")
+    elseif link and link.state == "alive" then
+      drawText(x + math.floor(boxW / 2), y + math.floor(boxH / 2) - 6, truncate(link.label, 10, 5), COLORS.fgMuted, 8, "bold", "center")
+      if hasBar then drawHpBar(x + 2, y + boxH - 3, boxW - 4, 2, link.hp, link.maxHp) end
     else
       drawText(x + math.floor(boxW / 2), y + math.floor(boxH / 2) - 6, "-", COLORS.fgSubtle, 9, "regular", "center")
     end
@@ -484,7 +488,7 @@ return function(host, opts)
     end
     local gap = 4
     local cellW = math.floor((cw - gap * (count - 1)) / count)
-    if cellW < 28 then
+    if cellW < 20 then
       return
     end
     local cellH = math.min(48, remH)
@@ -496,9 +500,7 @@ return function(host, opts)
       local cellBorder = (mon.tone == "danger" or mon.tone == "warn") and mStyle.border or COLORS.border
       local cellBg = mon.tone == "danger" and mStyle.bg or COLORS.cardBg
       drawCard(px, cy, cellW, cellH, cellBorder, cellBg)
-      if mon.spritePath ~= "" and spSize >= 20 then
-        drawSprite(mon.spritePath, px + math.floor((cellW - spSize) / 2), cy + 1, spSize, spSize)
-      else
+      if spSize < 20 or not drawSprite(mon.spritePath, px + math.floor((cellW - spSize) / 2), cy + 1, spSize, spSize) then
         drawText(px + math.floor(cellW / 2), cy + 5, truncate(mon.name, cellW - 4, 5.2), COLORS.fg, 9, "bold", "center")
       end
       if mon.capWarn ~= "" then
@@ -761,9 +763,9 @@ return function(host, opts)
             drawText(textX, cy + (isLarge and 61 or 48), truncate(b.verdictDetail, textW, 6.2), COLORS.fgSubtle, isLarge and 12 or 10)
           end
         else
-          drawText(cx + 10, cy + 7, b.title, COLORS.fgMuted, isLarge and 13 or 11, "bold")
-          if b.verdictLabel ~= "" then
-            local pillW = math.min(150, estimateTextPx(b.verdictLabel, 6.5) + 18)
+          local pillW = b.verdictLabel ~= "" and math.min(150, estimateTextPx(b.verdictLabel, 6.5) + 18) or 0
+          drawText(cx + 10, cy + 7, truncate(b.title, cw - pillW - 26, isLarge and 7.5 or 6.5), COLORS.fgMuted, isLarge and 13 or 11, "bold")
+          if pillW > 0 then
             drawRect(cx + cw - pillW - 10, cy + 5, pillW, 20, vStyle.border, vStyle.bg)
             drawText(cx + cw - 18, cy + 7, b.verdictLabel, vStyle.fg, 11, "bold", "right")
           end
@@ -779,10 +781,8 @@ return function(host, opts)
               local en = b.enemies[i]
               local slotBorder = en.isActive and COLORS.borderStrong or COLORS.border
               drawRect(sx, sy, slotW, slotH, slotBorder, COLORS.surface2)
-              if en.spritePath ~= "" then
-                local sp = math.min(isLarge and 50 or 36, slotW)
-                drawSprite(en.spritePath, sx + math.floor((slotW - sp) / 2), sy - 3, sp, sp)
-              else
+              local sp = math.min(isLarge and 50 or 36, slotW)
+              if not drawSprite(en.spritePath, sx + math.floor((slotW - sp) / 2), sy - 3, sp, sp) then
                 drawText(sx + math.floor(slotW / 2), sy + 8, truncate(en.label, slotW - 6, 5.5), en.isFainted and COLORS.fgSubtle or COLORS.fg, 10, "bold", "center")
               end
               local foot = en.isFainted and "KO" or ("Lv." .. tostring(en.level))
@@ -822,7 +822,7 @@ return function(host, opts)
       local splitCapDetail = not isTight
         and s.capLabel ~= ""
         and s.capDetail ~= ""
-        and (isTall or (utf8CharCount(s.capLabel) + utf8CharCount(s.capDetail) > 18))
+        and (isTall or (textUnits(s.capLabel) + textUnits(s.capDetail) > 18))
       local padY = isTall and 10 or (isTight and 5 or 7)
       local titleH = isTall and 26 or (isTight and 17 or 20)
       local statusH = isTall and 26 or 21
@@ -915,6 +915,7 @@ return function(host, opts)
 
     -- Card 3: Contextual Battle (with double-wild support & active-first trainer ordering)
     if s.battle then
+      local battleStart = y
       local b = s.battle
       local isWildDouble = b.kind == "wild" and #b.enemies >= 2
       if isWildDouble then
@@ -1034,6 +1035,11 @@ return function(host, opts)
           end
           y = y + cardH + cardGap
         end
+      end
+      if y == battleStart and y + 20 <= maxY then
+        local summary = b.verdictLabel ~= "" and b.verdictLabel or b.title
+        drawPill(x, y, summary, b.verdictTone, w, 11)
+        y = y + 20 + cardGap
       end
     end
 
@@ -1197,8 +1203,12 @@ return function(host, opts)
             end
 
             local linkReserve = (maxLinks > 0 and tileH >= 16) and (maxLinks * linkTileW + (maxLinks - 1) * linkGap + 6) or 0
+            if mon.extraLinksCount > 0 then
+              drawText(x + w - padX - linkReserve, cy + 2, "+" .. tostring(mon.extraLinksCount), COLORS.fgSubtle, 9, "bold", "right")
+              linkReserve = linkReserve + 16
+            end
             local contentRight = x + w - padX - linkReserve
-            local tw = math.max(50, contentRight - tx)
+            local tw = contentRight - tx
 
             local lvReserve = 30
             if mon.capWarn ~= "" then
@@ -1298,6 +1308,8 @@ return function(host, opts)
     local totalAvail = math.max(40, rx - (x + padX))
     if leftText == "" and centerText ~= "" then
       drawText(x + padX, y + 5, truncate(centerText, totalAvail, charPx), centerColor, 11, "bold")
+    elseif centerText ~= "" and totalAvail < 200 and #s.alerts > 0 and s.alerts[1].tone == "danger" then
+      drawText(x + padX, y + 5, truncate(centerText, totalAvail, charPx), centerColor, 11, "bold")
     elseif centerText ~= "" and totalAvail >= 200 then
       local leftMax = math.floor(totalAvail * 0.45)
       local centerMax = totalAvail - leftMax - 12
@@ -1312,21 +1324,26 @@ return function(host, opts)
     local sw = geom.sw
     local margin = 6
     local barW = sw - margin * 2
-    renderHorizontalBar(s, margin, 4, barW, COLORS.cardBgCompact, false)
-
-    local cy = 32
+    local cy = 4
+    if s.area ~= "" or s.areaStatus ~= "" or s.capLabel ~= "" or s.e4Label ~= "" or s.repelLabel ~= "" then
+      renderHorizontalBar(s, margin, 4, barW, COLORS.cardBgCompact, false)
+      cy = 32
+    end
     local battleChipW = 0
+    local alertY = cy
     if s.battle then
       local b = s.battle
       local isSingleWild = b.kind == "wild" and #b.enemies == 1
       local en = b.enemies[1]
       local hasSprite = isSingleWild and en and en.spritePath ~= ""
-      local chipW = math.min(220, math.max(150, math.floor(sw * 0.44)))
+      local chipW = math.min(barW, 220, math.max(150, math.floor(sw * 0.44)))
       battleChipW = chipW
       local chipX = sw - chipW - margin
       local vStyle = toneStyle(b.verdictTone)
       local hasDetail = b.verdictDetail ~= ""
-      local chipH = hasSprite and 48 or (hasDetail and 42 or 28)
+      local hasUnseen = b.kind == "trainer" and b.unseenCount > 0
+      local chipH = hasSprite and 48 or ((hasDetail or hasUnseen) and 42 or 28)
+      if sw - chipW - margin * 3 < 96 then alertY = cy + chipH + 4 end
       drawCard(chipX, cy, chipW, chipH, vStyle.border, COLORS.cardBgCompact)
       local tx = chipX + 8
       if hasSprite then
@@ -1335,14 +1352,13 @@ return function(host, opts)
       end
       local tw = (chipX + chipW - 8) - tx
       local iy = cy + (hasSprite and 8 or 6)
-      if b.verdictLabel ~= "" then
-        local verdictStr = b.verdictAttempts ~= "" and (b.verdictLabel .. " " .. b.verdictAttempts) or b.verdictLabel
-        drawText(tx, iy, truncate(verdictStr, tw, 6.2), vStyle.fg, 11, "bold")
-        iy = iy + 16
-      end
+      local verdictStr = b.verdictLabel ~= "" and b.verdictLabel or b.title
+      if b.verdictAttempts ~= "" then verdictStr = verdictStr .. " " .. b.verdictAttempts end
+      drawText(tx, iy, truncate(verdictStr, tw, 6.2), vStyle.fg, 11, "bold")
+      iy = iy + 16
       if hasDetail then
         drawText(tx, iy, truncate(b.verdictDetail, tw, 5.9), COLORS.fgMuted, 10)
-      elseif b.kind == "trainer" and b.unseenCount > 0 then
+      elseif hasUnseen then
         local seenAlive = 0
         for i = 1, #b.enemies do
           if not b.enemies[i].isFainted then
@@ -1355,13 +1371,13 @@ return function(host, opts)
 
     if #s.alerts > 0 then
       local count = math.min(2, #s.alerts)
-      local maxLeftW = battleChipW > 0 and (sw - battleChipW - margin * 3) or math.floor(sw * 0.65)
+      local maxLeftW = battleChipW > 0 and alertY == cy and (sw - battleChipW - margin * 3) or barW
       local pillW = math.min(240, maxLeftW)
       if pillW >= 96 then
         local lead = toneStyle(s.alerts[1].tone)
         local pillH = 8 + count * 15
-        drawCard(margin, cy, pillW, pillH, lead.border, lead.bg)
-        local ay = cy + 4
+        drawCard(margin, alertY, pillW, pillH, lead.border, lead.bg)
+        local ay = alertY + 4
         for i = 1, count do
           local al = s.alerts[i]
           drawText(margin + 8, ay, truncate(al.text, pillW - 14, 6.0), toneStyle(al.tone).fg, 10, "bold")
@@ -1374,10 +1390,9 @@ return function(host, opts)
   local function renderNow()
     if not state or state.mode == "off" or not state.visible then
       applyExtraPadding(0)
-      if lastRenderKey ~= "cleared" then
-        clearSurface()
-        lastRenderKey = "cleared"
-      end
+      releaseSprites()
+      if lastGeometry then clearSurface() end
+      lastGeometry = nil
       dirty = false
       return
     end
@@ -1385,32 +1400,26 @@ return function(host, opts)
     local shNow = client.screenheight() or 0
     local desiredPad = state.mode == "sidebar" and (shNow >= 720 and 280 or SIDEBAR_PAD_W) or 0
     if applyExtraPadding(desiredPad) then
+      clearSurface()
       dirty = true
-      lastRenderKey = nil
+      lastGeometry = nil
       return
     end
 
     local geom = readGeometry()
     if not geom then
+      if lastGeometry then clearSurface() end
+      dirty = false
+      lastGeometry = nil
       return
     end
 
-    local hybKey = geom.hybridRect
-      and (tostring(geom.hybridRect.x) .. "," .. tostring(geom.hybridRect.y) .. "," .. tostring(geom.hybridRect.w) .. "," .. tostring(geom.hybridRect.h))
-      or "none"
-    local renderKey = tostring(stateRev)
-      .. ":"
-      .. tostring(geom.sw)
-      .. ":"
-      .. tostring(geom.sh)
-      .. ":"
-      .. tostring(geom.bufw)
-      .. ":"
-      .. tostring(geom.bufh)
-      .. ":"
-      .. hybKey
-
-    if not dirty and renderKey == lastRenderKey then
+    local prev = lastGeometry
+    if not dirty and prev and prev.sw == geom.sw and prev.sh == geom.sh
+      and prev.bufw == geom.bufw and prev.bufh == geom.bufh
+      and prev.gameLeft == geom.gameLeft and prev.gameTop == geom.gameTop
+      and prev.gameRight == geom.gameRight and prev.gameBottom == geom.gameBottom
+      and (prev.hybridRect == nil) == (geom.hybridRect == nil) then
       return
     end
 
@@ -1420,8 +1429,8 @@ return function(host, opts)
       gui.clearGraphics(SURFACE)
 
       local sidebarTop = math.max(6, math.min(geom.gameTop + 4, math.max(6, geom.sh - 460)))
-      if state.mode == "sidebar" then
-        local availW = math.max(MIN_SIDEBAR_W, geom.rightSpace - 10)
+      if state.mode == "sidebar" and geom.rightSpace >= MIN_SIDEBAR_W then
+        local availW = geom.rightSpace - 12
         local w = math.min(MAX_SIDEBAR_W, availW)
         local x = math.min(geom.gameRight + 6, geom.sw - w - 6)
         renderSidebar(state, math.max(4, x), sidebarTop, w, geom.sh - 6)
@@ -1445,9 +1454,9 @@ return function(host, opts)
     end)
 
     if okDraw then
-      lastRenderKey = renderKey
+      lastGeometry = geom
     else
-      lastRenderKey = nil
+      lastGeometry = nil
       clearSurface()
       logOverlayError("render failed", drawErr)
     end
@@ -1460,32 +1469,27 @@ return function(host, opts)
         return
       end
       state = nextState
-      stateRev = stateRev + 1
       dirty = true
-      renderNow()
+    end,
+    invalidate = function()
+      state = nil
+      dirty = true
     end,
     tick = function(frame)
-      if not state then
-        return
-      end
-      if dirty then
-        renderNow()
-        return
-      end
-      if state.mode == "off" or not state.visible then
-        return
-      end
-      if host.isWallIntervalDue(lastGeomCheckClock, lastGeomCheckFrame, frame, 0.2, 180) then
+      if not dirty and (not state or state.mode == "off" or not state.visible) then return end
+      if dirty or host.isWallIntervalDue(lastGeomCheckClock, lastGeomCheckFrame, frame, 0.2, 600) then
         lastGeomCheckClock = os.clock()
         lastGeomCheckFrame = frame
         renderNow()
+        return dirty
       end
     end,
     cleanup = function()
       state = nil
       dirty = false
-      lastRenderKey = nil
+      lastGeometry = nil
       applyExtraPadding(0)
+      releaseSprites()
       clearSurface()
     end,
   }
